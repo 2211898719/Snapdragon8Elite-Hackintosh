@@ -47,6 +47,29 @@
 "display-scale" = 2
 "display-rotation" = 0
 
+["adt"."chosen"."strings"]
+# 27.3's boot-time fixup table, byte-identical to the golden desktop-booted ADT (the 27.3 reference build) that
+# boots to the desktop on a real
+# device (14 NUL-terminated strings, 465 bytes total -- the generator's "strings" convention, as buttons above).
+# The Storage/PlistFile entries are the kernel's early-boot fixup sources, resolved before the root mounts; a
+# 27.3 line without them reboots unread in the earliest boot stage. Zero unit-private data.
+"text-fixups" = [
+  "Storage,13b760,3e230194,000080d2",
+  "Storage,13bef8,58210194,000080d2",
+  "Storage,13ce40,861d0194,000080d2",
+  "Storage,13dc90,f2190194,000080d2",
+  "Storage,2348c0,24190194,000080d2",
+  "Storage,23500c,51170194,000080d2",
+  "Storage,235ee4,9b130194,000080d2",
+  "Storage,236cc4,23100194,000080d2",
+  "Storage,11f948,e8170054,bf000014",
+  "Storage,2198c0,e8170054,bf000014",
+  "Storage,1191d4,080600b4,30000014",
+  "Storage,21355c,080600b4,30000014",
+  "PlistFile,bfe5c,e0090034,4f000014",
+  "PlistFile,17be50,e0090034,4f000014",
+]
+
 ["adt"."chosen"."bytes"]
 # configs/k27-adt.toml's note: 27's Image4 kext seeds its nonce magazine from it (no boot manifest: zeros, SHA-384 size).
 "boot-manifest-hash" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
@@ -85,6 +108,11 @@
 # watchdogd: the desk images carry panic_on_crash_disabled=1 and leave watchdogd out).
 "vmm-present" = 0
 "kern.maxvnodes" = 131456
+# 27.3 required defaults (the golden ADT's): no effaceable storage advertised (piano has none -- the NOR syscfg
+# partition the AppleDiagnosticDataAccessReadOnly service would read), and the fp-identity scrambler version
+# 27.3's keybag code expects.
+"no-effaceable-storage" = 1
+"fp-identity-scrambler-version" = 2
 
 ["adt"."product"."string"]
 "model" = "xiaomi,piano"
@@ -104,10 +132,17 @@
 "product-soc-name" = "Snapdragon 8 Elite"
 
 ["adt"."product"."u32"]
-"artwork-device-subtype" = 0
+# 27.3 required product values (the golden ADT's): the Mac17,11 artwork subtype (1986), the round-cornered
+# and partially-occluded display flags 27.3's UI reads, and udid-version 2 (libMobileGestalt computes the
+# UniqueDeviceID v2 from /chosen/{chip-id,unique-chip-id} -- docs/apple-ecosystem/platform-identity/
+# PLATFORM-IDENTITY-DESIGN.md section 1.3; without it MobileGestalt waits on a missing udid-version).
+"artwork-device-subtype" = 0x7c2
 "artwork-scale-factor" = 2
 "has-virtualization" = 1
 "thin-bezel" = 1
+"has-round-cornered-mac-display" = 1
+"partially-occluded-display" = 1
+"udid-version" = 2
 
 ["adt"."buttons"."string"]
 "compatible" = "buttons"

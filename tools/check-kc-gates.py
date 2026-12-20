@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Binary hard gates for a built kernel collection (KC) and RAM image.
 
-Pure Python 3 stdlib. Verifies the five binary properties that every
+Pure Python 3 stdlib. Verifies the six binary properties that every
 Round 5 (fix14-21g + R5) build must satisfy, plus an optional git
 cleanliness check:
 
@@ -22,6 +22,16 @@ cleanliness check:
           image symbols strong in PianoA830Firmware.o.
   Gate 4  Native kext bundle integrity + kc-build.log vtable/keeping.
   Gate 5  Trustcache contains the target bundle's CDHash.
+  Gate 6  ADT boot safety: 6A asserts the 27.3 line's (root model
+          Mac17,11) required boot properties in the image's
+          kernel.macho.adt (text-fixups, no-effaceable-storage,
+          root-matching, piano-boot-args-ram, and a CRC32-verified 64 KiB
+          'NVV3' nvram-proxy-data paired with nvram-raw = 0); with
+          --baseline-img, 6B diffs the FAT32 file list and every ADT
+          property against the previous booted image and fails on any
+          drift outside the --allow-adt-diff allowlist (sensitive values
+          are redacted in the report). --ram-img runs Gate 6 on top of
+          the usual gates; --adt-only runs Gate 6 alone.
 
 With --image, the KC and trustcache are extracted in memory from the
 Android boot image's FAT32 ramdisk (EFI/UniXNU/Payloads/) — no mounts.
@@ -90,8 +100,10 @@ class Fat32:
     """Minimal read-only FAT32 reader over a bytes object."""
 
     def __init__(self, data):
-        self.data = data
-        bpb = data[:512]
+        self.data = bytes(data)
+        if len(self.data) < 512:
+            raise ValueError("truncated FAT32 BPB")
+        bpb = self.data[:512]
         self.bytes_per_sector = struct.unpack_from("<H", bpb, 11)[0]
         self.sectors_per_cluster = bpb[13]
         self.reserved_sectors = struct.unpack_from("<H", bpb, 14)[0]
@@ -105,21 +117,31 @@ class Fat32:
         self.fat_offset = self.reserved_sectors * self.bytes_per_sector
         self.data_offset = (self.reserved_sectors
                             + self.num_fats * self.fat_size) * self.bytes_per_sector
+        # The FAT holds one 4-byte entry per cluster; anything past that is
+        # not addressable (a corrupt or truncated image must not walk off it).
+        self.max_cluster = (self.fat_size * self.bytes_per_sector) // 4
+        if self.fat_offset + self.max_cluster * 4 > len(self.data):
+            raise ValueError("truncated FAT32 table")
 
     def _cluster_offset(self, cluster):
         return self.data_offset + (cluster - 2) * self.cluster_size
 
     def _next_cluster(self, cluster):
         pos = self.fat_offset + cluster * 4
+        if not 2 <= cluster < min(self.max_cluster, 0x0FFFFFF8) \
+                or pos + 4 > len(self.data):
+            raise ValueError("FAT32 cluster out of range")
         return struct.unpack_from("<I", self.data, pos)[0] & 0x0FFFFFFF
 
     def read_chain(self, first_cluster):
         chunks = []
         cluster = first_cluster
         seen = set()
-        while 2 <= cluster < 0x0FFFFFF8 and cluster not in seen:
+        while 2 <= cluster < min(self.max_cluster, 0x0FFFFFF8) and cluster not in seen:
             seen.add(cluster)
             pos = self._cluster_offset(cluster)
+            if pos + self.cluster_size > len(self.data):
+                raise ValueError("truncated FAT32 cluster")
             chunks.append(self.data[pos:pos + self.cluster_size])
             cluster = self._next_cluster(cluster)
         return b"".join(chunks)
@@ -137,12 +159,17 @@ class Fat32:
             if entry[0] == 0x00:
                 break
             if entry[0] == 0xE5:  # deleted
+                lfn_parts = []
                 continue
-            if entry[11] == 0x0F:  # LFN fragment
+            attr = entry[11]
+            if attr == 0x0F:  # LFN fragment
                 seq = entry[0] & 0x1F
                 chars = (entry[1:11] + entry[14:26] + entry[28:32])
                 text = chars.decode("utf-16-le", "replace").rstrip("\x00\uffff")
                 lfn_parts.append((seq, text))
+                continue
+            if attr & 0x08:  # volume label: not a file, drop any LFN parts
+                lfn_parts = []
                 continue
             name = entry[0:8].decode("ascii", "replace").rstrip()
             ext = entry[8:11].decode("ascii", "replace").rstrip()
@@ -154,6 +181,50 @@ class Fat32:
                 | struct.unpack_from("<H", entry, 26)[0]
             size = struct.unpack_from("<I", entry, 28)[0]
             yield full, first, size
+
+    def file_paths(self):
+        """The set of '/'-joined file paths in this filesystem (directories,
+        volume labels and LFN fragments excluded; long names reassembled)."""
+        files = set()
+
+        def walk(cluster, prefix, depth=0):
+            if cluster < 2 or depth > 32:
+                return
+            raw = self.read_chain(cluster)
+            lfn_parts = []
+            for pos in range(0, len(raw) - 31, 32):
+                entry = raw[pos:pos + 32]
+                if entry[0] == 0x00:
+                    break
+                if entry[0] == 0xE5:
+                    lfn_parts = []
+                    continue
+                attr = entry[11]
+                if attr == 0x0F:
+                    seq = entry[0] & 0x1F
+                    chars = entry[1:11] + entry[14:26] + entry[28:32]
+                    lfn_parts.append((seq, chars.decode('utf-16-le', 'replace').rstrip('\x00\uffff')))
+                    continue
+                if attr & 0x08:
+                    lfn_parts = []
+                    continue
+                name = entry[0:8].decode('ascii', 'replace').rstrip()
+                ext = entry[8:11].decode('ascii', 'replace').rstrip()
+                full = name + ('.' + ext if ext else '')
+                if lfn_parts:
+                    full = ''.join(text for _seq, text in sorted(lfn_parts))
+                    lfn_parts = []
+                if full in ('.', '..'):
+                    continue
+                first = (struct.unpack_from('<H', entry, 20)[0] << 16) \
+                    | struct.unpack_from('<H', entry, 26)[0]
+                if attr & 0x10:
+                    walk(first, prefix + full + '/')
+                else:
+                    files.add(prefix + full)
+
+        walk(self.root_cluster, '')
+        return files
 
     def extract(self, path):
         """Read a file by '/'-separated path (case-insensitive)."""
@@ -181,6 +252,230 @@ def extract_from_image(image_path):
     kc = fat.extract("EFI/UniXNU/Payloads/kernel.macho")
     trust = fat.extract("EFI/UniXNU/Payloads/kernel.macho.trustcache")
     return kc, trust
+
+
+# --------------------------------------------------------------------------
+# Gate 6: ADT boot safety + golden-baseline diff (the RAM image's FAT32
+# payload carries EFI/UniXNU/Payloads/kernel.macho.adt)
+# --------------------------------------------------------------------------
+
+# The ADT properties a per-machine rebuild is allowed to drift on against the
+# last booted image (Gate 6B): the injected identity, the boot-args tail and
+# the SoC name. Anything else drifting is a regression -- the 2026-12-20
+# rebuild booted unread because the public toml had silently lost
+# text-fixups/no-effaceable-storage and friends.
+DEFAULT_ADT_DIFF_ALLOW = frozenset({
+    "/:serial-number",
+    "/:mlb-serial-number",
+    "/chosen:mac-address-wifi0",
+    "/chosen:nvram-proxy-data",
+    "/chosen:piano-boot-args-ram",
+    "/chosen:random-seed",
+    "/product:product-soc-name",
+})
+
+# Per-unit/private values: the diff report shows their length and a marker,
+# never the bytes (privacy scan discipline inside the gate itself).
+SENSITIVE_ADT_PROPS = frozenset({
+    "serial-number", "mlb-serial-number", "mac-address-wifi0", "unique-chip-id",
+    "nvram-proxy-data", "nvram-raw", "random-seed", "platform-uuid",
+    "root-match-volume-uuid", "owner-systemos-uuid", "boot-manifest-hash",
+    "syscfg-v2-data", "root-matching",
+    "mac-address-bluetooth0", "bt-address", "unique-device-id",
+    "mac-address-ethernet0", "wifi-mac-address", "bluetooth-dev-addr0",
+    "board-serial-number", "system-id", "boot-uuid", "fdr-data",
+})
+
+# Property names that look sensitive but are public/generic: never redacted
+# by the keyword fallback below.
+NON_SENSITIVE_ADDR_PROPS = frozenset({
+    "#address-cells", "udid-version", "nvram-bank-size", "nvram-bank-count",
+    "nvram-current-bank",
+})
+
+# Defensive keyword fallback: any future per-unit property whose name carries
+# one of these tokens is redacted even if it is not listed above.
+REDACT_TOKENS = ("serial", "mlb", "mac-address", "bt-address", "dev-addr",
+                 "uuid", "unique-chip", "unique-device", "nvram-proxy",
+                 "random-seed")
+
+# 27.3's required boot properties live under these nodes/keys (Gate 6A).
+MAC1711_MODEL = b"Mac17,11"
+
+
+def _adt_parse_node(data, off, depth=0):
+    """One ADT node at `off` as (props, children); props are (name, value) pairs.
+    The same layout tooling/adt/boot_args.py parses; read-only and total."""
+    if depth > 64 or len(data) - off < 8:
+        raise ValueError("truncated or overly deep ADT node")
+    nprops, nchildren = struct.unpack_from("<II", data, off)
+    off += 8
+    props = []
+    for _ in range(nprops):
+        if len(data) - off < 36:
+            raise ValueError("truncated ADT property header")
+        name = data[off:off + 32].split(b"\0", 1)[0].decode("utf-8", "replace")
+        word, = struct.unpack_from("<I", data, off + 32)
+        size = word & 0x7fffffff
+        end = off + 36 + ((size + 3) & ~3)
+        if end > len(data):
+            raise ValueError("truncated ADT property value or padding")
+        props.append((name, data[off + 36:off + 36 + size]))
+        off = end
+    children = []
+    for _ in range(nchildren):
+        child, off = _adt_parse_node(data, off, depth + 1)
+        children.append(child)
+    return (props, children), off
+
+
+def adt_properties(data):
+    """{("/node", prop): value bytes} for every property of the ADT except the
+    structural "name" ones; the root's properties live under "/"."""
+    root, end = _adt_parse_node(bytes(data), 0)
+    if end != len(data):
+        raise ValueError("trailing bytes after the ADT root")
+    out = {}
+
+    def walk(node, disp):
+        for name, value in node[0]:
+            if name != "name":
+                out[(disp, name)] = value
+        for child in node[1]:
+            cname = "?"
+            for name, value in child[0]:
+                if name == "name":
+                    cname = value.rstrip(b"\0").decode("utf-8", "replace")
+            walk(child, disp + "/" + cname if disp != "/" else "/" + cname)
+
+    walk(root, "/")
+    return out
+
+
+def _import_nvv3():
+    """tooling/adt/nvv3.py (the repo's CRC32-verified 'NVV3' parser)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling" / "adt"))
+    import nvv3
+    return nvv3
+
+
+def gate6a_adt_boot_properties(adt):
+    """The 27.3 line's required boot properties, hard-checked (Gate 6A)."""
+    try:
+        props = adt_properties(adt)
+    except ValueError as exc:
+        return False, f"ADT parse error: {exc}"
+    model = props.get(("/", "model"), b"").rstrip(b"\0")
+    if model != MAC1711_MODEL:
+        return True, (f"not a 27.3 line (model={model.decode('utf-8', 'replace')!r}); "
+                      "the Mac17,11 required-property checks do not apply")
+    problems = []
+    fixups = props.get(("/chosen", "text-fixups"))
+    if not fixups or b"Storage," not in fixups or b"PlistFile," not in fixups:
+        problems.append("/chosen:text-fixups missing or without Storage,/PlistFile, entries")
+    if props.get(("/defaults", "no-effaceable-storage")) != struct.pack("<I", 1):
+        problems.append("/defaults:no-effaceable-storage missing or not <u32 1>")
+    root_matching = props.get(("/chosen", "root-matching"))
+    if not root_matching or b"IOMedia" not in root_matching:
+        problems.append("/chosen:root-matching missing or without IOMedia")
+    if not props.get(("/chosen", "piano-boot-args-ram")):
+        problems.append("/chosen:piano-boot-args-ram missing or empty")
+    nvram = props.get(("/chosen", "nvram-proxy-data"))
+    if nvram is not None:
+        if len(nvram) != 65536 or nvram[:4] != b"3VVN":
+            problems.append("/chosen:nvram-proxy-data is not a 65536-byte '3VVN' bank")
+        else:
+            try:
+                _import_nvv3().parse(nvram)
+            except Exception as exc:
+                problems.append(f"/chosen:nvram-proxy-data CRC/parse: {exc}")
+        if props.get(("/chosen", "nvram-raw")) != struct.pack("<I", 0):
+            problems.append("/chosen:nvram-raw missing or not <u32 0> (IONVRAMV3Handler panics without it)")
+    if problems:
+        return False, "; ".join(problems)
+    return True, ("27.3 required properties present (text-fixups, no-effaceable-storage, "
+                  "root-matching, piano-boot-args-ram"
+                  + (", NVV3 bank CRC-verified with nvram-raw = 0" if nvram is not None else "")
+                  + ")")
+
+
+def _redact(prop, value):
+    if prop in SENSITIVE_ADT_PROPS:
+        return f"<redacted {len(value)}B>"
+    if prop not in NON_SENSITIVE_ADDR_PROPS:
+        lowered = prop.lower()
+        if any(token in lowered for token in REDACT_TOKENS):
+            return f"<redacted {len(value)}B>"
+    text = repr(value[:60])
+    return text + ("..." if len(value) > 60 else "")
+
+
+def gate6b_baseline_diff(new_adt, new_files, base_adt, base_files, allow):
+    """Golden-baseline diff (Gate 6B): the FAT32 file list and every ADT
+    property must match the previous booted image, except the allowlisted
+    per-machine drift. Sensitive values are redacted in the report."""
+    try:
+        new_props = adt_properties(new_adt)
+        base_props = adt_properties(base_adt)
+    except ValueError as exc:
+        return False, f"ADT parse error: {exc}"
+    violations = []
+    allowed = 0
+    added_files = sorted(new_files - base_files)
+    removed_files = sorted(base_files - new_files)
+    if added_files:
+        more = f" (+{len(added_files) - 8} more)" if len(added_files) > 8 else ""
+        violations.append("fat32 files added: " + ", ".join(added_files[:8]) + more)
+    if removed_files:
+        more = f" (+{len(removed_files) - 8} more)" if len(removed_files) > 8 else ""
+        violations.append("fat32 files removed: " + ", ".join(removed_files[:8]) + more)
+    for key in sorted(set(new_props) | set(base_props)):
+        node, prop = key
+        display = f"{node}:{prop}"
+        new_value = new_props.get(key)
+        base_value = base_props.get(key)
+        if new_value is not None and base_value is not None and new_value == base_value:
+            continue
+        if display in allow:
+            allowed += 1
+            continue
+        if new_value is None:
+            violations.append(f"{display}: removed (baseline {_redact(prop, base_value)})")
+        elif base_value is None:
+            violations.append(f"{display}: added ({_redact(prop, new_value)})")
+        else:
+            violations.append(f"{display}: changed ({_redact(prop, base_value)} -> "
+                              f"{_redact(prop, new_value)})")
+    if violations:
+        tail = f"; {allowed} allowlisted change(s) tolerated" if allowed else ""
+        return False, f"{len(violations)} unallowed drift(s): " + "; ".join(violations) + tail
+    return True, (f"golden baseline clean: {allowed} allowlisted per-machine change(s), "
+                  "no other ADT drift, no fat32 file-list drift")
+
+
+def image_adt_and_files(image_path):
+    """(kernel.macho.adt bytes, FAT32 file path set) from a RAM boot image."""
+    data = Path(image_path).read_bytes()
+    _kernel, ramdisk = parse_android_boot(data)
+    fat = Fat32(ramdisk)
+    return fat.extract("EFI/UniXNU/Payloads/kernel.macho.adt"), fat.file_paths()
+
+
+def gate6a_from_image(image_path):
+    try:
+        adt, _files = image_adt_and_files(image_path)
+    except Exception as exc:
+        return False, f"image extraction: {exc}"
+    return gate6a_adt_boot_properties(adt)
+
+
+def gate6b_from_images(new_path, base_path, allow):
+    try:
+        new_adt, new_files = image_adt_and_files(new_path)
+        base_adt, base_files = image_adt_and_files(base_path)
+    except Exception as exc:
+        return False, f"image extraction: {exc}"
+    return gate6b_baseline_diff(new_adt, new_files, base_adt, base_files, allow)
 
 
 # --------------------------------------------------------------------------
@@ -458,13 +753,51 @@ def main(argv=None) -> int:
     ap.add_argument("--min-keeping", type=int, default=MIN_KEEPING_DEFAULT)
     ap.add_argument("--check-git-clean", metavar="REPO_DIR")
     ap.add_argument("--json", action="store_true", help="also print JSON report")
+    ap.add_argument("--ram-img", help="path to a built RAM boot .img: runs Gate 6 "
+                                      "(ADT boot safety; with --baseline-img the golden-baseline diff) "
+                                      "on its FAT32 payload's kernel.macho.adt")
+    ap.add_argument("--adt-only", action="store_true",
+                    help="run only Gate 6 (requires --ram-img)")
+    ap.add_argument("--baseline-img", help="previous booted RAM boot .img: Gate 6B diffs its "
+                                           "FAT32 file list and ADT properties against --ram-img's")
+    ap.add_argument("--allow-adt-diff",
+                    help='comma-separated Gate 6B allowlist (e.g. "/:serial-number,'
+                         '/chosen:nvram-proxy-data"); replaces the built-in default list')
     args = ap.parse_args(argv)
+
+    allow = ({x.strip() for x in args.allow_adt_diff.split(",") if x.strip()}
+             if args.allow_adt_diff else set(DEFAULT_ADT_DIFF_ALLOW))
+    results = []
+
+    def run(name, ok, detail):
+        results.append({"gate": name, "pass": bool(ok), "detail": detail})
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}")
+
+    def finish():
+        overall = all(r["pass"] for r in results)
+        print(f"{'ALL GATES PASS' if overall else 'GATES FAILED'}")
+        if args.json:
+            print(json.dumps({"pass": overall, "results": results}, indent=2))
+        return 0 if overall else 1
+
+    if args.adt_only:
+        if not args.ram_img:
+            print("FAIL  --adt-only needs --ram-img")
+            return 1
+        run("Gate 6A 27.3 required boot properties", *gate6a_from_image(args.ram_img))
+        if args.baseline_img:
+            run("Gate 6B golden-baseline diff",
+                *gate6b_from_images(args.ram_img, args.baseline_img, allow))
+        return finish()
 
     kc = None
     trustcache = None
-    if args.image:
+    # --ram-img alone must run the full 6/6 in one flag, so it doubles as a
+    # KC/trustcache source; --image alone keeps its exact 5-gate behaviour.
+    img_for_kc = args.image or args.ram_img
+    if img_for_kc:
         try:
-            kc, trustcache = extract_from_image(args.image)
+            kc, trustcache = extract_from_image(img_for_kc)
         except Exception as exc:
             print(f"FAIL  image extraction: {exc}")
             return 1
@@ -473,7 +806,7 @@ def main(argv=None) -> int:
     if args.trustcache:
         trustcache = Path(args.trustcache).read_bytes()
     if kc is None:
-        print("FAIL  no KC: pass --kc or --image")
+        print("FAIL  no KC: pass --kc, --image or --ram-img")
         return 1
 
     expect_sqe = args.expect_sqe_sha256
@@ -499,12 +832,6 @@ def main(argv=None) -> int:
     if expect_sqe and expect_sqe.lower() == EMPTY_SHA256:
         print("FAIL  --expect-sqe-sha256: the SHA-256 of 0 bytes is not a pin")
         return 1
-
-    results = []
-
-    def run(name, ok, detail):
-        results.append({"gate": name, "pass": bool(ok), "detail": detail})
-        print(f"{'PASS' if ok else 'FAIL'}  {name}: {detail}")
 
     run("Gate 1 AppleKeyStore", *gate1_applekeystore(kc))
     run("Gate 2 V2 zero-translation switch", *gate2_v2_switch(kc))
@@ -558,14 +885,16 @@ def main(argv=None) -> int:
             "no trustcache (pass --trustcache or --image) or no "
             "--expect-bundle-cdhash given")
 
+    if args.ram_img:
+        run("Gate 6A 27.3 required boot properties", *gate6a_from_image(args.ram_img))
+        if args.baseline_img:
+            run("Gate 6B golden-baseline diff",
+                *gate6b_from_images(args.ram_img, args.baseline_img, allow))
+
     if args.check_git_clean:
         run("Git cleanliness", *check_git_clean(args.check_git_clean))
 
-    overall = all(r["pass"] for r in results)
-    print(f"{'ALL GATES PASS' if overall else 'GATES FAILED'}")
-    if args.json:
-        print(json.dumps({"pass": overall, "results": results}, indent=2))
-    return 0 if overall else 1
+    return finish()
 
 
 if __name__ == "__main__":

@@ -23,8 +23,17 @@ Welcome. Before running commands or planning changes in this repository, read th
   branches, merge via clean commits only.
 - Before any build: `git status --porcelain` must be empty
   (`--check-git-clean`). Before any device boot: run
-  `python3 tools/check-kc-gates.py` — the 5 KC/image binary hard
-  gates must all pass.
+  `python3 tools/check-kc-gates.py` — the 6 KC/image binary hard
+  gates must all pass. Every newly packed RAM boot image must pass
+  `python3 tools/check-kc-gates.py --ram-img <new.img>
+  --baseline-img <last-booted.img>` 6/6 before the user runs
+  `fastboot boot`: Gate 6A checks the 27.3 required boot properties
+  (text-fixups, no-effaceable-storage, root-matching,
+  piano-boot-args-ram, CRC-verified NVV3 nvram bank + nvram-raw = 0),
+  Gate 6B diffs the FAT32 file list and every ADT property against
+  the last booted golden image and fails on any drift outside the
+  `--allow-adt-diff` allowlist (per-machine identity, boot-args tail,
+  SoC name).
 - Before any push: run the zero-leak scan and
   `python3 tools/repro-check.py`. No uncommitted patches, no
   proprietary blobs/binaries/`.o`/`.bak`, no personal paths.

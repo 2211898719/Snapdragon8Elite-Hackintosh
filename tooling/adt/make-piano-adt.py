@@ -31,6 +31,7 @@ import os
 import struct
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 try:
@@ -105,10 +106,12 @@ def bt_address(path, required):
     return raw
 
 
-# The per-machine identity (--machine-env / PIANO_* environment): the same five keys tools/gen-identity.py writes into the
-# git-ignored config/machine.env (0600, never committed). Values never appear in a message.
+# The per-machine identity (--machine-env / PIANO_* environment): the keys tools/gen-identity.py writes into the
+# git-ignored config/machine.env (0600, never committed), plus the optional PIANO_ROOT_VOLUME_UUID override. Values
+# never appear in a message.
 ALNUM_UPPER = frozenset('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-IDENTITY_KEYS = ('PIANO_SERIAL', 'PIANO_MLB', 'PIANO_ROM', 'PIANO_MAC_PREFIX', 'PIANO_PLATFORM_UUID')
+IDENTITY_KEYS = ('PIANO_SERIAL', 'PIANO_MLB', 'PIANO_ROM', 'PIANO_MAC_PREFIX', 'PIANO_PLATFORM_UUID',
+                 'PIANO_ROOT_VOLUME_UUID')
 
 
 def machine_env_path(explicit, environ=None):
@@ -192,6 +195,27 @@ def identity_values(args, environ=None):
     return serial, mlb, rom, soc, prefix
 
 
+def root_volume_uuid(args, environ=None):
+    """The root volume UUID for this build, highest priority first: the
+    --root-volume-uuid flag, then the PIANO_ROOT_VOLUME_UUID environment,
+    then the machine-env file's PIANO_ROOT_VOLUME_UUID, else None -- the
+    identity toml's root_match_volume_uuid default stands. The value is
+    validated as an RFC 4122 UUID and normalised to upper case; an invalid
+    value exits without echoing it (it may name a per-unit volume)."""
+    environ = os.environ if environ is None else environ
+    raw = args.root_volume_uuid or environ.get('PIANO_ROOT_VOLUME_UUID')
+    if not raw:
+        path = machine_env_path(args.machine_env, environ)
+        if path is not None and path.exists():
+            raw = read_machine_env(path).get('PIANO_ROOT_VOLUME_UUID')
+    if not raw:
+        return None
+    try:
+        return str(uuid.UUID(raw.strip())).upper()
+    except ValueError:
+        raise SystemExit('PIANO_ROOT_VOLUME_UUID: must be a valid RFC 4122 UUID')
+
+
 def apply_identity(config, serial=None, mlb=None, rom=None, soc=None):
     """The identity overrides on the merged ADT config, exactly where the generator reads them: the root
     serial-number / mlb-serial-number strings, the /chosen mac-address-wifi0 bytes (hex), and the
@@ -256,7 +280,7 @@ def main():
     # The OS line's identity table (default configs/k27-adt.toml, or PIANO_ADT_IDENTITY): configs/k273-adt.toml is the 27.3 line's
     # (Mac17,11). Its root and SystemOS volume UUIDs can be given here for a root image other than the table's.
     p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
-    p.add_argument('--root-volume-uuid', default=os.environ.get('PIANO_ROOT_VOLUME_UUID'))
+    p.add_argument('--root-volume-uuid', default=None)
     p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
     # The per-unit identity (tools/gen-identity.py writes config/machine.env; the PIANO_* environment overrides the file):
     # PIANO_SERIAL -> root serial-number, PIANO_MLB -> root mlb-serial-number, PIANO_ROM -> /chosen mac-address-wifi0 and
@@ -276,8 +300,9 @@ def main():
     board.get('payload', {}).pop('adt', None)
     identity = a.identity if a.identity.is_absolute() else DEVICE / a.identity
     config = merge(board, load_toml(identity))
-    if a.root_volume_uuid:
-        config['payload']['adt']['root_match_volume_uuid'] = a.root_volume_uuid.upper()
+    root_uuid = root_volume_uuid(a)
+    if root_uuid:
+        config['payload']['adt']['root_match_volume_uuid'] = root_uuid.upper()
     if a.systemos_uuid:
         config['adt']['chosen']['string']['owner-systemos-uuid'] = a.systemos_uuid.upper()
     if a.vmm_present is not None:
