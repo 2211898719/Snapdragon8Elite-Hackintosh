@@ -1182,6 +1182,81 @@ static NmEmitStatus emit_mem_copy_ctx(EmitContext &ctx,
     return emit_mem_copy_m2m_chunked(ctx, src_va, dst_va, size_bytes);
 }
 
+/* fix16 Bug2: exact dwords one draw's CABi state emission costs. Mirrors the encoder's
+ * emit_cabi_const_spans / emit_cabi_ubos / bindless re-sync packet sizes so
+ * ensure_room_or_split never under-reserves. WebKit.GPU's 5624-draw sysmem batch died
+ * with NMV2_ERR_CAPACITY (-11) because the draw path had no per-draw split at all — the
+ * pass-entry estimate (4 Carbon §2d-2) only pre-flushes once, and one segment cannot
+ * hold a multi-thousand-draw pass. With the default 16384-dword segment the worst legal
+ * draw (512 fragmented vec4/stage constants + every bounded term below) still fits. */
+static uint32_t stage_const_span_dwords(const StageConstShadow &sc, uint32_t pso_constlen)
+{
+    /* Same limit formula the encoder applies before emitting stage constants. */
+    uint32_t limit = pso_constlen;
+    if (sc.max_vec4 > limit) limit = sc.max_vec4;
+    limit = (limit + 3u) & ~3u;
+    if (limit < 8u) limit = 8u;
+    uint32_t dw = 0u;
+    /* Indirect blocks (build_const_spans part 1): one coalesced span = one 4-dword packet. */
+    uint32_t b = 0u;
+    while (b < 128u) {
+        if (sc.block_indirect_va[b] == 0ULL) { ++b; continue; }
+        const uint32_t start = b;
+        const uint64_t base = sc.block_indirect_va[b];
+        ++b;
+        while (b < 128u && sc.block_indirect_va[b] == base + static_cast<uint64_t>(b - start) * 64ULL) ++b;
+        if (start * 4u < limit) dw += 4u;
+    }
+    /* Direct runs (part 2): 4 dwords per vec4 + one 4-dword packet header per 128-vec4 chunk. */
+    uint32_t i = 0u;
+    while (i < 512u) {
+        if (((sc.valid_bitmap[i >> 6u] >> (i & 63u)) & 1ULL) == 0ULL) { ++i; continue; }
+        const uint32_t start = i;
+        while (i < 512u && ((sc.valid_bitmap[i >> 6u] >> (i & 63u)) & 1ULL) != 0ULL) ++i;
+        if (start >= limit) continue;
+        uint32_t eff = i - start;
+        if (start + eff > limit) eff = limit - start;
+        dw += eff * 4u + 4u * ((eff + 127u) / 128u);
+    }
+    return dw;
+}
+
+static uint32_t estimate_draw_ib_dwords(EmitContext &ctx, const nmv2_draw_desc_t &draw,
+                                        const CabiVfdState *vfd_st, const PassFbFetchInfo *fb_info)
+{
+    /* Fixed draw-state emission: SP/RB config registers, the blend state (the cabi MRT
+     * synthesis always sets color_blend_mask bit 0, so the encoder's blend-on path runs),
+     * depth-stencil state, VPC/PFT setup, the draw packets and the segment-tail barriers.
+     * Host-measured at 333 dwords per indexed draw (pm4_a830_flex_test, 2026-12-21); 640
+     * keeps a ~2x margin for the depth/VFD-less variants the variable terms below do not
+     * see. The split site adds 256 more for the continuation rp_begin + the rp_end reserve
+     * (fix16 R2 B2-B1/B2-NB1). Over-reserving only splits a segment earlier — never
+     * under-reserving. */
+    uint32_t dw = 640u;
+    /* Bindless re-sync: a fresh segment marks all 8 slots dirty (begin_segment). */
+    if (ctx.gfx.bl_dirty_mask != 0u) dw += 8u * 6u + 8u;
+    /* UBO descriptors: emit_cabi_ubos costs 6 dwords per set slot (mask-driven). */
+    dw += 6u * static_cast<uint32_t>(__builtin_popcount(ctx.gfx.vs_ubo_mask));
+    if (draw.fs) dw += 6u * static_cast<uint32_t>(__builtin_popcount(ctx.gfx.fs_ubo_mask));
+    /* Stage constants: exact span sizing — the only unbounded term (512-vec4/stage cap). */
+    dw += stage_const_span_dwords(ctx.gfx.vs_const, draw.vs ? draw.vs->constlen_vec4 : 0u);
+    if (draw.fs) dw += stage_const_span_dwords(ctx.gfx.fs_const, draw.fs->constlen_vec4);
+    /* Stage textures/samplers: mask-driven; zero on today's producers, bounded for the contract. */
+    dw += 64u * static_cast<uint32_t>(__builtin_popcount(draw.fs_texture_mask));
+    dw += 32u * static_cast<uint32_t>(__builtin_popcount(draw.fs_sampler_mask));
+    /* VFD binding/attribute fetch state (fix16 R2 B2-NB1: 5 dwords per binding and per
+     * attribute plus a fixed header — the encoder's VFD emission at 16 bindings + 16
+     * attributes costs 171 dwords, this reserves 176; both counts <= 16, validated at
+     * bind). */
+    if (vfd_st && (vfd_st->binding_count > 0u || vfd_st->attr_count > 0u)) {
+        dw += 16u + 5u * vfd_st->binding_count + 5u * vfd_st->attr_count;
+    }
+    /* fb_fetch: per-draw sampler-base + patch bookkeeping (the IB2 block itself is
+     * batch-level and resolved per segment by the patch table). */
+    if (fb_info && fb_info->active && fb_info->ib2_base_off != UINT32_MAX) dw += 8u * 20u + 16u;
+    return dw;
+}
+
 static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
                                                nmv2_draw_desc_t &draw,
                                                const PassFbFetchInfo *fb_info,
@@ -1313,6 +1388,13 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                                          uint32_t pass_idx,
                                          const TileClipRect *tile_clip) {
     uint32_t draw_idx = 0u;
+    /* fix16 R2 B2-B2: the segment the pass body executes in must carry the pass's own
+     * attachment refs — the pass-entry pre-split (4 Carbon §2d-2) can flush a remnant
+     * between the main loop attaching BEGIN_PASS's refs and the first draw. Deduped per
+     * segment (epoch hash), so a no-split pass is unaffected. */
+    if (!ctx.skip_reloc_tables) {
+        add_cmd_refs(ctx, commands[pass_begin_ci], resources, res_count);
+    }
     (void)rp_pl;
     (void)relocs;
     (void)reloc_count;
@@ -1354,6 +1436,105 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 sy1 <= tile_clip->y0 || sy0 >= tile_clip->y1);
     };
 
+    /* fix16 R2 B2-B2 + R2-B2 review: the state a mid-pass split must re-attach, tracked as
+     * ONE fixed active slot per state (overwritten by the latest bind) — NOT a growing
+     * command history. An unbounded pass_state_cmds made reattach_bos exceed
+     * kDefaultMaxBosPerIb (120) once a pass accumulated ~60 state updates, so every later
+     * draw failed the BO-budget check and degenerated into 1-draw-per-segment splits.
+     * Slots mirror the encoder's own state keys: bindless slot < 8, UBO stage x idx < 16,
+     * indirect constants per 4-vec4 block (128 per stage; a direct span clears the blocks
+     * it fully covers — direct is authoritative, same rule as block_indirect_va). */
+    constexpr uint32_t kNoCi = UINT32_MAX;
+    uint32_t act_pso_ci = kNoCi;
+    uint32_t act_vfd_ci = kNoCi;
+    uint32_t act_bl_ci[8];
+    uint32_t act_ubo_ci[2][16];
+    uint32_t act_ind_const_ci[2][128];
+    for (uint32_t &v : act_bl_ci) v = kNoCi;
+    for (auto &row : act_ubo_ci) { for (uint32_t &v : row) v = kNoCi; }
+    for (auto &row : act_ind_const_ci) { for (uint32_t &v : row) v = kNoCi; }
+
+    /* fix16 R2 B2-B1/B2-B2: the one sysmem mid-pass split. Before the outgoing segment
+     * closes it forces the coherency clean (CCU color — draws dirty it without the cabi
+     * shadow noticing — plus depth when the pass carries DS, and UCHE) through
+     * flush_segment's own close-out; the fresh segment re-opens the pass as a LOAD
+     * continuation (never re-clearing), re-arms the Gen8 sysmem VPC invariant, carries the
+     * render-pass segment flag, and re-attaches every BO ref the pass depends on (pass
+     * begin + active-slot state commands + this command). The +256 dw reservation covers the
+     * continuation rp_begin (~232) and the rp_end reserve (24, B2-NB1). GMEM tile replay
+     * keeps its own per-tile budget + bookends (mid-tile splits stay a hard error there),
+     * so callers gate this on sysmem. */
+    auto split_sysmem_midpass = [&](uint32_t need_dwords, uint32_t at_ci) -> NmEmitStatus {
+        const bool sv_ccu = ctx.ccu_or_a2d_dirty;
+        const bool sv_dep = ctx.ccu_depth_dirty;
+        const bool sv_uche = ctx.cs_uche_dirty;
+        const bool sv_gw = ctx.has_gpu_writes;
+        const bool sv_bccu = ctx.barrier_ccu_cleaned;
+        const bool sv_buche = ctx.barrier_uche_cleaned;
+        const bool has_ds = nm_rp.depth_surface.bo != nullptr || nm_rp.stencil_surface.bo != nullptr;
+        /* Mark the outgoing segment dirty so flush_segment's close-out clean runs
+         * (EV_CCU_CLEAN_COLOR + DEPTH when DS + CACHE_CLEAN + WMW + WFI). */
+        ctx.ccu_or_a2d_dirty = true;
+        ctx.has_gpu_writes = true;
+        if (has_ds) ctx.ccu_depth_dirty = true;
+        ctx.barrier_ccu_cleaned = false;
+        ctx.barrier_uche_cleaned = false;
+        const size_t segs_before = ctx.segments.size();
+        /* fix16 R2-B2: new_bos=0 — the replay loop head already added this command's refs
+         * to cur_bos, so charging a re-attach estimate here would falsely halve the
+         * current segment's BO budget; the BO-limit split still fires via
+         * cur_bos > max_bos_per_ib inside ensure_room_or_split. */
+        const NmEmitStatus st = ensure_room_or_split(ctx, need_dwords + 256u, 0u);
+        if (ctx.segments.size() == segs_before) {
+            /* Room after all — undo the forced-clean marks. */
+            ctx.ccu_or_a2d_dirty = sv_ccu;
+            ctx.ccu_depth_dirty = sv_dep;
+            ctx.cs_uche_dirty = sv_uche;
+            ctx.has_gpu_writes = sv_gw;
+            ctx.barrier_ccu_cleaned = sv_bccu;
+            ctx.barrier_uche_cleaned = sv_buche;
+            return st;
+        }
+        if (st != NM_EMIT_OK) return st;
+        /* Fresh segment: pass flag + LOAD continuation of the pass + the Gen8 sysmem VPC
+         * invariant, exactly like the pass entry (which re-clears only on LOAD_CLEAR). */
+        ctx.cur_seg_flags |= NM_IB_SEG_CONTAINS_RENDER_PASS;
+        nmv2_render_pass_desc_t cont_rp = nm_rp;
+        for (uint32_t i = 0u; i < cont_rp.color_count && i < NMV2_MAX_COLOR_RTS; ++i) {
+            cont_rp.color[i].load_action = NMV2_LOAD_LOAD;
+        }
+        cont_rp.depth_load_action = NMV2_LOAD_LOAD;
+        cont_rp.stencil_load_action = NMV2_LOAD_LOAD;
+        nmv2_gmem_plan_t cont_plan{};
+        cont_plan.valid = 1u;
+        cont_plan.use_gmem = 0u;
+        nmv2_status_t pst = nmv2_pm4_emit_render_pass_begin_planned(&ctx.stream, &cont_rp, &cont_plan);
+        if (pst != NMV2_OK) return map_nmv2_status(pst);
+        pst = nmv2_pm4_emit_reg(&ctx.stream, PM4_A830_REG_PC_POS_BUF_GMEM_SIZE, PM4_A830_SYSMEM_VPC_POS_BUF_SIZE);
+        if (pst != NMV2_OK) return map_nmv2_status(pst);
+        /* Re-attach the BO refs the continuation needs: pass begin (RT/DS), the ACTIVE
+         * slot commands (latest PSO / VB / bindless / UBO / indirect-const per slot —
+         * bounded by construction, fix16 R2-B2), and this command (e.g. an IB). */
+        if (!ctx.skip_reloc_tables) {
+            add_cmd_refs(ctx, commands[pass_begin_ci], resources, res_count);
+            if (act_pso_ci != kNoCi) add_cmd_refs(ctx, commands[act_pso_ci], resources, res_count);
+            if (act_vfd_ci != kNoCi) add_cmd_refs(ctx, commands[act_vfd_ci], resources, res_count);
+            for (uint32_t s = 0u; s < 8u; ++s) {
+                if (act_bl_ci[s] != kNoCi) add_cmd_refs(ctx, commands[act_bl_ci[s]], resources, res_count);
+            }
+            for (uint32_t r = 0u; r < 2u; ++r) {
+                for (uint32_t i = 0u; i < 16u; ++i) {
+                    if (act_ubo_ci[r][i] != kNoCi) add_cmd_refs(ctx, commands[act_ubo_ci[r][i]], resources, res_count);
+                }
+                for (uint32_t b = 0u; b < 128u; ++b) {
+                    if (act_ind_const_ci[r][b] != kNoCi) add_cmd_refs(ctx, commands[act_ind_const_ci[r][b]], resources, res_count);
+                }
+            }
+            add_cmd_refs(ctx, commands[at_ci], resources, res_count);
+        }
+        return NM_EMIT_OK;
+    };
+
     for (uint32_t ci = pass_begin_ci + 1u; ci < pass_end_ci; ++ci) {
         const NmCommandRecord &c = commands[ci];
         add_cmd_refs(ctx, c, resources, res_count);
@@ -1368,6 +1549,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 if (c.payload_bytes < sizeof(NmRenderPipelinePayload)) {
                     return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "short rp payload");
                 }
+                act_pso_ci = ci;   /* fix16 R2-B2: one active PSO slot, latest wins */
                 const uint8_t *cur_ptr = payload_base + c.payload_offset;
                 NmRenderPipelinePayload pl{};
                 std::memcpy(&pl, cur_ptr, sizeof(pl));
@@ -1688,6 +1870,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 if (slot >= 8u || (va != 0ULL && (va & 0x3FULL) != 0ULL)) {
                     return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "gfx bindless");
                 }
+                act_bl_ci[slot] = ci;   /* fix16 R2-B2: latest bind per slot (slot < 8 validated) */
                 ctx.bl_gfx_va[slot] = va;
                 ctx.gfx.bl_va[slot] = va;
                 ctx.gfx.bl_dirty_mask |= static_cast<uint8_t>(1u << slot);
@@ -1696,6 +1879,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
             case NM_CMD_SET_GRAPHICS_CONSTANTS: {
                 const uint32_t stage = static_cast<uint32_t>(c.inline_args[0]);
                 const uint32_t dst_off = static_cast<uint32_t>(c.inline_args[1]);
+                const uint32_t const_row = (stage == 4u) ? 1u : 0u;   /* fix16 R2-B2 */
                 StageConstShadow &sc = (stage == 4u) ? ctx.gfx.fs_const : ctx.gfx.vs_const;
                 const bool is_indirect = (c.payload_bytes == 0u && c.inline_args[2] != 0ULL && c.inline_args[3] != 0ULL);
                 if (is_indirect) {
@@ -1709,6 +1893,8 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     const uint32_t bn = num_vec4s >> 2u;
                     for (uint32_t bi = 0u; bi < bn; ++bi) {
                         sc.block_indirect_va[b0 + bi] = src_va + static_cast<uint64_t>(bi) * 64ULL;
+                        /* fix16 R2-B2: latest indirect command per 4-vec4 block (b0+bn <= 128). */
+                        act_ind_const_ci[const_row][b0 + bi] = ci;
                     }
                     /* Clear overlapping direct bitmap slots so indirect is authoritative */
                     for (uint32_t k = 0u; k < num_vec4s; ++k) {
@@ -1731,6 +1917,10 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     for (uint32_t blk = dst_off >> 2u; blk <= (dst_off + vec4s - 1u) >> 2u; ++blk) {
                         if (((sc.valid_bitmap[blk >> 4u] >> ((blk & 15u) * 4u)) & 0xFULL) == 0xFULL) {
                             sc.block_indirect_va[blk] = 0ULL;
+                            /* fix16 R2-B2: direct span is authoritative for fully-covered
+                             * blocks — drop the stale indirect-command tracking (same rule
+                             * as block_indirect_va above; blk <= 127 by the <=512 bound). */
+                            act_ind_const_ci[const_row][blk] = kNoCi;
                         }
                     }
                     if (dst_off + vec4s > sc.max_vec4) sc.max_vec4 = dst_off + vec4s;
@@ -1752,6 +1942,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 if (va == 0ULL || sz == 0ULL || (va & 0xFULL) != 0ULL) {
                     return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "gfx ubo");
                 }
+                act_ubo_ci[(stage == 4u) ? 1u : 0u][idx] = ci;   /* fix16 R2-B2: stage x slot < 16 */
                 const uint32_t vec4s = static_cast<uint32_t>(std::min<uint64_t>((sz + 15ULL) / 16ULL, 0x7FFFULL));
                 const uint32_t dw0 = pm4_a830_pack_ubo_dw0(va);
                 const uint32_t dw1 = pm4_a830_pack_ubo_dw1(va, vec4s);
@@ -1775,6 +1966,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 if (vi.binding_count > 16u || vi.attr_count > 16u) {
                     return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "bad vtx counts");
                 }
+                act_vfd_ci = ci;   /* fix16 R2-B2: one active VB description, latest wins */
                 CabiVfdState next_vfd{};
                 next_vfd.binding_count = vi.binding_count;
                 next_vfd.attr_count = vi.attr_count;
@@ -1844,6 +2036,19 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     tile_pending_barrier_mask |= (draw.memory_barrier_mask & ~NMV2_BARRIER_FB_FETCH);
                     break;
                 }
+                /* fix16 Bug2/R2: sysmem passes split per draw through the continuation
+                 * helper (CCU clean + LOAD rp_begin + segment flag + BO refs); a long
+                 * sequence (WebKit.GPU: 5624 draws) outgrowing one segment no longer dies
+                 * with -11. GMEM tile replay keeps its per-tile budget + bookends (a
+                 * mid-tile segment change is a hard error there), so the split runs only
+                 * where the planner says sysmem. */
+                if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                    const NmEmitStatus rst = split_sysmem_midpass(
+                        estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
+                    if (rst != NM_EMIT_OK) {
+                        return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw capacity");
+                    }
+                }
                 const uint32_t saved_b = draw.memory_barrier_mask;
                 draw.memory_barrier_mask |= tile_pending_barrier_mask;
                 tile_pending_barrier_mask = 0u;
@@ -1873,6 +2078,15 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     tile_pending_barrier_mask |= (draw.memory_barrier_mask & ~NMV2_BARRIER_FB_FETCH);
                     break;
                 }
+                /* fix16 Bug2/R2: see NM_CMD_DRAW_PRIMITIVES — the WebKit.GPU failure was
+                 * emit_draw_idx, so the indexed path gets the same continuation split. */
+                if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                    const NmEmitStatus rst = split_sysmem_midpass(
+                        estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
+                    if (rst != NM_EMIT_OK) {
+                        return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw_idx capacity");
+                    }
+                }
                 const uint32_t saved_b = draw.memory_barrier_mask;
                 draw.memory_barrier_mask |= tile_pending_barrier_mask;
                 tile_pending_barrier_mask = 0u;
@@ -1894,6 +2108,14 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     tile_pending_barrier_mask |= (draw.memory_barrier_mask & ~NMV2_BARRIER_FB_FETCH);
                     break;
                 }
+                /* fix16 Bug2/R2: see NM_CMD_DRAW_PRIMITIVES — indirect draws share the split. */
+                if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                    const NmEmitStatus rst = split_sysmem_midpass(
+                        estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
+                    if (rst != NM_EMIT_OK) {
+                        return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind capacity");
+                    }
+                }
                 const uint32_t saved_b = draw.memory_barrier_mask;
                 draw.memory_barrier_mask |= tile_pending_barrier_mask;
                 tile_pending_barrier_mask = 0u;
@@ -1908,6 +2130,14 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                  * or reprogramming GMEM/VPC carveouts mid-pass.
                  */
                 const bool clean_depth = (c.inline_args[0] & NM_STAGE_DEPTH_STENCIL) != 0ULL;
+                /* fix16 R2 B2-NB1: the barrier's own packets (~12 dwords) take the same
+                 * sysmem mid-pass split as draws — never overflow between two barriers. */
+                if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                    const NmEmitStatus rst = split_sysmem_midpass(12u, ci);
+                    if (rst != NM_EMIT_OK) {
+                        return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "inpass barrier capacity");
+                    }
+                }
                 const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
                     &ctx.stream, true, clean_depth, true, true);
                 if (bst != NMV2_OK) return fail_at(map_nmv2_status(bst), __FILE__, __LINE__, ci, c.opcode, "inpass barrier");

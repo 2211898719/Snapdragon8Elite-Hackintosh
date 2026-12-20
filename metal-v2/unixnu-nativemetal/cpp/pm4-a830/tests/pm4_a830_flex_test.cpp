@@ -459,6 +459,361 @@ static int run_case_caps_honest_apple_families(void) {
     return fails;
 }
 
+/* fix16 R2 B1-NB2/B2-B2: decode the emitted PM4 stream. find_type4 returns the index of a
+ * type-4 packet header writing `reg` with exactly `count` values (the values follow at
+ * +1..+count); find_event7 checks for a CP_EVENT_WRITE7 packet carrying `event`. Both
+ * rebuild the exact header words via the encoder's own header helpers, so parity bits
+ * match by construction. */
+static long find_type4(const uint32_t *words, uint32_t n, uint32_t reg, uint32_t count) {
+    uint32_t hdr = 0;
+    if (!nmv2_pm4_type4_header(reg, count, &hdr)) return -1;
+    for (uint32_t i = 0; i + count < n; ++i) {
+        if (words[i] == hdr) return static_cast<long>(i);
+    }
+    return -1;
+}
+
+static bool find_event7(const uint32_t *words, uint32_t n, enum nmv2_vgt_event_type ev) {
+    uint32_t hdr = 0;
+    if (!nmv2_pm4_type7_header(NMV2_CP_EVENT_WRITE7, 1u, &hdr)) return false;
+    const uint32_t want = nmv2_a8xx_cp_event_write7(ev);
+    for (uint32_t i = 0; i + 1 < n; ++i) {
+        if (words[i] == hdr && words[i + 1] == want) return true;
+    }
+    return false;
+}
+
+/* fix16 Bug1: SRC1 dual-source blend factors (NmBlendFactor 15..18) must encode instead of
+ * failing the whole batch. QQ (Electron/ANGLE) and MyGo Music died on every draw with
+ * "emit_draw status=-1" because nmv2_contract.h lacked the values and the encoder's
+ * map_blend_factor fell to its default. Regression: a sysmem pass whose PSO blends with
+ * SRC1_COLOR / ONE_MINUS_SRC1_COLOR emits successfully. */
+static int run_case_src1_dual_src_blend() {
+    int failures = 0;
+    auto check = [&](const char *what, long long got, long long want) {
+        if (got != want) {
+            std::fprintf(stderr, "[FAIL] src1_dual_src_blend: %s = %lld (want %lld)%s\n", what, got, want,
+                     nm_pm4_a830_last_error_detail() ? nm_pm4_a830_last_error_detail() : "");
+            ++failures;
+        }
+    };
+    BatchBuilder bb;
+    const uint32_t stride = 3200u * 4u;
+    const uint64_t size = static_cast<uint64_t>(stride) * 2136u;
+    bb.add_resource(0x10000000ULL, size, NM_FMT_BGRA8_UNORM, 3200u, 2136u, stride);
+
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 1u;
+    rp.render_width = 3200u;
+    rp.render_height = 2136u;
+    rp.sample_count = 1u;
+    rp.render_mode = NM_RENDER_MODE_SYSMEM;
+    rp.colors[0].va = 0x10000000ULL;
+    rp.colors[0].size_bytes = size;
+    rp.colors[0].width = 3200u;
+    rp.colors[0].height = 2136u;
+    rp.colors[0].stride_bytes = stride;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.colors[0].load_action = NM_LOAD_ACTION_LOAD;
+    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+    rp.colors[0].sample_count = 1u;
+    const uint32_t rp_off = append_payload(bb.payload, rp);
+    bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+
+    NmRenderPipelinePayload pl{};
+    pl.vs_va = 0x100000ULL;
+    pl.fs_va = 0x200000ULL;
+    pl.vs_instrlen = 1u;
+    pl.fs_instrlen = 1u;
+    pl.vs_full_regs = 16u;
+    pl.fs_full_regs = 16u;
+    pl.vs_out_count = 1u;
+    pl.color_write_mask = 0xFu;
+    pl.blend_enable = 1u;
+    pl.src_rgb_factor = NM_BLEND_SRC1_COLOR;
+    pl.dst_rgb_factor = NM_BLEND_ONE_MINUS_SRC1_COLOR;
+    pl.rgb_blend_op = NM_BLEND_OP_ADD;
+    pl.src_alpha_factor = NM_BLEND_ONE;
+    pl.dst_alpha_factor = NM_BLEND_ZERO;
+    pl.alpha_blend_op = NM_BLEND_OP_ADD;
+    pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+    pl.ps_output_regid = 0u;
+    pl.sample_count = 1u;
+    const uint32_t pl_off = append_payload(bb.payload, pl);
+    bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off, static_cast<uint32_t>(sizeof(pl)));
+
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+    auto bytes = bb.finalize();
+    nm_pm4_a830_reset_pass_emit_stats();
+    NmPm4SegmentedResult res{};
+    const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+    NmPm4PassEmitStats stats{};
+    nm_pm4_a830_get_pass_emit_stats(&stats);
+    check("rc", rc, NM_EMIT_OK);
+    check("sysmem_emitted>=1", stats.sysmem_emitted >= 1ULL ? 1 : 0, 1);
+    check("gmem_emitted==0", stats.gmem_emitted, 0);
+    /* fix16 R2 B1-NB2: decode the stream — RB_MRT_BLEND_CONTROL(0) must carry
+     * rgb_src = SRC1_COLOR (20) / rgb_dst = ONE_MINUS_SRC1_COLOR (21), and
+     * RB_BLEND_CNTL must have dual_color_in_enable (bit 9) set. */
+    const long bl = find_type4(res.words, res.word_count, NMV2_REG_A6XX_RB_MRT_CONTROL(0), 2);
+    check("RB_MRT_BLEND_CONTROL(0) emitted", bl >= 0 ? 1 : 0, 1);
+    if (bl >= 0) {
+        const uint32_t v = res.words[bl + 2];   /* values[1] of the paired MRT packet */
+        check("rgb_src == NMV2_FACTOR_SRC1_COLOR (20)", v & 0x1Fu, 20);
+        check("rgb_dst == NMV2_FACTOR_ONE_MINUS_SRC1_COLOR (21)", (v >> 8) & 0x1Fu, 21);
+    }
+    const long cntl = find_type4(res.words, res.word_count, NMV2_REG_A6XX_RB_BLEND_CNTL, 1);
+    check("RB_BLEND_CNTL emitted", cntl >= 0 ? 1 : 0, 1);
+    if (cntl >= 0) {
+        check("RB_BLEND_CNTL bit 9 (dual_color_in_enable)", (res.words[cntl + 1] >> 9) & 1u, 1);
+    }
+    if (failures == 0) {
+        std::printf("[PASS] src1_dual_src_blend: sysmem=%llu rc=%d (SRC1_COLOR/ONE_MINUS_SRC1_COLOR encoded)\n",
+                    static_cast<unsigned long long>(stats.sysmem_emitted), static_cast<int>(rc));
+    }
+    nm_pm4_a830_result_free(&res);
+    return failures;
+}
+
+/* fix16 Bug1 item 3: a depth/stencil-only PSO (!draw.fs) right after a textured one must
+ * emit. The encoder rejects !fs draws that still carry FS texture/sampler masks; the cabi
+ * path value-initializes its draw desc (the masks have no writer in-tree), so the switch
+ * is clean today — this pins the contract against a future writer leaving stale masks. */
+static int run_case_depth_only_pso_switch() {
+    int failures = 0;
+    auto check = [&](const char *what, long long got, long long want) {
+        if (got != want) {
+            std::fprintf(stderr, "[FAIL] depth_only_pso_switch: %s = %lld (want %lld)%s\n", what, got, want,
+                     nm_pm4_a830_last_error_detail() ? nm_pm4_a830_last_error_detail() : "");
+            ++failures;
+        }
+    };
+    BatchBuilder bb;
+    const uint32_t stride = 640u * 4u;
+    const uint64_t size = static_cast<uint64_t>(stride) * 480u;
+    bb.add_resource(0x10000000ULL, size, NM_FMT_BGRA8_UNORM, 640u, 480u, stride);
+
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 1u;
+    rp.render_width = 640u;
+    rp.render_height = 480u;
+    rp.sample_count = 1u;
+    rp.render_mode = NM_RENDER_MODE_SYSMEM;
+    rp.colors[0].va = 0x10000000ULL;
+    rp.colors[0].size_bytes = size;
+    rp.colors[0].width = 640u;
+    rp.colors[0].height = 480u;
+    rp.colors[0].stride_bytes = stride;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+    rp.colors[0].sample_count = 1u;
+    const uint32_t rp_off = append_payload(bb.payload, rp);
+    bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+
+    auto bind_pso = [&](uint64_t fs_va) {
+        NmRenderPipelinePayload pl{};
+        pl.vs_va = 0x100000ULL;
+        pl.fs_va = fs_va;                       /* 0 => depth/stencil-only PSO (!draw.fs) */
+        pl.vs_instrlen = 1u;
+        pl.fs_instrlen = 1u;
+        pl.vs_full_regs = 16u;
+        pl.fs_full_regs = 16u;
+        pl.vs_out_count = 1u;
+        pl.color_write_mask = 0xFu;
+        pl.blend_enable = 0u;
+        pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+        pl.ps_output_regid = 0u;
+        pl.sample_count = 1u;
+        const uint32_t pl_off = append_payload(bb.payload, pl);
+        bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off, static_cast<uint32_t>(sizeof(pl)));
+    };
+
+    bind_pso(0x200000ULL);                      /* textured PSO first */
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bind_pso(0ULL);                             /* then a depth-only PSO in the same pass */
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+    auto bytes = bb.finalize();
+    nm_pm4_a830_reset_pass_emit_stats();
+    NmPm4SegmentedResult res{};
+    const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+    NmPm4PassEmitStats stats{};
+    nm_pm4_a830_get_pass_emit_stats(&stats);
+    check("rc", rc, NM_EMIT_OK);
+    check("sysmem_emitted>=1", stats.sysmem_emitted >= 1ULL ? 1 : 0, 1);
+    if (failures == 0) {
+        std::printf("[PASS] depth_only_pso_switch: textured->depth-only PSO switch clean (rc=%d)\n",
+                    static_cast<int>(rc));
+    }
+    nm_pm4_a830_result_free(&res);
+    return failures;
+}
+
+/* fix16 Bug2 + R2 B2-B2: WebKit.GPU's 5624-draw sysmem batch died with "emit_draw_idx
+ * status=-11" (NMV2_ERR_CAPACITY) because the draw path had no per-draw split. 2000
+ * indexed draws in one sysmem pass must complete across segments, and every segment must
+ * be self-contained: render-pass flag, RT base re-programmed with a non-zero VA on
+ * continuations, the outgoing segment's CCU clean before it closes, zero re-clears on
+ * continuations, and complete BO refs (RT + VS + FS + IB) — the reviewer's B2-B2 list. */
+static int run_case_large_sysmem_indexed_sequence() {
+    int failures = 0;
+    constexpr uint32_t kDraws = 2000u;
+    auto fail = [&](const char *fmt, auto... args) {
+        std::fprintf(stderr, "[FAIL] large_sysmem_indexed_sequence: ");
+        std::fprintf(stderr, fmt, args...);
+        std::fprintf(stderr, "\n");
+        ++failures;
+    };
+    BatchBuilder bb;
+    const uint32_t stride = 640u * 4u;
+    const uint64_t size = static_cast<uint64_t>(stride) * 480u;
+    /* token ids are 1-based in registration order: RT=1, VS=2, FS=3, IB=4, VB=5 */
+    bb.add_resource(0x10000000ULL, size, NM_FMT_BGRA8_UNORM, 640u, 480u, stride);
+    bb.add_resource(0x100000ULL, 4096u, NM_FMT_NONE, 0u, 0u, 0u);
+    bb.add_resource(0x200000ULL, 4096u, NM_FMT_NONE, 0u, 0u, 0u);
+    bb.add_resource(0x30000000ULL, 65536u, NM_FMT_NONE, 0u, 0u, 0u);
+    bb.add_resource(0x40000000ULL, 65536u, NM_FMT_NONE, 0u, 0u, 0u);
+
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 1u;
+    rp.render_width = 640u;
+    rp.render_height = 480u;
+    rp.sample_count = 1u;
+    rp.render_mode = NM_RENDER_MODE_SYSMEM;
+    rp.colors[0].va = 0x10000000ULL;
+    rp.colors[0].size_bytes = size;
+    rp.colors[0].width = 640u;
+    rp.colors[0].height = 480u;
+    rp.colors[0].stride_bytes = stride;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+    rp.colors[0].sample_count = 1u;
+    const uint32_t rp_off = append_payload(bb.payload, rp);
+    bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+    bb.cmds.back().resource_start = 0u;   /* RT */
+    bb.cmds.back().resource_count = 1u;
+
+    NmRenderPipelinePayload pl{};
+    pl.vs_va = 0x100000ULL;
+    pl.fs_va = 0x200000ULL;
+    pl.vs_instrlen = 1u;
+    pl.fs_instrlen = 1u;
+    pl.vs_full_regs = 16u;
+    pl.fs_full_regs = 16u;
+    pl.vs_out_count = 1u;
+    pl.color_write_mask = 0xFu;
+    pl.blend_enable = 0u;
+    pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+    pl.ps_output_regid = 0u;
+    pl.sample_count = 1u;
+    const uint32_t pl_off = append_payload(bb.payload, pl);
+    bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off, static_cast<uint32_t>(sizeof(pl)));
+    bb.cmds.back().resource_start = 1u;   /* VS + FS shader BOs */
+    bb.cmds.back().resource_count = 2u;
+
+    /* fix16 R3 (R2-B2 regression): per-draw VB + bindless rebinds. With the old
+     * unbounded pass_state_cmds history these rebinds pushed reattach_bos past
+     * kDefaultMaxBosPerIb (120) after ~60 state updates, so every later draw failed
+     * the BO-budget check and degenerated into 1-draw-per-segment splits; the
+     * active-slot tracking keeps re-attachment bounded (segment-count pin below). */
+    NmVertexInputPayload vi{};
+    vi.binding_count = 1u;
+    vi.attr_count = 0u;
+    vi.bindings[0].va = 0x40000000ULL;
+    vi.bindings[0].size_bytes = 4096u;
+    vi.bindings[0].stride = 64u;
+    const uint32_t vi_off = append_payload(bb.payload, vi);
+    for (uint32_t i = 0u; i < kDraws; ++i) {
+        bb.add_cmd(NM_CMD_SET_GRAPHICS_BINDLESS, 0u, 0u, 0u, 0x41000000ULL);
+        bb.cmds.back().resource_start = 4u;   /* VB BO backs the bindless slice */
+        bb.cmds.back().resource_count = 1u;
+        bb.add_cmd(NM_CMD_SET_VERTEX_BUFFERS, vi_off, static_cast<uint32_t>(sizeof(vi)));
+        bb.cmds.back().resource_start = 4u;   /* VB */
+        bb.cmds.back().resource_count = 1u;
+        /* [0]=ib iova, [1]=prim | index_type<<32, [2]=index_count | instance_count<<32 */
+        bb.add_cmd(NM_CMD_DRAW_INDEXED_PRIMITIVES, 0u, 0u, 0x30000000ULL,
+                   static_cast<uint64_t>(NM_INDEX_TYPE_UINT16) << 32u | NM_PRIM_TRIANGLE_LIST,
+                   3ULL | (1ULL << 32u));
+        bb.cmds.back().resource_start = 3u;   /* index buffer */
+        bb.cmds.back().resource_count = 1u;
+    }
+    bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+    auto bytes = bb.finalize();
+    nm_pm4_a830_reset_pass_emit_stats();
+    NmPm4SegmentedResult res{};
+    const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+    NmPm4PassEmitStats stats{};
+    nm_pm4_a830_get_pass_emit_stats(&stats);
+    if (rc != NM_EMIT_OK) {
+        fail("rc=%d (want %d)%s", static_cast<int>(rc), static_cast<int>(NM_EMIT_OK),
+             nm_pm4_a830_last_error_detail() ? nm_pm4_a830_last_error_detail() : "");
+    } else if (res.segment_count < 2u) {
+        fail("segment_count=%u (want >=2: the draw sequence must split, not overflow one segment)",
+             res.segment_count);
+    } else if (res.segment_count > 64u) {
+        fail("segment_count=%u (want <=64, ~46 measured: per-draw VB/bindless rebinds must "
+             "stay bounded — the R2-B2 unbounded-tracking regression degenerates to "
+             "1-draw-per-segment, i.e. 2000+)", res.segment_count);
+    } else if (stats.sysmem_emitted < 1ULL) {
+        fail("sysmem_emitted=%llu (want >=1)", static_cast<unsigned long long>(stats.sysmem_emitted));
+    } else {
+        /* R2 B2-B2: every segment self-contained — pass flag, CCU clean on outgoing
+         * segments, RT base VA + zero re-clears on continuations, complete BO refs. */
+        const uint64_t want_ids[5] = {1u, 2u, 3u, 4u, 5u};   /* RT, VS, FS, IB, VB */
+        for (uint32_t s = 0u; s < res.segment_count && res.segments; ++s) {
+            const NmIbSegmentDesc &seg = res.segments[s];
+            const uint32_t *words = res.words ? res.words + seg.word_offset : nullptr;
+            const uint32_t n = seg.word_count;
+            if (s >= 1u && !(seg.flags & NM_IB_SEG_CONTAINS_RENDER_PASS)) {
+                fail("segment %u: NM_IB_SEG_CONTAINS_RENDER_PASS missing (flags=%#x)", s, seg.flags);
+            }
+            if (s >= 1u && s + 1u < res.segment_count &&
+                (!words || !find_event7(words, n, NMV2_EV_CCU_CLEAN_COLOR))) {
+                fail("segment %u: outgoing segment lacks the CCU_CLEAN_COLOR event before the split", s);
+            }
+            if (s >= 1u && words) {
+                const long rt = find_type4(words, n, NMV2_REG_A6XX_RB_MRT_BUF_INFO(0), 6);
+                if (rt < 0 || words[rt + 4] == 0u) {
+                    fail("continuation segment %u: RB_MRT_BUF_INFO(0) missing or zero VA", s);
+                }
+            }
+            if (s >= 2u && words &&
+                find_type4(words, n, NMV2_REG_A6XX_RB_A2D_PIXEL_CNTL, 1) >= 0) {
+                fail("continuation segment %u: contains a clear-path A2D write (must be LOAD-only)", s);
+            }
+            const bool pass_seg = (s >= 1u);   /* s=0: pre-split remnant, preamble refs only */
+            if (pass_seg) {
+                bool have[5] = {false, false, false, false, false};
+                for (uint32_t b = 0u; b < seg.bo_ref_count; ++b) {
+                    const uint64_t id = res.bo_refs[seg.bo_ref_start + b].id;
+                    for (uint32_t k = 0u; k < 5u; ++k)
+                        if (id == want_ids[k]) have[k] = true;
+                }
+                for (uint32_t k = 0u; k < 5u; ++k) {
+                    if (!have[k]) fail("segment %u: bo_refs missing token id %llu", s,
+                                       static_cast<unsigned long long>(want_ids[k]));
+                }
+            }
+        }
+    }
+    if (failures == 0) {
+        std::printf("[PASS] large_sysmem_indexed_sequence: %u draws across %u segments "
+                    "(flags/CCU-clean/no-reclear/bo_refs verified per segment, rc=%d)\n",
+                    kDraws, res.segment_count, static_cast<int>(rc));
+    }
+    nm_pm4_a830_result_free(&res);
+    return failures;
+}
+
 int main() {
     int astcFailures = 0;
     /* ASTC 4x4 @256x256: 64 blocks/row * 16B = 1024B pitch, 64 block rows -> exactly 64 KiB. */
@@ -495,6 +850,9 @@ int main() {
     failures += run_case_uav_wfi_defaults();
     failures += run_case_b3a_b2_defaults();
     failures += run_case_caps_honest_apple_families();
+    failures += run_case_src1_dual_src_blend();
+    failures += run_case_depth_only_pso_switch();
+    failures += run_case_large_sysmem_indexed_sequence();
     std::printf("pm4_a830_flex_test: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }

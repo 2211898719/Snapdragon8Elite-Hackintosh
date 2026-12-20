@@ -484,6 +484,14 @@ static enum nmv2_rb_factor map_blend_factor(uint32_t factor, bool *out_ok) {
     case NMV2_BLEND_ONE_MINUS_CONST_COLOR: return NMV2_FACTOR_ONE_MINUS_CONSTANT_COLOR;
     case NMV2_BLEND_CONSTANT_ALPHA:        return NMV2_FACTOR_CONSTANT_ALPHA;
     case NMV2_BLEND_ONE_MINUS_CONST_ALPHA: return NMV2_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    /* fix16: SRC1 dual-source factors (contract 15..18 -> rb_factor 20..23,
+     * A830 regs + Mesa Turnip parity). Without these the switch fell to
+     * default and every draw with an SRC1 factor failed the whole batch
+     * (QQ/ANGLE Electron, MyGo Music, Skia subpixel text: status=-1). */
+    case NMV2_BLEND_SRC1_COLOR:            return NMV2_FACTOR_SRC1_COLOR;
+    case NMV2_BLEND_ONE_MINUS_SRC1_COLOR:  return NMV2_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case NMV2_BLEND_SRC1_ALPHA:            return NMV2_FACTOR_SRC1_ALPHA;
+    case NMV2_BLEND_ONE_MINUS_SRC1_ALPHA:  return NMV2_FACTOR_ONE_MINUS_SRC1_ALPHA;
     default:
         *out_ok = false;
         return NMV2_FACTOR_ZERO;

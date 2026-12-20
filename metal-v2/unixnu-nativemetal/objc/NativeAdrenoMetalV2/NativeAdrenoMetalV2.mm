@@ -23734,12 +23734,18 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
         // fix15b Q3 last-resort guard: if anything still left a render pass open (e.g. an encoder
         // created on a thread that never ended it), end it here instead of handing `nm_v2_batch_commit`
         // an open pass, which returns PassAlreadyOpen(1) rc=-3 and poisons the whole frame.
-        if (_inRenderPass && _batch) {
-            const int32_t autoEndRc = nm_v2_batch_end_render_pass(_batch);
-            if (autoEndRc != NM_V2_OK) {
-                nm_v2_oslog_err("nmv2-auto-end-pass rc=%d", (int)autoEndRc);
+        // fix16 Bug3: take the CB lock for the same transaction the encoder-side end now uses, so a
+        // concurrent endEncoding and this auto-end can never both act on the same pass (Weather saw
+        // the second actor's end_render_pass answer NM_V2_ERR_PLAN). PR #87's guard behaviour is
+        // unchanged — the open pass is still ended here — only the state check is serialised now.
+        NMV2_LOCK(self) {
+            if (_inRenderPass && _batch) {
+                const int32_t autoEndRc = nm_v2_batch_end_render_pass(_batch);
+                if (autoEndRc != NM_V2_OK) {
+                    nm_v2_oslog_err("nmv2-auto-end-pass rc=%d", (int)autoEndRc);
+                }
+                _inRenderPass = NO;
             }
-            _inRenderPass = NO;
         }
         NMV2_LOCK(self) {
             _committingTailBatch = YES;
@@ -32124,124 +32130,142 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
 - (void)endEncoding {
     if (_ended) return;
     _ended = YES;
-    if (_slots) {
-        if (_ownsSlots) {
-            delete _slots;
-        } else {
-            // O(popcount) dirty-slot reset so the CB-owned slot table returns 100% zeroed
-            // without a 5.2 KiB bzero between render passes.
-            NMV2RenderSlotTable *stbl = _slots;
-            uint32_t m = _vsBufMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->vertexBuffers[i] = nil;
-                stbl->vertexTransientBuffers[i] = nil;
-                stbl->vertexOffsets[i] = 0ULL;
-                stbl->vertexSizes[i] = 0ULL;
-            }
-            m = _vsStrideMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->vertexAttributeStrides[i] = 0u;
-            }
-            m = _vsVftMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->vertexVFTs[i] = nil;
-            }
-            uint64_t m64 = _vsTexMaskLo;
-            while (m64 != 0ULL) {
-                const uint32_t i = (uint32_t)__builtin_ctzll(m64);
-                m64 &= (m64 - 1ULL);
-                stbl->vertexTextures[i] = nil;
-            }
-            m64 = _vsTexMaskHi;
-            while (m64 != 0ULL) {
-                const uint32_t i = 64u + (uint32_t)__builtin_ctzll(m64);
-                m64 &= (m64 - 1ULL);
-                stbl->vertexTextures[i] = nil;
-            }
-            m = (uint32_t)_vsSampMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->vertexSamplers[i] = nil;
-            }
-            m = _fsBufMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->fragmentBuffers[i] = nil;
-                stbl->fragmentTransientBuffers[i] = nil;
-                stbl->fragmentOffsets[i] = 0ULL;
-                stbl->fragmentSizes[i] = 0ULL;
-            }
-            m = _fsVftMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->fragmentVFTs[i] = nil;
-            }
-            m64 = _fsTexMaskLo;
-            while (m64 != 0ULL) {
-                const uint32_t i = (uint32_t)__builtin_ctzll(m64);
-                m64 &= (m64 - 1ULL);
-                stbl->fragmentTextures[i] = nil;
-            }
-            m64 = _fsTexMaskHi;
-            while (m64 != 0ULL) {
-                const uint32_t i = 64u + (uint32_t)__builtin_ctzll(m64);
-                m64 &= (m64 - 1ULL);
-                stbl->fragmentTextures[i] = nil;
-            }
-            m = (uint32_t)_fsSampMask;
-            while (m != 0u) {
-                const uint32_t i = (uint32_t)__builtin_ctz(m);
-                m &= (m - 1u);
-                stbl->fragmentSamplers[i] = nil;
-            }
-            if (_cmdBuf && _cmdBuf->_renderSlotTable == stbl) {
-                _cmdBuf->_renderSlotTableInUse = NO;
-            }
-        }
-        _slots = nullptr;
-        _ownsSlots = NO;
-    }
+    /* fix16 R2 B3-B1/B3-B2 (Weather err=-3): one atomic ownership transaction for
+     * everything that touches shared CB/batch state — a late endEncoding (after the
+     * submit-time auto-end, or after a newer encoder owns the CB) must not wipe the
+     * shared slot table, flush pending draws, disable visibility, end a pass it no
+     * longer owns, or let the resolve blits land on a committing tail. The end call
+     * and the CB state clear share ONE critical section, so the submit auto-end can
+     * never observe _inRenderPass == YES in between (the split-lock race). Private
+     * state is still released unconditionally so nothing leaks; _recordError
+     * re-acquires the CB lock, so it stays outside. The pending-draw FFI is inlined
+     * because the method re-enters the CB lock via _recordError on failure. */
+    BOOL ownsPass = NO;
+    BOOL passOwned = NO;
+    BOOL didEnd = NO;
+    BOOL commitTail = NO;
+    int32_t endRc = NM_V2_OK;
+    int32_t flushRc = NM_V2_OK;
+    BOOL didFlush = NO;
+    int32_t visRc = NM_V2_OK;
+    BOOL didVis = NO;
+    uint32_t pendingDrawN = 0u;
     if (_pendingIndexedDrawCount > 0u) {
-        (void)[self _flushPendingIndexedDraws];
+        pendingDrawN = _pendingIndexedDrawCount;
+        _pendingIndexedDrawCount = 0u;
+        _lastPendingDrawIb = nil;
     }
-    if (_visibilityMode != MTLVisibilityResultModeDisabled) {
-        if (_cmdBuf && _cmdBuf->_batch) {
-            const int32_t vrc = nm_v2_batch_set_visibility_result(
-                _cmdBuf->_batch, NM_VISIBILITY_RESULT_DISABLED, 0ULL);
-            if (vrc != NM_V2_OK) {
-                [self _recordError:vrc message:@"nm_v2_batch_set_visibility_result(Disabled) failed in endEncoding"];
+    NMV2_LOCK(_cmdBuf) {
+        if (_cmdBuf) {
+            passOwned = (_passSeq == _cmdBuf->_activePassSeq);
+            ownsPass = passOwned && _cmdBuf->_inRenderPass;
+            commitTail = _cmdBuf->_committingTailBatch;
+            if (ownsPass) {
+                if (_slots && !_ownsSlots) {
+                    /* O(popcount) dirty-slot reset so the CB-owned slot table returns
+                     * 100% zeroed without a 5.2 KiB bzero between render passes — only
+                     * while this encoder still owns the pass (B3-B2). */
+                    NMV2RenderSlotTable *stbl = _slots;
+                    uint32_t m = _vsBufMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->vertexBuffers[i] = nil;
+                        stbl->vertexTransientBuffers[i] = nil;
+                        stbl->vertexOffsets[i] = 0ULL;
+                        stbl->vertexSizes[i] = 0ULL;
+                    }
+                    m = _vsStrideMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->vertexAttributeStrides[i] = 0u;
+                    }
+                    m = _vsVftMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->vertexVFTs[i] = nil;
+                    }
+                    uint64_t m64 = _vsTexMaskLo;
+                    while (m64 != 0ULL) {
+                        const uint32_t i = (uint32_t)__builtin_ctzll(m64);
+                        m64 &= (m64 - 1ULL);
+                        stbl->vertexTextures[i] = nil;
+                    }
+                    m64 = _vsTexMaskHi;
+                    while (m64 != 0ULL) {
+                        const uint32_t i = 64u + (uint32_t)__builtin_ctzll(m64);
+                        m64 &= (m64 - 1ULL);
+                        stbl->vertexTextures[i] = nil;
+                    }
+                    m = (uint32_t)_vsSampMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->vertexSamplers[i] = nil;
+                    }
+                    m = _fsBufMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->fragmentBuffers[i] = nil;
+                        stbl->fragmentTransientBuffers[i] = nil;
+                        stbl->fragmentOffsets[i] = 0ULL;
+                        stbl->fragmentSizes[i] = 0ULL;
+                    }
+                    m = _fsVftMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->fragmentVFTs[i] = nil;
+                    }
+                    m64 = _fsTexMaskLo;
+                    while (m64 != 0ULL) {
+                        const uint32_t i = (uint32_t)__builtin_ctzll(m64);
+                        m64 &= (m64 - 1ULL);
+                        stbl->fragmentTextures[i] = nil;
+                    }
+                    m64 = _fsTexMaskHi;
+                    while (m64 != 0ULL) {
+                        const uint32_t i = 64u + (uint32_t)__builtin_ctzll(m64);
+                        m64 &= (m64 - 1ULL);
+                        stbl->fragmentTextures[i] = nil;
+                    }
+                    m = (uint32_t)_fsSampMask;
+                    while (m != 0u) {
+                        const uint32_t i = (uint32_t)__builtin_ctz(m);
+                        m &= (m - 1u);
+                        stbl->fragmentSamplers[i] = nil;
+                    }
+                    if (_cmdBuf && _cmdBuf->_renderSlotTable == stbl) {
+                        _cmdBuf->_renderSlotTableInUse = NO;
+                    }
+                }
+                if (pendingDrawN > 0u && _cmdBuf->_batch) {
+                    /* fix16 R2-B1: mark the attempt unconditionally — gating the flag on
+                     * success made the post-lock `didFlush && flushRc != NM_V2_OK` report
+                     * dead code (A && !A) and silently swallowed real flush errors. */
+                    didFlush = YES;
+                    flushRc = nm_v2_batch_draw_indexed_multi(_cmdBuf->_batch, _pendingIndexedDraws, pendingDrawN);
+                    if (flushRc == NM_V2_OK) {
+                        _cmdBuf->_hasGpuCommands = YES;
+                    }
+                }
+                if (_visibilityMode != MTLVisibilityResultModeDisabled && _cmdBuf->_batch) {
+                    didVis = YES;   /* fix16 R2-B1: attempted, not succeeded (see above) */
+                    visRc = nm_v2_batch_set_visibility_result(
+                        _cmdBuf->_batch, NM_VISIBILITY_RESULT_DISABLED, 0ULL);
+                }
+                if (_cmdBuf->_batch) {
+                    endRc = nm_v2_batch_end_render_pass(_cmdBuf->_batch);
+                    didEnd = YES;
+                }
             }
-        }
-        _visibilityMode = MTLVisibilityResultModeDisabled;
-        _visibilityOffset = 0u;
-    }
-    _lastRecordedReadIb = nil;
-    _lastRecordedReadIbOff = 0ULL;
-    _lastRecordedReadIbEnd = 0ULL;
-    if (_cmdBuf && _cmdBuf->_batch) {
-        const int32_t rc = nm_v2_batch_end_render_pass(_cmdBuf->_batch);
-        if (rc != NM_V2_OK) {
-            [self _recordError:rc message:@"nm_v2_batch_end_render_pass failed"];
-        }
-    }
-    memset(_useMemo, 0, sizeof(_useMemo));
-    if (_cmdBuf) {
-        // fix15b Q3: only the encoder that still owns the CB's current pass may clear it. Without this
-        // guard, the late `endEncoding` 34 ms after an auto-ended pass clears the state of whatever pass
-        // the CB started in between.
-        // fix15b R2 [P1-1]: the CB pass state and its __weak active-encoder slot are read/written under the
-        // command buffer lock (the CB lock is never held while an encoder's endEncoding runs).
-        NMV2_LOCK(_cmdBuf) {
-            if (_passSeq == _cmdBuf->_activePassSeq) {
+            if (passOwned) {
+                /* fix15b Q3/R2 [P1-1]: the CB pass state + __weak active-encoder slot are
+                 * cleared in the SAME critical section as the end (B3-B1) — idempotent,
+                 * ownership by pass sequence (PR #87). */
                 _cmdBuf->_inRenderPass = NO;
                 if (_cmdBuf->_activeRenderEncoder == self) {
                     _cmdBuf->_activeRenderEncoder = nil;
@@ -32249,9 +32273,36 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
             }
         }
     }
+    if (didFlush && flushRc != NM_V2_OK) {
+        [self _recordError:flushRc message:@"nm_v2_batch_draw_indexed_multi failed"];
+    }
+    if (didVis && visRc != NM_V2_OK) {
+        [self _recordError:visRc message:@"nm_v2_batch_set_visibility_result(Disabled) failed in endEncoding"];
+    }
+    if (didEnd && endRc != NM_V2_OK) {
+        [self _recordError:endRc message:@"nm_v2_batch_end_render_pass failed"];
+    }
+    if (_slots) {
+        if (_ownsSlots) {
+            delete _slots;   /* private: unconditional, nothing leaks (B3-B2) */
+        }
+        _slots = nullptr;
+        _ownsSlots = NO;
+    }
+    if (_visibilityMode != MTLVisibilityResultModeDisabled) {
+        _visibilityMode = MTLVisibilityResultModeDisabled;
+        _visibilityOffset = 0u;
+    }
+    _lastRecordedReadIb = nil;
+    _lastRecordedReadIbOff = 0ULL;
+    _lastRecordedReadIbEnd = 0ULL;
+    memset(_useMemo, 0, sizeof(_useMemo));
     const uint32_t pendingCopyCount = _singleSampleResolveCount;
     _singleSampleResolveCount = 0u;
-    if (pendingCopyCount > 0u && _cmdBuf && _cmdBuf->_batch) {
+    /* fix16 R2 B3-B2: resolve blits only when this end actually closed its pass
+     * and the CB is not committing a tail (encoding onto a committing batch races
+     * the commit). */
+    if (pendingCopyCount > 0u && didEnd && !commitTail && _cmdBuf && _cmdBuf->_batch) {
         NMV2SingleSampleResolveCopy copies[10]{};
         uint32_t activeCount = 0u;
         for (uint32_t i = 0u; i < pendingCopyCount && i < 10u; ++i) {

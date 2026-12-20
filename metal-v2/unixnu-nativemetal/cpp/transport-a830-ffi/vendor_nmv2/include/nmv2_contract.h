@@ -292,7 +292,15 @@ typedef enum nmv2_blend_factor {
     NMV2_BLEND_CONSTANT_COLOR          = 11,
     NMV2_BLEND_ONE_MINUS_CONST_COLOR   = 12,
     NMV2_BLEND_CONSTANT_ALPHA          = 13,
-    NMV2_BLEND_ONE_MINUS_CONST_ALPHA   = 14
+    NMV2_BLEND_ONE_MINUS_CONST_ALPHA   = 14,
+    /* fix16 R2 B1-NB1: keep this vendored copy in sync with the pm4-a830 contract —
+     * SRC1 (dual-source) factors 15..18, parity with NmBlendFactor (schema
+     * command_batch.h) and NMV2_FACTOR_SRC1_* (20..23). Not compiled by pm4-a830
+     * today; synced to prevent vendored-header drift. */
+    NMV2_BLEND_SRC1_COLOR              = 15,
+    NMV2_BLEND_ONE_MINUS_SRC1_COLOR    = 16,
+    NMV2_BLEND_SRC1_ALPHA              = 17,
+    NMV2_BLEND_ONE_MINUS_SRC1_ALPHA    = 18
 } nmv2_blend_factor_t;
 
 /* -------------------------------------------------------------------------- */

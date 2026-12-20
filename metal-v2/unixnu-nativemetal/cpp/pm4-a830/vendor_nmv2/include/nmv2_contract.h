@@ -339,7 +339,15 @@ typedef enum nmv2_blend_factor {
     NMV2_BLEND_CONSTANT_COLOR          = 11,
     NMV2_BLEND_ONE_MINUS_CONST_COLOR   = 12,
     NMV2_BLEND_CONSTANT_ALPHA          = 13,
-    NMV2_BLEND_ONE_MINUS_CONST_ALPHA   = 14
+    NMV2_BLEND_ONE_MINUS_CONST_ALPHA   = 14,
+    /* fix16: SRC1 (dual-source) factors — parity with NmBlendFactor 15..18
+     * (schema command_batch.h) and A830's NMV2_FACTOR_SRC1_* (20..23). The
+     * Metal layer and pm4_a830 cabi already pass these through; the encoder
+     * used to reject them, failing whole batches (QQ/ANGLE, MyGo Music). */
+    NMV2_BLEND_SRC1_COLOR              = 15,
+    NMV2_BLEND_ONE_MINUS_SRC1_COLOR    = 16,
+    NMV2_BLEND_SRC1_ALPHA              = 17,
+    NMV2_BLEND_ONE_MINUS_SRC1_ALPHA    = 18
 } nmv2_blend_factor_t;
 
 /* -------------------------------------------------------------------------- */
