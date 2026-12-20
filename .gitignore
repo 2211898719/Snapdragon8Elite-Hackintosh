@@ -1,5 +1,5 @@
 # Ignored working/reference trees & build/device directories
-src/
+/src/
 reference/
 out/
 local/

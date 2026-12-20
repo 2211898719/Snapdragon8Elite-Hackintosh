@@ -16,12 +16,13 @@ the 8-step pipeline, and the pitfalls that stop builds.
 | Component | Verified value |
 |---|---|
 | OS | Debian Linux, aarch64 |
-| C/C++ compiler | clang 23 + lld (`llvm-ar`, `llvm-strip`) |
-| Rust | `rustc` nightly `1.102.0-nightly` (2026-12-03 tested) |
-| Build system | meson 1.12.1, ninja |
-| Python | 3.12+ (`3.14.10` tested) |
+| C/C++ compiler | Debian `clang 23.1.7` + `ld.lld 23.1.7` + `ld64.lld-24` (`llvm-ar`, `llvm-strip`) |
+| Rust | `rustc 1.102.0-nightly (5989b83b1 2026-12-03)` + `cargo` |
+| Build system | `meson 1.12.1`, `ninja 1.13.2` |
+| Python | `Python 3.14.10` (3.12+ supported) |
 | Apple SDK | `MacOSX26.1.sdk` (cross target `arm64e-apple-macos14.0`) |
-| Cross wrappers | `metal-v2/bin/darwin-a830-cc`, `metal-v2/bin/darwin-a830-cxx` (`MACOS_SDK`, `LLVM_BIN` env-parameterized) |
+| Cross wrappers | `metal-v2/bin/darwin-a830-cc`, `darwin-a830-cxx`, `darwin-a830-ld`, `metal-v2/meson-cross-darwin-arm64e.ini.in` (`MACOS_SDK`, `LLVM_BIN`, `DARWIN_LLD` env-parameterized) |
+| Linux-native vs macOS-only split | **Linux-native (no Xcode needed)**: kext builds (`tooling/k27/build-native-*.sh`, `build-native-kext.py`), KC link (`tooling/kc/build-kc-k27.sh`), Metal V2 + Mesa (`metal-v2/build-bundle-f1-a830-debian.sh`), 4K Mach-O signing (`tooling/k27/sign_macho_4k.py`), Data Seed staging (`tooling/userland/make-k273-data-seed-linux.sh`), RAM image packing (`tooling/bootimg/build-ram-images.py` + `tooling/bootimg/mkbootimg.py`).<br>**macOS-only (one-time)**: initial APFS `SystemOS` volume creation from Apple IPSW (`tooling/k273/make-systemos.sh`, uses `hdiutil`/`newfs_apfs`), or legacy macOS CI kernel build (`tooling/ci/k27-kernel.sh`). |
 
 ## 2. Complete Upstream Pin Matrix
 
@@ -49,7 +50,7 @@ Single source of truth: `configs/unixnu.lock` and
 | ShengNovatekTouch | https://github.com/UniXNU/ShengNovatekTouch.git | `69fdd6223ed2572aa8bd8351e77c53a238276130` |
 | Adreno830 (GPU docs base) | https://github.com/Shad0w23333/Adreno830.git | `1a1321056ffc5428ae925f4680093718b46ca7c2` |
 | ArmSmmu4K | https://github.com/UniXNU/ArmSmmu4K.git | `3ba92451bd44bb742d11758fbfcd3a446ecad685` |
-| Mesa (freedreno/ir3) | https://gitlab.freedesktop.org/mesa/mesa | 26.3.0-devel, 2026-12-05 (see `metal-v2/MESA-PIN.md`) |
+| Mesa (freedreno/ir3) | https://gitlab.freedesktop.org/mesa/mesa | `85fda3b36405bcaea8bffc64aa4f2651dc90770d` + `metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch` (see `metal-v2/MESA-PIN.md`) |
 
 ## 3. User-Supplied Proprietary Inputs
 
@@ -77,24 +78,25 @@ of `FW bad` boots — see
    fetch the `Sm8750Platform` kit at `feaa135d…`.
 2. **k27 + XNU** — build the k27 kernel from `k27/` patches on
    top of XNU `xnu-12377.121.6`.
-3. **UEFI FD** — build the piano FD from Mu-Silicium + piano-uefi
-   + DarwinBoot + BootShim.
-4. **Drivers** — build all `drivers/` kexts (NativeUfs first,
-   with the Sm8750Platform kit include path) and run the host
-   tests (`drivers/*/tests/`).
-5. **Metal V2 F1 bundle** — `metal-v2/build-bundle-f1-a830-debian.sh`
-   (Mesa 26.3.0-devel, `darwin-a830-cc`/`-cxx`, 4K signing).
-6. **Trustcache** — stage the bundle + userland and prepend the
-   trust module (`tooling/userland/stage.py`).
-7. **KC link** — link the Kernel Collection strictly in
-   `configs/k27-native-kexts.txt` order (`NativeUfs` before
-   `NativeRamBlock`).
-8. **120 Hz RAM image + gates** — pack the RAM image, then run
-   the mandatory gates:
+3. **UEFI FD** — `tooling/firmware/build-fd.sh` (Mu-Silicium + piano-uefi
+   + DarwinBoot + BootShim).
+4. **Drivers** — `tooling/k27/build-native-kext.py` + `tooling/k27/build-native-*.sh`
+   (NativeUfs first, with the Sm8750Platform kit include path) and run
+   host tests (`drivers/*/tests/`).
+5. **Metal V2 F1 bundle** — checkout Mesa `85fda3b36405bcaea8bffc64aa4f2651dc90770d`,
+   apply `metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch`, then run
+   `metal-v2/build-bundle-f1-a830-debian.sh` (`darwin-a830-{cc,cxx,ld}`, `sign_macho_4k.py`).
+6. **Trustcache & Data Seed** — stage the bundle + userland via `tooling/userland/stage.py`
+   and build/stage Data Seed via `tooling/userland/make-k273-data-seed-linux.sh`.
+7. **KC link** — `tooling/kc/build-kc-k27.sh`, linking strictly in
+   `configs/k27-native-kexts.txt` order (`NativeUfs` before `NativeRamBlock`).
+8. **120 Hz RAM image + gates** — pack via `tooling/bootimg/build-ram-images.py`
+   (uses `tooling/bootimg/mkbootimg.py`), then run all mandatory gates:
 
 ```bash
-python3 tools/check-kc-gates.py   # 5 KC/image binary hard gates
-python3 tools/repro-check.py      # inventory consistency
+python3 tools/check-kc-gates.py          # 5 KC/image binary hard gates
+python3 tools/repro-check.py             # inventory consistency
+python3 tools/check-oss-buildability.py  # clean git-archive export & leak check
 ```
 
 Only after both pass may the image be booted on a device.

@@ -39,14 +39,14 @@ for l in "$T"/sources/*; do
     rm "$l"; ln -s "$target" "$l"
   fi
 done
-for p in "$D"/patches/k273-kc/*.patch; do
+for p in "$D"/k27/patches/k273-kc/*.patch; do
   if git -C "$T" apply --check "$p" 2> /dev/null; then git -C "$T" apply "$p"; echo "applied $(basename "$p")"
   elif git -C "$T" apply --reverse --check "$p" 2> /dev/null; then echo "$(basename "$p"): applied already"
   else echo "$(basename "$p") does not apply to $T" >&2; exit 1; fi
 done
 # patches/k273 on the clone's xnu source, each committed there so a rerun sees it applied
 SERIES=
-for p in "$D"/patches/k273/*.patch; do
+for p in "$D"/k27/patches/k273/*.patch; do
   [ -e "$p" ] || continue
   n=$(basename "$p" .patch)
   # (grep without -q reads the whole log: -q's early exit gave git log a SIGPIPE, which pipefail took for "not committed")
@@ -61,7 +61,7 @@ done
 # kernel without the configured tree being changed. The kernel is then named after the newest (kernel-k273-0067-s0001-native.macho);
 # the layout below still measures the k27 kernel of TAG.
 KTAG=$TAG
-for p in "$D"/patches/k27/0*.patch; do
+for p in "$D"/k27/patches/k27/0*.patch; do
   [ -e "$p" ] || continue
   n=$(basename "$p" .patch); num=${n%%-*}
   if [ "$num" = 0077 ] && [ "$WC" != 1 ]; then continue; fi

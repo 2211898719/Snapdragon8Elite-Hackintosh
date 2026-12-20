@@ -14,28 +14,24 @@ provides.
 | Meson subprojects | `libxml2-2.11.6`, `libarchive-3.7.2`, `lua-5.4.6` (wrap subprojects; fetch via `meson wrap install` / `--wrap-mode=forcefallback` as needed) |
 | Required archives | `libfreedreno_ir3.a`, `libir3encode.a`, `libir3decode.a`, `libisaspec.a`, `libfreedreno_common.a`, `libnir.a`, `libcompiler.a`, `libmesa_util.a` (see `MESA_ARCHIVES` in the build script) |
 
-## Locally patched files (2026-12-11 – 2026-12-13)
+## Committed Unified Patch (Self-Verified Against Upstream `85fda3b36405`)
 
-Six files under `mesa/src/freedreno/` were patched locally on the
-build host for Adreno 830 (Gen8) correctness:
+All 23 Mesa modifications required by `build-bundle-f1-a830-debian.sh` — including:
+- `meson.options` & `meson.build` (`-Dfreedreno-kmds=darwin`, `tu-darwin-abi-dir`)
+- `src/freedreno/ir3/ir3_delay.c` (`compiler->gen >= 8` Gen8 errata guard)
+- `src/freedreno/ir3/{ir3.c,ir3_compiler.c,ir3_legalize.c,ir3_shader.c,ir3_disk_cache.c,meson.build}`
+- `src/freedreno/fdl/fd6_view.cc` & `src/freedreno/common/freedreno_devices.py`
+- `src/freedreno/vulkan/*`, `src/util/{cache_ops_aarch64.c,os_misc.c}`, `src/vulkan/wsi/wsi_common_metal_layer.m`
 
-| File | Notes |
-|---|---|
-| `fdl/fd6_view.cc` | Gen8 view handling |
-| `common/freedreno_devices.py` | Adreno 830 device data |
-| `ir3/ir3_legalize.c` | Gen8 legalization |
-| `ir3/ir3_delay.c` | Gen8 delay slots (`compiler->gen >= 8` guard; verified by `docs/native-metal-v2/f1-graft/stage_f1_tree.py`) |
-| `ir3/ir3_compiler.c` | Gen8 compiler paths |
-| `ir3/ir3.c` | Gen8 entry points |
+are committed in full as a single `git apply`-verified MIT patch:
 
-Repo state of the patches: `docs/native-metal-v2/f1-graft/patches/mesa-ir3-gen8/0001-mesa-ir3-gen8-errata-85fda3b36405.patch`
-carries the ir3 Gen8 errata series (based on upstream `85fda3b`);
-`docs/native-metal-v2/f1-graft/stage_f1_tree.py` grafts the patched
-tree and asserts the Gen8 guards. Not every one of the six files is
-yet a standalone committed patch — re-applying them from the build
-host snapshot is a known gap tracked under TASK-REPRO-001. Do not
-commit the Mesa snapshot itself (`metal-v2/mesa/` is a build input,
-not source).
+```bash
+git clone https://gitlab.freedesktop.org/mesa/mesa.git metal-v2/mesa
+git -C metal-v2/mesa checkout 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+git -C metal-v2/mesa apply "$(pwd)/metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch"
+```
+
+Do not commit `metal-v2/mesa/` itself (it is a third-party build input, ignored by `.gitignore`).
 
 ## Cross-compiler wiring
 
@@ -44,6 +40,7 @@ into `build-mesa-cross.ini` with `@CC@` / `@CXX@` / `@SDK@` set from:
 
 - `metal-v2/bin/darwin-a830-cc` — wraps `clang`
 - `metal-v2/bin/darwin-a830-cxx` — wraps `clang++`
+- `metal-v2/bin/darwin-a830-ld` — wraps `ld64.lld` (`${DARWIN_LLD:-ld64.lld-24}`)
 
 Both add `-target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK"` (and
 `-nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1"` for C++), plus
