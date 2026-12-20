@@ -51,6 +51,49 @@ class ProfileTests(unittest.TestCase):
         merged = helper.merge_args(['x=1', 'piano-dpu-modes=120'], ['x=2', 'z=3'])
         self.assertEqual(merged, ['x=2', 'piano-dpu-modes=120', 'z=3'])
 
+    def test_cool_profile_params_and_cmdline_budget(self):
+        # The cool-idle profile. CPU: piano-cpufreq-perf=1 with piano-cpufreq-fullopp=0 -- without
+        # the explicit fullopp=0 the PianoThermal fullopp default (1) shadows perf=1 into the
+        # above-sustained path (4320 MHz P-core overdrive, 75/85 C silicon boost gate disabled), so
+        # perf=1 alone is a runtime no-op; with it, the stock step table governs (Perf.h kCluster0/1:
+        # 15C -> 3532.8/4089.6 MHz ... 52C -> 1555.2/1689.6 MHz, sustained ceiling + hysteresis) and
+        # walt=1 keeps on-demand instant ramp. No boot boost lock. GPU: no explicit idle DDR override
+        # -- the computed default 5 = 6.67 GB/s covers the Linux 7.4 scanout reality of 3.28/4.26
+        # GB/s with 2x margin, piano-dpu-underrun=1 as the backstop. cpuidle: 3 = ret + cl5 + ss3;
+        # piano-llcc-island-live=1 pre-reserves the LLCC island slice (SCID 12) at early XNU boot so
+        # piano_cpuidle_init() does not refuse level 3 and clamp piano_cpuidle_max to 2 for the whole
+        # boot (piano-llcc-island=4 alone programs it seconds later, inside kext start). Period 60 s
+        # prints deep-sleep residency stats. The 120 Hz / display / wifi / power keys survive untouched.
+        profile = ROOT / 'configs/profiles/piano-120hz-v2.toml'
+        values = tomllib.loads(profile.read_text())
+        for token in ('piano-cpufreq-perf=1', 'piano-cpufreq-fullopp=0', 'piano-cpuidle=3',
+                      'piano-cpuidle-period=60', 'piano-llcc-island=4', 'piano-llcc-island-live=1',
+                      'piano-dpu-modes=120', 'piano-metal-v2-ws=1', 'data-persist=2',
+                      'piano-wifi-en0=1', 'piano-wifi-en0-name=0', 'piano-wifi-awdl=1',
+                      'native-gop-display-flip=1', 'native-gop-display-flip-lossless=1',
+                      'piano-dpu-flip=4', 'piano-dpu-underrun=1', 'piano-gpu-idle=2',
+                      'piano-gpu-input-floor=525', 'piano-cpufreq-walt=1'):
+            self.assertIn(token, values['args'])
+        # Key-level absence (any future value or comment cannot slip past or false-fail).
+        arg_keys = {a.split('=', 1)[0] for a in values['args']}
+        self.assertNotIn('piano-cpufreq-boost', arg_keys)
+        self.assertNotIn('piano-gpu-idle-ddr', arg_keys)
+        for gone in ('piano-cpufreq-perf=2', 'piano-cpuidle=1', 'piano-cpuidle-period=0'):
+            self.assertNotIn(gone, values['args'])
+        # The composed 8-CPU loader line stays inside the 1013-byte refusal budget; the split
+        # leaves no overflow line (prefix and merged tails stay inside their budgets).
+        helper = load_module('profile_args_test', ROOT / 'tooling/adt/profile_args.py')
+        builder = load_module('ram_builder_test', ROOT / 'tooling/bootimg/build-ram-images.py')
+        boot = load_module('boot_args_test', ROOT / 'tooling/adt/boot_args.py')
+        args = helper.load_profile(profile, {'PIANO_DATA_STORE_LBA': SYNTHETIC_LBA})
+        base = builder.deny_exec(helper.merge_args(args, []), (), [])
+        base = [x for x in base if x.split('=', 1)[0] != 'data-persist'] + ['data-persist=2',
+                                                                             'droidvm-utc=20261220120000']
+        one, smp, tail = builder.boot_entry_args(boot, base)
+        self.assertLessEqual(len(smp.encode()), 1013)
+        merged_bytes = len(smp.encode()) + (1 + len(' '.join(tail).encode()) if tail else 0)
+        self.assertLessEqual(merged_bytes, 4095)
+
     def test_profile_boot_entry_args_fit_the_budgets(self):
         # The builder's --profile composition: the profile's own arguments merged with PIANO_EXTRA_ARGS
         # (here empty), the managed data-persist token, and droidvm-utc -- never the K27_ARGS bringup set.
