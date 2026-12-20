@@ -28,6 +28,8 @@
   <a href="CONTRIBUTING.md">參與貢獻</a>
 </p>
 
+> 遇到問題？先看 [故障排查](docs/zh-CN/troubleshooting.md)。
+
 ---
 
 > [!WARNING]

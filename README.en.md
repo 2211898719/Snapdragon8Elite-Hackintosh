@@ -28,6 +28,8 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
+> Running into trouble? See the [Troubleshooting Guide (ZH)](docs/zh-CN/troubleshooting.md).
+
 ---
 
 > [!WARNING]

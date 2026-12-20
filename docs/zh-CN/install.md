@@ -12,6 +12,8 @@
 > - 本项目不分发 Apple 系统文件、高通或小米固件。IPSW 和固件
 >   请从官方渠道自行获取。
 
+> 遇到问题？先看 [故障排查](troubleshooting.md)。
+
 ## 目录
 
 1. [开始之前与安全规则](#1-开始之前与安全规则)
@@ -248,4 +250,4 @@ IPSW → 输入 seed 脚本与容器化环境仍在 TASK-REPRO-001 中进行。
 | 持久化（路径 B/C） | ⏳ 方案已定，脚本未发布 |
 | NativeUfs v9 源码 / 工具包恢复 | ⏳ TASK-REPRO-001 缺口 |
 
-有问题先看 [故障排查](../troubleshooting/)，再提交 Issue。
+有问题先看 [故障排查](troubleshooting.md)，再提交 Issue。
