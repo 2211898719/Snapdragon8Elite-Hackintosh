@@ -430,7 +430,7 @@ STATUS: CHANGES_REQUESTED
 | Gap ID | Rule Reference | Discrepancy Verified | Required Action |
 |---|---|---|---|
 | **INV-1** | `AGENTS.md` Debian sync rule & `PLAN.md` §7.2 | **8 modified/new `TASK-BO-LIFETIME-001` build inputs are completely absent from `inventory.json`**: (1) new untracked header `package/PianoA830/adreno830/NativeAdrenoFenceSeq.h` (`641bf0da…`); (2–5) uncommitted modified kernel headers `NativeAdrenoRing.h` (`1c5f2bf3…`), `NativeAdrenoMemory.h` (`b86754ee…`), `NativeAdrenoSubmit.h` (`af24d2ec…`), `NativeAdrenoVm.h` (`9950799a…`); (6–7) modified untracked F1 headers `nmv2_transport.h` (`d1d59f23…`) and `nmv2_transport_a830_ffi.h` (`b400afe5…`); (8) modified untracked Rust FFI source `a830_ffi.rs` (`fd5298f3…`, still listed as *"Rust FFI source revision unknown"* in `INPUT-INVENTORY.md` §9 Gap 3). | Register all 8 files in `docs/reproducible-build/inventory.json` (and update `INPUT-INVENTORY.md`) with full 64-char `sha256`, `previous_sha256` / `old_sha256`, `owner`, and recovery path. |
-| **INV-2** | `AGENTS.md` Debian->MacBook sync rule | **MacBook kernel test files drifted behind Debian Round 3**: MacBook `src/UniXNU-xiaomipad8pro/package/PianoA830/adreno830/tests/test_submit.cpp` (`cf55323c…`) and `run-host-tests.py` (`b68a24a6…`) were never synced from Debian's Round 3 `3e857a10…` and `4de83ed9…` (and `inventory.json` checks them only via `"check": "debian"`). | Sync Debian `test_submit.cpp`, `test_vm.cpp`, `test_userclient.cpp`, and `run-host-tests.py` back to the MacBook repo in the same delivery (and mirror `bo_lifetime_host` sources or archive snapshot). |
+| **INV-2** | `AGENTS.md` Debian->MacBook sync rule | **MacBook kernel test files drifted behind Debian Round 3**: MacBook `drivers/PianoA830/adreno830/tests/test_submit.cpp` (`cf55323c…`) and `run-host-tests.py` (`b68a24a6…`) were never synced from Debian's Round 3 `3e857a10…` and `4de83ed9…` (and `inventory.json` checks them only via `"check": "debian"`). | Sync Debian `test_submit.cpp`, `test_vm.cpp`, `test_userclient.cpp`, and `run-host-tests.py` back to the MacBook repo in the same delivery (and mirror `bo_lifetime_host` sources or archive snapshot). |
 | **INV-3** | `PLAN.md` §7.2 (`owner` + recovery path + full digests) | `today.NativeAdrenoSubmit.cpp`, `today.NativeAdrenoVm.cpp`, `today.nmv2_transport_iokit.c`, and `today.nmv2_transport_a830_ffi.c` (`status: "untracked"`) omit `owner` and recovery path fields (and record only fix14 `old_sha256` rather than pre-round `previous_sha256`); `previous_sha256` on the 5 modified `test.*` items uses truncated 16-hex prefixes instead of full 64-hex SHA-256 digests; `profiles.bo-lifetime-r2-candidate` notes Round 2 binaries while `today.*` moved to Round 3 sources. | Add `owner` + recovery path to all `today.*` untracked items, record full 64-char `previous_sha256`, and keep profile source pins explicit. |
 
 ---
@@ -518,3 +518,175 @@ None.
 
 1. `docs/reproducible-build/INPUT-INVENTORY.md` §10 (`line 478`) still displays the pre-Amendment-A1 intermediate digest `b98192950019…` for `nmv2_transport_a830_ffi.c`, whereas machine-readable `docs/reproducible-build/inventory.json` (`7bed2013…`) and `HEADER-SHA256SUMS` already record the final post-A1 digests (`a58b10cc…` and `bb4dc641…`).
 2. In C-only non-owned shared-transport tests (`nmv2_a830_ffi_open_with_transport(t, false, &ctx)`, not bound or used by Rust `A830TransportBridge`), if `t->m3->closing` is latched directly on `t` without calling `nmv2_a830_ffi_close_ex(ctx, ...)`, the non-slab `nmv2_a830_ffi_free` branch (`nmv2_transport_a830_ffi.c:438-455`) gates on `ffi_closing_load(ctx)` rather than `tclosing` before `raw_call(BoFree)` (memory-safe and touches no `m3` queues).
+
+## Round 5b (Rebase onto fix14-21g)
+
+STATUS: CHANGES_REQUESTED
+
+## Scope & Inputs Verified (Read-Only)
+
+- Rebase diff audited: `docs/handoff/bo-lifetime-fix14-21g/candidate-r5/r5-rebased-on-fix14.diff` (`644` lines, `11` files, SHA-256 `e20d9a8325323a76457c6337bf85ac4d31d87e8644ce48dc10f6ec7475c800a2`).
+- Cross-checked against Round 5 APPROVED kernel sources (`NativeAdrenoSubmit.cpp` `580fce31…`, `NativeAdrenoVm.cpp` `d5674046…`, `NativeAdrenoRing.cpp` `9808c73c…`, `NativeAdrenoFenceSeq.h` `641bf0da…`), `L1-LOCK.md` Invariants 1–3 & 7, `fix14` `PianoA830` baseline, and `metal-phase2` report `jd0xfwrzp6ykhtl7a7aywtd3`.
+- Userspace `native-metal-v2/` (`nmv2_transport_iokit.c` `57d5f084…`, `nmv2_transport_a830_ffi.c` `a58b10cc…`, `nmv2_transport.h` `bb4dc641…`) is untouched and remains **APPROVED**.
+
+---
+
+## Per-File Rebase Verification Matrix (Checklist Items 1 & 2)
+
+| File | Rebased SHA-256 (`fix14` + R5) | Status | Verification Summary |
+|---|---|---|---|
+| `NativeAdrenoFenceSeq.h` | `641bf0da…` | **PASS** | Exact Round 5 APPROVED header; preserves `fix14` `NextFence`/`FenceDistance`/`FenceBack` and adds zero-guarded `FenceAfter`/`FenceAtOrAfter`. |
+| `NativeAdrenoVm.h` / `NativeAdrenoVm.cpp` | `ead18060…` / `0e07a9e3…` | **PASS** | `fix14` already had `retireJobAfterCompletion(handle, fence=0)` with clear-on-matching-nonzero-fence; rebase cleanly applies `fence > UINT32_MAX` rejection, `done != 0`, and `FenceAtOrAfter`/`FenceAfter` in `completed()` and `noteUse()` (`R2-A2`). Zero conflict with `fix14` `displayLease`/`requestDisplayRetire`/paged VM. |
+| `NativeAdrenoMemory.h` | `763e6e2b…` | **PASS** | Adds `#ifdef ADRENO830_HOST_TEST friend struct NativeAdrenoMemoryTestAccess; #endif` only; preserves `fix14` `wireParts` cancel and layout. |
+| `NativeAdrenoRing.h` | `c939fea9…` | **PASS** | Adds `#ifdef ADRENO830_HOST_TEST friend struct NativeAdrenoRingTestAccess; #endif` only; preserves `fix14` 64-bit `issued_` / `issuedFence()` and `FrameTrace` hooks. |
+| `NativeAdrenoABI.h` | `b1c1c513…` | **PASS** | Untouched (`fix14-21g` ABI preserved). |
+| `NativeAdrenoRing.cpp` | `2e533bd0…` | **NEEDS MINOR GUARD** | `noteCompleted()`, `poll()`, and `wait()` cleanly converted to zero-guarded `FenceAfter`/`FenceAtOrAfter`; see Checklist Item 3 below for lines ~335 / ~461 / ~479 at the `seqno_ == 0` (`!issued_`) boundary. |
+| `NativeAdrenoSubmit.h` / `NativeAdrenoSubmit.cpp` | `6b6d401c…` / `4d25fc8a…` | **CHANGES_REQUESTED** | `fix14` `ClientBurstJobs`, `rangeActiveCountLocked`, `cancelFaultedContext`, and in-place `pending` compaction in `releaseLocked` are preserved, **but 3 blocking regressions (`RB-1`, `RB-2`, `RB-3`) lost Round 2/3 `R1-1`/`R1-2`/`R1-5` invariants and broke `completed == 0` call sites when `atOrAfter` became zero-rejecting** (will fail `test_submit` and `fix14` fault/recovery paths). |
+| `tests/{test_submit,test_vm,test_userclient}.cpp`, `run-host-tests.py` | `3e857a10…` / `328c408a…` / `6ae89ec7…` / `18232a77…` | **NEEDS `seedSeqno` SYNC** | `NativeAdrenoRingTestAccess::seedSeqno` (`test_submit.cpp:8-11`) must also seed `fix14`'s 64-bit `ring.issued_` alongside `ring.seqno_` (**RB-4**). |
+
+---
+
+## Blocking Findings & Required Fixes
+
+### 1. RB-1 (CRITICAL — Lost `R1-5` in `NativeAdrenoSubmit::replay`, breaks `test_submit.cpp:409-415`)
+- **Anchor**: `r5-rebased-on-fix14.diff:192-203` (`NativeAdrenoSubmit.cpp:~581-615`).
+- **Defect**:
+  1. In the `p.mode != NativeAdrenoSubmitPlanReplay` (`FailAll` / `PlanNone`) branch, line ~590 kept `fix14`'s **`if (result) return poison();`** after clearing `plan_ = NativeAdrenoSubmitPlan{};` on line ~582, instead of Round 5 APPROVED (`580fce31:539-543`):
+     ```cpp
+     if(result) {
+         if(vm_->poisoned())return poison();
+         plan_.fault_ranges=ranges; /* preserve cumulative abandoned ranges for retry */
+         return result;
+     }
+     ```
+     Any retryable partial-release error immediately poisons `Submit` and discards `ranges`, failing `L1-LOCK.md` Invariant 2 and deterministically failing `test_submit.cpp:409-415` (`Round 3 (Carbon R1-5)` double-failed `replay()`).
+  2. Clearing `plan_ = NativeAdrenoSubmitPlan{};` *before* `if (p.mode != NativeAdrenoSubmitPlanReplay)` (instead of *after* the `PlanReplay` culprit-release loop as in `580fce31:556`) causes a retryable `releaseLocked` failure on the culprit job to lose the `PlanReplay` plan and degrade into `FailAll` on retry. (Also in `fix14`'s `job.cancelled` replay branch at line ~612, if `releaseLocked(job)` fails before `ring_->replayFramed` runs, only `if (vm_->poisoned())` should call `poison()`.)
+
+### 2. RB-2 (CRITICAL — Lost `R1-5` & `R1-2` in `NativeAdrenoSubmit::plan`, breaks `test_submit.cpp:365-388` and M10 replay when `p.done == 0`)
+- **Anchor**: `r5-rebased-on-fix14.diff:185-191` (`NativeAdrenoSubmit.cpp:~503-530`).
+- **Defect**:
+  1. `if (releaseLocked(job)) { if (poisoned_) break; continue; }` swallows non-poisoning `releaseLocked` errors without returning an error, falling through to commit a `FailAll` plan that faults still-active pre-`p.done` completed jobs — deterministically failing `test_submit.cpp:379` (`CHECK(p.submit.plan(false, &plan) != kIOReturnSuccess)`). Capture `IOReturn release_error` and execute `if (release_error && !poisoned_) return release_error;` before `orderLocked`.
+  2. Omitted `R1-2`'s backward-sentinel guard `if (p.issued == 0 && p.done != 0) { *out = p; return kIOReturnUnsupported; }` at the top of `plan()`.
+  3. Kept `fix14`'s `else if (!atOrAfter(p.issued, p.done) || NativeAdrenoFenceDistance(p.done, p.issued) != n) p.fallback = NativeAdrenoSubmitFallbackGap;` after changing `atOrAfter` to `NativeAdrenoFenceAtOrAfter` (which returns `false` whenever either argument is `0`!). Whenever **`p.done == 0`** (any GPU hang/recovery before fence 1 completes, e.g. `p.done = 0, p.issued = 2`), `atOrAfter(p.issued, 0)` is **`false`**, forcing `NativeAdrenoSubmitFallbackGap` (`FailAll`) and refusing to replay innocent jobs! Use `else if (NativeAdrenoFenceDistance(p.done, p.issued) != n)` (matching R5 `580fce31:485`, once `(p.issued == 0 && p.done != 0)` is guarded above).
+
+### 3. RB-3 (CRITICAL — Changing `atOrAfter` to reject `0` broke `rangesInFlight(0, issued)` and `fix14` `querySurfaceGen()` at `completed == 0`)
+- **Anchor**: `r5-rebased-on-fix14.diff:165-171` (`NativeAdrenoSubmit.cpp:~395-400` `rangesInFlight`, and `NativeAdrenoSubmit.cpp:~170` `querySurfaceGen`).
+- **Defect**:
+  1. **`rangesInFlight(completed, issued, ranges)`**: Adding `if (!issued && !completed) return kIOReturnSuccess;` while keeping `if (!atOrAfter(issued, completed)) return kIOReturnUnsupported;` rejects **every `(completed == 0, issued > 0)` call** with `kIOReturnUnsupported` because `NativeAdrenoFenceAtOrAfter(issued, 0)` is `false`! Every SMMU FAR page-fault / stall attribution before fence 1 completes has `completed == 0, issued >= 1`. Replace `if (!issued && !completed) ...; if (!atOrAfter(issued, completed)) ...;` with R5 `580fce31:366-368`:
+     ```cpp
+     if(issued==0 && completed!=0)return kIOReturnUnsupported;
+     const uint32_t count=NativeAdrenoFenceDistance(completed,issued);
+     if(count>NativeAdrenoSubmitHistory)return kIOReturnUnsupported;
+     ```
+     (which handles `(0, 0) -> count = 0 -> Success`, `(c != 0, 0) -> Unsupported`, and `(0, k) -> count = k -> walks 1..k -> Success`).
+  2. **`querySurfaceGen()` (`fix14` feature regression)**: `if (... || !atOrAfter(completedValue(), ring_->lastSubmitted())) return 0;` previously returned `uint64_t(surface_epoch_) << 32` when idle at `(0, 0)` (`0 - 0 < 0x80000000u`), but now `!NativeAdrenoFenceAtOrAfter(0, 0)` evaluates to `true` and returns `0`. Change to `(ring_->lastSubmitted() && !atOrAfter(completedValue(), ring_->lastSubmitted()))`.
+
+### 4. RB-4 (MEDIUM — `test_submit.cpp` `seedSeqno` vs `fix14` `ring.issued_`, `NativeAdrenoRing.cpp` lines ~335/~461/~479, and dead fields/duplicate include)
+1. **`test_submit.cpp:8-11` (`NativeAdrenoRingTestAccess::seedSeqno`)**: `fix14`'s `NativeAdrenoRing` validates `issuedFence(fence)` against 64-bit `issued_`, so `seedSeqno` setting only `ring.seqno_ = seqno; ring.completed_ = completed;` leaves `ring.issued_ == 0` desynchronized from `seqno_ == UINT32_MAX` (breaking `p.submit.issued(1)` / `p.submit.wait(1, ...)` or wrap semantics). Seed `ring.issued_ = seqno;` inside `seedSeqno` as well.
+2. **Checklist Item 3 — Explicit Verification of `NativeAdrenoRing.cpp` `(int32_t)` Comparisons at Lines ~335 / ~461 / ~479**:
+   - Across `UINT32_MAX -> 1` rollover when `seqno_ != 0`, `(int32_t)(1 - UINT32_MAX) == +2 > 0` preserves ordering within `< 2^31 - 1` active fences.
+   - **Zero-sentinel edge cases to harden while editing**:
+     - **Line ~335 (`submitWords` replay check)** and **Line ~479 (`Ring::recover` restart clamp)**: when `seqno_ == 0` (`!issued_`, empty ring before first submit), raw `(int32_t)(0 - UINT32_MAX) == +1 >= 0` treats `seqno_ == 0` as *after* `UINT32_MAX`, accepting an unissued `UINT32_MAX` replay/restart fence on an empty ring. Gate with `issuedFence(...)` (e.g., in `submitWords`: `!issuedFence(replay) || (after ? (!issuedFence(after) || !NativeAdrenoFenceAfter(replay, after)) : (int32_t)(replay - after) <= 0)`, and in `Ring::recover`: `restart && (*restart ? issuedFence(*restart) : !issued_)`).
+     - **Line ~460–461 (`waitForSpace`)**: ensure `next` uses `NativeAdrenoNextFence(completedFence())` (never `completedFence() + 1`, which wraps `UINT32_MAX -> 0`) and guard line ~461 with `lastSubmitted() && !NativeAdrenoFenceAfter(next, lastSubmitted())` (matching R5 `9808c73c:452-453`).
+3. **Hygiene**: Remove the duplicate `#include "NativeAdrenoFenceSeq.h"` at `NativeAdrenoSubmit.cpp:4` (`r5-rebased-on-fix14.diff:102`) and drop the unused `retired_count`/`retiring` fields added in `NativeAdrenoSubmit.h:144,146` + `NativeAdrenoSubmit.cpp:285` (superseded by `fix14`'s in-place `pending` handle compaction in `releaseLocked`).
+
+## Round 5c (Rebase RB-1..RB-4 Re-review)
+
+STATUS: CHANGES_REQUESTED
+
+## Scope & Inputs Verified (Read-Only)
+
+- Updated rebase diff audited: `docs/handoff/bo-lifetime-fix14-21g/candidate-r5/r5-rebased-on-fix14.diff` (`703` lines, `46,300` bytes, SHA-256 `b574a9d09c37f48a7b633b6c62066449e9679fbbcae17e2249c01d9d57474fcb`).
+- Updated file hashes verified against `metal-phase2` report `fh9n3u2wbq8nvs6zd6dwt7cf` and `docs/reproducible-build/inventory.json`:
+  - `NativeAdrenoSubmit.cpp`: `c11e061902340a02eb9c15e7acc178d81be199c8d2ebfa24efa514a3527cf8f9`
+  - `NativeAdrenoSubmit.h`: `9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8`
+  - `NativeAdrenoRing.cpp`: `e0a75f0e57bd75eb455332affeadcb846f3bfc83319687601de164c4b3cb4eec`
+  - `tests/test_submit.cpp`: `450ce1b2055cfa80907153339b945355fb6ebed2f7de318a8ddab00785e0e7d5`
+  - Unchanged from Round 5b PASS set: `NativeAdrenoFenceSeq.h` `641bf0da…`, `NativeAdrenoVm.{h,cpp}` `ead18060…` / `0e07a9e3…`, `NativeAdrenoRing.h` `c939fea9…`, `NativeAdrenoMemory.h` `763e6e2b…`, `NativeAdrenoABI.h` `b1c1c513…`.
+
+---
+
+## Round 5b Findings (`RB-1` .. `RB-4`) Re-Audit Matrix
+
+| Item | Component | Round 5c Status | Verification Evidence |
+|---|---|---|---|
+| **RB-1** | `NativeAdrenoSubmit::replay` (`Submit.cpp:580-622`) | **FIXED** | `FailAll`/`PlanNone` branch seeds `ranges = p.fault_ranges`, only calls `poison()` when `vm_->poisoned()`, and preserves `plan_.fault_ranges = ranges` across retryable failures (`L1-LOCK.md` Invariant 2; `test_submit.cpp:409-415`). `plan_ = {}` moved after the `PlanReplay` culprit-release loop; `job.cancelled` branch only calls `poison()` when `vm_->poisoned()`. `Submit::recover` (`Submit.cpp:454-472`) likewise preserves `plan_.fault_ranges`. |
+| **RB-2** | `NativeAdrenoSubmit::plan` (`Submit.cpp:502-535`) | **FIXED** | Added `if (p.issued == 0 && p.done != 0)` backward-sentinel guard; pre-`p.done` release loop captures `release_error` and returns `if (release_error && !poisoned_) return release_error;` before `orderLocked` (resolving the `test_submit.cpp:379` failure); `FallbackGap` reduced to `NativeAdrenoFenceDistance(p.done, p.issued) != n` (fixing `p.done == 0` M10 replay). All remaining `atOrAfter` call sites in `NativeAdrenoSubmit.cpp` (`state`, `retireCompletedLocked`, `submit` `retry_fence`, `halt`, `cancelFaultedContext`, `orderLocked`) verified across `done == 0` and `UINT32_MAX -> 1` rollover with 0 regressions. |
+| **RB-3.1** | `NativeAdrenoSubmit::rangesInFlight` (`Submit.cpp:394-400`) | **FIXED** | Replaced `!atOrAfter(issued, completed)` with `if (issued == 0 && completed != 0) return kIOReturnUnsupported;` + `NativeAdrenoFenceDistance(completed, issued) > NativeAdrenoSubmitHistory` — handles `(0, 0) -> Success`, `(c != 0, 0) -> Unsupported`, `(0, k) -> Success`, and `(UINT32_MAX, k) -> Success`. |
+| **RB-3.2** | `querySurfaceGen` check (`Submit.cpp`) | **VERIFIED N/A (CLOSED)** | Directly verified against the diff and line offsets (`412 -> 390`, exact 22-line delta): `enableSurfaceGeneration`/`querySurfaceGen`/`surface_epoch_` are absent from this `fix14-a830-base` `NativeAdrenoSubmit.cpp`. |
+| **RB-4.1** | `test_submit.cpp` `seedSeqno` (`test_submit.cpp:10-11`) | **FIXED** | Directly verified in `r5-rebased-on-fix14.diff:311-312`: `ring.issued_ = (uint64_t)seqno; ring.completed_ = completed;` (`fix14` `NativeAdrenoRing.h:134` uses 64-bit `issued_` with no `seqno_` member). |
+| **RB-4.3** | `NativeAdrenoSubmit.{h,cpp}` hygiene | **FIXED** | Duplicate `#include "NativeAdrenoFenceSeq.h"` and unused `retired_count`/`retiring` fields cleanly removed. |
+| **RB-4.2** | `NativeAdrenoRing.cpp` lines 335 / 461 / 479 (`e0a75f0e…`) | **PARTIALLY FIXED (`RB5c-1`, `RB5c-2`)** | Line 461 (`waitForSpace`) is **FIXED**, **but line 479 (`Ring::recover`) breaks `*restart == 0` whenever `issued_ != 0` (`RB5c-1`, CRITICAL), and line 335 (`submitWords`) rejects valid `replay >= 0x80000000u` when `after == 0` (`RB5c-2`)**. |
+
+---
+
+## Blocking Findings in `NativeAdrenoRing.cpp` (2-Line Fix Only)
+
+### 1. RB5c-1 (CRITICAL — `NativeAdrenoRing::recover` line 479 forces `to = issued` instead of `0` when `*restart == 0` and `issued_ > 0`)
+- **Anchor**: `r5-rebased-on-fix14.diff:75` (`NativeAdrenoRing.cpp:479`):
+  ```cpp
+  const uint32_t to=restart && (*restart?issuedFence(*restart):!issued_)?*restart:issued;
+  ```
+- **Defect & Proven Live/Test Failure**:
+  Whenever one or more jobs have been submitted (`issued_ > 0`) and no fence has completed yet (`completedValue() == 0`), any driver-cause replay recovery (`A830FaultGmu`, `A830FaultHfi`, `A830FaultSlumber`, `A830FaultWake` -> `Submit::plan(false, &p)`) produces `p.mode = NativeAdrenoSubmitPlanReplay` with **`p.restart = 0`**, and `A830PowerState::bringUp` (`A830PowerState.cpp:520`) passes `fence = 0` (`&fence` -> `*restart == 0`) to `ring.recover(..., &fence)`. This exact path is exercised by **`tests/test_replay.cpp:674-682`** (13 WindowServer jobs `f = 1..13` submitted with `fencemem[1] == 0`, followed by `gRecovery.recover(A830FaultGmu, 1)`).
+  Because `issued_ == 13`, `!issued_` evaluates to **`false`**, so `to` becomes **`13` (`issued`) instead of `0` (`*restart`)**:
+  1. `Ring::recover` writes `13` into `fence_[A830_MEMPTRS_FENCE/4]` (`memptrs+4`), `fence_[bv]` (`memptrs+12`), and `completed_ = 13` **before** `Submit::replay()` replays fences `1..13`, causing `NativeAdrenoVm::completed(1..13)` and `Ring::wait(1..13)` to falsely report all un-replayed jobs complete (allowing premature BO unmap / live GPU SMMU use-after-free while replayed IBs execute).
+  2. When replayed fence `1` finishes on the CP, `emitFramedFence` writes `1` to `memptrs+4`, driving `memptrs+4` backwards (`13 -> 1`) while `completed_` stays stuck at `13`.
+- **Required Fix (`NativeAdrenoRing.cpp:479`)**:
+  `*restart == 0` is always the valid pre-first-completion origin (`to = 0`); `*restart != 0` is valid iff `issuedFence(*restart)`:
+  ```cpp
+  const uint32_t to=restart && (!*restart || issuedFence(*restart))?*restart:issued;
+  ```
+
+### 2. RB5c-2 (MEDIUM — `NativeAdrenoRing::submitWords` line 335 rejects valid `replay >= 0x80000000u` when `after == 0`)
+- **Anchor**: `r5-rebased-on-fix14.diff:50` (`NativeAdrenoRing.cpp:335`):
+  ```cpp
+  if(replay && (!issuedFence(replay) || (after?(!issuedFence(after) || !NativeAdrenoFenceAfter(replay,after)):(int32_t)(replay-after)<=0))) {status=kIOReturnBadArgument;break;}
+  ```
+- **Defect**:
+  When `after == 0` (the first replayed job after `p.restart == 0`) and `replay` is an issued fence in `[0x80000000u, 0xFFFFFFFFu]` (e.g. seeded high fence before first completion), `(int32_t)(replay - 0) <= 0` evaluates to `true`, spuriously failing `replayFramed` with `kIOReturnBadArgument` and poisoning `Submit`. Because `!issuedFence(replay)` already guarantees `replay != 0` and was issued by this ring, no signed check is needed when `after == 0`.
+- **Required Fix (`NativeAdrenoRing.cpp:335`)**:
+  ```cpp
+  if(replay && (!issuedFence(replay) || (after && (!issuedFence(after) || !NativeAdrenoFenceAfter(replay,after))))) {status=kIOReturnBadArgument;break;}
+  ```
+
+---
+
+## Reproducible-Build `inventory.json` Sync Note (`AGENTS.md` Rule)
+
+Before running `tools/repro-check.py` against Debian, sync `docs/reproducible-build/inventory.json` for all Debian-checked rebased kernel files:
+- `today.NativeAdrenoRing.cpp` (add/sync to the post-`RB5c-1`/`RB5c-2` `NativeAdrenoRing.cpp` SHA-256);
+- `header.kernel.NativeAdrenoRing.h` -> `c939fea90bde9645d152d1a96b3126eec923be7a6d9f31fd12e3aba7e1cddf2e` (currently `1c5f2bf3…`);
+- `header.kernel.NativeAdrenoMemory.h` -> `763e6e2b3bef68a7cb193a77f73691cfd1a1dda752eed8d4772728f686d3ca23` (currently `b86754ee…`);
+- `header.kernel.NativeAdrenoSubmit.h` -> `9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8` (currently `af24d2ec…`);
+- `header.kernel.NativeAdrenoVm.h` -> `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` (currently `9950799a…`).
+
+## Round 5d (Final Fix14 Rebase Sign-off)
+
+STATUS: APPROVED
+
+## Scope & Inputs Verified (Read-Only)
+
+- Final rebase diff audited: `docs/handoff/bo-lifetime-fix14-21g/candidate-r5/r5-rebased-on-fix14.diff` (`773` lines, `51,779` bytes, SHA-256 `475aef3845c132120fb1769515623d9aee43e546eecfcb6b4269cfc01ad81bf4`).
+- Reproducible-build manifest audited: `docs/reproducible-build/inventory.json` (`71,804` bytes, SHA-256 `38030b464f73aaa2a647f26325fa88f7d997841d8a61c1774bb228deef9e84da`, valid JSON).
+- Userspace `native-metal-v2/` (`nmv2_transport_iokit.c` `57d5f084…`, `nmv2_transport_a830_ffi.c` `a58b10cc…`, `nmv2_transport.h` `bb4dc641…`) remains untouched at Round 5 **APPROVED** hashes.
+
+---
+
+## Round 5c Open Items & Final Rebase Sign-off Matrix
+
+| Item | Component / Anchor | Round 5d Verdict | Verification Evidence |
+|---|---|---|---|
+| **RB5c-1** | `NativeAdrenoRing::recover` (`NativeAdrenoRing.cpp:479`, `7df60a12…`) | **FIXED** | Updated to `const uint32_t to=restart && (!*restart \|\| issuedFence(*restart))?*restart:issued;`. `*restart == 0` now unconditionally preserves `to = 0` even when `issued_ > 0` (fixing non-blaming `A830FaultGmu` replay before first completion / `tests/test_replay.cpp:674-682`), while nonzero `*restart` is accepted iff `issuedFence(*restart)` (clamping unissued, empty-ring, or future fences to `issued`). |
+| **RB5c-2** | `NativeAdrenoRing::submitWords` (`NativeAdrenoRing.cpp:335`, `7df60a12…`) | **FIXED** | Updated to `if(replay && (!issuedFence(replay) \|\| (after && (!issuedFence(after) \|\| !NativeAdrenoFenceAfter(replay,after))))) {status=kIOReturnBadArgument;break;}`. Drops the signed `(int32_t)(replay - after) <= 0` check on `after == 0`, accepting all valid issued `replay` fences across `1..UINT32_MAX` (including `[0x80000000u, 0xFFFFFFFFu]`) and enforcing `issuedFence(after) && NativeAdrenoFenceAfter(replay, after)` when `after != 0`. |
+| **Stage B.2 Test Sync** | `tests/test_submit.cpp` (`e9e8816a…`, diff lines `332-550`) | **PASS** | Adapts only the existing `fix14` job-slot admission block in place for `NativeAdrenoSubmitClientBurstJobs` / `NativeAdrenoSubmitClientMaxJobs` inside its own isolated `{ Path p; ... }` scope; all 7 BO-lifetime, partial-retirement, `rangesInFlight`, `plan`/`replay` retry, zero-sentinel, and `UINT32_MAX -> 1` wrap test blocks (`seedSeqno` with `ring.issued_`) remain byte-for-byte intact (`19` total cases matching `run-host-tests.py`). |
+| **Inventory Sync** | `docs/reproducible-build/inventory.json` (`38030b46…`) | **PASS** | `today.NativeAdrenoRing.cpp` (`7df60a12…`, `prev=e0a75f0e…`), `today.NativeAdrenoSubmit.cpp` (`c11e0619…`), `today.NativeAdrenoVm.cpp` (`0e07a9e3…`), and all 5 `"check": "debian"` `header.kernel.{NativeAdrenoFenceSeq,NativeAdrenoRing,NativeAdrenoMemory,NativeAdrenoSubmit,NativeAdrenoVm}.h` entries (`641bf0da…`, `c939fea9…`, `763e6e2b…`, `9bf9bd2e…`, `ead18060…`) match the exact rebased `fix14-21g` + Round 5d tree. |
+| **All Prior Invariants** | `NativeAdrenoFenceSeq.h`, `Submit.{h,cpp}`, `Vm.{h,cpp}`, `Ring.{h,cpp}`, `Memory.h`, `ABI.h`, `test_{vm,userclient}.cpp` | **PASS (NO REGRESSION)** | All `L1-LOCK.md` Invariants 1–7, Round 5 APPROVED kernel BO/fence semantics, and `fix14-21g` baseline features (`ClientBurstJobs`, `rangeActiveCountLocked`, `cancelFaultedContext`, `issued_` 64-bit wrap-skip-zero, `displayLease`, `FrameTrace`, untouched `NativeAdrenoABI.h`) are preserved with zero conflicts. |
+
+---
+
+## New Findings
+
+- **Proven Failures**: None.
+- **Hypotheses**: None.
+- **Non-Blocking Post-Build Note**: When the new KC and 120 Hz RAM image are rebuilt from these Round 5d APPROVED `fix14-21g` sources, update the output artifact hashes under `releases["bo-lifetime-r5-approved"]` in `docs/reproducible-build/inventory.json`.

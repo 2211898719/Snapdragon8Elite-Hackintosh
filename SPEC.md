@@ -98,3 +98,21 @@ Login recovery was verified by opening Gemini in Google Chrome, waiting 16 secon
 The 2026-12-20 source-grounded lock is `docs/handoff/bo-lifetime-fix14-21g/L1-LOCK.md`. It limits the active change to the fix14-21g ws-on kernel submit/VM/fence path and the matching Debian F1 transport/FFI path. The lock preserves NativeAdreno ABI v2, the 3104-byte submit request, and both active `nmv2_contract.h` variants. It requires retryable partial retirement, matching-fence `last_use` clearing, zero-skipping modular fences, conservative transport retirement, ownership retention on free/close failure, and Debian-only verification.
 
 Upstream evidence does not establish a drop-in BO/free implementation for this NativeMetal transport. The pinned OnePlus Adreno830 fork provides a useful source comparison for partial retirement and fence helpers. Snapdragon-Hackintosh's X1 path uses native NativeMetal plus Mesa IR3, but its kernel-side code does not own the same BO job references. SnapMetal has no matching BO-retirement implementation. These are behavioral references only. The comparisons and limitations are recorded in `docs/handoff/upstream/TASK-BO-LIFETIME-REFS-001.md` and `TASK-BO-LIFETIME-NATIVE-REFS-002.md`.
+
+## Monorepo hygiene
+
+## Monorepo Git hygiene (mandatory)
+
+- `main` stays clean and protected: work on `feature/*` / `fix/*`
+  branches, merge via clean commits only.
+- Before any build: `git status --porcelain` must be empty
+  (`--check-git-clean`). Before any device boot: run
+  `python3 tools/check-kc-gates.py` — the 5 KC/image binary hard
+  gates must all pass.
+- Before any push: run the zero-leak scan and
+  `python3 tools/repro-check.py`. No uncommitted patches, no
+  proprietary blobs/binaries/`.o`/`.bak`, no personal paths.
+- First-party monorepo only: drivers in `drivers/`, Metal V2 in
+  `metal-v2/`, kernel in `k27/`, toolchain in `tooling/`, configs
+  in `configs/`, entry points in `tools/`. No `src/` submodule
+  dependency remains; upstream provenance is attribution only.

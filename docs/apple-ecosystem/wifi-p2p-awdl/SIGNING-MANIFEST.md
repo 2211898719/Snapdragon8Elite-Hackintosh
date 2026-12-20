@@ -1,7 +1,7 @@
 # Signing & Verification Manifest — Wi-Fi P2P / AWDL, Continuity Probe & Erhai Rebase
 
 - **Build Host**: Debian (`piano@piano-debian`, Linux `aarch64` glibc)
-- **Debian Working Directory**: `/home/piano/piano-macos-build/apple-ecosystem/wifi-p2p-awdl/`
+- **Debian Working Directory**: `~/piano-macos-build/apple-ecosystem/wifi-p2p-awdl/`
 - **Windows Docs Directory**: `D:\piano-macos\docs\apple-ecosystem\wifi-p2p-awdl\` (sources, patches & docs only; **zero compiled binaries stored in Windows repo**)
 - **Target Runtime**: Xiaomi Pad 8 Pro (`piano`, SM8750, WCN7860, macOS 27.3 `26C5035r`, `arm64e`)
 
@@ -10,7 +10,7 @@
 ## 1. Cross-Compiled & 4 KiB Signed `arm64e` Mach-O Binary
 
 ### `piano-continuity-probe`
-- **Debian Output Path**: `/home/piano/piano-macos-build/apple-ecosystem/wifi-p2p-awdl/piano-continuity-probe`
+- **Debian Output Path**: `~/piano-macos-build/apple-ecosystem/wifi-p2p-awdl/piano-continuity-probe`
 - **Target Install Path on Tablet (Staging)**: `/usr/local/bin/piano-continuity-probe` (`root:wheel`, `0755`, outside Git)
 - **Signing Identifier**: `org.unixnu.piano.continuity-probe`
 - **Binary Byte Size (`stat -c '%s'`)**: `70688` bytes
@@ -26,31 +26,31 @@
 
 ### Exact Build & Sign Commands (Debian)
 ```bash
-cd /home/piano/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
+cd ~/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
 
-/home/piano/piano-macos-build/bin/darwin-a830-cc \
+~/piano-macos-build/bin/darwin-a830-cc \
   -target arm64e-apple-macos27.0 -std=c11 -O2 -Wall -Wextra -Werror \
   -Wl,-headerpad_max_install_names \
   piano_continuity_probe.c -o piano-continuity-probe
 
-python3 /home/piano/piano-macos-build/bin/sign_macho_4k.py \
+python3 ~/piano-macos-build/bin/sign_macho_4k.py \
   --identifier org.unixnu.piano.continuity-probe \
   --entitlements piano_continuity_probe.entitlements.plist \
   piano-continuity-probe
 
-python3 /home/piano/piano-macos-build/bin/sign_macho_4k.py --verify piano-continuity-probe
+python3 ~/piano-macos-build/bin/sign_macho_4k.py --verify piano-continuity-probe
 ```
 
 ---
 
 ## 2. TrustCache Append Verification (Non-Destructive `/tmp/` Copy)
 
-- **Baseline TrustCache Used**: `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/v13.20-erhai-r2-trustcache/kernel.macho.trustcache`
+- **Baseline TrustCache Used**: `~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/v13.20-erhai-r2-trustcache/kernel.macho.trustcache`
   - Baseline SHA-256: `2b18632a9d3e1921609a637ca78614cee71bc8553820f13dfc2bba915578656b`
 - **Verification Output (`/tmp/test-v2-continuity.trustcache`)**:
   ```bash
-  cp /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/v13.20-erhai-r2-trustcache/kernel.macho.trustcache /tmp/base-r2.trustcache
-  python3 /home/piano/piano-macos-build/unixnu-research/UniXNU/scripts/trust-append-module.py \
+  cp ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/v13.20-erhai-r2-trustcache/kernel.macho.trustcache /tmp/base-r2.trustcache
+  python3 ~/piano-macos-build/unixnu-research/UniXNU/scripts/trust-append-module.py \
     /tmp/base-r2.trustcache \
     /tmp/test-v2-continuity.trustcache \
     966048c30034c8f3dbe202160cd38cb71ed95b32
@@ -83,8 +83,8 @@ clang++ -std=c++17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 clang -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   piano_continuity_probe.c -o piano_continuity_probe_host && ASAN_OPTIONS=detect_leaks=0 ./piano_continuity_probe_host --self-test
 
-SRC=/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
-DIR=/home/piano/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
+SRC=~/piano-macos-build/Snapdragon8Elite-Hackintosh
+DIR=~/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
 git -C "$SRC" apply --check "$DIR/piano_wifi_awdl_prep.patch"
 git -C "$SRC" apply --check "$DIR/piano_wifi_erhai_identity_skywalk.patch"
 ```

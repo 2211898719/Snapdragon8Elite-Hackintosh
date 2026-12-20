@@ -1,0 +1,28 @@
+# /arm-io/gop-display: the display node of the native k27 boot, part of the ADT tooling/adt/make-piano-adt.py writes (--no-gop-display
+# leaves it out; docs/drivers/native-gop-display.md).
+#
+# compatible "paravirtualizedgraphics,gpu", as the VM-era ADT's /arm-io/display had it:
+# IOMobileFramebuffer.framework (iomfb_populate_all_display_infos) counts the DisplayPortCount of the AppleParavirtGPU services only
+# when an /arm-io child is compatible with that string; NativeGopDisplay's AppleParavirtGPU nub matches it by name, and its display
+# takes the nub (the native-gop-display marker below; boot-arg native-gop-display=0 declines).
+#
+# The framebuffer-* values describe ABL's splash region as dts/piano.dts and docs/drivers/display.md have it; the driver takes the
+# boot console's (PE_state.video, DarwinBoot's GOP) and only logs a mismatch. No reg: the node is no MMIO device and must not widen
+# the arm-io window.
+["arm-io"."gop-display"."string"]
+"compatible" = "paravirtualizedgraphics,gpu"
+"framebuffer-format" = "x8r8g8b8"
+
+["arm-io"."gop-display"."u32"]
+"native-gop-display" = 1
+"panel-width-mm" = 239
+"panel-height-mm" = 163
+# What WindowServer is told (and the VBL timer's rate); the panel keeps ABL's 120 Hz mode either way.
+"refresh-hz" = 60
+"framebuffer-width" = 3200
+"framebuffer-height" = 2136
+"framebuffer-stride" = 12800
+
+["arm-io"."gop-display"."u64"]
+"framebuffer-base" = 0xfc800000
+"framebuffer-size" = 0x2b00000

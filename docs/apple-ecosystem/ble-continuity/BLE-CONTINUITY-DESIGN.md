@@ -9,7 +9,7 @@
 
 ### 1.1 Kernel Driver Baseline (`package/PianoBluetooth/`)
 
-In the clean Debian `src/UniXNU-xiaomipad8pro/package/PianoBluetooth/` tree, the active WCN7860 driver components are:
+In the clean Debian `drivers/PianoBluetooth/` tree, the active WCN7860 driver components are:
 
 - **`HciH4.h`**:
   - `H4Decoder::kMax = 4 + 1024` (hard invariant asserted by `tests/hci_link_model_host.cpp`).
@@ -70,7 +70,7 @@ When booted with `piano-bt=5 piano-bt-shim=1`:
 
 Audited `reference/onepluspad-2pro-macos/kernel/patches/xnu-12377.121.6/local/libkern-support-signed-macos-block-descriptors.patch` (`ptrauth_key_asda` in `_Block_copy` / `_Block_get_descriptor`) against Debian XNU trees:
 
-1. **Active `k273` (`macOS 27.3`) XNU Tree (`src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu/libkern/`)**:
+1. **Active `k273` (`macOS 27.3`) XNU Tree (`Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu/libkern/`)**:
    - **`libclosure/runtime.cpp` lines 304-321** (`_Block_copy`): already implements hybrid signed Block descriptor resigning under `#if __has_feature(ptrauth_calls)` using `_Block_descriptor_ptrauth_discriminator` (`0xC0BB`), `ptrauth_strip(..., ptrauth_key_asda)`, `ptrauth_sign_unauthenticated`, and `ptrauth_auth_and_resign` (without needing `XNU_TARGET_OS_OSX`).
    - **`libkern/Block_private.h` lines 436-465** and **`out/x12377/build/xnu/k27-native-obj/EXPORT_HDRS/libkern/libkern/Block_private.h` lines 436-465** (`_Block_get_descriptor`): already implements hybrid arm64e descriptor authentication—authenticating `0xC0BB` PACDA-signed descriptors (`26C5035r` kexts), accepting canonical unsigned descriptors (`raw == stripped`), and trapping via `ptrauth_auth_data` on corrupt PACs.
    - **Verdict**: Already 100% present in the active `k273` tree (`kernel-k273-v13.20-erhai-native.macho`); **no XNU patch is emitted**, avoiding merge conflicts.

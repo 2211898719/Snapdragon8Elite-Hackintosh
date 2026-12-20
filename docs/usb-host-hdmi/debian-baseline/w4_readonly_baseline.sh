@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # W4 USB Host + HDMI/DP — Debian READ-ONLY golden baseline + patch conflict check.
 # Run ON Debian (piano@piano-debian) only after COORDINATION-BOARD HARDWARE_STATE == DEBIAN_ONLINE.
-# Writes ONLY under /home/piano/piano-macos-build/usb-host-hdmi/. Never modifies $SRC, never builds,
+# Writes ONLY under ~/piano-macos-build/usb-host-hdmi/. Never modifies $SRC, never builds,
 # never touches fastboot/COM, never writes sysfs/debugfs. git usage is limited to apply --check / status / log.
 set -u
-W4=/home/piano/piano-macos-build/usb-host-hdmi
-SRC=${SRC:-/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro}
+W4=~/piano-macos-build/usb-host-hdmi
+SRC=${SRC:-~/piano-macos-build/Snapdragon8Elite-Hackintosh}
 TS=$(date +%Y%m%d-%H%M%S)
 OUT=$W4/baseline/$TS
 mkdir -p "$OUT"

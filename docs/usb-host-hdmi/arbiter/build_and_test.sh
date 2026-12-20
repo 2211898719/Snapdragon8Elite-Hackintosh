@@ -3,18 +3,18 @@
 set -euo pipefail
 
 ARBITER_DIR="$(cd "$(dirname "$0")" && pwd)"
-SRC_SNAPSHOT="${SRC_SNAPSHOT:-/home/piano/piano-macos-build/usb-host-hdmi/src-snapshot}"
-PATCH_DIR="${PATCH_DIR:-/home/piano/piano-macos-build/usb-host-hdmi/patches}"
+SRC_SNAPSHOT="${SRC_SNAPSHOT:-~/piano-macos-build/usb-host-hdmi/src-snapshot}"
+PATCH_DIR="${PATCH_DIR:-~/piano-macos-build/usb-host-hdmi/patches}"
 OUT_DIR="${OUT_DIR:-$ARBITER_DIR}"
 WORK="${WORK_DIR:-${TMPDIR:-/tmp}/piano-usbc-work-$$}"
 
 SDK="${SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
 DARWIN_CLANG="${DARWIN_CLANG:-/opt/unixnu-linux/llvm/bin/clang}"
-BIN_DIR="${BIN_DIR:-/home/piano/piano-macos-build/bin}"
+BIN_DIR="${BIN_DIR:-~/piano-macos-build/bin}"
 SIGN4K="${SIGN4K:-$BIN_DIR/sign_macho_4k.py}"
-K27_TREE="${PIANO_K27_TREE:-/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree}"
+K27_TREE="${PIANO_K27_TREE:-~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree}"
 TRUST_SCRIPT="${TRUST_SCRIPT:-$K27_TREE/sources/UniXNU/scripts/trust-append-module.py}"
-TRUST_INPUT="${TRUST_INPUT:-/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/inputs/kernel.macho.trustcache}"
+TRUST_INPUT="${TRUST_INPUT:-~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/inputs/kernel.macho.trustcache}"
 
 export CC="${CC:-clang}"
 export CXX="${CXX:-clang++}"

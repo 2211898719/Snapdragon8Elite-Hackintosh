@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Unified end-to-end Debian verification gate across patches 01..06 rebased onto
 # live Debian $SRC + onepluspad-2pro-macos (erhai v0.7.1).
-# 100% read-only on /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro.
+# 100% read-only on ~/piano-macos-build/Snapdragon8Elite-Hackintosh.
 set -euo pipefail
 
-ROOT="/home/piano/piano-macos-build/usb-host-hdmi"
-SRC_REPO="/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro"
+ROOT="~/piano-macos-build/usb-host-hdmi"
+SRC_REPO="~/piano-macos-build/Snapdragon8Elite-Hackintosh"
 PATCH_DIR="$ROOT/patches"
 BIN="$ROOT/.verify-bin"
 WORK="$ROOT/.verify-work"
@@ -216,7 +216,7 @@ if [ "$CREATED_SNAP" -eq 1 ]; then
 fi
 
 echo "=== [7/7] 4K arm64e piano-usbc-ctl & Final Live-SRC Read-Only Integrity Check ==="
-SIGN4K="/home/piano/piano-macos-build/bin/sign_macho_4k.py"
+SIGN4K="~/piano-macos-build/bin/sign_macho_4k.py"
 CTL="$ROOT/arbiter/piano-usbc-ctl"
 python3 "$SIGN4K" --verify "$CTL"
 CDHASH="$(python3 "$SIGN4K" --verify --cdhash "$CTL" | tail -n 1)"

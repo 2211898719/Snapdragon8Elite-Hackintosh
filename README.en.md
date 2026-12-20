@@ -60,7 +60,7 @@ This project: Metal (AIR) → NIR → IR3 → PM4 → Adreno 830      Zero Vulka
 Traditional:  Metal → Vulkan / Turnip → IR3 → PM4 → Adreno 830  Translation-layer overhead
 ```
 
-The kernel is the k27 port of Apple's open-source XNU (xnu-12377 + patches 0001–0076), built from the `UniXNU-xiaomipad8pro` source tree (`5ba8df86`). The driver base comes from `lenzhang/UniXNU-xiaomipad8pro`; this project adds the Native Metal V2 zero-translation GPU path (AIR → NIR → IR3 → PM4), the BO/fence closure, full Bluetooth and three-system switching on top. All kexts are linked into a Kernel Collection together with the kexts shipped with macOS 27.3.
+The kernel is the k27 port of Apple's open-source XNU (xnu-12377 + patches 0001–0076), maintained in this repository under `k27/` (baseline `5ba8df86`). The driver base comes from `lenzhang/UniXNU-xiaomipad8pro`; this project adds the Native Metal V2 zero-translation GPU path (AIR → NIR → IR3 → PM4), the BO/fence closure, full Bluetooth and three-system switching on top. All kexts are linked into a Kernel Collection together with the kexts shipped with macOS 27.3.
 
 ## Benchmarks
 
@@ -133,7 +133,12 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 | [`config/`](config/) | Per-machine config template (`machine.env.example`) |
 | [`reviews/`](reviews/) | Review records |
 | [`refs/INDEX.md`](refs/INDEX.md) | Pinned upstream reference snapshot index |
-| [`src/UniXNU-xiaomipad8pro/`](src/UniXNU-xiaomipad8pro/) | Device source (submodule, full history kept) |
+| [`drivers/`](drivers/) | Native kext drivers (`NativeUfs`, `PianoA830`, `PianoBluetooth`, etc.) |
+| [`metal-v2/`](metal-v2/) | Native Metal V2: PM4 / AIR→IR3 pipeline and FFI |
+| [`k27/`](k27/) | k27 kernel patches and ADT tooling |
+| [`tooling/`](tooling/) | Persistence, boot image, firmware and KC toolchain |
+| [`configs/`](configs/) | Kext order, keep-set and userland manifest |
+| [`tools/`](tools/) | Build entry points and gates: `doctor.sh`, `gen-identity.py`, `install-volatile.py`, `repro-check.py`, `check-kc-gates.py` (5 KC/image binary hard gates) |
 
 ## Contributing
 

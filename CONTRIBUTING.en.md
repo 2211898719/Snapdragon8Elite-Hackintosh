@@ -23,7 +23,7 @@ MIT License; third-party licenses are in `LICENSES/` and `NOTICE`.
 
 Every PR must satisfy all of the following:
 
-1. **Full pipeline passes**: `doctor.sh → build.sh → verify.sh`
+1. **Full pipeline passes**: `doctor.sh → build.sh → verify.sh`（含 `tools/check-kc-gates.py` 5 項硬門禁） (including the `tools/check-kc-gates.py` 5 hard gates)（含 `tools/check-kc-gates.py` 5 项硬门禁）
    all pass, with an output summary attached.
 2. **Inventory updated**: build-input changes update
    `docs/reproducible-build/inventory.json` and pass

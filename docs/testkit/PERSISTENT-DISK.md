@@ -159,7 +159,7 @@ Testers do not build; the package ships prebuilt artifacts:
 | Step | Mac-only today | Linux replacement |
 |---|---|---|
 | Seed staging (`stage-soft-metal.py` APFS mount) | Mac | `stage.py --live` ESP layer (pure Python); seed shipped prebuilt |
-| FD build | No — built on Debian 204 | None needed |
+| FD build | No — built on Debian Linux | None needed |
 | Trustcache (`trust_bundle`) | No — pure Python | None needed |
 | AVB signing | No — Debian | None needed |
 | RAM image / ESP build | No — Debian | None needed |

@@ -2,8 +2,8 @@
 
 - **Target platform**: Xiaomi Pad 8 Pro (`piano`, SM8750) running macOS 27.3 (`26C5035r`)
 - **Sole external upstream reference**: [`reference/onepluspad-2pro-macos`](../../../reference/onepluspad-2pro-macos) (`erhai v0.7.1`, `70bcdae`)
-- **Debian XNU target baseline (verified read-only)**: `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu`
-- **Deliverables in this module** (`docs/apple-ecosystem/homekit-vfs-necp/` & Debian `/home/piano/piano-macos-build/apple-ecosystem/homekit-vfs-necp/`):
+- **Debian XNU target baseline (verified read-only)**: `~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu`
+- **Deliverables in this module** (`docs/apple-ecosystem/homekit-vfs-necp/` & Debian `~/piano-macos-build/apple-ecosystem/homekit-vfs-necp/`):
   1. `HOMEAPP-VFS-NECP-DESIGN.md` (this document)
   2. `xnu_volfs_nullfs_erhai.patch` (rebased XNU VFS patch verified via `git apply --check` and `patch --dry-run`)
   3. `xnu_necp_signing_id_erhai.patch` (rebased XNU NECP patch verified via `git apply --check` and `patch --dry-run`)
@@ -90,7 +90,7 @@
 ## 2. Debian XNU Baseline & Rebased Patch Matrix
 
 - **Debian XNU path** (depth 7-9 under `$SRC`, hence `-maxdepth 6` misses it):
-  `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu`
+  `~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu`
 - Note: `xnu` kernel build was kept **100% read-only**; verification ran via `git -C "$XNU" apply --check -v` and `patch -d "$XNU" -p1 --dry-run --fuzz=0`:
 
 | Patch Artifact | Reference Origin (`onepluspad-2pro-macos`) | Debian XNU Pre-Existing State | Rebased Content & Verification |

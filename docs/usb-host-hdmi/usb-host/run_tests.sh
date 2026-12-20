@@ -6,8 +6,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-SRC_REPO="/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro"
-SNAPSHOT="/home/piano/piano-macos-build/usb-host-hdmi/src-snapshot"
+SRC_REPO="~/piano-macos-build/Snapdragon8Elite-Hackintosh"
+SNAPSHOT="~/piano-macos-build/usb-host-hdmi/src-snapshot"
 if [ -f "$HERE/patches/01-piano-smmu-dram-stage1.patch" ]; then
   PATCH_DIR="$HERE/patches"
 else

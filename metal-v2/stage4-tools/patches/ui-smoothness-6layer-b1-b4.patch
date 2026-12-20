@@ -1,0 +1,539 @@
+--- src/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm.bak-pre-6layer	2026-12-11 15:17:23
++++ src/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-11 15:17:23
+@@ -1863,8 +1863,49 @@
+     return (kNMV2OwnedTexPoolMaxSingleBytes < maxPool) ? kNMV2OwnedTexPoolMaxSingleBytes : maxPool;
+ }
+ static constexpr size_t kNMV2OwnedTexPoolMaxCount = 64u;
+-static constexpr uint64_t kNMV2OwnedTexPoolIdleTtlNs = 1500ULL * 1000ULL * 1000ULL;
+-static constexpr uint64_t kNMV2VolatileIdleTtlNs = 500ULL * 1000ULL * 1000ULL;
++// X1E_6LAYER_VOLATILE_TTL: 32 GiB UMA desktop — prevent 500ms FlattenNode volatile thrashing & __bzero
++static inline uint64_t nm_v2_owned_tex_pool_idle_ttl_ns(void) {
++    return nm_v2_is_window_server_proc() ? (10000ULL * 1000ULL * 1000ULL) : (2000ULL * 1000ULL * 1000ULL);
++}
++static inline uint64_t nm_v2_volatile_idle_ttl_ns(void) {
++    return nm_v2_is_window_server_proc() ? (15000ULL * 1000ULL * 1000ULL) : (2000ULL * 1000ULL * 1000ULL);
++}
++static inline BOOL nm_v2_ws_ring0_only_enabled(void) {
++    static std::atomic<uint64_t> sLastNs{0ULL};
++    static std::atomic<uint32_t> sEn{1u};
++    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    const uint64_t prev = sLastNs.load(std::memory_order_relaxed);
++    if (prev == 0ULL || (nowNs - prev) >= 2000000000ULL) {
++        sLastNs.store(nowNs, std::memory_order_relaxed);
++        uint32_t en = 1u;
++        const int fd = open("/Library/GPUBundles/x1e_ws_ring0_only", O_RDONLY);
++        if (fd >= 0) {
++            char ch = '1';
++            if (read(fd, &ch, 1) == 1 && ch == '0') en = 0u;
++            close(fd);
++        }
++        sEn.store(en, std::memory_order_relaxed);
++    }
++    return sEn.load(std::memory_order_relaxed) != 0u;
++}
++static inline void nm_v2_apply_kernel_priority(NmV2Device *dev, uint32_t fg, uint32_t bg) {
++    if (!dev) return;
++    uint32_t kFg = fg;
++    uint32_t kBg = bg;
++    if (nm_v2_is_window_server_proc()) {
++        // WindowServer compositor exclusively owns Ring 0 (Realtime = 5)
++        if (kFg != 5u) kFg = 5u;
++        if (kBg != 5u) kBg = 5u;
++    } else if (nm_v2_ws_ring0_only_enabled()) {
++        // Non-WindowServer apps (Maps, Photos, Safari, DisplaysExt) route to Ring 1 so
++        // hardware dual-ring preemption can always preempt them for WindowServer.
++        if (kFg == 0u || kFg == 4u || kFg == 5u) kFg = 1u;
++        if (kBg == 0u || kBg == 4u || kBg == 5u) kBg = 2u;
++    }
++    nm_v2_device_set_priority(dev, kFg, kBg);
++}
++#define kNMV2OwnedTexPoolIdleTtlNs nm_v2_owned_tex_pool_idle_ttl_ns()
++#define kNMV2VolatileIdleTtlNs     nm_v2_volatile_idle_ttl_ns()
+ 
+ struct NMV2PooledOwnedBo {
+     NmV2ResourceInfo res;
+@@ -11899,10 +11940,17 @@
+                             info = NmV2ResourceInfo{};
+                         }
+                     } else if (info.cpu_ptr) {
+-                        const uint64_t zb = std::min<uint64_t>(info.size_bytes ? info.size_bytes : allocBytes, allocBytes);
+-                        memset(info.cpu_ptr, 0, (size_t)zb);
+-                        nm_v2_resource_mark_cpu_written(dev, info.token_id, info.token_generation,
+-                                                        info.token_kind, info.token_flags);
++                        // X1E_6LAYER_SKIP_PURGE_ZERO: Private/Memoryless RenderTargets (e.g. CA FlattenNode)
++                        // are cleared/overwritten by GPU render pass; skip multi-MB CPU __bzero on ws_main_thread.
++                        const BOOL skipZero =
++                            (_desc.storageMode == MTLStorageModePrivate || _desc.storageMode == MTLStorageModeMemoryless) &&
++                            ((_desc.usage & MTLTextureUsageRenderTarget) != 0);
++                        if (!skipZero) {
++                            const uint64_t zb = std::min<uint64_t>(info.size_bytes ? info.size_bytes : allocBytes, allocBytes);
++                            memset(info.cpu_ptr, 0, (size_t)zb);
++                            nm_v2_resource_mark_cpu_written(dev, info.token_id, info.token_generation,
++                                                            info.token_kind, info.token_flags);
++                        }
+                     }
+                     if (initOk && info.token_id != 0) {
+                         NmV2ResourceInfo stale{};
+@@ -18220,13 +18268,14 @@
+ - (BOOL)setGPUPriority:(NSUInteger)priority {
+     return [self setGPUPriority:priority offset:0];
+ }
++// X1E_6LAYER_RING0_ISOLATION
+ - (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset {
+     (void)offset;
+     if (priority == 3 || priority > 5) return NO;
+     _gpuPriority = priority;
+     NMV2DeviceState *st = nm_v2_state(_device);
+     if (st && st->_dev) {
+-        nm_v2_device_set_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
++        nm_v2_apply_kernel_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
+     }
+     return YES;
+ }
+@@ -18240,7 +18289,7 @@
+     _bgPriority = priority;
+     NMV2DeviceState *st = nm_v2_state(_device);
+     if (st && st->_dev) {
+-        nm_v2_device_set_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
++        nm_v2_apply_kernel_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
+     }
+     return YES;
+ }
+@@ -18251,7 +18300,7 @@
+     _bgPriority = bgPriority;
+     NMV2DeviceState *st = nm_v2_state(_device);
+     if (st && st->_dev) {
+-        nm_v2_device_set_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
++        nm_v2_apply_kernel_priority(st->_dev, (uint32_t)_gpuPriority, (uint32_t)_bgPriority);
+     }
+     return YES;
+ }
+@@ -31782,8 +31831,17 @@
+         q->_rtCallbackExecutor = nm_v2_rt_sync::RealtimeExecutor::create("org.blu-sharky.NativeAdrenoMetalV2.rt-callback");
+     }
+     q->_maxCommandBufferCount = 64;
+-    q->_gpuPriority = 1;
+-    q->_bgPriority = 2;
++    // X1E_6LAYER_QUEUE_INIT_PRIO
++    if (nm_v2_is_window_server_proc()) {
++        q->_gpuPriority = 5;
++        q->_bgPriority = 5;
++    } else {
++        q->_gpuPriority = 1;
++        q->_bgPriority = 2;
++    }
++    if (st && st->_dev) {
++        nm_v2_apply_kernel_priority(st->_dev, (uint32_t)q->_gpuPriority, (uint32_t)q->_bgPriority);
++    }
+     return q;
+ }
+ 
+--- src/cpp/pm4-a740/src/emitter.cpp.bak-pre-6layer	2026-12-11 15:17:23
++++ src/cpp/pm4-a740/src/emitter.cpp	2026-12-11 16:33:40
+@@ -12,6 +12,9 @@
+ #include <cstring>
+ #include <new>
+ #include <vector>
++#ifdef __APPLE__
++#include <os/log.h>
++#endif
+ 
+ namespace {
+ thread_local char g_pm4_err_detail[256] = "";
+@@ -73,23 +76,39 @@
+ // 0 = baseline, 1 = keep FB-fetch in GMEM, 2 = keep ALL 1x & FB-fetch in GMEM, 3 = prefer SYSMEM 1x
+ uint32_t x1e_ws_gmem_live_mode_impl() {
+     static std::atomic<uint64_t> sLastNs{0ULL};
+-    static std::atomic<uint32_t> sMode{4u};
++    // X1E_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
++    static std::atomic<uint32_t> sMode{9u};
+     struct timespec ts{};
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+     const uint64_t nowNs = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+     const uint64_t prev = sLastNs.load(std::memory_order_relaxed);
+     if (prev == 0ULL || (nowNs - prev) >= 2000000000ULL) {
+         sLastNs.store(nowNs, std::memory_order_relaxed);
+-        uint32_t m = 4u; // Default to SYSMEM 1x turbo (89.8 FPS / 99.4% 1:1)
++        uint32_t m = 9u; // Default to Wave B4 SYSMEM lazy 1-WFI + MRT skip + NO_FLUSH (2s hot-toggleable)
+         if (FILE *fp = std::fopen("/Library/GPUBundles/x1e_ws_gmem_mode", "rb")) {
+             int ch = std::fgetc(fp);
+             std::fclose(fp);
+-            if (ch >= '0' && ch <= '6') m = static_cast<uint32_t>(ch - '0'); // X1E_SYSMEM_TURBO_MODES
++            if (ch >= '0' && ch <= '9') m = static_cast<uint32_t>(ch - '0'); // X1E_SYSMEM_TURBO_MODES
+         }
+         sMode.store(m, std::memory_order_relaxed);
++        // X1E_WS_XRAY_PROF: one-shot gated profiler (zero overhead when file absent)
++        if (FILE *pfp = std::fopen("/Library/GPUBundles/x1e_ws_prof", "rb")) {
++            int tok = 0;
++            if (std::fscanf(pfp, "%d", &tok) == 1 && tok > 0) {
++                extern std::atomic<int> g_x1e_ws_prof_last_tok;
++                extern std::atomic<int> g_x1e_ws_prof_rem;
++                int prevTok = g_x1e_ws_prof_last_tok.load(std::memory_order_relaxed);
++                if (tok != prevTok && g_x1e_ws_prof_last_tok.compare_exchange_strong(prevTok, tok)) {
++                    g_x1e_ws_prof_rem.store(2, std::memory_order_relaxed);
++                }
++            }
++            std::fclose(pfp);
++        }
+     }
+     return sMode.load(std::memory_order_relaxed);
+ }
++std::atomic<int> g_x1e_ws_prof_last_tok{0};
++std::atomic<int> g_x1e_ws_prof_rem{0};
+ namespace {
+ 
+ bool pre_vsc_fb_guard_disabled() {
+@@ -846,6 +865,22 @@
+     std::vector<std::pair<uint64_t, uint64_t>> cur_sysmem_pass_ranges;
+     bool cur_sysmem_pass_has_depth = false;
+     bool cur_sysmem_pass_has_uav_write = false;
++    // X1E_WS_XRAY_PROF per-batch telemetry (only populated when armed!)
++    const bool x1e_prof_armed = (g_x1e_ws_prof_rem.load(std::memory_order_relaxed) > 0);
++    struct X1eProfPass {
++        uint16_t w, h;
++        uint8_t fmt, lay, load_c, has_ds, ro, fbf, uav, lazy_ok, fl_why, rt_id;
++        uint16_t draws;
++    };
++    std::vector<X1eProfPass> x1e_prof_passes;
++    std::vector<uint64_t> x1e_prof_rts;
++    uint32_t x1e_prof_fl_ovl = 0, x1e_prof_fl_clr = 0, x1e_prof_fl_ds = 0, x1e_prof_fl_np = 0;
++    uint32_t x1e_prof_lazy_yes = 0, x1e_prof_no_uav = 0, x1e_prof_no_ds = 0, x1e_prof_no_48 = 0;
++    uint32_t x1e_prof_fbf_b = 0, x1e_prof_oth_b = 0, x1e_prof_cs = 0, x1e_prof_blt = 0;
++    if (x1e_prof_armed) {
++        x1e_prof_passes.reserve(128);
++        x1e_prof_rts.reserve(64);
++    }
+     auto sysmem_ranges_overlap = [](uint64_t a0, uint64_t a1, const std::vector<std::pair<uint64_t, uint64_t>> &vec) -> bool {
+         for (const auto &r : vec) {
+             if (a0 < r.second && r.first < a1) return true;
+@@ -1695,6 +1730,12 @@
+                 const bool fb_fetch_only = (c.inline_args[0] == 1ULL);
+                 if (!record_only) {
+                     if (fb_fetch_only) {
++                        // X1E_B4_SKIP_DRAW0_FBF: if no draw in this pass has written RB yet and
++                        // prior RB writes are already visible to TPL1, skip redundant FB-fetch barrier.
++                        if (x1e_ws_gmem_live_mode() >= 8u && pstate.draw_idx == 0u &&
++                            dst_writer.barrier_rb_to_tpl1_satisfied()) {
++                            return NM_EMIT_OK;
++                        }
+                         rs = dst_writer.ensure_budget(32, 0, 0, NM_IB_SEG_HAS_POST_BARRIER);
+                         if (rs != NM_EMIT_OK) return rs;
+                         return dst_writer.emit_a740_fb_fetch_barrier();
+@@ -1736,11 +1777,27 @@
+             st = ensure_sysmem_ccu_mode();
+             if (st != NM_EMIT_OK) return st;
+         }
+-        // X1E_SYSMEM_TURBO_NON_PASS_FLUSH: flush deferred SYSMEM CCU before any non-render-pass command.
+-        if (!writer.in_pass() && cmd.opcode != NM_CMD_BEGIN_PASS && cmd.opcode != NM_CMD_NOP &&
+-            (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth)) {
+-            st = flush_sysmem_dirty(true);
+-            if (st != NM_EMIT_OK) return st;
++        // X1E_SYSMEM_TURBO_NON_PASS_FLUSH: flush deferred SYSMEM CCU before any non-render-pass command,
++        // EXCEPT graphics-only auto-hazard NM_CMD_BARRIER in mode >= 8 (handled precisely in case NM_CMD_BARRIER).
++        {
++            bool defer_gfx_barrier = false;
++            if (cmd.opcode == NM_CMD_BARRIER && cmd.pass_id == 0u && x1e_ws_gmem_live_mode() >= 8u) {
++                const uint64_t src_s = cmd.inline_args[0];
++                const uint64_t dst_s = cmd.inline_args[1];
++                constexpr uint64_t kRbSrc = static_cast<uint64_t>(NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL);
++                constexpr uint64_t kGfxDst = static_cast<uint64_t>(
++                    NM_STAGE_VERTEX | NM_STAGE_FRAGMENT | NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL | NM_STAGE_COMPUTE);
++                if (src_s != 0ULL && dst_s != 0ULL && (src_s & ~kRbSrc) == 0ULL && (dst_s & ~kGfxDst) == 0ULL) {
++                    defer_gfx_barrier = true;
++                }
++            }
++            if (!writer.in_pass() && cmd.opcode != NM_CMD_BEGIN_PASS && cmd.opcode != NM_CMD_NOP &&
++                !defer_gfx_barrier &&
++                (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth)) {
++                if (x1e_prof_armed) x1e_prof_fl_np++;
++                st = flush_sysmem_dirty(true);
++                if (st != NM_EMIT_OK) return st;
++            }
+         }
+         const auto &cmd_relocs = relocs_by_cmd[ci];
+         const uint32_t n_relocs = limits.skip_reloc_tables ? 0u : static_cast<uint32_t>(cmd_relocs.size());
+@@ -3890,8 +3947,10 @@
+                                 break;
+                             }
+                         }
++                        const uint32_t x1eBegMode = x1e_ws_gmem_live_mode();
+                         bool need_lazy_flush = false;
+                         bool need_full_flush = false;
++                        uint8_t fl_why = 0; // 1=clr, 2=ds/ro, 3=ovl_body, 4=ovl_beg, 5=unclosed
+                         if (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth) {
+                             // 1. Check if this pass clears any dirty attachment via A2D clear (needs clean first).
+                             for (uint32_t k = 0; k < rp.color_count; ++k) {
+@@ -3902,21 +3961,38 @@
+                                     uint64_t end = (UINT64_MAX - att.va < sz) ? UINT64_MAX : (att.va + sz);
+                                     if (sysmem_ranges_overlap(att.va, end, sysmem_dirty_ranges)) {
+                                         need_lazy_flush = true;
++                                        fl_why = 1;
+                                     }
+                                 }
+                             }
+                             if (rp.has_depth_stencil && rp.depth_stencil.va != 0ULL &&
+                                 rp.depth_stencil.load_action == NM_LOAD_ACTION_CLEAR && sysmem_dirty_has_depth) {
+                                 need_lazy_flush = true;
++                                if (!fl_why) fl_why = 1;
+                             }
+-                            if (sys_fb_raster_order || need_msaa_gmem_clear_prepass || rp.has_depth_stencil) {
++                            const bool ds_blocks = (x1eBegMode >= 8u)
++                                ? (rp.has_depth_stencil && sysmem_dirty_has_depth)
++                                : rp.has_depth_stencil;
++                            if (sys_fb_raster_order || need_msaa_gmem_clear_prepass || ds_blocks) {
+                                 need_lazy_flush = true;
++                                if (!fl_why) fl_why = 2;
+                             }
+                         }
+                         // 2. Scan pass body for UAV/timestamp writes and any texture/buffer read overlapping dirty ranges.
++                        uint16_t prof_draws = 0u;
++                        uint8_t prof_fbf = 0u;
+                         if (s_end < hdr.command_count) {
+                             for (uint32_t j = ci + 1u; j < s_end; ++j) {
+                                 const auto &ic = commands[j];
++                                if (x1e_prof_armed) {
++                                    if (ic.opcode == NM_CMD_DRAW_PRIMITIVES || ic.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES ||
++                                        ic.opcode == NM_CMD_DRAW_PRIMITIVES_INDIRECT || ic.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT) {
++                                        prof_draws++;
++                                    } else if (ic.opcode == NM_CMD_BARRIER) {
++                                        if (ic.inline_args[0] == 1ULL) { prof_fbf++; x1e_prof_fbf_b++; }
++                                        else { x1e_prof_oth_b++; }
++                                    }
++                                }
+                                 if (ic.opcode == NM_CMD_WRITE_TIMESTAMP) {
+                                     cur_sysmem_pass_has_uav_write = true;
+                                 }
+@@ -3933,6 +4009,7 @@
+                                         uint64_t end = (UINT64_MAX - rd.gpu_addr.va < sz) ? UINT64_MAX : (rd.gpu_addr.va + sz);
+                                         if (sysmem_ranges_overlap(rd.gpu_addr.va, end, sysmem_dirty_ranges)) {
+                                             need_lazy_flush = true;
++                                            fl_why = 3;
+                                             break;
+                                         }
+                                     }
+@@ -3952,16 +4029,48 @@
+                                     uint64_t end = (UINT64_MAX - rd.gpu_addr.va < sz) ? UINT64_MAX : (rd.gpu_addr.va + sz);
+                                     if (sysmem_ranges_overlap(rd.gpu_addr.va, end, sysmem_dirty_ranges)) {
+                                         need_lazy_flush = true;
++                                        fl_why = 4;
+                                         break;
+                                     }
+                                 }
+                             }
+                         } else {
+                             need_full_flush = true;
++                            fl_why = 5;
+                         }
+                         if (need_full_flush || need_lazy_flush) {
++                            if (x1e_prof_armed) {
++                                if (fl_why == 1) x1e_prof_fl_clr++;
++                                else if (fl_why == 2) x1e_prof_fl_ds++;
++                                else x1e_prof_fl_ovl++;
++                            }
+                             st = flush_sysmem_dirty(need_full_flush);
+                             if (st != NM_EMIT_OK) return st;
++                        }
++                        if (x1e_prof_armed && x1e_prof_passes.size() < 120u) {
++                            uint64_t rt0_va = (rp.color_count > 0u) ? rp.colors[0].va : 0ULL;
++                            uint8_t rt_id = 0xFFu;
++                            for (size_t ri = 0; ri < x1e_prof_rts.size(); ++ri) {
++                                if (x1e_prof_rts[ri] == rt0_va) { rt_id = static_cast<uint8_t>(ri); break; }
++                            }
++                            if (rt_id == 0xFFu && x1e_prof_rts.size() < 250u) {
++                                rt_id = static_cast<uint8_t>(x1e_prof_rts.size());
++                                x1e_prof_rts.push_back(rt0_va);
++                            }
++                            X1eProfPass pp{};
++                            pp.w = static_cast<uint16_t>(rp.render_width);
++                            pp.h = static_cast<uint16_t>(rp.render_height);
++                            pp.fmt = (rp.color_count > 0u) ? static_cast<uint8_t>(rp.colors[0].pixel_format) : 0u;
++                            pp.lay = (rp.color_count > 0u) ? static_cast<uint8_t>(rp.colors[0].layout) : 0u;
++                            pp.load_c = (rp.color_count > 0u) ? static_cast<uint8_t>(rp.colors[0].load_action) : 0u;
++                            pp.has_ds = cur_sysmem_pass_has_depth ? 1u : 0u;
++                            pp.ro = sys_fb_raster_order ? 1u : 0u;
++                            pp.fbf = prof_fbf;
++                            pp.uav = cur_sysmem_pass_has_uav_write ? 1u : 0u;
++                            pp.fl_why = fl_why;
++                            pp.rt_id = rt_id;
++                            pp.draws = prof_draws;
++                            x1e_prof_passes.push_back(pp);
+                         }
+                     }
+                     st = emit_sysmem_render_pass_begin_mrt(writer, rp, resolve_colors, resolve_mask, sys_fb_raster_order);
+@@ -4171,19 +4280,32 @@
+                 // X1E_SYSMEM_TURBO_END_CALL
+                 {
+                     const uint32_t x1eEndMode = x1e_ws_gmem_live_mode();
+-                    const bool can_lazy = (x1eEndMode == 6u) &&
++                    const bool lazy_mode = (x1eEndMode == 6u || x1eEndMode >= 8u);
++                    const size_t dirty_cap = (x1eEndMode >= 8u) ? 256u : 48u;
++                    const bool depth_ok = (x1eEndMode >= 8u) ? true : !cur_sysmem_pass_has_depth;
++                    const bool can_lazy = lazy_mode &&
+                                           !cur_sysmem_pass_has_uav_write &&
+-                                          !cur_sysmem_pass_has_depth &&
++                                          depth_ok &&
+                                           cur_pass_oq.slots.empty() &&
+                                           active_sysmem_resolve_mask == 0u &&
+                                           !cur_sysmem_pass_ranges.empty() &&
+-                                          sysmem_dirty_ranges.size() < 48u;
++                                          sysmem_dirty_ranges.size() < dirty_cap;
++                    if (x1e_prof_armed) {
++                        if (can_lazy) x1e_prof_lazy_yes++;
++                        else if (lazy_mode) {
++                            if (cur_sysmem_pass_has_uav_write) x1e_prof_no_uav++;
++                            else if (!depth_ok) x1e_prof_no_ds++;
++                            else if (sysmem_dirty_ranges.size() >= dirty_cap) x1e_prof_no_48++;
++                        }
++                        if (!x1e_prof_passes.empty()) x1e_prof_passes.back().lazy_ok = can_lazy ? 1u : 0u;
++                    }
+                     if (can_lazy) {
+                         st = emit_sysmem_render_pass_end_ex(writer, false, true, false);
+                         if (st == NM_EMIT_OK) {
+                             for (const auto &pr : cur_sysmem_pass_ranges) {
+                                 sysmem_dirty_ranges.push_back(pr);
+                             }
++                            if (cur_sysmem_pass_has_depth) sysmem_dirty_has_depth = true;
+                         }
+                     } else if (x1eEndMode >= 5u && !cur_sysmem_pass_has_uav_write &&
+                                cur_pass_oq.slots.empty() && active_sysmem_resolve_mask == 0u) {
+@@ -5953,8 +6075,57 @@
+             }
+ 
+             case NM_CMD_BARRIER: {
++                // X1E_B3_INPASS_AND_R2T_BARRIER
++                const uint32_t bMode = x1e_ws_gmem_live_mode();
++                if (writer.in_pass()) {
++                    if (bMode >= 7u) {
++                        st = emit_render_pass_inner_cmd(writer, ci, false, cur_pass_state);
++                        if (st != NM_EMIT_OK) return st;
++                        break;
++                    }
++                }
+                 const bool flush = (cmd.flags & NM_CMD_FLAG_REQUIRES_CACHE_FLUSH) != 0;
+                 const bool inv = (cmd.flags & NM_CMD_FLAG_REQUIRES_CACHE_INVALIDATE) != 0;
++                if (bMode >= 7u && !writer.in_pass() && cmd.pass_id == 0u) {
++                    const uint64_t src_s = cmd.inline_args[0];
++                    const uint64_t dst_s = cmd.inline_args[1];
++                    constexpr uint64_t kRbSrc = static_cast<uint64_t>(NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL);
++                    constexpr uint64_t kRbDst = static_cast<uint64_t>(NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL);
++                    constexpr uint64_t kGfxDst = static_cast<uint64_t>(
++                        NM_STAGE_VERTEX | NM_STAGE_FRAGMENT | NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL | NM_STAGE_COMPUTE);
++                    if (src_s != 0ULL && dst_s != 0ULL && (src_s & ~kRbSrc) == 0ULL) {
++                        if ((dst_s & ~kRbDst) == 0ULL) {
++                            // Pure SYSMEM RB->RB dependency: coherent in on-chip CCU; BEGIN_PASS
++                            // handles any subsequent A2D clear overlap via sysmem_dirty_ranges.
++                            break;
++                        }
++                        if ((dst_s & ~kGfxDst) == 0ULL) {
++                            // Pure SYSMEM RB -> TPL1/UCHE dependency: lightweight 1-WFI RB->TPL1
++                            // barrier keeping 3 MiB CCU hot (0 CCU_INVALIDATE_COLOR, 0 CACHE_FLUSH7, 0 WMW).
++                            const bool clean_d = ((src_s & NM_STAGE_DEPTH_STENCIL) != 0ULL) || sysmem_dirty_has_depth;
++                            if (bMode >= 8u) {
++                                if (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth) {
++                                    sysmem_dirty_has_depth = clean_d;
++                                    st = flush_sysmem_dirty(false);
++                                    if (st != NM_EMIT_OK) return st;
++                                } else if (!writer.barrier_rb_to_tpl1_satisfied() || clean_d) {
++                                    st = writer.ensure_budget(24, 0, 0, NM_IB_SEG_HAS_POST_BARRIER);
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_a740_sysmem_rb_to_tpl1_barrier(clean_d, false);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                            } else {
++                                if (!writer.barrier_rb_to_tpl1_satisfied() || clean_d) {
++                                    st = writer.ensure_budget(24, 0, 0, NM_IB_SEG_HAS_POST_BARRIER);
++                                    if (st != NM_EMIT_OK) return st;
++                                    st = writer.emit_a740_sysmem_rb_to_tpl1_barrier(clean_d, false);
++                                    if (st != NM_EMIT_OK) return st;
++                                }
++                            }
++                            break;
++                        }
++                    }
++                }
+                 // Auto hazard barriers strictly between TOP_OF_PIPE / COMPUTE / HOST never touch
+                 // CCU color/depth targets; keep clean_ccu for render/blit/explicit barriers.
+                 constexpr uint64_t kUcheOnlyStages =
+@@ -6087,8 +6258,82 @@
+ 
+     st = ensure_sysmem_ccu_mode();
+     if (st != NM_EMIT_OK) return st;
++    if (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth) {
++        st = flush_sysmem_dirty(true);
++        if (st != NM_EMIT_OK) return st;
++    }
+     st = writer.finish(out);
+     if (st == NM_EMIT_OK) {
++#ifdef __APPLE__
++        if (x1e_prof_armed && batch_sysmem_emitted >= 8ULL) {
++            int rem = g_x1e_ws_prof_rem.fetch_sub(1, std::memory_order_relaxed);
++            if (rem > 0) {
++                uint32_t c_wfi = 0, c_wmw = 0, c_ccu_cl_c = 0, c_ccu_cl_d = 0, c_ccu_res = 0;
++                uint32_t c_ccu_inv_c = 0, c_cache_inv = 0, c_cache_fl = 0, c_blit = 0, c_draw = 0, c_mkr = 0, c_sds = 0;
++                for (const auto &seg : out.segments) {
++                    uint32_t p = seg.word_offset;
++                    const uint32_t end = seg.word_offset + seg.word_count;
++                    while (p < end) {
++                        const uint32_t hdrw = out.words[p];
++                        const uint32_t ptype = hdrw >> 28u;
++                        if (ptype == 7u) {
++                            const uint32_t op = (hdrw >> 16u) & 0x7Fu;
++                            const uint32_t cnt = hdrw & 0x7FFFu;
++                            if (op == CP_WAIT_FOR_IDLE) c_wfi++;
++                            else if (op == CP_WAIT_MEM_WRITES) c_wmw++;
++                            else if (op == CP_BLIT) c_blit++;
++                            else if (op == CP_DRAW_INDX_OFFSET || op == CP_DRAW_INDIRECT || op == CP_DRAW_INDX) c_draw++;
++                            else if (op == CP_SET_MARKER) c_mkr++;
++                            else if (op == CP_SET_DRAW_STATE) c_sds++;
++                            else if (op == CP_EVENT_WRITE7 && cnt >= 1u && (p + 1u) < end) {
++                                const uint32_t ev = out.words[p + 1u] & 0xFFu;
++                                if (ev == CCU_CLEAN_COLOR) c_ccu_cl_c++;
++                                else if (ev == CCU_CLEAN_DEPTH) c_ccu_cl_d++;
++                                else if (ev == CCU_RESOLVE_CLEAN) c_ccu_res++;
++                                else if (ev == CCU_INVALIDATE_COLOR) c_ccu_inv_c++;
++                                else if (ev == CACHE_INVALIDATE7) c_cache_inv++;
++                                else if (ev == CACHE_FLUSH7 || ev == CACHE_CLEAN) c_cache_fl++;
++                            }
++                            p += 1u + cnt;
++                        } else if (ptype == 4u) {
++                            const uint32_t cnt = hdrw & 0x7Fu;
++                            p += 1u + cnt;
++                        } else {
++                            break;
++                        }
++                    }
++                }
++                uint32_t c_clr_p = 0, c_ds_p = 0, c_zero_d = 0, c_uav_p = 0;
++                for (const auto &pp : x1e_prof_passes) {
++                    if (pp.load_c == NM_LOAD_ACTION_CLEAR) c_clr_p++;
++                    if (pp.has_ds) c_ds_p++;
++                    if (pp.draws == 0) c_zero_d++;
++                    if (pp.uav) c_uav_p++;
++                }
++                os_log(OS_LOG_DEFAULT,
++                       "x1e-ws-xray HDR mode=%u cmds=%u segs=%zu words=%zu sys=%llu clrP=%u dsP=%u zeroD=%u uavP=%u rts=%zu "
++                       "PM4: wfi=%u wmw=%u ccuClC=%u ccuClD=%u ccuRes=%u ccuInvC=%u ucheInv=%u ucheFl=%u blit=%u draw=%u mkr=%u sds=%u "
++                       "LAZY: yes=%u noUav=%u noDs=%u noCap=%u flOvl=%u flClr=%u flDs=%u flNp=%u fbfB=%u othB=%u",
++                       x1e_ws_gmem_live_mode(), hdr.command_count, out.segments.size(), out.words.size(),
++                       (unsigned long long)batch_sysmem_emitted, c_clr_p, c_ds_p, c_zero_d, c_uav_p, x1e_prof_rts.size(),
++                       c_wfi, c_wmw, c_ccu_cl_c, c_ccu_cl_d, c_ccu_res, c_ccu_inv_c, c_cache_inv, c_cache_fl, c_blit, c_draw, c_mkr, c_sds,
++                       x1e_prof_lazy_yes, x1e_prof_no_uav, x1e_prof_no_ds, x1e_prof_no_48,
++                       x1e_prof_fl_ovl, x1e_prof_fl_clr, x1e_prof_fl_ds, x1e_prof_fl_np, x1e_prof_fbf_b, x1e_prof_oth_b);
++                char line[512];
++                for (size_t idx = 0; idx < x1e_prof_passes.size(); idx += 6u) {
++                    int off = std::snprintf(line, sizeof(line), "x1e-ws-xray P[%zu]:", idx);
++                    for (size_t k = idx; k < x1e_prof_passes.size() && k < idx + 6u && off < (int)sizeof(line) - 64; ++k) {
++                        const auto &pp = x1e_prof_passes[k];
++                        off += std::snprintf(line + off, sizeof(line) - off,
++                            " %ux%u(f%u/l%u/L%u/d%u/r%u/F%u/u%u/D%u/R%u/z%u/w%u)",
++                            pp.w, pp.h, pp.fmt, pp.lay, pp.load_c, pp.has_ds, pp.ro,
++                            pp.fbf, pp.uav, pp.draws, pp.rt_id, pp.lazy_ok, pp.fl_why);
++                    }
++                    os_log(OS_LOG_DEFAULT, "%{public}s", line);
++                }
++            }
++        }
++#endif
+         if (batch_gmem_emitted > 0ULL) {
+             g_pm4_gmem_emitted.fetch_add(batch_gmem_emitted, std::memory_order_relaxed);
+         }

@@ -5,16 +5,25 @@ out/
 local/
 scratch/
 docs/handoff/
+.archive-*
 
 # Local agent harness configs
+.agents/
 .claude/
 .opencode/
 opencode.jsonc
 
+# Regenerable video test fixtures (H.264 bitstreams, not source)
+drivers/PianoVideo/tests/fixtures/
+
 # Proprietary / binary / signing artifacts (NEVER commit)
 *.img
+*.fd
 *.mbn
 *.bin
+*.fw
+*.fsm
+*.dtb
 *.dmg
 *.pkg
 *.ipsw
@@ -24,14 +33,28 @@ opencode.jsonc
 *.cer
 *.key
 *.pem
+*.o
+*.a
+*.so
+*.dylib
+*.macho
+*.unstripped
+*.cdhash
+*.map
+*.bak
+*.orig
 bluetoothd
 *bluetoothd*
 sysextd
 
+# Build outputs
+target/
+build*/
+reviews/test-evidence/**/*.o
+
 # Per-machine identity & local evidence (NEVER commit)
 config/machine.env
 local/identity.json
-.archive-post-fix14-20261219/
 telemetry/
 native-metal-v2/
 fb_fetch_mask
@@ -46,5 +69,3 @@ Thumbs.db
 refs/*
 !refs/INDEX.md
 reviews/test-evidence/
-*.o
-

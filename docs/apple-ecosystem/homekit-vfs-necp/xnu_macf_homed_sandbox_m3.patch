@@ -4,7 +4,7 @@ Date: Wed, 9 Dec 2026 20:50:00 +0800
 Subject: [PATCH] macf: surgical Sandbox EPERM filter for CloudKit/HomeKit caches and homed listpids (M3)
 
 Targets Debian k273 xnu-12377 (100% read-only verification):
-  /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu
+  ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu
 
 Problem observed on piano macOS 27.3 (26C5035r):
 - `0040-k27-the-26.5-Sandbox-bring-up-workarounds-go-the-27-.patch` removed global

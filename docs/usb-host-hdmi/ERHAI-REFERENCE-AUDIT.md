@@ -1,14 +1,14 @@
 # `erhai v0.7.1` (`onepluspad-2pro-macos`) Reference & Live `$SRC` Audit (`piano` USB Host + Type-C Alt-Mode / DP / HDMI Rebase)
 
 > **Policy & Provenance**:
-> - **Sole external upstream reference**: [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`erhai` v`0.7.1`, `D:\piano-macos\reference\onepluspad-2pro-macos` / `/home/piano/piano-macos-build/reference/onepluspad-2pro-macos`), paired with mainline Linux, `UniXNU/QcomDwc3`, `AsahiLinux/linux`, `acidanthera/WhateverGreen`, and hardware/DT facts already present in live `piano` `$SRC`.
-> - **Read-only baseline**: `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro` (`v13.18` / `v13.19` local working tree) is treated as **100% read-only**. No `$SRC` git history was queried or cited; this audit reflects direct inspection of live source files, `kc273-mac17j.bin`, prebuilt kernel Mach-Os, `boot_args.py` / `build-A-bundled.json` manifests, and `erhai v0.7.1`.
+> - **Sole external upstream reference**: [`yzddmr6/onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`erhai` v`0.7.1`, `D:\piano-macos\reference\onepluspad-2pro-macos` / `~/piano-macos-build/reference/onepluspad-2pro-macos`), paired with mainline Linux, `UniXNU/QcomDwc3`, `AsahiLinux/linux`, `acidanthera/WhateverGreen`, and hardware/DT facts already present in live `piano` `$SRC`.
+> - **Read-only baseline**: `~/piano-macos-build/Snapdragon8Elite-Hackintosh` (`v13.18` / `v13.19` local working tree) is treated as **100% read-only**. No `$SRC` git history was queried or cited; this audit reflects direct inspection of live source files, `kc273-mac17j.bin`, prebuilt kernel Mach-Os, `boot_args.py` / `build-A-bundled.json` manifests, and `erhai v0.7.1`.
 
 ---
 
 ## 1. Live Apple KC (`kc273-mac17j.bin`) & Realtek 8153/8156 Verification
 
-Inspected `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/inputs/k273/kc/kc273-mac17j.bin` (`124,518,400` bytes, magic `0xfeedfacf`, `370` fileset entries, `391` `__PRELINK_INFO` dictionaries) via `$PIANO_K27_TREE/scripts/fileset_kc.py`, cross-checked against `tooling/k27/check-usbhost-stack.py` and `tooling/k27/kext/PianoUsbHostStackA2.json`.
+Inspected `~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/inputs/k273/kc/kc273-mac17j.bin` (`124,518,400` bytes, magic `0xfeedfacf`, `370` fileset entries, `391` `__PRELINK_INFO` dictionaries) via `$PIANO_K27_TREE/scripts/fileset_kc.py`, cross-checked against `tooling/k27/check-usbhost-stack.py` and `tooling/k27/kext/PianoUsbHostStackA2.json`.
 
 | Bundle Identifier | `CFBundleVersion` | `OSBundleCompatibleVersion` | Personalities | Provider Classes | `OSBundleLibraries` / Inert Gate Verdict |
 |---|---|---|---:|---|---|

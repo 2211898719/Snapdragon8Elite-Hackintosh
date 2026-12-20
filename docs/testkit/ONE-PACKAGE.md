@@ -102,7 +102,7 @@ reliable in practice and keeps all rewriting on the build side.
 ## 5. Lead/Debian-side build steps
 
 1. Build the FD, KC, trustcache and staged seed once (existing
-   `tooling/` pipeline, Debian 204 only).
+   `tooling/` pipeline, Debian Linux only).
 2. For each RAM variant (24/16/12 GB): run `build-ram-images.py`
    with the corresponding `make-piano-adt.py --ram-window`
    (21 GiB / 13 GiB / 8 GiB) and `data-volatile-mib` (3072 / 3072 /

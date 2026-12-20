@@ -3,7 +3,7 @@
 - **Deliverable patch**: [`piano_wifi_native_awdl_v1.patch`](file:///Volumes/project/piano-macos/docs/apple-ecosystem/wifi-p2p-awdl/piano_wifi_native_awdl_v1.patch) (`8073` lines, `12` files, SHA-256 `d40ff9acc29115c0af38c2de8a30bfa51e4e200395b15354770f5756d7176e86`)
 - **Upstream reference**: `reference/Snapdragon-Hackintosh` (BSD-2-Clause-Patent; zero `lenzhang/UniXNU-xiaomipad8pro` code referenced or used)
 - **Target hardware & OS**: Xiaomi Pad 8 Pro (`piano`, WCN7860 / QCC2072), macOS 27.3 (`26C5035r`)
-- **Isolation & default-OFF gating**: `src/UniXNU-xiaomipad8pro/` on this host was NOT modified; `piano-wifi-awdl=0` (default) preserves `en0`, `WifiAwdlProbe`, and `WifiApple80211` behavior unchanged, and zero `PianoTouch*` files or static `SYSCTL_*` macros are touched.
+- **Isolation & default-OFF gating**: `Snapdragon8Elite-Hackintosh/` on this host was NOT modified; `piano-wifi-awdl=0` (default) preserves `en0`, `WifiAwdlProbe`, and `WifiApple80211` behavior unchanged, and zero `PianoTouch*` files or static `SYSCTL_*` macros are touched.
 
 ---
 
@@ -118,7 +118,7 @@ All checks below ran AFTER the final edits (`piano_wifi_native_awdl_v1.patch` SH
 ### 4.1 Verify Live Baseline & Apply Patch on Debian (`piano-debian`)
 
 ```bash
-SRC=/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
+SRC=~/piano-macos-build/Snapdragon8Elite-Hackintosh
 PATCH=/tmp/piano_wifi_native_awdl_v1.patch
 
 # 1. Verify expected baseline before applying (especially PianoWifi.cpp & WifiHtt.h)
@@ -136,7 +136,7 @@ git -C "$SRC" status --short -- package/PianoWifi tooling/k27
 ### 4.2 Run Sysctl Check, Host Tests, `arm64e` Kext Compile, Stack & Import Gates
 
 ```bash
-SRC=/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
+SRC=~/piano-macos-build/Snapdragon8Elite-Hackintosh
 cd "$SRC"
 
 python3 tooling/k27/check-kext-sysctls.py "$SRC"
@@ -149,7 +149,7 @@ bash tooling/k27/build-native-piano-wifi-ethernet.sh
 ### 4.3 Rebuild 27.3 Image / KC & Boot With `piano-wifi-awdl=1` (`JOBS <= 2`, `fastboot boot` only)
 
 ```bash
-cd /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
+cd ~/piano-macos-build/Snapdragon8Elite-Hackintosh
 # Step A (baseline compatibility sanity check without changing default en0 behavior):
 #   boot WITHOUT piano-wifi-awdl=1 -> confirm piano-wifi-awdl=0 leaves en0/STA unchanged.
 # Step B (AWDL enable test, appending boot-arg cleanly via PIANO_EXTRA_ARGS):

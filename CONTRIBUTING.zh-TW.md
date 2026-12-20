@@ -19,11 +19,11 @@
 
 每個 PR 必須同時滿足：
 
-1. **完整流水線通過**：`doctor.sh → build.sh → verify.sh`
+1. **完整流水線通過**：`doctor.sh → build.sh → verify.sh`（含 `tools/check-kc-gates.py` 5 項硬門禁） (including the `tools/check-kc-gates.py` 5 hard gates)（含 `tools/check-kc-gates.py` 5 项硬门禁）
    全部通過，並附上輸出摘要。
 2. **更新清單**：改動建置輸入時同步更新
    `docs/reproducible-build/inventory.json`，並通過
-   `tools/repro-check.py`（本機與 Debian 204 雙端退出碼 0）。
+   `tools/repro-check.py`（本機與 Debian Linux 雙端退出碼 0）。
 3. **實機證據**：涉及裝置行為的改動必須附上 RAM 開機證據
    （主控台日誌、SHA-256、記憶體等級與系統版本）；沒有實機
    證據的改動只接受文件 / 工具類 PR。

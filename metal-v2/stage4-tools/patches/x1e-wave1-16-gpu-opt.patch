@@ -1,0 +1,333 @@
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -3156,7 +3156,9 @@
+             const uint32_t elem_bytes = std::max(1u, load_bs / 8u);
+             const enum gl_access_qualifier gacc = ptr.is_constant_space
+                 ? static_cast<enum gl_access_qualifier>(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER)
+-                : static_cast<enum gl_access_qualifier>(0);
++                : (!(ptr.access & NM_AIR_ACCESS_WRITE)
++                       ? static_cast<enum gl_access_qualifier>(ACCESS_NON_WRITEABLE)
++                       : static_cast<enum gl_access_qualifier>(0));
+             nir_def *v = nullptr;
+             if (nc <= 4u) {
+                 struct _nir_load_global_indices gidx{};
+@@ -5056,14 +5058,33 @@
+         }
+ 
+         // Workgroup / SIMD barriers
++        // Metal AIR ABI: air.wg.barrier(i32 %flags, i32 %scope)
++        //   flags: bit 0 = mem_device (1), bit 1 = mem_threadgroup (2),
++        //          bit 2 = mem_texture (4), bit 3 = mem_threadgroup_imageblock (8).
++        // Narrowing memory_modes when %flags is compile-time constant avoids emitting
++        // heavyweight global `fence.g.l.r.w` inside threadgroup-only loops (e.g. tiled GEMM/conv).
+         if (name == "air.wg.barrier" || name == "air.simdgroup.barrier") {
+             struct _nir_barrier_indices idx{};
+             const bool is_simd = (name == "air.simdgroup.barrier");
+             if (is_simd) meta_.uses_subgroups = true;
+             idx.execution_scope = is_simd ? SCOPE_SUBGROUP : SCOPE_WORKGROUP;
+             idx.memory_scope = is_simd ? SCOPE_SUBGROUP : SCOPE_WORKGROUP;
+-            idx.memory_semantics = static_cast<nir_memory_semantics>(NIR_MEMORY_ACQ_REL);
+-            idx.memory_modes = static_cast<nir_variable_mode>(nir_var_mem_shared | nir_var_mem_ssbo | nir_var_image);
++            uint64_t mem_flags = 0;
++            bool flags_known = (args.size() >= 1 && args[0].ssa && eval_const_u64(args[0].ssa, mem_flags));
++            if (flags_known && (mem_flags & ~0xFULL) == 0ULL) {
++                uint32_t modes = 0u;
++                if (mem_flags & 1ULL) modes |= (nir_var_mem_ssbo | nir_var_mem_global);
++                if (mem_flags & 2ULL) modes |= nir_var_mem_shared;
++                if (mem_flags & 4ULL) modes |= nir_var_image;
++                if (mem_flags & 8ULL) modes |= nir_var_mem_shared;
++                idx.memory_modes = static_cast<nir_variable_mode>(modes);
++                idx.memory_semantics = (modes != 0u)
++                    ? static_cast<nir_memory_semantics>(NIR_MEMORY_ACQ_REL)
++                    : static_cast<nir_memory_semantics>(0);
++            } else {
++                idx.memory_semantics = static_cast<nir_memory_semantics>(NIR_MEMORY_ACQ_REL);
++                idx.memory_modes = static_cast<nir_variable_mode>(nir_var_mem_shared | nir_var_mem_ssbo | nir_var_image);
++            }
+             _nir_build_barrier(&b_, idx);
+             return true;
+         }
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -19,7 +19,7 @@
+ 
+ namespace {
+ 
+-constexpr const char *kRevision = "air-to-nir-v25-a740a750r3-x1e3+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
++constexpr const char *kRevision = "air-to-nir-v25-a740a750r3-x1e6+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
+ 
+ char *dup_string(const std::string &s, size_t *out_len = nullptr) {
+     if (s.empty()) {
+@@ -239,12 +239,14 @@
+         return NM_AIR_ERR_IR3_COMPILE_FAILED;
+     }
+     if (ctx->ir3->gen >= 7) {
+-        // Adreno 750 (0x43051401) hardware hazard: Mesa's gen7 delay_slots (non_alu=5,
+-        // cat3_src2_read=1) schedules mismatched-size full->half forwarding into mad.f16 src2
+-        // at 4 cycles after mov.u32u32 rX, r<a0.x+k>, corrupting the read (observed as green-only
+-        // horizontal stripes in VideoToolbox VTMTSComputeFunction; fixed bit-for-bit by extra nops).
+-        ctx->ir3->delay_slots.non_alu = 6;
+-        ctx->ir3->delay_slots.cat3_src2_read = 0;
++        if (chip_id == NM_AIR_CHIP_ADRENO_750) {
++            // Adreno 750 (0x43051401, a7xx_gen3) hardware hazard: Mesa's gen7 delay_slots (non_alu=5,
++            // cat3_src2_read=1) schedules mismatched-size full->half forwarding into mad.f16 src2
++            // at 4 cycles after mov.u32u32 rX, r<a0.x+k>. Keep Adreno 740 / X1-85 (a7xx_gen2) at
++            // native Mesa delay slots to eliminate redundant nop bubbles on X1-85.
++            ctx->ir3->delay_slots.non_alu = 6;
++            ctx->ir3->delay_slots.cat3_src2_read = 0;
++        }
+         // Mesa ir3 emit_predicated_branch() hardcodes REG_P0_X across predt/predf pairs, which
+         // fails ir3_ra_validate ("more than one reaching definition" on loop-invariant predicates,
+         // e.g. MPSMatrix::f16f32f32MatrixMultiplyNN_NonApple) and calls abort(). Falling back to
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -50,35 +50,93 @@
+     dst[62] = '\0';
+ }
+ 
+-// A read-only buffer load may be reordered when nothing in the shader writes buffer or image memory
+-// (a write through another binding could alias it). ACCESS_CAN_REORDER lets ir3 hoist uniform loads
+-// into the preamble and use isam.v for the rest.
++static bool extract_const_ssbo_slot(const nir_src &src, uint32_t &out_slot) {
++    if (nir_src_is_const(src)) {
++        out_slot = nir_src_as_uint(src);
++        return out_slot < 64u;
++    }
++    if (src.ssa && nir_def_instr(src.ssa) &&
++        nir_def_instr(src.ssa)->type == nir_instr_type_intrinsic) {
++        const nir_intrinsic_instr *bi = nir_instr_as_intrinsic(nir_def_instr(src.ssa));
++        if (bi->intrinsic == nir_intrinsic_bindless_resource_ir3 && nir_src_is_const(bi->src[0])) {
++            out_slot = nir_src_as_uint(bi->src[0]);
++            return out_slot < 64u;
++        }
++    }
++    return false;
++}
++
++// A read-only buffer load may be reordered when nothing in the shader writes buffer or image memory,
++// OR (when NM_AIR_RO_SSBO_ISAM != 0, default on) when a compute/fragment shader has no device-scope
++// memory barrier and no atomics, and the load targets an explicitly read-only (`const device`)
++// binding slot that is never written by any store_ssbo in this shader. ACCESS_CAN_REORDER lets
++// Mesa ir3 route reads through the 64 KiB/SP TPL1 L1 texture cache (`isam.v`) and hoist uniform
++// reads into the shader preamble (`shps`).
+ void promote_readonly_ssbo_can_reorder(nir_shader *nir) {
++    const char *env = std::getenv("NM_AIR_RO_SSBO_ISAM");
++    const bool allow_disjoint_ro_isam = (!env || !env[0] || env[0] != '0');
++
++    bool has_any_write = false;
++    bool has_device_barrier = false;
++    bool has_atomic = false;
++    bool has_global_or_unknown_store = false;
++    uint64_t written_ssbo_slots = 0ULL;
++
+     nir_foreach_function_impl(impl, nir) {
+         nir_foreach_block(block, impl) {
+             nir_foreach_instr(instr, block) {
+                 if (instr->type != nir_instr_type_intrinsic) continue;
+-                switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+-                    case nir_intrinsic_store_ssbo:
+-                    case nir_intrinsic_ssbo_atomic:
+-                    case nir_intrinsic_ssbo_atomic_swap:
++                nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++                switch (intr->intrinsic) {
++                    case nir_intrinsic_store_ssbo: {
++                        has_any_write = true;
++                        uint32_t slot = 0u;
++                        if (extract_const_ssbo_slot(intr->src[1], slot)) {
++                            written_ssbo_slots |= (1ULL << slot);
++                        } else {
++                            has_global_or_unknown_store = true;
++                        }
++                        break;
++                    }
+                     case nir_intrinsic_store_global:
+                     case nir_intrinsic_store_global_ir3:
++                        has_any_write = true;
++                        has_global_or_unknown_store = true;
++                        break;
++                    case nir_intrinsic_image_store:
++                    case nir_intrinsic_bindless_image_store:
++                        has_any_write = true;
++                        break;
++                    case nir_intrinsic_ssbo_atomic:
++                    case nir_intrinsic_ssbo_atomic_swap:
+                     case nir_intrinsic_global_atomic:
+                     case nir_intrinsic_global_atomic_swap:
+-                    case nir_intrinsic_image_store:
+                     case nir_intrinsic_image_atomic:
+                     case nir_intrinsic_image_atomic_swap:
+-                    case nir_intrinsic_bindless_image_store:
+                     case nir_intrinsic_bindless_image_atomic:
+                     case nir_intrinsic_bindless_image_atomic_swap:
+-                        return;
++                        has_any_write = true;
++                        has_atomic = true;
++                        break;
++                    case nir_intrinsic_barrier: {
++                        const uint32_t modes = static_cast<uint32_t>(nir_intrinsic_memory_modes(intr));
++                        if (modes & (nir_var_mem_ssbo | nir_var_mem_global)) {
++                            has_device_barrier = true;
++                        }
++                        break;
++                    }
+                     default:
+                         break;
+                 }
+             }
+         }
+     }
++
++    if (has_any_write &&
++        (!allow_disjoint_ro_isam || has_device_barrier || has_atomic || has_global_or_unknown_store)) {
++        return;
++    }
++
+     nir_foreach_function_impl(impl, nir) {
+         nir_foreach_block(block, impl) {
+             nir_foreach_instr(instr, block) {
+@@ -87,6 +145,20 @@
+                 if (intr->intrinsic != nir_intrinsic_load_ssbo) continue;
+                 const enum gl_access_qualifier acc = nir_intrinsic_access(intr);
+                 if ((acc & ACCESS_NON_WRITEABLE) && !(acc & ACCESS_CAN_REORDER)) {
++                    if (has_any_write) {
++                        uint32_t slot = 0u;
++                        if (!extract_const_ssbo_slot(intr->src[0], slot) ||
++                            (written_ssbo_slots & (1ULL << slot)) != 0ULL) {
++                            continue;
++                        }
++                        // Wide vec3/vec4 (12-16B) streaming loads saturate UCHE via native `ldib`
++                        // (~76.6 GB/s) and suffer TP pipe / register overhead under `isam.v`
++                        // (measured -16.6% on Particle Physics, -6% on BW_VEC4), whereas scalar/vec2
++                        // loads with spatial reuse gain +8.8%..+24.5% via 64 KiB/SP TPL1 L1 `isam.v`.
++                        if (intr->def.num_components > 2u) {
++                            continue;
++                        }
++                    }
+                     nir_intrinsic_set_access(intr, static_cast<enum gl_access_qualifier>(acc | ACCESS_CAN_REORDER));
+                 }
+             }
+--- a/cpp/air-to-nir/tests/test_air_v6_unit.cpp
++++ b/cpp/air-to-nir/tests/test_air_v6_unit.cpp
+@@ -1639,7 +1639,7 @@
+     }
+ 
+     if (std::strcmp(nm_air_compiler_revision(),
+-                    "air-to-nir-v25-a740a750r3-x1e3+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d") != 0) {
++                    "air-to-nir-v25-a740a750r3-x1e6+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d") != 0) {
+         std::fprintf(stderr, "[FAIL] v10 const-buf expected v25-a740a750r3 compiler revision for cache invalidation, got '%s'\n",
+                      nm_air_compiler_revision());
+         return false;
+@@ -3798,14 +3798,26 @@
+ 
+         LoweringOptions opts;
+         opts.capture_disasm = true;
++        // Default disjoint-RO mode promotes read-only device slot 0 to isam.v (TPL1 L1 cache);
++        // NM_AIR_RO_SSBO_ISAM=0 preserves conservative ldib fallback.
++        setenv("NM_AIR_RO_SSBO_ISAM", "0", 1);
+         LoweringResult res = compile_air_entry_to_ir3(ir3, NM_AIR_CHIP_ADRENO_740, mb.mod, ep, opts);
++        unsetenv("NM_AIR_RO_SSBO_ISAM");
+         if (res.status != NM_AIR_OK ||
+             res.disasm_text.find("ldib") == std::string::npos ||
+             res.disasm_text.find("isam.v") == std::string::npos) {
+-            std::fprintf(stderr, "[FAIL] ro-ssbo #b-2 CS with store must keep ro-device=ldib & constant=isam.v: st=%d err=%s\nIR3:\n%s\n",
++            std::fprintf(stderr, "[FAIL] ro-ssbo #b-2 CS with store (ISAM=0) must keep ro-device=ldib & constant=isam.v: st=%d err=%s\nIR3:\n%s\n",
+                          res.status, res.error_detail.c_str(), res.disasm_text.c_str());
+             return false;
+         }
++        LoweringResult res_isam = compile_air_entry_to_ir3(ir3, NM_AIR_CHIP_ADRENO_740, mb.mod, ep, opts);
++        if (res_isam.status != NM_AIR_OK ||
++            res_isam.disasm_text.find("ldib") != std::string::npos ||
++            res_isam.disasm_text.find("isam.v") == std::string::npos) {
++            std::fprintf(stderr, "[FAIL] ro-ssbo #b-2b CS with disjoint RO slot must promote ro-device to isam.v: st=%d err=%s\nIR3:\n%s\n",
++                         res_isam.status, res_isam.error_detail.c_str(), res_isam.disasm_text.c_str());
++            return false;
++        }
+     }
+ 
+     std::printf("[PASS] read-only SSBO reorder: constant preamble + isam.v, read-only device isam.v, write-safe ldib\n");
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -5808,10 +5808,25 @@
+     if (accesses.empty() || _liveShadowRootCount.load(std::memory_order_acquire) == 0u || !_shadowCond) {
+         return NO;
+     }
++    BOOL anyHasVmObj = NO;
++    for (const NMV2DirectAccessRecord &d : accesses) {
++        if (d.range.vmObjectId != 0ULL) {
++            anyHasVmObj = YES;
++            break;
++        }
++    }
+     BOOL matched = NO;
+     [_shadowCond lock];
+     for (NMV2IoSurfaceShadowRoot *r in _liveShadowRoots) {
+         if (!r || r->_faulted || r->_state == NMV2IoSurfaceShadowRootStateDestroying) continue;
++        // Cache VM object identity on the shadow root once (avoid per-frame mach_vm_region_recurse
++        // syscall traps inside WindowServer when direct bytesNoCopy buffers exist).
++        if (anyHasVmObj && r->_physRange.vmObjectId == 0ULL &&
++            r->_physRange.iosurfaceId != 0u && r->_physRange.cpuBaseAddr != 0ULL &&
++            r->_physRange.byteExtent > 0ULL) {
++            (void)nm_v2_query_vm_object_identity(r->_physRange.cpuBaseAddr, r->_physRange.byteExtent,
++                                                 &r->_physRange.vmObjectId, &r->_physRange.vmObjectOffset);
++        }
+         for (const NMV2DirectAccessRecord &d : accesses) {
+             if (nm_v2_phys_ranges_may_overlap(r->_physRange, d.range)) {
+                 matched = YES;
+@@ -29564,32 +29579,48 @@
+ 
+ - (NSUInteger)gpuCoreCount {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.gpu_core_count) ? st->_devInfo.gpu_core_count : 8;
++    if (st && st->_devInfo.gpu_core_count) return st->_devInfo.gpu_core_count;
++    if (st && st->_devInfo.chip_id == 0x43050C01u) return 12; // Adreno X1-85 (6 SPs / 12 Apple-equivalent GPU cores)
++    return 8;
+ }
+ - (uint64_t)recommendedMaxWorkingSetSize {
+     static uint64_t sCapBytes = 0;
+     static dispatch_once_t sCapOnce;
+     dispatch_once(&sCapOnce, ^{
+         const uint64_t phys = NSProcessInfo.processInfo.physicalMemory;
++        NMV2DeviceState *st = nm_v2_state(self);
++        const uint64_t vaSize = (st && st->_devInfo.va_size >= (1024ULL * 1024ULL * 1024ULL))
++            ? st->_devInfo.va_size
++            : (4096ULL * 1024ULL * 1024ULL);
+         const char *prog = getprogname();
+         const BOOL isWs = (prog && strcmp(prog, "WindowServer") == 0);
+         uint64_t defCap = 0ULL;
+         if (isWs) {
+-            defCap = phys / 32ULL; // ~240 MiB on 8 GiB sheng (keeps CA/WindowServer working set lean)
+-            const uint64_t wsCap = 512ULL * 1024ULL * 1024ULL;
++            // Keep WindowServer lean on 8 GiB devices, but give 16-32 GiB UMA systems enough
++            // headroom for 3K/4K Liquid Glass surfaces without thrashing the texture cache.
++            defCap = (phys >= 16ULL * 1024ULL * 1024ULL * 1024ULL)
++                ? (1536ULL * 1024ULL * 1024ULL)
++                : (phys / 32ULL);
++            const uint64_t wsCap = (vaSize * 3ULL) / 8ULL;
+             if (defCap > wsCap) defCap = wsCap;
+             if (defCap < 128ULL * 1024ULL * 1024ULL) defCap = 128ULL * 1024ULL * 1024ULL;
+         } else {
+-            defCap = phys / 4ULL;
+-            const uint64_t appCap = (phys <= 9ULL * 1024ULL * 1024ULL * 1024ULL)
+-                ? (1536ULL * 1024ULL * 1024ULL)
+-                : (2048ULL * 1024ULL * 1024ULL);
+-            if (defCap > appCap) defCap = appCap;
++            // Scale with actual GPU VA slice & unified memory (unlocks >2 GiB working set and
++            // raises OpenCL CL_DEVICE_MAX_MEM_ALLOC_SIZE above 256 MiB on 32 GiB X1E systems).
++            const uint64_t physShare = phys / 2ULL;
++            const uint64_t vaShare = (vaSize * 3ULL) / 4ULL;
++            if (phys <= 9ULL * 1024ULL * 1024ULL * 1024ULL) {
++                defCap = 1536ULL * 1024ULL * 1024ULL;
++            } else {
++                defCap = (physShare < vaShare) ? physShare : vaShare;
++                if (defCap < 2048ULL * 1024ULL * 1024ULL) defCap = 2048ULL * 1024ULL * 1024ULL;
++                if (defCap > 12288ULL * 1024ULL * 1024ULL) defCap = 12288ULL * 1024ULL * 1024ULL;
++            }
+         }
+         const char *env = getenv("NATIVE_METAL_WORKING_SET_MB");
+         if (env && env[0]) {
+             unsigned long long mb = strtoull(env, nullptr, 10);
+-            if (mb >= 128ULL && mb <= 12288ULL) defCap = mb * 1024ULL * 1024ULL;
++            if (mb >= 128ULL && mb <= 16384ULL) defCap = mb * 1024ULL * 1024ULL;
+         }
+         sCapBytes = defCap;
+     });

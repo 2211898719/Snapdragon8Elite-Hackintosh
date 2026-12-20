@@ -69,7 +69,7 @@
   - `package/PianoDpu/DpuFlip.h` (`Config::dpHoldsPipe`, `Flipper::usesPipe(unsigned pipe)`)
   - `package/PianoDpu/DpuFlipKernel.h` & `package/PianoDpu/DpuFlip.cpp` (`gCursorYield` hooks)
   - `tooling/k27/build-native-piano-dp.sh` & `tooling/k27/build-native-piano-dpu.sh`
-- **Synchronized Host Suite Directory (`docs/usb-host-hdmi/dp-hdmi/`)**: Canonical headers, tests, and `run_tests.sh` verified identical by SHA-256 across Windows and Debian (`/home/piano/piano-macos-build/usb-host-hdmi/dp-hdmi/`).
+- **Synchronized Host Suite Directory (`docs/usb-host-hdmi/dp-hdmi/`)**: Canonical headers, tests, and `run_tests.sh` verified identical by SHA-256 across Windows and Debian (`~/piano-macos-build/usb-host-hdmi/dp-hdmi/`).
 
 ---
 

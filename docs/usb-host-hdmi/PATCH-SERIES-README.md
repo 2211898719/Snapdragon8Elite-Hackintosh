@@ -1,6 +1,6 @@
 # Patch Series & Live `$SRC` Integration Guide (`piano` USB Host + HDMI/DP)
 
-> **Target Tree**: `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro` (live Debian `$SRC`, currently at `5ba8df86` + active `v13.19` edits).
+> **Target Tree**: `~/piano-macos-build/Snapdragon8Elite-Hackintosh` (live Debian `$SRC`, currently at `5ba8df86` + active `v13.19` edits).
 > **Sole External Upstream Reference**: `https://github.com/yzddmr6/onepluspad-2pro-macos` (`erhai v0.7.1`, local `D:\piano-macos\reference\onepluspad-2pro-macos`).
 > **Status**: All 6 patches (`01..06`) pass `cat patches/0[1-6]-*.patch | git -C "$SRC" apply --check -` directly against live Debian `$SRC` with zero conflicts.
 
@@ -25,32 +25,32 @@ Apply sequentially (`01` -> `06`). Note `03` and `04` are order-independent on f
 
 1. Dry-run verify first:
    ```bash
-   cd /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
-   cat /home/piano/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch | git apply --check -
+   cd ~/piano-macos-build/Snapdragon8Elite-Hackintosh
+   cat ~/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch | git apply --check -
    ```
 2. Apply sequentially (`01` -> `06`):
    ```bash
-   for p in /home/piano/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch; do
+   for p in ~/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch; do
      git apply "$p"
    done
    ```
 3. Run the unified verification gate (`JOBS=2`, `100%` read-only if checked prior to applying, or against an ephemeral worktree):
    ```bash
    JOBS=2 CC=clang CXX=clang++ ASAN_OPTIONS=detect_leaks=0 \
-     bash /home/piano/piano-macos-build/usb-host-hdmi/verify_all.sh
+     bash ~/piano-macos-build/usb-host-hdmi/verify_all.sh
    ```
 
 ---
 
 ## 3. Staging `piano-usbc-ctl` (`arm64e`), Trustcache & Build Notes
 
-1. **Cross-compiled 4K-signed `arm64e` binary** (Debian `/home/piano/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` or rebuilt via `make -C tooling/native/piano-usbc all verify`):
+1. **Cross-compiled 4K-signed `arm64e` binary** (Debian `~/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` or rebuilt via `make -C tooling/native/piano-usbc all verify`):
    - Size: `52,976` bytes (`MH_MAGIC_64`, `CPU_SUBTYPE_ARM64E`, `minos 27.0`, `sdk 26.1`, `pageShift=12` = `4096 B`)
    - **SHA-256**: `68fcc319e2190ab157d66674268e72e4cb07ab6ed7a2805a9b44025e6b549bac`
    - **40-hex CDHash**: `d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`
 2. **Append CDHash to `kernel.macho.trustcache`** when staging onto persistent Data (`/usr/local/bin/piano-usbc-ctl`):
    ```bash
-   python3 /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py \
+   python3 ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py \
      <in-trustcache> <out-trustcache> d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0
    ```
 3. **Note on `PianoUsbHostStackA2` KC Build**: Enable `PIANO_USBHOST_A2=1` (or `PIANO_KEXT_PROFILE=usbhost-a2`) in `build-native-image.sh` only when explicitly building an opt-in USB Host image; daily images stay `PIANO_EXTRA_ARGS=""` with `+0 B` `legacy_clip()` impact (`ERHAI-REFERENCE-AUDIT.md` §2).

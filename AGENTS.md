@@ -106,8 +106,24 @@ Keep seven worker slots available and one slot free. At most five Workers may be
 
 ## Debian sync and build-environment baseline (Lead rule, 2026-12-20)
 
-- Every production or test change must land at the absolute Debian path under `/home/piano/piano-macos-build/`. The worker reports before and after SHA-256 for the Debian copy and for any MacBook mirror. The Lead verifies the Debian hash over ssh before testing or review. A change that exists only in the MacBook tree is not considered delivered.
+- Every production or test change must land at the absolute Debian path under `~/piano-macos-build/`. The worker reports before and after SHA-256 for the Debian copy and for any MacBook mirror. The Lead verifies the Debian hash over ssh before testing or review. A change that exists only in the MacBook tree is not considered delivered.
 - The fix14-21g build environment covers the k27-tree scripts, the base KC, the seed base identity, `unit-fw` pins and toolchain paths. Once it is restored, it is frozen as a hashed snapshot in the project repository. Experiments run in copies. No one edits the baseline environment in place. Each experiment that changes the environment records a revert path before it starts.
 - Debian only, with no exceptions (user hard rule): compile, link, KC, bundle, signing, trustcache, seed staging, mounting or modifying images, and image packaging all run only on Debian `piano-debian`. The MacBook does not run builds, does not mount seed or APFS images, and does not run `stage-soft-metal.py` or similar scripts. If a step seems to work only on the MacBook, the worker stops and reports to the Lead. Restaging `scratch-data.img` is forbidden (`PIANO_DATA_PERSIST=2`).
 - Keep reproducible builds in sync (user hard rule, 2026-12-20): every delivery that changes source, scripts, configuration, environment, toolchain, firmware, seeds or bootargs updates `docs/reproducible-build/inventory.json` and `INPUT-INVENTORY.md` in the same delivery, with old and new SHA, source, class and status. The Lead accepts no delivery without that update. Before releasing tests, review or a device test, the Lead runs `tools/repro-check.py`, and any unregistered drift blocks the release. Details are in `docs/reproducible-build/PLAN.md` §7.
 - Device partition safety (user hard rule, 2026-12-20): on the user's tablet, **do not modify the partition table and do not write to any partition** until the user explicitly authorizes it. The `windows` partition (#37, 150G, reserved for a fourth system, Windows) **may never be touched**. Detection scripts may only read its label and boundaries so they can avoid it. Data stores, scratch windows, free-space calculations and any install plan must exclude it explicitly. `detect-layout.py` and `plan.py` refuse any plan that touches it.
+
+## Monorepo Git hygiene (mandatory)
+
+- `main` stays clean and protected: work on `feature/*` / `fix/*`
+  branches, merge via clean commits only.
+- Before any build: `git status --porcelain` must be empty
+  (`--check-git-clean`). Before any device boot: run
+  `python3 tools/check-kc-gates.py` — the 5 KC/image binary hard
+  gates must all pass.
+- Before any push: run the zero-leak scan and
+  `python3 tools/repro-check.py`. No uncommitted patches, no
+  proprietary blobs/binaries/`.o`/`.bak`, no personal paths.
+- First-party monorepo only: drivers in `drivers/`, Metal V2 in
+  `metal-v2/`, kernel in `k27/`, toolchain in `tooling/`, configs
+  in `configs/`, entry points in `tools/`. No `src/` submodule
+  dependency remains; upstream provenance is attribution only.

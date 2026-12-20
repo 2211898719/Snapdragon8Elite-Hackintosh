@@ -6,14 +6,14 @@
     "sole_external_upstream": "https://github.com/yzddmr6/onepluspad-2pro-macos (erhai v0.7.1)",
     "local_reference_paths": [
       "D:\\piano-macos\\reference\\onepluspad-2pro-macos",
-      "/home/piano/piano-macos-build/reference/onepluspad-2pro-macos"
+      "~/piano-macos-build/reference/onepluspad-2pro-macos"
     ],
-    "live_src_path": "/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro",
+    "live_src_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh",
     "live_src_access": "read_only",
     "daily_boot_arg_budget_bytes_added": 0
   },
   "kc_verification": {
-    "kc_path": "/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/inputs/k273/kc/kc273-mac17j.bin",
+    "kc_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/inputs/k273/kc/kc273-mac17j.bin",
     "size_bytes": 124518400,
     "fileset_entries": 370,
     "prelink_entries": 391,

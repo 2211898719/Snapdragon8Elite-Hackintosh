@@ -6,7 +6,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 SRC_SNAPSHOT="$ROOT/src-snapshot"
-LIVE_SRC="/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro"
+LIVE_SRC="~/piano-macos-build/Snapdragon8Elite-Hackintosh"
 if [ -f "$ROOT/patches/05-piano-dp-hdmi-audio-dpu-cursor.patch" ]; then
   PATCH_FILE="$ROOT/patches/05-piano-dp-hdmi-audio-dpu-cursor.patch"
 else

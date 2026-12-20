@@ -1,0 +1,17 @@
+# bo-lifetime-r5-approved — built 2026-12-20 on Debian, NOT device-tested.
+# Round 5 APPROVED sources. 120 Hz only, 21 GiB window (0x540000000).
+b4a697d36ee1a13717800a698e1f25058507dc5a5b7cf613f8c724fc109a3f90  boot-piano-macos-ram-A-bundled.img
+ece6bd9fc1a796631a527bd6102e88548fd083f0cf89e5bbb671d610ebde4dd0  boot-piano-uefi-ram-A-bundled.img
+2926a16ce99e331c09e9adac58cd96eb8071c76c5bd86ba2a6313f857430e96e  build-A-bundled.json
+79d24fdff7c0f106eafee061f9fb404e10428ba9ff9b61ee750659a67c5f074f  kc-k27-native.bin
+6147875e8c78e89e30f7f256d0c6638c4d2230157ebea6eb1baf3396d4ff97e7  kernel.macho.trustcache
+e2177b7a7d3ce85271eb128313cac053a791a3afb756d6e9960e3e0dd7b74c8d  NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2
+7ec2f7fbc9076b1f50856ca9b12788998890d61e4004782f53cf8a8ffd8ab089  scratch-data.img (pinned base seed, identity 8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967)
+f3b514b367591e684954262cf877ceb8e35209ea720d297b9690f25a59a6721b  fix14-21g-piano-k27.adt
+946982d69c8cf95007f190d5d9e1fc1b465a543d2f7361ef7650c48947304b3e  piano-uefi-A-bundled.fd
+f04f4c954b1f626a22510fa5640edfffeb489ee145464f4ba35d1c0085dd757f  PianoA830/obj/NativeAdrenoSubmit.o
+59258bce4940de57af29cc3f42a57d45301d19b003d52c008cd9ce846628798b  PianoA830/obj/NativeAdrenoVm.o
+4ffe33f51e432c772b375a68e295f8228ea6f4cc5d112a6dc46f8864f855d50b  PianoA830/obj/NativeAdrenoRing.o
+76709d042af624a8b1ac036aa695d759123cde4701ccd7e9f538dfb76825353a  PianoA830/obj/PianoA830Board.o
+2d8ad7fd9a74041beb35bec0632f9f0023470101308e471cbb163482ac1a7d6b  kernel-k273-v13.21-fix13-native.macho
+# bundle CDHash: 4d91069d069327297110d7d12266a70c93ca0e28

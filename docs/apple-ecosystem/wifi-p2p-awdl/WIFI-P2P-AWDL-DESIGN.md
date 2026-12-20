@@ -1,14 +1,14 @@
 # Wi-Fi P2P, AWDL, Identity & Continuity Networking Design (`piano-macos` / WCN7860 / macOS 27.3 `26C5035r`)
 
 > **Scope**: Worker D deliverable for Apple Ecosystem & Continuity Suite M1–M2 on Xiaomi Pad 8 Pro (`piano`, SM8750, Qualcomm WCN7860 Wi-Fi 7, macOS 27.3 `26C5035r`).
-> **Policy Compliance**: Clean-room architecture & host/kernel-compile verified patches against clean Debian `$SRC` (`v13.18` baseline), referencing **sole external upstream** [`onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`reference/onepluspad-2pro-macos`, `erhai v0.7.1`, `70bcdae`). Zero `src/UniXNU-xiaomipad8pro` modifications; zero tablet reboots.
+> **Policy Compliance**: Clean-room architecture & host/kernel-compile verified patches against clean Debian `$SRC` (`v13.18` baseline), referencing **sole external upstream** [`onepluspad-2pro-macos`](https://github.com/yzddmr6/onepluspad-2pro-macos) (`reference/onepluspad-2pro-macos`, `erhai v0.7.1`, `70bcdae`). Zero `Snapdragon8Elite-Hackintosh` modifications; zero tablet reboots.
 
 ---
 
 ## 1. Read-Only Audit: Clean Debian `$SRC` vs `onepluspad-2pro-macos` (`erhai`)
 
 ### 1.1 Clean Debian `$SRC` Baseline (`package/PianoWifi/`, `package/PianoNullEthernet/`, `tooling/`)
-Inspection of `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro` establishes what is already present vs missing compared against `reference/onepluspad-2pro-macos/{drivers/soc/wifi/erhai-wifi.patch,drivers/common/network/null-ethernet-address.patch,userland/wifi-services/erhai-interface.patch,CHANGELOG.md}`:
+Inspection of `~/piano-macos-build/Snapdragon8Elite-Hackintosh` establishes what is already present vs missing compared against `reference/onepluspad-2pro-macos/{drivers/soc/wifi/erhai-wifi.patch,drivers/common/network/null-ethernet-address.patch,userland/wifi-services/erhai-interface.patch,CHANGELOG.md}`:
 
 | Subsystem / Feature | Status on Clean Debian `$SRC` | Findings & Exact Symbols Inspected |
 |---|---|---|
@@ -23,9 +23,9 @@ Inspection of `/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro` establish
 | **Multi-VDEV & Action Frame WMI Baseline** | **PRESENT** | `WifiHw.h:637` sets `kWmiCfgNumVdevs = 4` and `kWmiCfgNumPeers = 16`. `assocBuildMgmtTx()` (`WifiAssoc.h`) and `baEvent()` (`PianoWifi.cpp`) actively exchange IEEE 802.11 Action frames (`0xd0`) via `kWmiCmdMgmtTxSend (0x07008)` / `kWmiEvtMgmtRx (0x07001)` over 32-bit SMMU DMA. |
 
 ### 1.2 Darwin Linux Toolchain & 4 KiB Signer Audit
-- `/home/piano/piano-macos-build/bin/darwin-a830-cc` wraps `/opt/unixnu-linux/llvm/bin/clang` with `-isysroot /opt/unixnu-linux/sdks/MacOSX26.1.sdk -fuse-ld=lld` (`-target arm64e-apple-macos27.0` overrideable).
+- `~/piano-macos-build/bin/darwin-a830-cc` wraps `/opt/unixnu-linux/llvm/bin/clang` with `-isysroot /opt/unixnu-linux/sdks/MacOSX26.1.sdk -fuse-ld=lld` (`-target arm64e-apple-macos27.0` overrideable).
 - `MacOSX26.1.sdk` provides `<ifaddrs.h>`, `<net/if_media.h>` (`IFM_IEEE80211 = 0x80`, `IFM_NMASK = 0xe0`, `IFM_AVALID = 0x1`, `IFM_ACTIVE = 0x2`), `<net/if_dl.h>`, `<dns_sd.h>`, and `libSystem.tbd` (`_DNSServiceBrowse`, `_DNSServiceProcessResult`, `_DNSServiceRefSockFD`, `_DNSServiceRefDeallocate`).
-- `/home/piano/piano-macos-build/bin/sign_macho_4k.py` signs Mach-O binaries with 4 KiB pages (`CodeDirectory v0x20400`, `PAGE_SHIFT=12`), embedding both CSSLOT 5 XML (`0xFADE7171`) and CSSLOT 7 DER (`0xFADE7172`) entitlements; linking with `-Wl,-headerpad_max_install_names` guarantees headroom for `LC_CODE_SIGNATURE`.
+- `~/piano-macos-build/bin/sign_macho_4k.py` signs Mach-O binaries with 4 KiB pages (`CodeDirectory v0x20400`, `PAGE_SHIFT=12`), embedding both CSSLOT 5 XML (`0xFADE7171`) and CSSLOT 7 DER (`0xFADE7172`) entitlements; linking with `-Wl,-headerpad_max_install_names` guarantees headroom for `LC_CODE_SIGNATURE`.
 
 ---
 
@@ -95,19 +95,19 @@ A crucial ecosystem gap between `piano`'s local `v13.18` `PianoVideo` baseline a
 ## 6. Linux 4 KiB Mach-O Signing, Entitlements & TrustCache Plan
 
 ```bash
-cd /home/piano/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
+cd ~/piano-macos-build/apple-ecosystem/wifi-p2p-awdl
 
-/home/piano/piano-macos-build/bin/darwin-a830-cc \
+~/piano-macos-build/bin/darwin-a830-cc \
   -target arm64e-apple-macos27.0 -std=c11 -O2 -Wall -Wextra -Werror \
   -Wl,-headerpad_max_install_names \
   piano_continuity_probe.c -o piano-continuity-probe
 
-python3 /home/piano/piano-macos-build/bin/sign_macho_4k.py \
+python3 ~/piano-macos-build/bin/sign_macho_4k.py \
   --identifier org.unixnu.piano.continuity-probe \
   --entitlements piano_continuity_probe.entitlements.plist \
   piano-continuity-probe
 
-python3 /home/piano/piano-macos-build/bin/sign_macho_4k.py --verify piano-continuity-probe
+python3 ~/piano-macos-build/bin/sign_macho_4k.py --verify piano-continuity-probe
 ```
 
 See [SIGNING-MANIFEST.md](SIGNING-MANIFEST.md) for current SHA-256 checksums, byte size, 40-hex CDHash, and non-destructive `trust-append-module.py` test output.

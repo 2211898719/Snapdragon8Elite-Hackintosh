@@ -60,7 +60,7 @@ fastboot boot（測試）  ──► RAM 映像（UEFI FD + k27 核心 + ADT + �
 傳統路徑： Metal → Vulkan / Turnip → IR3 → PM4 → Adreno 830   轉譯層開銷
 ```
 
-核心是 Apple 開源 XNU 的 k27 移植線（xnu-12377 + 修補 0001–0076），由 `UniXNU-xiaomipad8pro` 原始碼樹（`5ba8df86`）建置。驅動基座來自 `lenzhang/UniXNU-xiaomipad8pro`；本專案在此之上增加了 Native Metal V2 原生零轉譯 GPU 路徑（AIR → NIR → IR3 → PM4）、BO/fence 閉環、完整藍牙和三系統切換等工作。所有 kext 與 macOS 27.3 附帶的 kext 一起連結成 Kernel Collection。
+核心是 Apple 開源 XNU 的 k27 移植線（xnu-12377 + 修補 0001–0076），在本倉庫 `k27/` 內維護（基線 `5ba8df86`）。驅動基座來自 `lenzhang/UniXNU-xiaomipad8pro`；本專案在此之上增加了 Native Metal V2 原生零轉譯 GPU 路徑（AIR → NIR → IR3 → PM4）、BO/fence 閉環、完整藍牙和三系統切換等工作。所有 kext 與 macOS 27.3 附帶的 kext 一起連結成 Kernel Collection。
 
 ## 實測跑分
 
@@ -133,7 +133,12 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 | [`config/`](config/) | 每機設定範本（`machine.env.example`） |
 | [`reviews/`](reviews/) | 審查記錄 |
 | [`refs/INDEX.md`](refs/INDEX.md) | 上游固定參考快照索引 |
-| [`src/UniXNU-xiaomipad8pro/`](src/UniXNU-xiaomipad8pro/) | 裝置原始碼（子模組，含完整歷史） |
+| [`drivers/`](drivers/) | 原生 kext 驅動（`NativeUfs`、`PianoA830`、`PianoBluetooth` 等） |
+| [`metal-v2/`](metal-v2/) | Native Metal V2：PM4 / AIR→IR3 管線與 FFI |
+| [`k27/`](k27/) | k27 核心修補與 ADT 工具 |
+| [`tooling/`](tooling/) | 持久化、引導映像、韌體與 KC 工具鏈 |
+| [`configs/`](configs/) | kext 順序、keep-set 與使用者層清單 |
+| [`tools/`](tools/) | 建置入口與門禁：`doctor.sh`、`gen-identity.py`、`install-volatile.py`、`repro-check.py`、`check-kc-gates.py`（5 項 KC/映像二進位硬門禁） |
 
 ## 參與貢獻
 

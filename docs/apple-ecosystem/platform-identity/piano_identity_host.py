@@ -380,8 +380,8 @@ def test_isolated_adt_smoke(src_root: Path, research_root: Path, checks: list[in
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--c-host-bin", type=Path, default=None, help="Path to compiled identity_v2_nvram_host binary")
-    ap.add_argument("--src", type=Path, default=Path("/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro"))
-    ap.add_argument("--research", type=Path, default=Path(os.environ.get("UNIXNU_RESEARCH", "/home/piano/piano-macos-build/unixnu-research")))
+    ap.add_argument("--src", type=Path, default=Path("~/piano-macos-build/Snapdragon8Elite-Hackintosh"))
+    ap.add_argument("--research", type=Path, default=Path(os.environ.get("UNIXNU_RESEARCH", "~/piano-macos-build/unixnu-research")))
     ap.add_argument("--skip-adt-smoke", action="store_true")
     args = ap.parse_args()
 

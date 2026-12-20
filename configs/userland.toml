@@ -1,0 +1,514 @@
+# The userland of native macOS on piano (docs/userland.md): every program and launchd job this repository puts on the tablet, where
+# it goes, with which owner and mode, and whether its job runs in the installed profile. tooling/userland/stage.py builds the files,
+# signs the Mach-Os ad hoc (the linker's signature), puts them into a copy of the Data seed (or a live update's bundle) under
+# `staging`, adds the Mach-Os' CDHashes to the trust cache and writes the record; the seed's boot job then runs the staged
+# install.sh, which installs them with these owners and modes.
+#
+# [[unit]]       one piece: name, about, default_on (its launchd job runs in the installed profile: loaded at install; false: the
+#                job file is installed with Disabled and the owner turns it on with launchctl enable), status = "planned" (listed,
+#                may omit files and is skipped by the stager). A unit has at most one launchd job. A ready unit without one
+#                is a command-line tool and is always installed (default_on must be true).
+# [[unit.file]]  one installed file:
+#   dest         its path on the tablet: /Library/LaunchDaemons/<Label>.plist, /Library/LaunchAgents/<Label>.plist (a launchd job,
+#                root:wheel 0644: launchd refuses any other), /usr/local/bin/<name> (commands), /usr/local/libexec/<name> (helpers),
+#                /usr/local/share/piano/wallpaper/<name> (the still wallpaper's data files)
+#   owner, mode  default "root:wheel"; mode in octal ("0755" programs and scripts, "0644" job files)
+#   build        "copy": `source` as it is
+#                "cc": xcrun clang for `arch` (arm64, or arm64e), macOS `min_os` (default 14.0), -O2 -Wall -Wextra -Werror, `cflags`,
+#                      `frameworks`; `source` (or `sources`) compiled and linked in one step, output named as dest (the linker's ad
+#                      hoc signature names the file, so the CDHash is the installed file's)
+#                "script": `command` (an argv, run from the repository root) builds `output`; `inputs` (globs) are what the build
+#                      stamp covers: unchanged inputs, no rebuild, the same bytes and the same CDHash
+#   trust        a Mach-O's CDHash goes into the trust cache (default true; a script or plist has none)
+
+format = 1
+staging = "/private/var/piano/userland"
+
+# Explicit opt-in for already verified B-TC code under this worktree's out/.
+# stage.py preserves the seals and installs each bundle under /Applications.
+[camera_package]
+apps = ["PianoCamera.app", "PianoCameraCapture.app"]
+# Optional private capture directory. Used only with PIANO_CAMERA_PACKAGE and
+# PAD_USERLAND=1, on a fresh volatile test seed; never applied by the live installer.
+approval_env = "PIANO_CAMERA_APPROVAL"
+
+[[unit]]
+name = "piano-coreimage-compat"
+about = "RETIRED (cikl1, 2026-11-22: off; piano-coreimage-restore runs its --remove): UID 501 Core Image legacy CIKL path; a legacy CIKL kernel can never render on a Metal context (Preview, Photo Booth effects: SIGSEGV 0x28), the plugin now has the modern CIKL contract; enable only for an experiment, never together with piano-coreimage-restore"
+default_on = false
+
+[[unit.file]]
+source = "tooling/camera/extension/coreimage-compat.m"
+build = "cc"
+arch = "arm64"
+frameworks = ["Foundation"]
+dest = "/usr/local/bin/piano-coreimage-compat"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/camera/extension/com.unixnu.piano-coreimage-compat.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-coreimage-compat.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-coreimage-restore"
+about = "cikl1 (2026-11-22): at each Aqua login piano-coreimage-compat --remove puts back the CI_USE_MTL_DAG_FOR_CIKL_SRC preference and GUI environment the retired legacy policy saved (Core Image's default for every app); without a saved receipt it changes nothing"
+default_on = true
+
+[[unit.file]]
+source = "tooling/camera/extension/com.unixnu.piano-coreimage-restore.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-coreimage-restore.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-camera-default"
+about = "one-time choice-preserving front-camera policy for Photo Booth and QuickTime; explicit --set-front and typed --check for fresh previews"
+default_on = true
+
+[[unit.file]]
+source = "tooling/camera/extension/camera-default.m"
+build = "cc"
+arch = "arm64"
+cflags = ["-fobjc-arc"]
+frameworks = ["Foundation", "AVFoundation"]
+dest = "/usr/local/bin/piano-camera-default"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/camera/extension/com.unixnu.piano-camera-default.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-camera-default.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-camera-runtime"
+about = "read-only CS_OPS_CDHASH verification of the running camera extension against its approved staged hash"
+default_on = true
+
+[[unit.file]]
+source = "tooling/camera/extension/runtime-cdhash.c"
+build = "cc"
+arch = "arm64"
+dest = "/usr/local/bin/piano-camera-runtime"
+mode = "0755"
+
+
+[[unit]]
+name = "piano-passd-policy"
+about = "UID 501 passd disable + bootout, with original override restored when the unit is removed; native lacks the AppleKeyStore unlock contract (docs/userland.md)"
+default_on = true
+
+[[unit.file]]
+source = "tooling/userland/piano-passd-policy.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-passd-policy"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/userland/com.unixnu.piano-passd-policy.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-passd-policy.plist"
+mode = "0644"
+
+[[unit]]
+name = "pianousb-shell"
+about = "the root shell on PianoDwc3's user pipe (docs/drivers/usb-device-debug.md section 6); exits at once without the kernel argument piano-usb-shell=1"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/pianousb-shell/pianousb-shell.c"
+build = "cc"
+inputs = ["package/include/PianoBootArgs.h"]
+arch = "arm64"
+dest = "/usr/local/libexec/pianousb-shell"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/pianousb-shell/com.unixnu.pianousb-shell.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.pianousb-shell.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-lw-quiet"
+about = "holds Apple's audiomxd (SIGSTOP) while nobody is logged in: its BTAudioRoutingRequest retry loop at the login window burns ~1.3 cores (LT-D10); continued at login; off with piano-lw-quiet=0"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-lw-quiet/piano-lw-quiet.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-lw-quiet"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-lw-quiet/com.unixnu.piano-lw-quiet.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-lw-quiet.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-usbnet-address"
+about = "the USB network's debug address 169.254.80.2/16 kept through configd's own configuration of the interface (its SystemConfiguration service set Manual, then 600 s of re-checks; docs/drivers/usb-device-debug.md section 14.9); exits at once without piano-usb-net"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-usbnet-address/piano-usbnet-address.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-usbnet-address"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-usbnet-address/piano-bootargs.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-bootargs.sh"
+mode = "0644"
+
+[[unit.file]]
+source = "tooling/native/piano-usbnet-address/com.unixnu.piano-usbnet-address.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-usbnet-address.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-data-concurrent"
+about = "the direct Data store switched to concurrent admission once per boot, after the mount and the store's state 2 (data-store-concurrent=2 keeps the mount serial: the path qualified by dab-r2/dab-w1 and the power cut; docs/data-store.md \"Concurrent mode at boot\"); nothing without machdep.piano_data_concurrent, on volatile Data or another store state; never switches back; disabled by removing PIANO_DATA_CONCURRENT_AT_BOOT from its plist"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-data-concurrent/piano-data-concurrent.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-data-concurrent"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-data-concurrent/com.unixnu.piano-data-concurrent.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-data-concurrent.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-policy-agent"
+about = "PianoPolicy's agent (docs/policy.md section 4): Low Power Mode into machdep.piano_policy_lpm, display sleep on a cover closed without sleep, the power state of background services (section 4.1); event driven"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-policy-agent/piano-policy-agent.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-policy-agent"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-policy-agent/com.unixnu.piano-policy-agent.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-policy-agent.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-slim-session"
+about = "piano-policy-agent's login hook (docs/policy.md section 4.1): an Aqua agent that posts com.unixnu.piano.slim.session once per login, so the agent applies Save to the new session's jobs"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-policy-agent/com.unixnu.piano-slim-session.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-slim-session.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-rotated"
+about = "PianoAuto's display rotation agent (docs/drivers/sensors.md section 5a); exits at once without the kernel argument piano-rotate"
+default_on = true
+
+[[unit.file]]
+build = "script"
+command = ["tooling/k27/build-piano-rotated.sh"]
+output = "out/piano-rotated/piano-rotated"
+inputs = ["tooling/k27/build-piano-rotated.sh", "package/PianoAuto/*.[ch]", "package/PianoAuto/daemon/*", "package/PianoAuto/tests/*",
+          "package/PianoSensors/*.[ch]", "package/PianoBacklight/*.h", "package/include/*.h"]
+dest = "/usr/local/libexec/piano-rotated"
+mode = "0755"
+
+[[unit.file]]
+source = "package/PianoAuto/daemon/com.unixnu.piano-rotated.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-rotated.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-torch"
+about = "the rear torch from macOS (docs/drivers/torch.md section 5): sudo piano-torch on|off|toggle|status; needs PianoTorch at piano-torch=2"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-torch/piano-torch.c"
+build = "cc"
+arch = "arm64"
+frameworks = ["IOKit", "CoreFoundation"]
+dest = "/usr/local/bin/piano-torch"
+mode = "0755"
+
+[[unit]]
+name = "piano-ir"
+about = "the IR transmitter from macOS (docs/drivers/ir.md section 3): sudo piano-ir status|raw|nec|blink; sends need PianoIR at piano-ir=2"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-ir/piano-ir.c"
+build = "cc"
+arch = "arm64"
+cflags = ["-I", "package/PianoIR"]
+inputs = ["package/PianoIR/IrWave.h", "package/PianoIR/PianoIRClient.h"]
+frameworks = ["IOKit", "CoreFoundation"]
+dest = "/usr/local/bin/piano-ir"
+mode = "0755"
+
+[[unit]]
+name = "piano-camera-grab"
+about = "one capture per camera through PianoCamera's user client (docs/drivers/camera.md section 4.5): sudo piano-camera-grab [front|rear|both] writes /private/var/tmp/piano-camera-<sensor>.ppm; its job runs once at boot only with the kernel arguments piano-camera=5 piano-camera-grab=1 and prints its results and thumbnails on the console"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-camera-grab/piano-camera-grab.c"
+build = "cc"
+arch = "arm64"
+cflags = ["-I", "package/PianoCamera"]
+frameworks = ["IOKit", "CoreFoundation"]
+dest = "/usr/local/bin/piano-camera-grab"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-camera-grab/com.unixnu.piano-camera-grab.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-camera-grab.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-pmset-defaults"
+about = "the recommended pmset timers (docs/policy.md section 7) set once per power source, unless the owner set that source's timers first"
+default_on = true
+
+[[unit.file]]
+source = "tooling/userland/piano-pmset-defaults.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-pmset-defaults"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/userland/com.unixnu.piano-pmset-defaults.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-pmset-defaults.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-keyboard-type"
+about = "the keyboard cover, the touch screen and the USB debug keyboard known to loginwindow as ANSI (missing keys of /Library/Preferences/com.apple.keyboardtype.plist only), so a Data store without them never opens Keyboard Setup Assistant (2026-11-21)"
+default_on = true
+
+[[unit.file]]
+source = "tooling/userland/piano-keyboard-type.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-keyboard-type"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/userland/com.unixnu.piano-keyboard-type.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-keyboard-type.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-login-front"
+about = "once at login, the Finder brought to the front: on the owner's Data the session could start with AccessibilityUIServer frontmost, which keeps the menu bar off the screen (2026-11-13)"
+default_on = true
+
+[[unit.file]]
+source = "tooling/userland/piano-login-front/piano-login-front.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-login-front"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/userland/piano-login-front/com.unixnu.piano-login-front.plist"
+build = "copy"
+dest = "/Library/LaunchAgents/com.unixnu.piano-login-front.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-still-wallpaper"
+about = "Apple's stock default still picture (the system volume's DefaultDesktop.heic, converted once a boot; one-colour fallback): writes absent wallpaper choices and replaces only our earlier UniXNU Still/generated choices, never the user's; no software video decode"
+default_on = true
+
+[[unit.file]]
+source = "tooling/k27/still-wallpaper.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-still-wallpaper"
+mode = "0755"
+
+[[unit.file]]
+build = "script"
+command = ["python3", "tooling/k27/still-wallpaper.py", "out/still-wallpaper"]
+output = "out/still-wallpaper/still.png"
+inputs = ["tooling/k27/still-wallpaper.py"]
+dest = "/usr/local/share/piano/wallpaper/still.png"
+mode = "0644"
+trust = false
+
+[[unit.file]]
+build = "script"
+command = ["python3", "tooling/k27/still-wallpaper.py", "out/still-wallpaper"]
+output = "out/still-wallpaper/Metadata.plist"
+inputs = ["tooling/k27/still-wallpaper.py"]
+dest = "/usr/local/share/piano/wallpaper/Metadata.plist"
+mode = "0644"
+trust = false
+
+[[unit.file]]
+build = "script"
+command = ["python3", "tooling/k27/still-wallpaper.py", "out/still-wallpaper"]
+output = "out/still-wallpaper/Index.plist"
+inputs = ["tooling/k27/still-wallpaper.py"]
+dest = "/usr/local/share/piano/wallpaper/Index.plist"
+mode = "0644"
+trust = false
+
+[[unit.file]]
+source = "tooling/userland/com.unixnu.piano-still-wallpaper.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-still-wallpaper.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-wifi-controls"
+about = "hands the protected boot-ON radio to ordinary desktop menu policy after stable console login, published AirPort state and raw ON; no power or location-policy override"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-controls/piano-wifi-controls.c"
+build = "cc"
+arch = "arm64"
+frameworks = ["CoreFoundation", "SystemConfiguration"]
+dest = "/usr/local/libexec/piano-wifi-controls"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-controls/com.unixnu.piano-wifi-controls.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-wifi-controls.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-brightness-sync"
+about = "CoreBrightness and PianoBacklight's automatic mode agree (the Control Center slider shows the panel's real brightness): holds the kext's lease, reports the user's moves seen in CoreBrightness's level, syncs CoreBrightness to the settled automatic level; inert unless PianoBacklight is native with automatic brightness"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-brightness-sync/piano-brightness-sync.m"
+build = "cc"
+inputs = ["package/include/PianoBootArgs.h", "tooling/native/piano-brightness-sync/SyncPolicy.h"]
+arch = "arm64"
+cflags = ["-fobjc-arc"]
+frameworks = ["Foundation", "IOKit"]
+dest = "/usr/local/libexec/piano-brightness-sync"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-brightness-sync/com.unixnu.piano-brightness-sync.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-brightness-sync.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-wifi-supplicant"
+about = "the WPA2-Personal key handshake of PianoWifi's station over its 802.1X port (docs/drivers/wifi.md section 13.7): reads the root-only join profile, answers the four-way and group handshakes, hands the keys to the kext and opens the port; logs states and lengths only"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-supplicant/piano-wifi-supplicant.c"
+build = "cc"
+arch = "arm64"
+dest = "/usr/local/libexec/piano-wifi-supplicant"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-supplicant/com.unixnu.piano-wifi-supplicant.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-wifi-supplicant.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-login-readiness"
+about = "fail-closed selected-account and focused secure-field proof for the host login tool; no password values read"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-login-readiness.c"
+build = "cc"
+frameworks = ["ApplicationServices"]
+arch = "arm64"
+dest = "/usr/local/libexec/piano-login-readiness"
+mode = "0755"
+
+[[unit]]
+name = "piano-wifi-join"
+about = "native Wi-Fi profile provisioning and one CoreWLAN fallback after airportd adopts the interface; fallback requires a fresh SET20"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-join/piano-wifi-join.m"
+frameworks = ["Foundation", "CoreWLAN", "Security", "CoreLocation"]
+cflags = ["-fobjc-arc"]
+inputs = ["tooling/native/piano-wifi-join/BootJoin.h", "package/PianoWifi/WifiProfile.h"]
+build = "cc"
+arch = "arm64"
+dest = "/usr/local/libexec/piano-wifi-join"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-wifi-join/com.unixnu.piano-wifi-join.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-wifi-join.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-airportd-kick"
+about = "waits for airportd to adopt PianoWifi80211 on native Wi-Fi boots; kicks the daemon only if adoption stalls, then starts the Wi-Fi helper"
+default_on = true
+
+[[unit.file]]
+source = "tooling/userland/piano-airportd-kick/piano-airportd-kick.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-airportd-kick"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/userland/piano-airportd-kick/com.unixnu.piano-airportd-kick.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-airportd-kick.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-wifi"
+about = "the Wi-Fi command-line tool of docs/drivers/wifi.md section 13.1 (scan, join, status over PianoWifi's control socket); not written yet"
+status = "planned"
+default_on = true
+
+[[unit]]
+name = "piano-charge-config"
+about = "administrator-only atomic charging health thresholds and fixed/PPS buck mode; optional saved daily configuration, no raw hardware writes"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-charge-config/piano-charge-config.c"
+build = "cc"
+arch = "arm64"
+frameworks = ["IOKit", "CoreFoundation"]
+dest = "/usr/local/bin/piano-charge-config"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-charge-config/com.unixnu.piano-charge-config.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/com.unixnu.piano-charge-config.plist"
+mode = "0644"

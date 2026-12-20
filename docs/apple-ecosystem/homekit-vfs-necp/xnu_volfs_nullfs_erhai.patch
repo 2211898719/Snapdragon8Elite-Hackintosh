@@ -8,7 +8,7 @@ Rebased from reference/onepluspad-2pro-macos (erhai v0.7.1, 70bcdae):
   kernel/patches/xnu-12377.121.6/local/config-enable-nullfs-in-FILESYS_BASE-for-macOS-App-Transloca.patch
 
 Target Debian XNU tree (100% read-only verification):
-  /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu
+  ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu
 
 Status of nullfs in Debian piano k273 XNU:
 - ALREADY PRESENT in Debian XNU:

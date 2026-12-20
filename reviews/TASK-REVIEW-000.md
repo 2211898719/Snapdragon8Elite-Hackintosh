@@ -16,7 +16,7 @@ STATUS: CHANGES_REQUESTED
 
 ### attempt 1 — 权限拒绝 1061
 
-- 命令：`/Users/joney/.local/bin/agx chat --mode webchannel -m carbon -e max --feature-mode remy --output-format json`，包经 stdin 传入。
+- 命令：`~/.local/bin/agx chat --mode webchannel -m carbon -e max --feature-mode remy --output-format json`，包经 stdin 传入。
 - 原始 JSON：`docs/handoff/review-material/TASK-REVIEW-000/agx-raw-attempt1-1061.json`（与 `agx-raw.json` 相同副本）。
 - 校验结果：`ok=false`，`errors=[{code: 1061.0, message: "The caller does not have permission"}]`，`timed_out=false`，`channel=webchannel`，`text_len=0`，`model="Carbon (ultra)"`。
 - 门禁判定：FAIL。`model` 不是 `4 Carbon` / `4 Carbon (ultra)`；`ok`/`errors`/`text` 均不满足。未产出任何审查正文。

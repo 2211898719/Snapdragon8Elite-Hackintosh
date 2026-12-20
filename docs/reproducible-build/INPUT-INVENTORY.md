@@ -342,7 +342,7 @@ confirmed. Nothing in `detect-layout.py` or `plan.py` writes.
 | `native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/vendor_nmv2/include/nmv2_transport.h` | `d1d59f23…` | `bb4dc641af9f144dc9b13bdec03b9730a030e21e892aeab6e93e48ffdf735b39` |
 
 Owner: metal-phase2. Recovery: pre-round4 backups in
-`/home/piano/bo-lifetime-validation/pre-round4/`. Kernel sources unchanged
+`~/bo-lifetime-validation/pre-round4/`. Kernel sources unchanged
 this round (`NativeAdrenoSubmit.cpp` `580fce31…`, `NativeAdrenoVm.cpp`
 `d5674046…`, `NativeAdrenoRing.cpp` `9808c73c…`).
 

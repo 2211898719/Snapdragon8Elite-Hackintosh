@@ -1,7 +1,7 @@
 #!/bin/bash
-# Run on 204 inside /home/piano/piano-macos-build/apple-ecosystem/icloud-keystore/r8-25308 (read-only wrt $SRC).
+# Run on 204 inside ~/piano-macos-build/apple-ecosystem/icloud-keystore/r8-25308 (read-only wrt $SRC).
 set -euo pipefail
-SRC=/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
+SRC=~/piano-macos-build/Snapdragon8Elite-Hackintosh
 W=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$W/a/package/ARMPlatformStandIn" "$W/b/package/ARMPlatformStandIn"
 cp "$SRC/package/ARMPlatformStandIn/KeyStoreStandIn.cpp" "$W/a/package/ARMPlatformStandIn/"

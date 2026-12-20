@@ -16,3 +16,19 @@ Welcome. Before running commands or planning changes in this repository, read th
 - NEVER inspect, pull, cherry-pick, or merge newer upstream commits from the Xiaomi Pad 8 Pro (`UniXNU-xiaomipad8pro`) author's repo; freely reference local smooth Debian Linux on this same hardware, the full public GitHub OSS ecosystem, and `https://github.com/yzddmr6/onepluspad-2pro-macos` as one reference among many (never wholesale-copied; keep only net-positive changes).
 - NEVER run CLT stubs (`/usr/bin/python3`, `clang`, `swift`, `lipo`) or wildcard `/usr/sbin/sysctl machdep` on tablet macOS; pace `COM5` writes with `tools/windows/com5_run.ps1`.
 - ALWAYS execute independent tasks with parallel subagents (`Agent` / `spawn_agent` / `invoke_subagent`) using disjoint file ownership and `JOBS=2` on Debian (`piano-debian`).
+
+## Monorepo Git hygiene (mandatory)
+
+- `main` stays clean and protected: work on `feature/*` / `fix/*`
+  branches, merge via clean commits only.
+- Before any build: `git status --porcelain` must be empty
+  (`--check-git-clean`). Before any device boot: run
+  `python3 tools/check-kc-gates.py` — the 5 KC/image binary hard
+  gates must all pass.
+- Before any push: run the zero-leak scan and
+  `python3 tools/repro-check.py`. No uncommitted patches, no
+  proprietary blobs/binaries/`.o`/`.bak`, no personal paths.
+- First-party monorepo only: drivers in `drivers/`, Metal V2 in
+  `metal-v2/`, kernel in `k27/`, toolchain in `tooling/`, configs
+  in `configs/`, entry points in `tools/`. No `src/` submodule
+  dependency remains; upstream provenance is attribution only.

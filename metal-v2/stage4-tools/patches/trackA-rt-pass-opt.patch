@@ -1,0 +1,885 @@
+--- cpp/pm4-a740/include/pm4_a740/ib_writer.hpp.bak-pre-trackA	2026-12-11 16:18:05
++++ cpp/pm4-a740/include/pm4_a740/ib_writer.hpp	2026-12-11 20:15:40
+@@ -14,6 +14,8 @@
+ #include "pm4_a740/gmem_a740.h"
+ #include "pm4_a740/mesa_a740_regs.hpp"
+ #include "pm4_a740/pm4_a740_cabi.h"
++
++extern "C" uint32_t x1e_ws_trackA_flags(void);
+ 
+ namespace nm::pm4 {
+ 
+@@ -266,6 +268,22 @@
+     void set_sysmem_ccu_cntl_emitted(bool v) { sysmem_ccu_cntl_emitted_ = v; if (!v) sysmem_mrt_dirty_mask_ = 0xFFu; }
+     [[nodiscard]] uint8_t sysmem_mrt_dirty_mask() const { return sysmem_mrt_dirty_mask_; }
+     void set_sysmem_mrt_dirty_mask(uint8_t m) { sysmem_mrt_dirty_mask_ = m; }
++    // X1E_TRACKA_STATE: fine-grained dirty domains & lightweight SYSMEM chain state
++    void mark_ccu_depth_dirty() { dirty_ccu_depth_ = true; }
++    void mark_uche_write_dirty() { dirty_uche_writes_ = true; }
++    void mark_blit_dirty() { dirty_blit_ = true; }
++    [[nodiscard]] bool dirty_ccu_depth() const { return dirty_ccu_depth_; }
++    [[nodiscard]] bool dirty_uche_writes() const { return dirty_uche_writes_; }
++    [[nodiscard]] bool dirty_blit() const { return dirty_blit_; }
++    [[nodiscard]] bool sysmem_fast_chain() const { return sysmem_fast_chain_; }
++    void set_sysmem_fast_chain(bool v, uint32_t gras_sc_val = 0u) {
++        sysmem_fast_chain_ = v;
++        if (v) sysmem_fast_gras_sc_ = gras_sc_val;
++    }
++    [[nodiscard]] uint32_t sysmem_fast_gras_sc() const { return sysmem_fast_gras_sc_; }
++    void invalidate_sysmem_fast_chain() { sysmem_fast_chain_ = false; }
++    // Force active pass ID swap when coalescing adjacent identical-RT passes
++    void coalesce_pass_id(uint32_t new_pass_id) { active_pass_id_ = new_pass_id; }
+ 
+     // Emit lightweight SYSMEM RB-color -> TPL1 framebuffer-fetch barrier:
+     // CCU_CLEAN_COLOR + CP_WAIT_MEM_WRITES + CP_WAIT_FOR_IDLE + CACHE_INVALIDATE7
+@@ -346,6 +364,11 @@
+     bool hw_3d_init_emitted_ = false;
+     bool sysmem_ccu_cntl_emitted_ = false; // X1E_SYSMEM_TURBO_MEMBER
+     uint8_t sysmem_mrt_dirty_mask_ = 0xFFu; // X1E_B4_MRT_DIRTY_MASK
++    bool dirty_ccu_depth_ = false;
++    bool dirty_uche_writes_ = false;
++    bool dirty_blit_ = false;
++    bool sysmem_fast_chain_ = false;
++    uint32_t sysmem_fast_gras_sc_ = 0u;
+     bool in_barrier_emit_ = false;
+     bool barrier_uche_flushed_ = false;
+     bool barrier_ccu_flushed_ = false;
+--- cpp/pm4-a740/src/ib_writer.cpp.bak-pre-trackA	2026-12-11 16:18:05
++++ cpp/pm4-a740/src/ib_writer.cpp	2026-12-11 20:15:40
+@@ -106,6 +106,11 @@
+     hw_3d_init_emitted_ = false;
+     sysmem_ccu_cntl_emitted_ = false; // X1E_SYSMEM_TURBO_OPEN
+     sysmem_mrt_dirty_mask_ = 0xFFu;
++    dirty_ccu_depth_ = false;
++    dirty_uche_writes_ = false;
++    dirty_blit_ = false;
++    sysmem_fast_chain_ = false;
++    sysmem_fast_gras_sc_ = 0u;
+     reset_barrier_state();
+     current_segment_ib2_dwords_ = 0;
+     seg_bo_index_.reset();
+@@ -668,31 +673,39 @@
+         return emit_pkt7(CP_EVENT_WRITE7, &w0, 1);
+     };
+ 
++    const bool t1_precise = (x1e_ws_trackA_flags() & 0x01u) != 0u;
++    const bool emit_depth_clean = !t1_precise || dirty_ccu_depth_;
++    const bool emit_blit_clean = !t1_precise || dirty_blit_;
++    const bool emit_uche_clean = !t1_precise || dirty_uche_writes_;
+     if (want_ccu_clean) {
+         NmEmitStatus st = emit_ev(CCU_CLEAN_COLOR);
+         if (st != NM_EMIT_OK) return st;
+-        // Also flush depth CCU so UBWC/Sysmem Depth32F writes land before TPL1/A2D reads (#225).
+-        st = emit_ev(CCU_CLEAN_DEPTH);
+-        if (st != NM_EMIT_OK) return st;
+-        // On A7XX, clean blit/resolve cache (FD_CCU_CLEAN_BLIT_CACHE) so A2D clear/copy/resolve
+-        // writes are visible via UCHE/TPL1.
+-        st = emit_ev(CCU_RESOLVE_CLEAN);
+-        if (st != NM_EMIT_OK) return st;
++        if (emit_depth_clean) {
++            st = emit_ev(CCU_CLEAN_DEPTH);
++            if (st != NM_EMIT_OK) return st;
++        }
++        if (emit_blit_clean) {
++            st = emit_ev(CCU_RESOLVE_CLEAN);
++            if (st != NM_EMIT_OK) return st;
++        }
+     }
+-    if (want_uche_clean) {
+-        if (!want_ccu_clean) {
++    if (want_uche_clean && emit_uche_clean) {
++        if (!want_ccu_clean && emit_blit_clean) {
+             NmEmitStatus st = emit_ev(CCU_RESOLVE_CLEAN);
+             if (st != NM_EMIT_OK) return st;
+         }
+         if (is_a750()) {
+-            // Adreno 750 ubwc_coherency_quirk (Mesa tu_cmd_buffer.cc:10298):
+-            // emit CACHE_CLEAN before WFI + CACHE_INVALIDATE7.
+             NmEmitStatus st = emit_ev(CACHE_CLEAN);
+             if (st != NM_EMIT_OK) return st;
+         } else {
+             NmEmitStatus st = emit_ev(CACHE_FLUSH7);
+             if (st != NM_EMIT_OK) return st;
+         }
++    }
++    if (t1_precise) {
++        if (want_ccu_clean && emit_depth_clean) dirty_ccu_depth_ = false;
++        if ((want_ccu_clean || want_uche_clean) && emit_blit_clean) dirty_blit_ = false;
++        if (want_uche_clean && emit_uche_clean) dirty_uche_writes_ = false;
+     }
+ 
+     // X1E_B4_ONE_WFI_FULL_BARRIER: In mode >= 8 follow Mesa tu6_emit_flushes (single trailing WFI).
+@@ -718,8 +731,10 @@
+         if (want_ccu_inv) {
+             NmEmitStatus st = emit_ev(CCU_INVALIDATE_COLOR);
+             if (st != NM_EMIT_OK) return st;
+-            st = emit_ev(CCU_INVALIDATE_DEPTH);
+-            if (st != NM_EMIT_OK) return st;
++            if (emit_depth_clean) {
++                st = emit_ev(CCU_INVALIDATE_DEPTH);
++                if (st != NM_EMIT_OK) return st;
++            }
+         }
+         if (want_uche_inv) {
+             NmEmitStatus st = emit_ev(CACHE_INVALIDATE7);
+--- cpp/pm4-a740/src/sysmem_3d.cpp.bak-pre-trackA	2026-12-11 16:18:05
++++ cpp/pm4-a740/src/sysmem_3d.cpp	2026-12-11 20:15:40
+@@ -1117,7 +1117,11 @@
+     }
+     // X1E_SYSMEM_TURBO_BEGIN: lightweight clear sync & cached static RB_CCU_CNTL (mode >= 5)
+     const uint32_t x1eTurboMode = x1e_ws_gmem_live_mode();
++    const uint32_t x1eTrackA = x1e_ws_trackA_flags();
++    if (pl.has_depth_stencil) writer.mark_ccu_depth_dirty();
+     if (emitted_clear) {
++        writer.mark_blit_dirty();
++        writer.invalidate_sysmem_fast_chain();
+         if (x1eTurboMode >= 5u) {
+             NmEmitStatus st_clr = writer.emit_a740_sysmem_clear_barrier(emitted_ds_clear);
+             if (st_clr != NM_EMIT_OK) return st_clr;
+@@ -1134,6 +1138,73 @@
+         }
+     }
+ 
++    // X1E_TRACKA_FAST_CHAIN: when T3 (0x04) is active and we are already in 1x color-only
++    // single-MRT SYSMEM DIRECT_RENDER state (no intervening A2D clear / GMEM / compute / split),
++    // skip ~45 unchanged static registers + CP_SET_MARKER + LRZ_Q_CACHE_INVALIDATE.
++    const bool fast_chain_eligible =
++        ((x1eTrackA & 0x04u) != 0u) && (x1eTurboMode >= 8u) &&
++        !emitted_clear && !pl.has_depth_stencil && (samples == 1u) &&
++        (pl.color_count == 1u) && (pl.colors[0].pixel_format != NM_FMT_NONE) &&
++        (writer.sysmem_mrt_dirty_mask() == 1u);
++    const bool use_fast_chain = fast_chain_eligible && writer.sysmem_fast_chain();
++    if (use_fast_chain) {
++        const auto gras_sc_fc = GRAS_SC_CNTL(
++            A7XX,
++            .single_prim_mode = (raster_order_feedback && x1eTurboMode < 9u) ? FLUSH_PER_OVERLAP_AND_OVERWRITE : NO_FLUSH,
++            .raster_mode = TYPE_TILED,
++            .raster_direction = LR_TB,
++            .sequenced_thread_distribution = DIST_SCREEN_COORD,
++            .ccusinglecachelinesize = 2,
++        );
++        if (static_cast<uint32_t>(gras_sc_fc.value) != writer.sysmem_fast_gras_sc()) {
++            NmEmitStatus fst = writer.emit_reg32(gras_sc_fc);
++            if (fst != NM_EMIT_OK) return fst;
++            writer.set_sysmem_fast_chain(true, static_cast<uint32_t>(gras_sc_fc.value));
++        }
++        const auto win_tl_fc = GRAS_SC_WINDOW_SCISSOR_TL(A7XX, .x = 0, .y = 0);
++        const auto win_br_fc = GRAS_SC_WINDOW_SCISSOR_BR(A7XX, .x = pl.render_width - 1, .y = pl.render_height - 1);
++        const auto &att0 = pl.colors[0];
++        enum a3xx_color_swap sw0{};
++        enum a6xx_2d_ifmt ifmt0{};
++        bool srgb0 = false;
++        const auto hw_fmt0 = map_color_format(att0.pixel_format, sw0, ifmt0, srgb0);
++        const bool ubwc0 = color_is_ubwc[0];
++        const auto tile0 = (ubwc0 || att0.layout == NM_LAYOUT_TILED_6_3) ? TILE6_3 : TILE6_LINEAR;
++        const enum a3xx_color_swap eff_sw0 = (tile0 != TILE6_LINEAR) ? WZYX : sw0;
++        const uint64_t pixel_va0 = ubwc0 ? (att0.va + color_ubwc[0].pixel_offset) : att0.va;
++        const auto info0 = RB_MRT_BUF_INFO(A7XX, 0, .color_format = hw_fmt0, .color_tile_mode = tile0,
++                                           .color_swap = eff_sw0, .losslesscompen = ubwc0);
++        const auto pitch0 = A6XX_RB_MRT_PITCH(0, .rb_mrt_pitch = att0.stride_bytes);
++        const uint32_t arr_pitch0 = ubwc0
++            ? color_ubwc[0].pixel_layer_size
++            : (att0.layout == NM_LAYOUT_TILED_6_3
++                ? (att0.array_pitch_bytes ? att0.array_pitch_bytes : color_tiled[0].layer_size)
++                : (att0.array_pitch_bytes ? att0.array_pitch_bytes : (att0.stride_bytes * att0.height)));
++        const auto apitch0 = A6XX_RB_MRT_ARRAY_PITCH(0, .rb_mrt_array_pitch = arr_pitch0);
++        const auto base0 = pack_A6XX_RB_MRT_BASE(0, {.qword = pixel_va0});
++        const auto gmem0 = A6XX_RB_MRT_BASE_GMEM(0, .dword = 0);
++        const auto cflag_addr0 = pack_A6XX_RB_COLOR_FLAG_BUFFER_ADDR(0, {.qword = ubwc0 ? att0.va : 0u});
++        const auto cflag_pitch0 = A6XX_RB_COLOR_FLAG_BUFFER_PITCH(0, .dword = ubwc0 ? color_ubwc[0].flag_pitch_reg_val : 0u);
++        const auto lrz_mrt0_fc = GRAS_LRZ_MRT_BUFFER_INFO_0(A7XX, .color_format = hw_fmt0);
++        const std::pair<uint32_t, uint32_t> fc_bunch[] = {
++            {win_tl_fc.reg, static_cast<uint32_t>(win_tl_fc.value)},
++            {win_br_fc.reg, static_cast<uint32_t>(win_br_fc.value)},
++            {info0.reg, static_cast<uint32_t>(info0.value)},
++            {pitch0.reg, static_cast<uint32_t>(pitch0.value)},
++            {apitch0.reg, static_cast<uint32_t>(apitch0.value)},
++            {base0.reg, static_cast<uint32_t>(base0.value & 0xFFFFFFFFu)},
++            {base0.reg + 1, static_cast<uint32_t>((base0.value >> 32) & 0xFFFFFFFFu)},
++            {gmem0.reg, static_cast<uint32_t>(gmem0.value)},
++            {cflag_addr0.reg, static_cast<uint32_t>(cflag_addr0.value & 0xFFFFFFFFu)},
++            {cflag_addr0.reg + 1, static_cast<uint32_t>((cflag_addr0.value >> 32) & 0xFFFFFFFFu)},
++            {cflag_pitch0.reg, static_cast<uint32_t>(cflag_pitch0.value)},
++            {lrz_mrt0_fc.reg, static_cast<uint32_t>(lrz_mrt0_fc.value)},
++        };
++        NmEmitStatus fst = writer.emit_context_reg_bunch(fc_bunch, sizeof(fc_bunch) / sizeof(fc_bunch[0]));
++        if (fst != NM_EMIT_OK) return fst;
++        return emit_metal_default_dynamic_state(writer, pl.render_width, pl.render_height);
++    }
++    writer.invalidate_sysmem_fast_chain();
+     // 2. Align Sysmem 3D pass begin 1:1 with Mesa Turnip tu6_sysmem_render_begin (tu_cmd_buffer.cc:3295-3326):
+     //    Emit WFI + RB_CCU_CNTL only when not already configured on this IB1 segment.
+     NmEmitStatus st = NM_EMIT_OK;
+@@ -1489,6 +1560,11 @@
+ 
+     st = writer.emit_context_reg_bunch(bunch);
+     if (st != NM_EMIT_OK) return st;
++    if (((x1eTrackA & 0x04u) != 0u) && (x1eTurboMode >= 8u) &&
++        !pl.has_depth_stencil && (samples == 1u) &&
++        (pl.color_count == 1u) && (pl.colors[0].pixel_format != NM_FMT_NONE)) {
++        writer.set_sysmem_fast_chain(true, static_cast<uint32_t>(gras_sc.value));
++    }
+ 
+     // Reset full Metal default dynamic render-encoder state at every Sysmem pass begin
+     // so zero depth/stencil/blend-color/depth-bias/cull/winding/clip/viewport/prefetch/restart
+@@ -1508,9 +1584,11 @@
+         if (st != NM_EMIT_OK) return st;
+     }
+ 
+-    const uint32_t skip_ib2_off = 0u;
+-    st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_GLOBAL, &skip_ib2_off, 1);
+-    if (st != NM_EMIT_OK) return st;
++    if (!(skip_barrier && writer.sysmem_fast_chain() && ((x1e_ws_trackA_flags() & 0x04u) != 0u))) {
++        const uint32_t skip_ib2_off = 0u;
++        st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_GLOBAL, &skip_ib2_off, 1);
++        if (st != NM_EMIT_OK) return st;
++    }
+ 
+     const uint32_t dis_ds[3] = {
+         static_cast<uint32_t>(CP_SET_DRAW_STATE__0(0, .count = 0, .disable_all_groups = true, .group_id = 0).value),
+--- cpp/pm4-a740/src/emitter.cpp.bak-pre-trackA	2026-12-11 16:33:40
++++ cpp/pm4-a740/src/emitter.cpp	2026-12-11 20:15:40
+@@ -74,6 +74,7 @@
+ // X1E_WS_GMEM_LIVE_TOGGLE: 2-second cached runtime mode from /Library/GPUBundles/x1e_ws_gmem_mode
+ } // anonymous namespace
+ // 0 = baseline, 1 = keep FB-fetch in GMEM, 2 = keep ALL 1x & FB-fetch in GMEM, 3 = prefer SYSMEM 1x
++static std::atomic<uint32_t> g_x1e_trackA_flags{63u};
+ uint32_t x1e_ws_gmem_live_mode_impl() {
+     static std::atomic<uint64_t> sLastNs{0ULL};
+     // X1E_6LAYER_DEFAULT_MODE5: SYSMEM 1x turbo + lightweight barriers (validated 21/21 pixel_regression PASS)
+@@ -91,6 +92,16 @@
+             if (ch >= '0' && ch <= '9') m = static_cast<uint32_t>(ch - '0'); // X1E_SYSMEM_TURBO_MODES
+         }
+         sMode.store(m, std::memory_order_relaxed);
++        // X1E_TRACKA_FLAGS: 2s hot-toggleable bitmask from /Library/GPUBundles/x1e_ws_trackA_flags
++        uint32_t tf = 63u;
++        if (FILE *tfp = std::fopen("/Library/GPUBundles/x1e_ws_trackA_flags", "rb")) {
++            char buf[32] = {};
++            if (std::fgets(buf, sizeof(buf), tfp)) {
++                tf = static_cast<uint32_t>(std::strtoul(buf, nullptr, 0));
++            }
++            std::fclose(tfp);
++        }
++        g_x1e_trackA_flags.store(tf, std::memory_order_relaxed);
+         // X1E_WS_XRAY_PROF: one-shot gated profiler (zero overhead when file absent)
+         if (FILE *pfp = std::fopen("/Library/GPUBundles/x1e_ws_prof", "rb")) {
+             int tok = 0;
+@@ -109,6 +120,10 @@
+ }
+ std::atomic<int> g_x1e_ws_prof_last_tok{0};
+ std::atomic<int> g_x1e_ws_prof_rem{0};
++extern "C" uint32_t x1e_ws_trackA_flags(void) {
++    (void)x1e_ws_gmem_live_mode_impl();
++    return g_x1e_trackA_flags.load(std::memory_order_relaxed);
++}
+ namespace {
+ 
+ bool pre_vsc_fb_guard_disabled() {
+@@ -877,6 +892,13 @@
+     uint32_t x1e_prof_fl_ovl = 0, x1e_prof_fl_clr = 0, x1e_prof_fl_ds = 0, x1e_prof_fl_np = 0;
+     uint32_t x1e_prof_lazy_yes = 0, x1e_prof_no_uav = 0, x1e_prof_no_ds = 0, x1e_prof_no_48 = 0;
+     uint32_t x1e_prof_fbf_b = 0, x1e_prof_oth_b = 0, x1e_prof_cs = 0, x1e_prof_blt = 0;
++    uint32_t x1e_prof_coal_p = 0, x1e_prof_fast_p = 0;
++    uint32_t x1e_prof_flnp_ops[16] = {};
++    uint32_t x1e_prof_flnp_cnt = 0;
++    uint64_t x1e_prof_px_lin = 0, x1e_prof_px_til = 0, x1e_prof_px_ubw = 0;
++    bool cur_sysmem_coalesce_skip_begin = false;
++    NmRenderPassBeginPayload cur_sysmem_active_rp{};
++    bool cur_sysmem_active_rp_valid = false;
+     if (x1e_prof_armed) {
+         x1e_prof_passes.reserve(128);
+         x1e_prof_rts.reserve(64);
+@@ -1791,12 +1813,39 @@
+                     defer_gfx_barrier = true;
+                 }
+             }
++            const uint32_t x1eTrackA_np = x1e_ws_trackA_flags();
++            if ((x1eTrackA_np & 0x10u) != 0u && cmd.opcode == NM_CMD_BARRIER && !writer.in_pass()) {
++                defer_gfx_barrier = true;
++            }
++            const bool non_3d_cmd = !writer.in_pass() && cmd.opcode != NM_CMD_BEGIN_PASS &&
++                                    cmd.opcode != NM_CMD_NOP && cmd.opcode != NM_CMD_BARRIER &&
++                                    cmd.opcode != NM_CMD_WRITE_TIMESTAMP &&
++                                    cmd.opcode != NM_CMD_SIGNAL_FENCE && cmd.opcode != NM_CMD_WAIT_FENCE &&
++                                    cmd.opcode != NM_CMD_PRESENT_SCANOUT;
++            if (non_3d_cmd) {
++                writer.invalidate_sysmem_fast_chain();
++                if (cmd.opcode == NM_CMD_DISPATCH_COMPUTE || cmd.opcode == NM_CMD_DISPATCH_COMPUTE_INDIRECT) {
++                    writer.mark_uche_write_dirty();
++                } else {
++                    writer.mark_blit_dirty();
++                }
++            }
+             if (!writer.in_pass() && cmd.opcode != NM_CMD_BEGIN_PASS && cmd.opcode != NM_CMD_NOP &&
+                 !defer_gfx_barrier &&
+                 (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth)) {
+-                if (x1e_prof_armed) x1e_prof_fl_np++;
+-                st = flush_sysmem_dirty(true);
+-                if (st != NM_EMIT_OK) return st;
++                if (x1e_prof_armed) {
++                    x1e_prof_fl_np++;
++                    if (x1e_prof_flnp_cnt < 16u) x1e_prof_flnp_ops[x1e_prof_flnp_cnt++] = cmd.opcode;
++                }
++                const bool t1_light_np = ((x1eTrackA_np & 0x01u) != 0u) &&
++                    (cmd.opcode == NM_CMD_SIGNAL_FENCE || cmd.opcode == NM_CMD_WAIT_FENCE ||
++                     cmd.opcode == NM_CMD_PRESENT_SCANOUT);
++                const bool t1_skip_ts = ((x1eTrackA_np & 0x01u) != 0u) &&
++                    (cmd.opcode == NM_CMD_WRITE_TIMESTAMP);
++                if (!t1_skip_ts) {
++                    st = flush_sysmem_dirty(!t1_light_np);
++                    if (st != NM_EMIT_OK) return st;
++                }
+             }
+         }
+         const auto &cmd_relocs = relocs_by_cmd[ci];
+@@ -2279,6 +2328,7 @@
+                     }
+ 
+                     if (rp.render_mode == NM_RENDER_MODE_GMEM) {
++                        writer.invalidate_sysmem_fast_chain();
+                         // X1E_SYSMEM_TURBO_GMEM_FLUSH
+                         if (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth) {
+                             st = flush_sysmem_dirty(true);
+@@ -4071,9 +4121,30 @@
+                             pp.rt_id = rt_id;
+                             pp.draws = prof_draws;
+                             x1e_prof_passes.push_back(pp);
++                            const uint64_t ppx = static_cast<uint64_t>(rp.render_width) * static_cast<uint64_t>(rp.render_height);
++                            if (pp.lay == NM_LAYOUT_UBWC_4) x1e_prof_px_ubw += ppx;
++                            else if (pp.lay == NM_LAYOUT_TILED_6_3) x1e_prof_px_til += ppx;
++                            else x1e_prof_px_lin += ppx;
+                         }
+                     }
+-                    st = emit_sysmem_render_pass_begin_mrt(writer, rp, resolve_colors, resolve_mask, sys_fb_raster_order);
++                    if (cur_sysmem_coalesce_skip_begin) {
++                        // X1E_TRACKA_COALESCE: continuing previous identical-RT SYSMEM pass without HW re-begin!
++                        cur_sysmem_coalesce_skip_begin = false;
++                        st = emit_metal_default_dynamic_state(writer, rp.render_width, rp.render_height);
++                        if (st != NM_EMIT_OK) return st;
++                        if (x1e_prof_armed) x1e_prof_coal_p++;
++                    } else {
++                        const bool was_fast_chain = writer.sysmem_fast_chain();
++                        st = emit_sysmem_render_pass_begin_mrt(writer, rp, resolve_colors, resolve_mask, sys_fb_raster_order);
++                        if (st != NM_EMIT_OK) return st;
++                        if (was_fast_chain && writer.sysmem_fast_chain() && x1e_prof_armed) {
++                            x1e_prof_fast_p++;
++                        }
++                    }
++                    cur_sysmem_active_rp = rp;
++                    cur_sysmem_active_rp_valid = (!rp.has_depth_stencil &&
++                                                  (rp.sample_count <= 1u) && (rp.color_count == 1u) &&
++                                                  (active_sysmem_resolve_mask == 0u));
+                     if (st != NM_EMIT_OK) return st;
+                     if (!cur_pass_oq.slots.empty()) {
+                         st = emit_oq_init(writer, limits.oq_scratch_va,
+@@ -4298,7 +4369,62 @@
+                             else if (sysmem_dirty_ranges.size() >= dirty_cap) x1e_prof_no_48++;
+                         }
+                         if (!x1e_prof_passes.empty()) x1e_prof_passes.back().lazy_ok = can_lazy ? 1u : 0u;
++                    }
++                    // X1E_TRACKA_COALESCE: if T3 (0x04) is enabled and the next render pass
++                    // targets the exact same single-MRT SYSMEM color attachment without CLEAR
++                    // or intervening non-RB->RB work, coalesce them into one HW render pass!
++                    bool coalesce_with_next = false;
++                    if (can_lazy && ((x1e_ws_trackA_flags() & 0x04u) != 0u) && cur_sysmem_active_rp_valid &&
++                        !cur_sysmem_pass_has_depth && !cur_pass_state.lrz.active) {
++                        uint32_t nci = ci + 1u;
++                        bool ok_gap = true;
++                        while (nci < hdr.command_count) {
++                            const auto &nc = commands[nci];
++                            if (nc.opcode == NM_CMD_NOP) { ++nci; continue; }
++                            if (nc.opcode == NM_CMD_BARRIER && nc.pass_id == 0u) {
++                                const uint64_t ss = nc.inline_args[0];
++                                const uint64_t ds = nc.inline_args[1];
++                                constexpr uint64_t kRbOnly = static_cast<uint64_t>(NM_STAGE_COLOR_OUTPUT | NM_STAGE_DEPTH_STENCIL);
++                                if (ss != 0ULL && ds != 0ULL && (ss & ~kRbOnly) == 0ULL && (ds & ~kRbOnly) == 0ULL) {
++                                    ++nci; continue;
++                                }
++                            }
++                            break;
++                        }
++                        if (ok_gap && nci < hdr.command_count && commands[nci].opcode == NM_CMD_BEGIN_PASS) {
++                            const auto &nb = commands[nci];
++                            if (nb.inline_args[3] == 0ULL &&
++                                nb.payload_bytes >= sizeof(NmRenderPassBeginPayload) &&
++                                hdr.payload_offset + nb.payload_offset + sizeof(NmRenderPassBeginPayload) <= batch_len) {
++                                NmRenderPassBeginPayload nrp{};
++                                std::memcpy(&nrp, batch_bytes + hdr.payload_offset + nb.payload_offset, sizeof(nrp));
++                                const auto &ca = cur_sysmem_active_rp.colors[0];
++                                const auto &na = nrp.colors[0];
++                                if (!nrp.has_depth_stencil && nrp.color_count == 1u && nrp.sample_count <= 1u &&
++                                    nrp.render_width == cur_sysmem_active_rp.render_width &&
++                                    nrp.render_height == cur_sysmem_active_rp.render_height &&
++                                    na.va == ca.va && na.pixel_format == ca.pixel_format &&
++                                    na.layout == ca.layout && na.stride_bytes == ca.stride_bytes &&
++                                    na.load_action != NM_LOAD_ACTION_CLEAR &&
++                                    (na.flags & NM_ATT_FLAG_HAS_RESOLVE_TARGET) == 0u &&
++                                    !writer.would_exceed_current_segment(1024u, 32u, 32u, 0u)) {
++                                    coalesce_with_next = true;
++                                }
++                            }
++                        }
+                     }
++                    if (coalesce_with_next) {
++                        cur_sysmem_coalesce_skip_begin = true;
++                        for (const auto &pr : cur_sysmem_pass_ranges) {
++                            sysmem_dirty_ranges.push_back(pr);
++                        }
++                        st = writer.end_pass(pass_id);
++                        if (st != NM_EMIT_OK) return st;
++                        cur_pass_oq = PassOqState{};
++                        cur_pass_state = PassInnerState{};
++                        break;
++                    }
++                    cur_sysmem_active_rp_valid = false;
+                     if (can_lazy) {
+                         st = emit_sysmem_render_pass_end_ex(writer, false, true, false);
+                         if (st == NM_EMIT_OK) {
+@@ -6138,8 +6264,20 @@
+                 const bool clean_ccu = (flush || inv) && !uche_only_hazard;
+                 st = writer.ensure_budget(32, 0, 0, NM_IB_SEG_HAS_POST_BARRIER);
+                 if (st != NM_EMIT_OK) return st;
+-                st = writer.emit_a740_barrier(flush, inv, clean_ccu);
+-                if (st != NM_EMIT_OK) return st;
++                if (((x1e_ws_trackA_flags() & 0x10u) != 0u) && !writer.in_pass() &&
++                    !writer.dirty_uche_writes() && !writer.dirty_blit() && clean_ccu) {
++                    st = writer.emit_a740_sysmem_rb_to_tpl1_barrier(writer.dirty_ccu_depth() || sysmem_dirty_has_depth, false);
++                    if (st != NM_EMIT_OK) return st;
++                    sysmem_dirty_ranges.clear();
++                    sysmem_dirty_has_depth = false;
++                } else {
++                    if (!sysmem_dirty_ranges.empty() || sysmem_dirty_has_depth) {
++                        sysmem_dirty_ranges.clear();
++                        sysmem_dirty_has_depth = false;
++                    }
++                    st = writer.emit_a740_barrier(flush, inv, clean_ccu);
++                    if (st != NM_EMIT_OK) return st;
++                }
+                 break;
+             }
+ 
+@@ -6183,7 +6321,11 @@
+                 if (st != NM_EMIT_OK) return st;
+                 st = attach_cmd_refs();
+                 if (st != NM_EMIT_OK) return st;
+-                st = writer.emit_a740_barrier(true, true, true);
++                if ((x1e_ws_trackA_flags() & 0x01u) != 0u && !writer.dirty_uche_writes() && !writer.dirty_blit()) {
++                    st = writer.emit_a740_sysmem_rb_to_tpl1_barrier(writer.dirty_ccu_depth(), false);
++                } else {
++                    st = writer.emit_a740_barrier(true, true, true);
++                }
+                 if (st != NM_EMIT_OK) return st;
+                 if (event_va != 0ULL) {
+                     const uint32_t mw_pkt[4] = {
+@@ -6246,7 +6388,11 @@
+                 if (st != NM_EMIT_OK) return st;
+                 st = attach_cmd_refs();
+                 if (st != NM_EMIT_OK) return st;
+-                st = writer.emit_a740_barrier(true, false, true);
++                if ((x1e_ws_trackA_flags() & 0x01u) != 0u && !writer.dirty_uche_writes() && !writer.dirty_blit()) {
++                    st = writer.emit_a740_sysmem_rb_to_tpl1_barrier(writer.dirty_ccu_depth(), false);
++                } else {
++                    st = writer.emit_a740_barrier(true, false, true);
++                }
+                 if (st != NM_EMIT_OK) return st;
+                 break;
+             }
+@@ -6310,15 +6456,21 @@
+                     if (pp.draws == 0) c_zero_d++;
+                     if (pp.uav) c_uav_p++;
+                 }
++                char flnp_str[128] = "";
++                int foff = 0;
++                for (uint32_t fi = 0; fi < x1e_prof_flnp_cnt && foff < (int)sizeof(flnp_str) - 8; ++fi) {
++                    foff += std::snprintf(flnp_str + foff, sizeof(flnp_str) - foff, "%s%u", fi ? "," : "", x1e_prof_flnp_ops[fi]);
++                }
+                 os_log(OS_LOG_DEFAULT,
+-                       "x1e-ws-xray HDR mode=%u cmds=%u segs=%zu words=%zu sys=%llu clrP=%u dsP=%u zeroD=%u uavP=%u rts=%zu "
++                       "x1e-ws-xray HDR mode=%u trackA=0x%x cmds=%u segs=%zu words=%zu sys=%llu clrP=%u dsP=%u zeroD=%u uavP=%u rts=%zu coalP=%u fastP=%u "
+                        "PM4: wfi=%u wmw=%u ccuClC=%u ccuClD=%u ccuRes=%u ccuInvC=%u ucheInv=%u ucheFl=%u blit=%u draw=%u mkr=%u sds=%u "
+-                       "LAZY: yes=%u noUav=%u noDs=%u noCap=%u flOvl=%u flClr=%u flDs=%u flNp=%u fbfB=%u othB=%u",
+-                       x1e_ws_gmem_live_mode(), hdr.command_count, out.segments.size(), out.words.size(),
+-                       (unsigned long long)batch_sysmem_emitted, c_clr_p, c_ds_p, c_zero_d, c_uav_p, x1e_prof_rts.size(),
++                       "LAZY: yes=%u noUav=%u noDs=%u noCap=%u flOvl=%u flClr=%u flDs=%u flNp=%u(%{public}s) fbfB=%u othB=%u Mpx(L=%.2f,T=%.2f,U=%.2f)",
++                       x1e_ws_gmem_live_mode(), x1e_ws_trackA_flags(), hdr.command_count, out.segments.size(), out.words.size(),
++                       (unsigned long long)batch_sysmem_emitted, c_clr_p, c_ds_p, c_zero_d, c_uav_p, x1e_prof_rts.size(), x1e_prof_coal_p, x1e_prof_fast_p,
+                        c_wfi, c_wmw, c_ccu_cl_c, c_ccu_cl_d, c_ccu_res, c_ccu_inv_c, c_cache_inv, c_cache_fl, c_blit, c_draw, c_mkr, c_sds,
+                        x1e_prof_lazy_yes, x1e_prof_no_uav, x1e_prof_no_ds, x1e_prof_no_48,
+-                       x1e_prof_fl_ovl, x1e_prof_fl_clr, x1e_prof_fl_ds, x1e_prof_fl_np, x1e_prof_fbf_b, x1e_prof_oth_b);
++                       x1e_prof_fl_ovl, x1e_prof_fl_clr, x1e_prof_fl_ds, x1e_prof_fl_np, flnp_str, x1e_prof_fbf_b, x1e_prof_oth_b,
++                       (double)x1e_prof_px_lin / 1e6, (double)x1e_prof_px_til / 1e6, (double)x1e_prof_px_ubw / 1e6);
+                 char line[512];
+                 for (size_t idx = 0; idx < x1e_prof_passes.size(); idx += 6u) {
+                     int off = std::snprintf(line, sizeof(line), "x1e-ws-xray P[%zu]:", idx);
+--- objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm.bak-pre-trackA	2026-12-11 15:17:23
++++ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-11 20:15:40
+@@ -50,6 +50,8 @@
+ #include "../../cpp/pm4-a740/include/pm4_a740/descriptors_a740.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/ubwc_a740.h"
+ #include "../../cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h"
++#include <os/log.h>
++extern "C" uint32_t x1e_ws_trackA_flags(void);
+ 
+ struct NMV2Lock {
+     os_unfair_lock unfair;
+@@ -1854,15 +1856,48 @@
+ // Dedicated bounded owned TEXTURE_2D BO reuse pool (R11: 32 MiB single-RT / 64 MiB total / 64 count
+ // with 1.5s TTL so active Chrome/Minecraft staging and RT traffic stays warm without per-frame
+ // BoAlloc/BoMap/BoUnmap churn while still draining cleanly to 0 MiB at idle and on PROC_LIMIT_WARN).
++static inline BOOL nm_v2_x1e_pass_ts_take_shot(void) {
++    if (!nm_v2_is_window_server_proc()) return NO;
++    static std::atomic<uint64_t> sLastNs{0ULL};
++    static std::atomic<int> sLastTok{0};
++    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    const uint64_t prev = sLastNs.load(std::memory_order_relaxed);
++    if (prev != 0ULL && (nowNs - prev) < 1000000000ULL) return NO;
++    sLastNs.store(nowNs, std::memory_order_relaxed);
++    FILE *fp = std::fopen("/Library/GPUBundles/x1e_ws_ts_prof", "rb");
++    if (!fp) return NO;
++    int tok = 0;
++    const bool ok = (std::fscanf(fp, "%d", &tok) == 1 && tok > 0);
++    std::fclose(fp);
++    if (!ok) return NO;
++    int prevTok = sLastTok.load(std::memory_order_relaxed);
++    if (tok != prevTok && sLastTok.compare_exchange_strong(prevTok, tok)) return YES;
++    return NO;
++}
+ static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytes = 32ULL * 1024ULL * 1024ULL;
++// X1E_TRACKA_T4_TEXPOOL: expand WindowServer OwnedTexPool when T4 (0x08) is active
++// so 2944x1840 RGBA16Float (43.3 MiB) temporary fullscreen RTs stay pooled with zero SMMU churn.
+ static inline uint64_t nm_v2_owned_tex_pool_max_bytes(void) {
++    if (nm_v2_is_window_server_proc() && ((x1e_ws_trackA_flags() & 0x08u) != 0u)) {
++        return 160ULL * 1024ULL * 1024ULL;
++    }
+     return 64ULL * 1024ULL * 1024ULL;
+ }
+ static inline uint64_t nm_v2_owned_tex_pool_max_single_bytes(void) {
++    const uint64_t single =
++        (nm_v2_is_window_server_proc() && ((x1e_ws_trackA_flags() & 0x08u) != 0u))
++            ? (48ULL * 1024ULL * 1024ULL)
++            : kNMV2OwnedTexPoolMaxSingleBytes;
+     const uint64_t maxPool = nm_v2_owned_tex_pool_max_bytes();
+-    return (kNMV2OwnedTexPoolMaxSingleBytes < maxPool) ? kNMV2OwnedTexPoolMaxSingleBytes : maxPool;
++    return (single < maxPool) ? single : maxPool;
+ }
+-static constexpr size_t kNMV2OwnedTexPoolMaxCount = 64u;
++static inline size_t nm_v2_owned_tex_pool_max_count(void) {
++    if (nm_v2_is_window_server_proc() && ((x1e_ws_trackA_flags() & 0x08u) != 0u)) {
++        return 128u;
++    }
++    return 64u;
++}
++#define kNMV2OwnedTexPoolMaxCount nm_v2_owned_tex_pool_max_count()
+ // X1E_6LAYER_VOLATILE_TTL: 32 GiB UMA desktop — prevent 500ms FlattenNode volatile thrashing & __bzero
+ static inline uint64_t nm_v2_owned_tex_pool_idle_ttl_ns(void) {
+     return nm_v2_is_window_server_proc() ? (10000ULL * 1000ULL * 1000ULL) : (2000ULL * 1000ULL * 1000ULL);
+@@ -2274,6 +2309,14 @@
+     std::atomic<uint64_t> _diagStagingBoAllocs;
+     NSMutableArray<NMV2IoSurfaceRoot *> *_idleIoSurfaceLru;
+     NMV2Lock _scanoutUbwcLock;
++    // X1E_TRACKA_T2_3DCLEAR: lock-free 10-slot cached fullscreen-triangle 3D clear PSOs
++    NMV2Lock _x1eClearPsoLock;
++    id<MTLRenderPipelineState> _x1eClearPsos[10];
++    uint8_t _x1eClearPsoReady[10];
++    id<MTLLibrary> _x1eClearLib;
++    BOOL _x1eClearLibFailed;
++    // X1E_TRACKA_PASS_TS_PROF: one-shot gated per-pass 19.2MHz GPU timestamp buffer
++    NMV2Buffer *_x1ePassTsBuf;
+     NSMutableArray<NMV2ScanoutUbwcRoot *> *_scanoutUbwcRoots;
+     uint64_t _scanoutUbwcSeq;
+     NSMutableArray<NMV2IoSurfaceRoot *> *_pendingDestroyIoSurfaceRoots;
+@@ -9493,6 +9536,9 @@
+     NMV2Buffer *_gpuTsBuffer;
+     uint32_t _gpuTsSlot;
+     uint8_t _gpuTsState;
++    BOOL _x1ePassTsArmed;
++    uint32_t _x1ePassTsCount;
++    struct { uint16_t w, h; uint8_t fmt, lay, load, srcKind; } _x1ePassTsMeta[128];
+ }
+ @property(copy, nullable) NSString *label;
+ - (NSMutableDictionary *)userDictionary;
+@@ -9689,6 +9735,11 @@
+     uint32_t _primitiveRestartIndex;
+     BOOL _hasDrawnInPass;
+     BOOL _ended;
++    // X1E_TRACKA_T6_SCISSOR_FBF: deferred scissor-disjoint FB-fetch barrier elision
++    BOOL _x1ePendingFbf;
++    BOOL _x1eFbfEverEmitted;
++    uint32_t _x1eDirtyRectCount;
++    MTLScissorRect _x1eDirtyRects[8];
+     // nm03 P0-4 (Switch UseMemo): Direct-mapped per-encoder useResource: deduplication cache
+     // (strictly for non-faultable owned resources; keyed by ptr + token_id/gen + plane1 token_id/gen).
+     struct {
+@@ -22185,6 +22236,164 @@
+         }
+     }
+ 
++    // X1E_TRACKA_PASS_TS_PROF: arm on first render pass when x1e_ws_ts_prof token changes
++    if (!_x1ePassTsArmed && _x1ePassTsCount == 0u && nm_v2_x1e_pass_ts_take_shot()) {
++        NMV2DeviceState *tsSt = nm_v2_state(_device);
++        if (tsSt) {
++            if (!tsSt->_x1ePassTsBuf) {
++                tsSt->_x1ePassTsBuf = (NMV2Buffer *)[(id<MTLDevice>)_device newBufferWithLength:4096u options:MTLResourceStorageModeShared];
++            }
++            if (tsSt->_x1ePassTsBuf && tsSt->_x1ePassTsBuf.contents) {
++                memset(tsSt->_x1ePassTsBuf.contents, 0, 4096u);
++                _x1ePassTsArmed = YES;
++                NMV2Buffer *tsBufCap = tsSt->_x1ePassTsBuf;
++                [self addCompletedHandler:^(id<MTLCommandBuffer> cb) {
++                    NMV2CommandBuffer *ncb = (NMV2CommandBuffer *)cb;
++                    const uint32_t n = ncb->_x1ePassTsCount;
++                    if (!n || !tsBufCap.contents) return;
++                    const uint64_t *ts = (const uint64_t *)tsBufCap.contents;
++                    double sumAll = 0.0, sumFull = 0.0, sumMid = 0.0, sumSmall = 0.0, sumGap = 0.0;
++                    uint32_t cntFull = 0, cntMid = 0, cntSmall = 0, cntClr = 0;
++                    for (uint32_t i = 0; i < n; ++i) {
++                        const uint64_t t0 = ts[i * 2u], t1 = ts[i * 2u + 1u];
++                        const double us = (t1 >= t0) ? ((double)(t1 - t0) / 19.2) : 0.0;
++                        const auto &m = ncb->_x1ePassTsMeta[i];
++                        const uint64_t px = (uint64_t)m.w * (uint64_t)m.h;
++                        sumAll += us;
++                        if (m.load == NM_LOAD_ACTION_CLEAR) cntClr++;
++                        if (px >= 2000000ULL) { sumFull += us; cntFull++; }
++                        else if (px >= 65536ULL) { sumMid += us; cntMid++; }
++                        else { sumSmall += us; cntSmall++; }
++                        if (i > 0) {
++                            const uint64_t pt1 = ts[(i - 1u) * 2u + 1u];
++                            if (t0 >= pt1) sumGap += (double)(t0 - pt1) / 19.2;
++                        }
++                    }
++                    const double spanUs = (n > 0 && ts[(n - 1u) * 2u + 1u] >= ts[0])
++                        ? ((double)(ts[(n - 1u) * 2u + 1u] - ts[0]) / 19.2) : 0.0;
++                    os_log(OS_LOG_DEFAULT,
++                           "x1e-ws-ts SUM trackA=0x%x passes=%u clr=%u span=%.2fms sumP=%.2fms gap=%.2fms | Full(%u)=%.2fms Mid(%u)=%.2fms Small(%u)=%.2fms",
++                           x1e_ws_trackA_flags(), n, cntClr, spanUs / 1000.0, sumAll / 1000.0, sumGap / 1000.0,
++                           cntFull, sumFull / 1000.0, cntMid, sumMid / 1000.0, cntSmall, sumSmall / 1000.0);
++                    char line[512];
++                    for (uint32_t i = 0; i < n; i += 6u) {
++                        int off = std::snprintf(line, sizeof(line), "x1e-ws-ts P[%u]:", i);
++                        for (uint32_t k = i; k < n && k < i + 6u && off < (int)sizeof(line) - 64; ++k) {
++                            const uint64_t t0 = ts[k * 2u], t1 = ts[k * 2u + 1u];
++                            const double us = (t1 >= t0) ? ((double)(t1 - t0) / 19.2) : 0.0;
++                            const auto &m = ncb->_x1ePassTsMeta[k];
++                            off += std::snprintf(line + off, sizeof(line) - off, " %ux%u(f%u/l%u/L%u/s%u)=%.0fus",
++                                                 m.w, m.h, m.fmt, m.lay, m.load, m.srcKind, us);
++                        }
++                        os_log(OS_LOG_DEFAULT, "%{public}s", line);
++                    }
++                }];
++            }
++        }
++    }
++    if (_x1ePassTsArmed && _x1ePassTsCount < 128u) {
++        NMV2DeviceState *tsSt = nm_v2_state(_device);
++        if (tsSt && tsSt->_x1ePassTsBuf) {
++            const NmV2ResourceInfo tres = tsSt->_x1ePassTsBuf->_res;
++            const uint32_t pidx = _x1ePassTsCount;
++            auto &pm = _x1ePassTsMeta[pidx];
++            pm.w = (uint16_t)rp.render_width;
++            pm.h = (uint16_t)rp.render_height;
++            pm.fmt = colorTextures[0] ? (uint8_t)colorTextures[0]->_nmPixelFormat : 0u;
++            pm.lay = colorTextures[0] ? (uint8_t)colorTextures[0]->_layout : 0u;
++            pm.load = (rp.color_count > 0u) ? (uint8_t)rp.colors[0].load_action : 0u;
++            pm.srcKind = colorTextures[0] ? (colorTextures[0]->_iosurface ? 3u : (colorTextures[0]->_heap ? 2u : 1u)) : 0u;
++            nm_v2_batch_barrier(_batch, 1u, 0u);
++            nm_v2_batch_write_timestamp(_batch, tres.token_id, tres.token_generation,
++                                        tres.token_kind, tres.token_flags, (uint64_t)pidx * 16u);
++        }
++    }
++    // X1E_TRACKA_T2_3DCLEAR: convert WindowServer 1x color-only single-MRT CLEAR passes
++    // into DONT_CARE + 1 fullscreen-triangle 3D RB draw (zero-buffer fast path for transparent black!).
++    id<MTLRenderPipelineState> x1e3dClearPso = nil;
++    BOOL x1e3dClearIsZero = NO;
++    float x1e3dClearRgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    if (((x1e_ws_trackA_flags() & 0x02u) != 0u) && nm_v2_is_window_server_proc() &&
++        !hasVisDesc && !rp.has_depth_stencil && resolveMask == 0u &&
++        rp.sample_count == 1u && rp.color_count == 1u &&
++        rp.colors[0].load_action == NM_LOAD_ACTION_CLEAR && colorTextures[0] != nil &&
++        renderArrayLen <= 1u) {
++        const MTLPixelFormat c0Fmt = colorTextures[0]->_desc ? colorTextures[0]->_desc.pixelFormat : MTLPixelFormatInvalid;
++        int fmtSlot = -1;
++        if (c0Fmt == MTLPixelFormatBGRA8Unorm) fmtSlot = 0;
++        else if (c0Fmt == MTLPixelFormatBGRA8Unorm_sRGB) fmtSlot = 1;
++        else if (c0Fmt == MTLPixelFormatRGBA8Unorm) fmtSlot = 2;
++        else if (c0Fmt == MTLPixelFormatRGBA8Unorm_sRGB) fmtSlot = 3;
++        else if (c0Fmt == MTLPixelFormatRGBA16Float) fmtSlot = 4;
++        if (fmtSlot >= 0) {
++            MTLRenderPassColorAttachmentDescriptor *c0d = desc.colorAttachments[0];
++            x1e3dClearRgba[0] = (float)c0d.clearColor.red;
++            x1e3dClearRgba[1] = (float)c0d.clearColor.green;
++            x1e3dClearRgba[2] = (float)c0d.clearColor.blue;
++            x1e3dClearRgba[3] = (float)c0d.clearColor.alpha;
++            x1e3dClearIsZero = (x1e3dClearRgba[0] == 0.0f && x1e3dClearRgba[1] == 0.0f &&
++                                x1e3dClearRgba[2] == 0.0f && x1e3dClearRgba[3] == 0.0f);
++            const int slot = fmtSlot + (x1e3dClearIsZero ? 0 : 5);
++            NMV2DeviceState *devSt = nm_v2_state(_device);
++            if (devSt) {
++                if (__atomic_load_n(&devSt->_x1eClearPsoReady[slot], __ATOMIC_ACQUIRE) != 0u) {
++                    x1e3dClearPso = devSt->_x1eClearPsos[slot];
++                } else {
++                    BOOL needCompile = NO;
++                    NMV2_LOCK_RAW(devSt->_x1eClearPsoLock) {
++                        if (!devSt->_x1eClearLibFailed) {
++                            x1e3dClearPso = devSt->_x1eClearPsos[slot];
++                            if (!x1e3dClearPso) needCompile = YES;
++                        }
++                    }
++                    if (needCompile) {
++                        id<MTLLibrary> lib = nil;
++                        NMV2_LOCK_RAW(devSt->_x1eClearPsoLock) { lib = devSt->_x1eClearLib; }
++                        if (!lib) {
++                            static NSString *const kClearSrc = @"#include <metal_stdlib>\n"
++                                "using namespace metal;\n"
++                                "vertex float4 nm_x1e_clr_vs(uint vid [[vertex_id]]) {\n"
++                                "  float2 p = float2((vid == 1) ? 3.0f : -1.0f, (vid == 2) ? 3.0f : -1.0f);\n"
++                                "  return float4(p, 0.0f, 1.0f);\n"
++                                "}\n"
++                                "fragment float4 nm_x1e_clr_zero_fs() { return float4(0.0f); }\n"
++                                "fragment float4 nm_x1e_clr_fs(constant float4 &c [[buffer(0)]]) { return c; }\n";
++                            NSError *lerr = nil;
++                            lib = [(id<MTLDevice>)_device newLibraryWithSource:kClearSrc options:nil error:&lerr];
++                            NMV2_LOCK_RAW(devSt->_x1eClearPsoLock) {
++                                if (lib) devSt->_x1eClearLib = lib;
++                                else devSt->_x1eClearLibFailed = YES;
++                            }
++                        }
++                        if (lib) {
++                            id<MTLFunction> vfn = [lib newFunctionWithName:@"nm_x1e_clr_vs"];
++                            id<MTLFunction> ffn = [lib newFunctionWithName:(x1e3dClearIsZero ? @"nm_x1e_clr_zero_fs" : @"nm_x1e_clr_fs")];
++                            if (vfn && ffn) {
++                                MTLRenderPipelineDescriptor *rpd = [[MTLRenderPipelineDescriptor alloc] init];
++                                rpd.vertexFunction = vfn;
++                                rpd.fragmentFunction = ffn;
++                                rpd.colorAttachments[0].pixelFormat = c0Fmt;
++                                rpd.colorAttachments[0].blendingEnabled = NO;
++                                rpd.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
++                                NSError *perr = nil;
++                                id<MTLRenderPipelineState> built = [(id<MTLDevice>)_device newRenderPipelineStateWithDescriptor:rpd error:&perr];
++                                NMV2_LOCK_RAW(devSt->_x1eClearPsoLock) {
++                                    if (built) {
++                                        devSt->_x1eClearPsos[slot] = built;
++                                        __atomic_store_n(&devSt->_x1eClearPsoReady[slot], 1u, __ATOMIC_RELEASE);
++                                        x1e3dClearPso = built;
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++            if (x1e3dClearPso != nil) {
++                rp.colors[0].load_action = NM_LOAD_ACTION_DONT_CARE;
++            }
++        }
++    }
+     const int32_t rc = hasVisDesc
+         ? nm_v2_batch_begin_render_pass_mrt_with_visibility(
+               _batch, &rp, resolveMask ? resolveColors : nullptr, resolveMask, renderArrayLen,
+@@ -22298,6 +22507,26 @@
+     _diagLastRpH = rp.render_height;
+     _diagLastRpMrt = rp.color_count;
+     _diagLastRpLay = (enc->_colorAttachments[0]) ? enc->_colorAttachments[0]->_layout : 0u;
++    if (x1e3dClearPso != nil) {
++        [enc setRenderPipelineState:x1e3dClearPso];
++        if (!x1e3dClearIsZero) {
++            [enc setFragmentBytes:x1e3dClearRgba length:sizeof(x1e3dClearRgba) atIndex:0];
++        }
++        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++        enc->_pipeline = nil;
++        enc->_pipelineStateDirty = YES;
++        if (!x1e3dClearIsZero) {
++            enc->_slots->fragmentBuffers[0] = nil;
++            enc->_slots->fragmentTransientBuffers[0] = nil;
++            enc->_slots->fragmentOffsets[0] = 0;
++            enc->_slots->fragmentSizes[0] = 0;
++            enc->_fsBufMask &= ~1u;
++            enc->_fsDirtyBufMask |= 1u;
++            enc->_hasEmittedFsBindless = NO;
++            enc->_lastFsBindlessPso = nil;
++            enc->_fsBindlessDirty = YES;
++        }
++    }
+     return enc;
+ }
+ - (void)dealloc {
+@@ -26349,6 +26578,18 @@
+             (after == MTLRenderStageFragment) &&
+             (before == MTLRenderStageFragment);
+         if (![self _flushPendingIndexedDraws]) return;
++        if (fbFetchOnly && ((x1e_ws_trackA_flags() & 0x20u) != 0u) && nm_v2_is_window_server_proc()) {
++            if (_x1eFbfEverEmitted) {
++                _x1ePendingFbf = YES;
++                return;
++            }
++            _x1eFbfEverEmitted = YES;
++            _x1eDirtyRectCount = 0u;
++            _x1ePendingFbf = NO;
++        } else if (!fbFetchOnly) {
++            _x1ePendingFbf = NO;
++            _x1eDirtyRectCount = 0u;
++        }
+         const int32_t rc = nm_v2_batch_barrier(_cmdBuf->_batch, fbFetchOnly ? 2u : 1u, 1u);
+         if (rc != NM_V2_OK) {
+             [self _recordError:rc message:@"render memoryBarrier failed"];
+@@ -27047,6 +27288,44 @@
+ - (BOOL)_flushDrawStateAndCommitDraw:(const NmV2DrawBundle *)drawTail {
+     if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch) return NO;
+     if (_pendingIndexedDrawCount > 0u && ![self _flushPendingIndexedDraws]) return NO;
++    if (((x1e_ws_trackA_flags() & 0x20u) != 0u) && nm_v2_is_window_server_proc()) {
++        const MTLScissorRect curSc = (_scissorCount == 1u)
++            ? _slots->scissors[0]
++            : MTLScissorRect{0u, 0u, (NSUInteger)_renderWidth, (NSUInteger)_renderHeight};
++        if (_x1ePendingFbf) {
++            BOOL overlaps = (_scissorCount != 1u);
++            if (!overlaps) {
++                const NSUInteger ax0 = curSc.x, ay0 = curSc.y;
++                const NSUInteger ax1 = ax0 + curSc.width, ay1 = ay0 + curSc.height;
++                for (uint32_t ri = 0u; ri < _x1eDirtyRectCount; ++ri) {
++                    const MTLScissorRect &dr = _x1eDirtyRects[ri];
++                    if (ax0 < dr.x + dr.width && dr.x < ax1 && ay0 < dr.y + dr.height && dr.y < ay1) {
++                        overlaps = YES;
++                        break;
++                    }
++                }
++            }
++            _x1ePendingFbf = NO;
++            if (overlaps) {
++                const int32_t brc = nm_v2_batch_barrier(_cmdBuf->_batch, 2u, 1u);
++                if (brc != NM_V2_OK) {
++                    [self _recordError:brc message:@"deferred fb-fetch barrier failed"];
++                    return NO;
++                }
++                _x1eDirtyRectCount = 0u;
++            }
++        }
++        if (_x1eDirtyRectCount < 8u) {
++            _x1eDirtyRects[_x1eDirtyRectCount++] = curSc;
++        } else {
++            MTLScissorRect &u = _x1eDirtyRects[7];
++            const NSUInteger x0 = (curSc.x < u.x) ? curSc.x : u.x;
++            const NSUInteger y0 = (curSc.y < u.y) ? curSc.y : u.y;
++            const NSUInteger x1 = ((curSc.x + curSc.width) > (u.x + u.width)) ? (curSc.x + curSc.width) : (u.x + u.width);
++            const NSUInteger y1 = ((curSc.y + curSc.height) > (u.y + u.height)) ? (curSc.y + curSc.height) : (u.y + u.height);
++            u = MTLScissorRect{x0, y0, x1 - x0, y1 - y0};
++        }
++    }
+     if (!_pipeline || _pipeline->_vsRes.token_id == 0 || _pipeline->_fsRes.token_id == 0) {
+         [self _recordError:NM_V2_ERR_UNSUPPORTED
+                    message:@"draw issued without valid compiled render pipeline state"];
+@@ -28398,6 +28677,16 @@
+         if (rc != NM_V2_OK) {
+             [self _recordError:rc message:@"nm_v2_batch_end_render_pass failed"];
+         }
++        if (_cmdBuf->_x1ePassTsArmed && _cmdBuf->_x1ePassTsCount < 128u) {
++            NMV2DeviceState *tsSt = nm_v2_state(_cmdBuf->_device);
++            if (tsSt && tsSt->_x1ePassTsBuf) {
++                const NmV2ResourceInfo tres = tsSt->_x1ePassTsBuf->_res;
++                const uint32_t pidx = _cmdBuf->_x1ePassTsCount++;
++                nm_v2_batch_barrier(_cmdBuf->_batch, 1u, 0u);
++                nm_v2_batch_write_timestamp(_cmdBuf->_batch, tres.token_id, tres.token_generation,
++                                            tres.token_kind, tres.token_flags, (uint64_t)pidx * 16u + 8u);
++            }
++        }
+     }
+     memset(_useMemo, 0, sizeof(_useMemo));
+     if (_cmdBuf) {

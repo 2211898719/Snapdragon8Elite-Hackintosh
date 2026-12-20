@@ -82,11 +82,11 @@ Proceed one rung at a time. Never skip straight to `a5-drswap`, `a6-pin-d`, or `
 ## 4. `piano-usbc-ctl` Quick Reference (macOS 27.3 `arm64e`)
 
 - **Binary install location (on tablet Data/tools root, 4 KiB ad-hoc signed + trustcached)**: `<staging>/piano-usbc-ctl`
-  - Debian build artifact: `/home/piano/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` bytes)
+  - Debian build artifact: `~/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` bytes)
   - SHA-256: `68fcc319e2190ab157d66674268e72e4cb07ab6ed7a2805a9b44025e6b549bac`
   - 40-hex CDHash (`pageShift=12`, `4096` B): `d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`
   - Trustcache append command:
-    `python3 /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py <in-trust-bundle> <out-trust-bundle> d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`
+    `python3 ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py <in-trust-bundle> <out-trust-bundle> d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`
 - **Check current arbiter snapshot & policy switches**:
   `./piano-usbc-ctl state`
 - **Attended dock session with automatic `SIGHUP`/`SIGINT`/`SIGTERM`/`SIGQUIT` shutdown**:

@@ -18,7 +18,7 @@ Usage:
     python3 tools/repro-check.py [--inventory docs/reproducible-build/inventory.json]
                                  [--local-root .]
                                  [--debian-host piano-debian] [--debian-user piano]
-                                 [--debian-root ~/piano-macos-build/src/UniXNU-xiaomipad8pro]
+                                 [--debian-root ~/piano-macos-build/Snapdragon8Elite-Hackintosh]
                                  [--skip-debian] [--skip-local] [--quiet]
 
 Examples:
@@ -77,7 +77,7 @@ def main():
     ap.add_argument("--local-root", default=".")
     ap.add_argument("--debian-host", default="piano-debian")
     ap.add_argument("--debian-user", default="piano")
-    ap.add_argument("--debian-root", default="~/piano-macos-build/src/UniXNU-xiaomipad8pro")
+    ap.add_argument("--debian-root", default="~/piano-macos-build/Snapdragon8Elite-Hackintosh")
     ap.add_argument("--skip-debian", action="store_true")
     ap.add_argument("--skip-local", action="store_true")
     ap.add_argument("--quiet", action="store_true")

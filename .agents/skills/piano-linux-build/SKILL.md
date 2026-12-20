@@ -36,10 +36,10 @@ Note: When the tablet runs macOS, Debian (`piano-debian`) is offline; when the t
 
 Standard build environment variables on Debian:
 ```bash
-export SRC=/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro
-export PIANO_GPU_FW=/home/piano/piano-macos-build/unit-fw          # parent of qcom/
-export UNIXNU_RESEARCH=/home/piano/piano-macos-build/unixnu-research
-export PIANO_MKBOOTIMG=/home/piano/piano-macos-build/tools/mkbootimg.py
+export SRC=~/piano-macos-build/src/UniXNU-xiaomipad8pro
+export PIANO_GPU_FW=~/piano-macos-build/unit-fw          # parent of qcom/
+export UNIXNU_RESEARCH=~/piano-macos-build/unixnu-research
+export PIANO_MKBOOTIMG=~/piano-macos-build/tools/mkbootimg.py
 export PIANO_K27_TREE="$SRC/out/k273/k27-tree"                       # MUST export explicitly!
 export PIANO_BOOTARGS_LIVE_DIR="$SRC/out/v13-tools/live-meta"
 export PIANO_SENSOR_PACK="$SRC/out/sensors/piano-sensors.pack"

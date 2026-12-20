@@ -54,7 +54,7 @@
 
 | 输入 | 来源 |
 | --- | --- |
-| 本仓库（含子模块 `src/UniXNU-xiaomipad8pro`） | GitHub |
+| 本仓库（含子模块 `Snapdragon8Elite-Hackintosh`） | GitHub |
 | macOS 27.3（26C5035r）UniversalMac IPSW | Apple 官方下载 |
 | 高通固件（GPU / Wi-Fi / 蓝牙） | 从用户自己平板的原厂分区（`vendor` / `odm`）或官方 OTA 中提取 |
 | 设备固件（`boot_a` 等） | 本机备份（`fastboot getvar` / 备份工具） |
@@ -174,6 +174,19 @@ python3 install-volatile.py
   排除 Android 分区（`userdata`、`super`、`metadata`、
   `boot_b`、全部固件分区）和任何预留的 `windows` 分区；
   计划 LBA 与它们重叠或布局无法识别时，立即以非零状态退出。
+
+### 构建门禁与固件钉
+
+每个变体在打包前都必须通过 `tools/check-kc-gates.py` 的 5 项
+KC / 镜像二进制硬门禁（keep-set 闭包、NativeUfs 符号 ABI、
+存储守卫、trustcache 配对、内存窗口上限），`build.sh` 会在
+链接前自动运行它；构建前 `gen/` 会被自动清理，防止旧 ROM
+的固件钉残留。
+
+GPU 固件钉由 `tooling/metal/stage-piano-gpu-firmware.py
+--auto-pins` 从用户自己提取的固件 blob 自动生成匹配的
+`Pins.h` + `Firmware.c`，同时支持 OS3.0.303 与 OS4.0.5；
+提取出的专有固件 blob 永远不要提交到仓库。
 
 ### 构建者步骤（Linux / 容器侧，可复现构建参考）
 

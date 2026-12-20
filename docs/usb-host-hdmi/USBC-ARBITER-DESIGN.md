@@ -101,12 +101,12 @@ Run the complete Worker 2 verification pipeline on Debian (`piano-debian`) via [
 - Cross-compiles `piano-usbc-ctl` to `arm64e-apple-macos27.0` (`MacOSX26.1.sdk` + `ld64.lld`), 4 KiB-signs via `sign_macho_4k.py` (`pageShift=12`), dry-runs `trust-append-module.py` against a scratch copy of `kernel.macho.trustcache` (`3 -> 4 modules`), and verifies `PianoPower` `arm64e` kext object builds (`23` objects, `0` unresolved imports).
 
 ### Verified `piano-usbc-ctl` Binary & Signature Record (2026-12-09)
-- **Debian binary path**: `/home/piano/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` bytes, `arm64e-apple-macos27.0`, `org.unixnu.piano.usbc-ctl`)
+- **Debian binary path**: `~/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` bytes, `arm64e-apple-macos27.0`, `org.unixnu.piano.usbc-ctl`)
 - **4 KiB signature (`sign_macho_4k.py --verify`)**: `OK id=org.unixnu.piano.usbc-ctl cdhash=d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0 flags=0x2 plat=0 nSpec=2 pages=9 slots=['0x0', '0x2', '0x10000']` (`CS_CodeDirectory version=0x20400 flags=0x2 hashType=2 hashSize=32 pageShift=12 pageBytes=4096`)
 - **SHA-256**: `68fcc319e2190ab157d66674268e72e4cb07ab6ed7a2805a9b44025e6b549bac`
 - **40-hex CDHash**: `d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`
 - **Trustcache command**:
   ```bash
-  python3 /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py \
+  python3 ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/sources/UniXNU/scripts/trust-append-module.py \
     <in-trust-bundle> <out-trust-bundle> d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0
   ```

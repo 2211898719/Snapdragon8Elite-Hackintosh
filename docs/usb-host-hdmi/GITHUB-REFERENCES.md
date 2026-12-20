@@ -3,7 +3,7 @@
 > **Provenance & Scope**: All register bases, offsets, bitfields, data layouts, and state-machine sequences below are derived strictly from:
 > 1. **`onepluspad-2pro-macos` (`erhai` v`0.7.1`)** — sole external SM8750/macOS upstream reference (`D:\piano-macos\reference\onepluspad-2pro-macos`: `drivers/common/smmu/{DramStage1.h,Sm8750SmmuLock.h}`, `drivers/soc/usb/patches/*`, `drivers/soc/usb/host/*`, `drivers/soc/power/{UsbcWake.h,UsbcPan.h,ChargeLevers.h,ErhaiPower.cpp}`, `drivers/soc/dp/{DpHw.h,DpPort.h,DpEdid.h,DpLinkTrain.h,DpHotplug.h,DpExternalModes.h,DpQmpPhy.h,qmp-sm8750-dp.tbl}`, `drivers/soc/display/dpu/*`),
 > 2. **Live `piano` baseline `$SRC` hardware headers** (`package/PianoDwc3/PianoUsbHw.h`, `package/PianoUsbHost/UsbHostHw.h`, `package/PianoDp/{DpHw.h,DpPort.h,DpEdid.h,DpFake.h,DpSurvey.h}`, `package/PianoDpu/DpuHw.h`, `package/PianoPower/{PianoMca.h,PianoMca.c,ChargePump.h,QcomGlink.h}`, `dts/piano.dts`),
-> 3. **`UniXNU/QcomDwc3`** (`/home/piano/piano-macos-build/unixnu-research/QcomDwc3`: `QcomDwc3.cpp`, `QcomQmpUsb3.h`, `QcomEusb2Phy.h`, `QcomUcsi.h`),
+> 3. **`UniXNU/QcomDwc3`** (`~/piano-macos-build/unixnu-research/QcomDwc3`: `QcomDwc3.cpp`, `QcomQmpUsb3.h`, `QcomEusb2Phy.h`, `QcomUcsi.h`),
 > 4. **Mainline Linux** (`phy-qcom-qmp-combo.c`, `dwc3-qcom.c`, `pmic_glink_altmode.c`, `ucsi_glink.c`, `fsa4480.c`, `drm/msm/dp/{dp_reg.h,dp_catalog.c,dp_audio.c}`, `drm_dp_dual_mode_helper.{h,c}`),
 > 5. **`AsahiLinux/linux`** (`tipd` / `tps6598x` + `apple,dcp`),
 > 6. **`acidanthera/WhateverGreen`** (LSPCON, connector-type patching, EDID overrides, RGB vs YCbCr).
@@ -129,7 +129,7 @@ Accessed over `i2c@a8c000` (`QUP1 SE3`, GPIOs `44`/`45`, 7-bit addr `0x42`) via 
 
 ## 2. `UniXNU/QcomDwc3`, `AsahiLinux/linux`, & `acidanthera/WhateverGreen` Patterns
 
-1. **`UniXNU/QcomDwc3`** (`/home/piano/piano-macos-build/unixnu-research/QcomDwc3`):
+1. **`UniXNU/QcomDwc3`** (`~/piano-macos-build/unixnu-research/QcomDwc3`):
    - `QcomDwc3Xhci`: 3-slot `AppleUSBXHCI` subclass (desired power `3`, low-first `read64`, `write-64-hi-lo-quirk`) matched in `PianoXhciHost.cpp` for 27.3 `abi-26C5035r-mac17j.json`.
    - `QcomUcsi.h`: `PMIC_RTR_ADSP_APPS` `0x800b` mailbox finite-state machine (`FirstRead -> Clearing -> Resetting -> Enabling -> AskStatus -> AckStatus -> Ready`).
 2. **`AsahiLinux/linux` (`tipd` / `apple,dcp`)**:

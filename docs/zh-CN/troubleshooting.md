@@ -52,11 +52,14 @@ sha256sum out/native-kexts/PianoA830/firmware/* \
 **解决方法**
 
 核对 4 个固件 blob（`GMU`、`SQE`、`AQE`、`ZAP`）在
-`out/native-kexts/PianoA830/firmware/`、
-`gen/PianoA830Firmware.c` 与 `gen/PianoGpuFirmwarePins.h`
-三处字节大小与 SHA-256 完全一致，然后重新构建
-`PianoA830` 并重连 KC。提取出的专有固件 blob 永远不要
-提交到仓库。
+`drivers/PianoA830/firmware/`、`gen/PianoA830Firmware.c`
+与 `gen/PianoGpuFirmwarePins.h` 三处字节大小与 SHA-256
+完全一致，然后重新构建 `PianoA830` 并重连 KC。正确做法
+是让 `tooling/metal/stage-piano-gpu-firmware.py --auto-pins`
+从你自己提取的固件 blob 自动生成匹配的 `Pins.h` +
+`Firmware.c`（OS3.0.303 与 OS4.0.5 都支持），并通过
+`tools/check-kc-gates.py` 的固件钉门禁。提取出的专有
+固件 blob 永远不要提交到仓库。
 
 ## 2. 持久模式 (`data-persist=2`) 更新镜像后卡进度条 — 盘上旧 `NativeAdrenoMetalV2.bundle` 与新 `trustcache` CDHash 不匹配
 
@@ -119,7 +122,9 @@ grep -n AppleSEPManager objects.json
 **解决方法**
 
 恢复 `AppleSEPManager` 到 `stands_in_for`，核对全部
-stand-in 对象条目齐全，然后重新链接。
+stand-in 对象条目齐全，然后重新链接。重连前先跑
+`tools/check-kc-gates.py`，它会把 keep-set 闭包缺失
+直接挡在链接之前。
 
 ## 4. KC 链接报 `_native_ufs_store_write_tracked` / `_native_ufs_store_write_cached` 未解析
 

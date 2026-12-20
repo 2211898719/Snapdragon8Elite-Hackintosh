@@ -1,0 +1,44 @@
+--- /Users/game/x1e-native-metal/src/cpp/air-to-nir/src/air_to_nir.cpp.bak-pre-absdiff	2026-12-11 01:50:13
++++ /Users/game/x1e-native-metal/src/cpp/air-to-nir/src/air_to_nir.cpp	2026-12-11 22:20:53
+@@ -5627,6 +5627,14 @@
+         }
+         if (starts_with(op, "air.abs.u.") && a0()) {
+             out.ssa = a0(); return true;
++        }
++        if (starts_with(op, "air.abs_diff.u.") && a0() && a1()) {
++            out.ssa = nir_isub(&b_, nir_umax(&b_, a0(), a1()), nir_umin(&b_, a0(), a1()));
++            return true;
++        }
++        if (starts_with(op, "air.abs_diff.s.") && a0() && a1()) {
++            out.ssa = nir_isub(&b_, nir_imax(&b_, a0(), a1()), nir_imin(&b_, a0(), a1()));
++            return true;
+         }
+         if ((starts_with(op, "air.clz.") || starts_with(op, "llvm.ctlz.")) && a0()) {
+             nir_def *v = a0();
+--- /Users/game/x1e-native-metal/src/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm.bak-pre-absdiff	2026-12-11 20:15:40
++++ /Users/game/x1e-native-metal/src/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm	2026-12-11 22:20:53
+@@ -32806,10 +32806,20 @@
+         return nil;
+     }
+     NSError *mtlbErr = nil;
+-    id<MTLLibrary> wrapped = [self _newLibraryFromMetallibNSData:mtlbData error:&mtlbErr];
+-    if ([wrapped isKindOfClass:[NMV2Library class]]) {
+-        ((NMV2Library *)wrapped)->_appleLibrary = mtlLib;
+-        return wrapped;
++    // OpenCL XPC cl2Metal returns a non-MTLB binary container (magic 01 00 00 00); skip
++    // _newLibraryFromMetallibNSData when no MTLB slice exists so we fall straight through to
++    // per-function bitcodeData wrapping without logging a spurious nmv2-err.
++    NSData *extractedMtlb = nm_v2_extract_air_mtlb_data(
++        (const uint8_t *)mtlbData.bytes, mtlbData.length, mtlbData);
++    const BOOL hasMtlbHeader =
++        (extractedMtlb && extractedMtlb.length >= 4 &&
++         memcmp(extractedMtlb.bytes, "MTLB", 4) == 0);
++    if (hasMtlbHeader) {
++        id<MTLLibrary> wrapped = [self _newLibraryFromMetallibNSData:extractedMtlb error:&mtlbErr];
++        if ([wrapped isKindOfClass:[NMV2Library class]]) {
++            ((NMV2Library *)wrapped)->_appleLibrary = mtlLib;
++            return wrapped;
++        }
+     }
+     // OpenCL / XPC _MTLLibrary fallback: wrap each function via bitcodeData -> synthetic MTLB.
+     if ([mtlLib respondsToSelector:@selector(functionNames)] &&

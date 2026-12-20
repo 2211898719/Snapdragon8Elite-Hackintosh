@@ -20,7 +20,7 @@
       "category": "final-artifact",
       "path": "out/releases/v13.20-stagec-0098b-fix14-21g/120hz-ws-on.img (MacBook) = out/releases/v13.21-stagec-fix14-21g-persist-ws-on/boot-piano-macos-ram-A-bundled.img (Debian)",
       "sha256": "7a9253774d7276723ea9d504e09691d196860c5829be9d5eda5497e4dc68444d",
-      "origin": "built 2026-12-18 on Debian from UniXNU-xiaomipad8pro@5ba8df86 + parallel-checkout script state",
+      "origin": "built 2026-12-18 on Debian from upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) + parallel-checkout script state",
       "class": "C",
       "status": "generated",
       "check": "local",
@@ -50,9 +50,9 @@
     {
       "id": "kernel.macho.fix13",
       "category": "kernel",
-      "path": "src/UniXNU-xiaomipad8pro/out/k27/kernel-k273-v13.21-fix13-native.macho",
+      "path": "Snapdragon8Elite-Hackintosh/out/k27/kernel-k273-v13.21-fix13-native.macho",
       "sha256": "2d8ad7fd9a74041beb35bec0632f9f0023470101308e471cbb163482ac1a7d6b",
-      "origin": "built on Debian from UniXNU-xiaomipad8pro@5ba8df86 (2026-11-29), kernel source tree",
+      "origin": "built on Debian from upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (2026-11-29), kernel source tree",
       "class": "A",
       "status": "generated",
       "check": "debian",
@@ -61,7 +61,7 @@
     {
       "id": "kernel.checkout",
       "category": "kernel",
-      "path": "src/UniXNU-xiaomipad8pro (Debian + MacBook)",
+      "path": "Snapdragon8Elite-Hackintosh (Debian + MacBook)",
       "sha256": "5ba8df86d8957842d5f6e7a26b22b492b1e2746e",
       "origin": "git HEAD 2026-11-29; working tree has uncommitted Round-2/3 changes (see today)",
       "class": "A",
@@ -73,7 +73,7 @@
       "category": "kernel",
       "path": "package/PianoA830/adreno830/NativeAdrenoSubmit.cpp",
       "sha256": "02f05be942fb709cee49d79a55d694d77e2f8dbd13f08d8d04916a084315a0f8",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86 (fix14-era; byte-identical Debian/MacBook)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (fix14-era; byte-identical Debian/MacBook)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -83,7 +83,7 @@
       "category": "kernel",
       "path": "package/PianoA830/adreno830/NativeAdrenoVm.cpp",
       "sha256": "48294fbb5fac869387bc65cc2a4386eaa878f36e1624b91de7a46ce05529e7d4",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -93,7 +93,7 @@
       "category": "kernel",
       "path": "package/PianoA830/adreno830/NativeAdrenoRing.cpp",
       "sha256": "9808c73c026ab11b173790d83ad7be310d9fd35edbea3816533305cf642713cb",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86 (unchanged by Round 2/3)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (unchanged by Round 2/3)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -103,7 +103,7 @@
       "category": "kernel",
       "path": "package/PianoA830/adreno830/A830Fence.cpp",
       "sha256": "668db098545820e99ffb6423d50235afbfc465efb44b4cb8dbf4dbded44c0c25",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -113,7 +113,7 @@
       "category": "kernel",
       "path": "package/PianoA830/adreno830/A830Recovery.cpp",
       "sha256": "0b247432b00fa1e18508b7ddeeb18c463c85e8dfc6a86b11accb23a9e0b3397b",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -133,27 +133,27 @@
       "id": "today.NativeAdrenoSubmit.cpp",
       "category": "today",
       "path": "package/PianoA830/adreno830/NativeAdrenoSubmit.cpp (Debian working tree)",
-      "sha256": "580fce313b1c9e55a4e3f452cb42de799247c81aa89c6f45b12c66010f03940e",
-      "origin": "Round 2/3 fix, uncommitted on Debian",
+      "sha256": "c11e061902340a02eb9c15e7acc178d81be199c8d2ebfa24efa514a3527cf8f9",
+      "origin": "fix14-21g + Round 5 rebase + Round 5b RB-1..RB-4 fixes (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
       "debian_path": "package/PianoA830/adreno830/NativeAdrenoSubmit.cpp",
       "owner": "Owner: metal-phase2. Recovery: pre-round3 backup ~/bo-lifetime-validation/pre-round3/NativeAdrenoSubmit.cpp (fa2c8184) + git HEAD 02f05be9.",
-      "previous_sha256": "02f05be942fb709cee49d79a55d694d77e2f8dbd13f08d8d04916a084315a0f8"
+      "previous_sha256": "4d25fc8aa76d0de0ee92118ac59d4c6440afecd5cdcd660acb376bb864861182"
     },
     {
       "id": "today.NativeAdrenoVm.cpp",
       "category": "today",
       "path": "package/PianoA830/adreno830/NativeAdrenoVm.cpp (Debian working tree)",
-      "sha256": "d5674046bc0424a38c2da57c55c173d7ae114d5d6fa832180ae79251c1a27fd6",
-      "origin": "Round 2/3 fix, uncommitted on Debian",
+      "sha256": "0e07a9e310230f30209cffca9ec185a7bbc5b46dd89edcbd3d866ff5454f071f",
+      "origin": "fix14-21g baseline restore + Round 5 BO/fence rebase (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
       "debian_path": "package/PianoA830/adreno830/NativeAdrenoVm.cpp",
       "owner": "Owner: metal-phase2. Recovery: pre-round3 backup ~/bo-lifetime-validation/pre-round3/NativeAdrenoVm.cpp + git HEAD 48294fbb.",
-      "previous_sha256": "48294fbb5fac869387bc65cc2a4386eaa878f36e1624b91de7a46ce05529e7d4"
+      "previous_sha256": "d5674046bc0424a38c2da57c55c173d7ae114d5d6fa832180ae79251c1a27fd6"
     },
     {
       "id": "kc.base.mac17j",
@@ -197,7 +197,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/k27/kc-build273-piano.py"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/k27/kc-build273-piano.py"
     },
     {
       "id": "kc.script.kc-build.py",
@@ -208,7 +208,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/scripts/kc-build.py"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/scripts/kc-build.py"
     },
     {
       "id": "kc.script.kc_native.py",
@@ -219,7 +219,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/scripts/kc_native.py"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/scripts/kc_native.py"
     },
     {
       "id": "kc.script.kc27-layout.py",
@@ -230,7 +230,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/k27/kc27-layout.py"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/k27/kc27-layout.py"
     },
     {
       "id": "kc.script.segaddrs.json",
@@ -241,7 +241,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/k27/segaddrs.json"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/k27/segaddrs.json"
     },
     {
       "id": "kc.script.segaddrs.sh",
@@ -252,7 +252,7 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/k27/segaddrs.sh"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/k27/segaddrs.sh"
     },
     {
       "id": "kc.keep",
@@ -263,18 +263,18 @@
       "class": "A",
       "status": "untracked",
       "check": "debian",
-      "debian_path": "~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/configs/kc-keep.txt"
+      "debian_path": "~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/configs/kc-keep.txt"
     },
     {
       "id": "kc.descriptors",
       "category": "kc",
       "path": "configs/k27-native-kexts.txt + tooling/k27/kext/*.json (27)",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; hashes in descriptor_hashes",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); hashes in descriptor_hashes",
       "class": "A",
       "status": "committed",
       "descriptor_hashes": {
-        "ARMPlatformStandIn": "d54995f5822c0c41a4b948ee45ad249bae86658e16d6d8d0ef089dd64af92844",
+        "ARMPlatformStandIn": "5c198be0c7332a7f111ed3de9e1be44bb55a5a05ace9df99cf59662107222994",
         "NativeUfs": "643f5e9a3073cab7533ad33f97d1d3274a30536562861059f03de1aaa9ea755f",
         "NativeRamBlock": "3939783a1b1e801b7371046de7fc232a02ec4b66ab71ed0b46b8621515d51f43",
         "NativeGopDisplay": "1629969f8252230e72cb4997dddc5788e73fa62bd89aaf11d86a233428476df1",
@@ -337,13 +337,13 @@
       "id": "today.ARMPlatformStandIn.json",
       "category": "today",
       "path": "tooling/k27/kext/ARMPlatformStandIn.json",
-      "sha256": "d54995f5822c0c41a4b948ee45ad249bae86658e16d6d8d0ef089dd64af92844",
-      "origin": "KC repair 2026-12-20: restored AppleSEPManager stand-in (matches lenzhang@db63836)",
+      "sha256": "5c198be0c7332a7f111ed3de9e1be44bb55a5a05ace9df99cf59662107222994",
+      "origin": "fix14-21g baseline restore + Round 5 BO/fence rebase (2026-12-20)",
       "class": "A",
-      "status": "committed",
+      "status": "untracked",
       "check": "debian",
       "debian_path": "tooling/k27/kext/ARMPlatformStandIn.json",
-      "previous_sha256": "00d4901b (pre-repair, archived as ARMPlatformStandIn.json.pre in candidate-r2)"
+      "previous_sha256": "d54995f5822c0c41a4b948ee45ad249bae86658e16d6d8d0ef089dd64af92844"
     },
     {
       "id": "today.NativeUfs.o",
@@ -372,7 +372,7 @@
       "category": "kext.NativeUfs",
       "path": "package/NativeUfs/NativeUfs.cpp",
       "sha256": "b47e038317a6e4398bdcedd4951003fcee57450d66d2816c63382fcb757e9c4e",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; different revision from fix14-era (see gap)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -560,7 +560,7 @@
       "category": "adt",
       "path": "configs/k27-adt.toml + tooling/adt/make-piano-adt.py",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86 (inputs to be hashed in phase 1)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (inputs to be hashed in phase 1)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -646,8 +646,8 @@
       "id": "script.common.py.current",
       "category": "scripts",
       "path": "tooling/persist/common.py",
-      "sha256": "a1566fa88335a59635b471be759dab9279df7a1b108778452cb5a3feddb6262f",
-      "origin": "HEAD state (macos branch removed); candidate-r2 image build fails here",
+      "sha256": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
+      "origin": "tooling/persist/common.py (monorepo, first-party); byte-identical to the fix14-era overlay 76f66d15",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -658,7 +658,7 @@
       "category": "scripts",
       "path": "tooling/persist/base-seed.py",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; pins base seed/trustcache",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); pins base seed/trustcache",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -668,7 +668,7 @@
       "category": "scripts",
       "path": "tooling/persist/build-esp.py",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; ESP writer (mtools)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); ESP writer (mtools)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -689,7 +689,7 @@
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -699,7 +699,7 @@
       "category": "scripts",
       "path": "tooling/kc/build-kc-k27.sh",
       "sha256": null,
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
       "check": "manual"
@@ -769,7 +769,7 @@
       "category": "kc",
       "path": "tooling/k27/kext/NativeSoftGpu.json",
       "sha256": "313150ecfb07d7f73b4425186e76cacbf9e8b6d61a77fb482711fb28dec3d3f1",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -780,7 +780,7 @@
       "category": "kc",
       "path": "tooling/k27/kext/PianoUsbHostStack.json",
       "sha256": "0ced7fa21edd52a98c95a61ba3bdc9991cca7879b4074d9d09cf2fb7e0267c23",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -791,7 +791,7 @@
       "category": "kc",
       "path": "tooling/k27/kext/PianoUsbHostStackA2.json",
       "sha256": "09100160bb1cf3a66df67bbb16415dbb1e0bb38a04490a3bb9542f9dc7231f3b",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -802,7 +802,7 @@
       "category": "kc",
       "path": "tooling/k27/kext/PianoUsbHostStandIn.json",
       "sha256": "97448c6bd7673dc5447ffedfd834f7edb9ece6587ad5c39bea5ad5ab57d71b4e",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -813,7 +813,7 @@
       "category": "kc",
       "path": "tooling/k27/kext/PianoXhciHost.json",
       "sha256": "7edef622ad0e4c327c19285ade50c7a65d4f99873d977a1b7ed1a55249a16887",
-      "origin": "UniXNU-xiaomipad8pro@5ba8df86; not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
+      "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
       "check": "debian",
@@ -898,9 +898,9 @@
       "id": "test.kernel.test_submit.cpp",
       "category": "test",
       "path": "package/PianoA830/adreno830/tests/test_submit.cpp",
-      "sha256": "3e857a10343e05f5e0e774393af6b4eef510b3633d697b58606fa8d4e7f90ad3",
-      "previous_sha256": "9941cb37634ef3f4eb6ce35227ac0d82b1e2bda9064f0d8adeccbcb1025d9eb6",
-      "origin": "Round 3 (2026-12-20, Debian); Round 2 sha 9941cb37634ef3f4 -> Round 3 sha 3e857a10343e05f5e0e774393af6b4eef510b3633d697b58606fa8d4e7f90ad3. R1-5 double-replay fault_ranges case; PASS pin 18->19. Pre-Round-3 backup: ~/bo-lifetime-validation/round3-backup/. Owner: metal-cpu-tester.",
+      "sha256": "67b16fe932dfae1f6952f9fde2fd8e549aeac4d5d7478e5510fd3f0e255ec2df",
+      "previous_sha256": "450ce1b2055cfa80907153339b945355fb6ebed2f7de318a8ddab00785e0e7d5",
+      "origin": "Final clean build: burst-pool slot-fill contract + History-constant eviction (test-only). Owner: metal-cpu-tester.",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -923,9 +923,9 @@
       "id": "test.kernel.test_userclient.cpp",
       "category": "test",
       "path": "package/PianoA830/adreno830/tests/test_userclient.cpp",
-      "sha256": "fcba45f1a5beaf347e94fa461154b922b2578be8975762f1e2cf07d0d15bd1ad",
+      "sha256": "6ae89ec74785f2e16db9234fa794e5d0886dcdff3280b4c4feccadfbc82065e3",
       "previous_sha256": "fcba45f1a5beaf347e94fa461154b922b2578be8975762f1e2cf07d0d15bd1ad",
-      "origin": "Round 3 (2026-12-20, Debian); Round 2 sha fcba45f1a5beaf34 -> Round 3 sha fcba45f1a5beaf34. Unchanged in Round 3. Pre-Round-3 backup: ~/bo-lifetime-validation/round3-backup/. Owner: metal-cpu-tester.",
+      "origin": "fix14-21g restore (metal-phase2). Owner: Lead.",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -935,9 +935,9 @@
       "id": "test.kernel.run-host-tests.py",
       "category": "test",
       "path": "package/PianoA830/adreno830/tests/run-host-tests.py",
-      "sha256": "4de83ed9c5ca5bef8f10621e361e368910ad3854ef31baf074cc22a4258667fc",
-      "previous_sha256": "c11ccc4c3813405c72ef0a5a969b37a657541cd0b4d7b1246d0d9aaff7657a44",
-      "origin": "Round 3 (2026-12-20, Debian); Round 2 sha c11ccc4c3813405c -> Round 3 sha 4de83ed9c5ca5bef8f10621e361e368910ad3854ef31baf074cc22a4258667fc. PASS pin 18->19 execbuf cases. Pre-Round-3 backup: ~/bo-lifetime-validation/round3-backup/. Owner: metal-cpu-tester.",
+      "sha256": "18232a774ed91cb1e0ea92d834de89ec775fede7f33edac3af641f6848f431d0",
+      "previous_sha256": "4de83ed9c5ca5bef8f10621e361e368910ad3854ef31baf074cc22a4258667fc",
+      "origin": "fix14-21g restore (metal-phase2). Owner: Lead.",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -1064,7 +1064,7 @@
     {
       "id": "switch.bootflag",
       "category": "switch.bootflag",
-      "path": "firmware/selector/bootflag.h + selector.c (src/UniXNU-xiaomipad8pro/firmware/selector/)",
+      "path": "firmware/selector/bootflag.h + selector.c (tooling/firmware/selector/)",
       "sha256": null,
       "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 — see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
       "class": "A",
@@ -1113,9 +1113,9 @@
       "id": "header.kernel.NativeAdrenoRing.h",
       "category": "header",
       "path": "package/PianoA830/adreno830/NativeAdrenoRing.h",
-      "sha256": "1c5f2bf341a27323151b0f50290e51fed9d9db497e9a85095f98a55f0db4464a",
-      "previous_sha256": "eef4b238b056e7155e49e9a50d306465c47d7b40413696704480d51e814b6429",
-      "origin": "Round 2/3 working tree; previous = git HEAD. Owner: Lead (locked headers). Recovery: git HEAD baseline + Debian working tree; F1 headers also archived in docs/handoff/bo-lifetime-fix14-21g/locked-headers/.",
+      "sha256": "c939fea90bde9645d152d1a96b3126eec923be7a6d9f31fd12e3aba7e1cddf2e",
+      "previous_sha256": "1c5f2bf341a27323151b0f50290e51fed9d9db497e9a85095f98a55f0db4464a",
+      "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -1125,9 +1125,9 @@
       "id": "header.kernel.NativeAdrenoMemory.h",
       "category": "header",
       "path": "package/PianoA830/adreno830/NativeAdrenoMemory.h",
-      "sha256": "b86754ee31556d1c3f6296f26508942f8495e3d24bd9abff23670a5c50f4a689",
-      "previous_sha256": "5272f6fcb66196c665b31b45899d8ff890cf7965f445fee3ac1ccaa4d00ffbad",
-      "origin": "Round 2/3 working tree; previous = git HEAD. Owner: Lead (locked headers). Recovery: git HEAD baseline + Debian working tree; F1 headers also archived in docs/handoff/bo-lifetime-fix14-21g/locked-headers/.",
+      "sha256": "763e6e2b3bef68a7cb193a77f73691cfd1a1dda752eed8d4772728f686d3ca23",
+      "previous_sha256": "b86754ee31556d1c3f6296f26508942f8495e3d24bd9abff23670a5c50f4a689",
+      "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -1137,9 +1137,9 @@
       "id": "header.kernel.NativeAdrenoSubmit.h",
       "category": "header",
       "path": "package/PianoA830/adreno830/NativeAdrenoSubmit.h",
-      "sha256": "af24d2ec597b31809df4c80c311b271c6bdae0dc553cab63418d1f68470ade4a",
-      "previous_sha256": "7c215a42a144b30b94d776745c8ce12bb46a8347c34c94f6d161b59e375097e5",
-      "origin": "Round 2/3 working tree; previous = git HEAD. Owner: Lead (locked headers). Recovery: git HEAD baseline + Debian working tree; F1 headers also archived in docs/handoff/bo-lifetime-fix14-21g/locked-headers/.",
+      "sha256": "9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8",
+      "previous_sha256": "af24d2ec597b31809df4c80c311b271c6bdae0dc553cab63418d1f68470ade4a",
+      "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -1149,9 +1149,9 @@
       "id": "header.kernel.NativeAdrenoVm.h",
       "category": "header",
       "path": "package/PianoA830/adreno830/NativeAdrenoVm.h",
-      "sha256": "9950799a89cf1153a970f6ece9e0bd37586597e4e984d0e9aa619fb1f255734d",
-      "previous_sha256": "334c71c5f45198831b20f8b7dbb8de247adea8db9fae5af90f3af069fdeec2b5",
-      "origin": "Round 2/3 working tree; previous = git HEAD. Owner: Lead (locked headers). Recovery: git HEAD baseline + Debian working tree; F1 headers also archived in docs/handoff/bo-lifetime-fix14-21g/locked-headers/.",
+      "sha256": "ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09",
+      "previous_sha256": "9950799a89cf1153a970f6ece9e0bd37586597e4e984d0e9aa619fb1f255734d",
+      "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
       "status": "untracked",
       "check": "debian",
@@ -1328,6 +1328,45 @@
       "origin": "Decision: shape (ii) pre-built 12/16/24 GB variants (~655 MiB total) + install-volatile.py auto-select; repack tool rejected for now; boot-time detection is long-term only",
       "class": "A",
       "status": "committed"
+    },
+    {
+      "id": "today.NativeAdrenoRing.cpp",
+      "category": "today",
+      "path": "package/PianoA830/adreno830/NativeAdrenoRing.cpp (Debian working tree)",
+      "sha256": "7df60a125198b84d4e1b9d96c27422d87646ccc452ddbda0b643f695b6819dbf",
+      "previous_sha256": "e0a75f0e57bd75eb455332affeadcb846f3bfc83319687601de164c4b3cb4eec",
+      "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c-1/RB5c-2 (2026-12-20)",
+      "class": "A",
+      "status": "untracked",
+      "check": "debian",
+      "debian_path": "package/PianoA830/adreno830/NativeAdrenoRing.cpp"
+    },
+    {
+      "id": "script.boot_args.py",
+      "category": "script",
+      "path": "tooling/adt/boot_args.py",
+      "sha256": "f78ac9dc05096dec8fe808009d23b68b75ff2e7ca5f5ab52e11bc0a071c7ed2d",
+      "origin": "tooling/adt/boot_args.py (monorepo, first-party); overlaid from the fix14-era tree",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "id": "gate.check-kc-gates.py",
+      "category": "gate",
+      "path": "tools/check-kc-gates.py",
+      "sha256": "ebfbd77c5212a806acfd212f979c40083feea8fc0eb76c06d3ef51580ce464b0",
+      "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "id": "gate.test_kc_gates.py",
+      "category": "gate",
+      "path": "tools/tests/test_kc_gates.py",
+      "sha256": "f6e16806ab946ba36a51fe36f75a65241637ec22fe8f38834d72f1be3741908f",
+      "origin": "host tests for tools/check-kc-gates.py",
+      "class": "A",
+      "status": "committed"
     }
   ],
   "bootargs": {
@@ -1360,7 +1399,7 @@
   },
   "check_roots": {
     "local_default": ".",
-    "debian_default": "~/piano-macos-build/src/UniXNU-xiaomipad8pro",
+    "debian_default": "~/piano-macos-build/Snapdragon8Elite-Hackintosh",
     "note": "debian_path values starting with ~ are expanded on the Debian host; relative paths resolve against debian_default."
   },
   "watch_dirs": [
@@ -1453,6 +1492,39 @@
         "PianoA830/NativeAdrenoSubmit.o": "4f7dd106b890996ca8ad69ea12e737a89189f614ff1d4464190e3ddb1a162a22",
         "PianoA830/NativeAdrenoVm.o": "258abf2d13ebe5d7b7c9349011cb6486e1f2da32b90ca80181d49642d0314677",
         "PianoA830/NativeAdrenoRing.o": "efb2543697be4f4ef36f6bde30de701ca8831e5b922b0a88955bac3ab583f922"
+      },
+      "bootargs": {
+        "source": "fix14-21g build-A-bundled.json boot_args.boot_args_8cpu minus tool-generated piano-boot-args=ram (input); 2934 bytes merged, tail 1953 bytes, 120 Hz only",
+        "boot_args_8cpu_sha256": "dd9948c40dedfaa814cb9df4e881f460b01ffac7be307477bbea38dc455756af",
+        "key_args": "native-ufs-root-part=macos data-store-lba=117005114 data-persist=2 piano-dpu-modes=120"
+      }
+    },
+    "bo-lifetime-r5-approved": {
+      "name": "bo-lifetime-r5-approved",
+      "target_image_sha256": "b4a697d36ee1a13717800a698e1f25058507dc5a5b7cf613f8c724fc109a3f90",
+      "status": "final clean build 2026-12-20 (fix14-21g + R5, RB5c-fixed); 12/12 host tests pass, all 5 hard gates pass; NOT device-tested.",
+      "build_scripts_fix14_era": {
+        "tooling-fix14/persist/common.py": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
+        "tooling-fix14/bootimg/build-ram-images.py": "0e07584107bf294904273a7d76017fecf75a6d7af66ee24b717e932366714200",
+        "tooling-fix14/adt/boot_args.py": "f78ac9dc05096dec8fe808009d23b68b75ff2e7ca5f5ab52e11bc0a071c7ed2d",
+        "location": "~/bo-lifetime-validation/candidate-r2/tooling-fix14/ (copy of active tooling/ with only these three files replaced from local/v9-0098-test/src); active tree untouched"
+      },
+      "components": {
+        "kc": "79d24fdff7c0f106eafee061f9fb404e10428ba9ff9b61ee750659a67c5f074f",
+        "trustcache": "6147875e8c78e89e30f7f256d0c6638c4d2230157ebea6eb1baf3396d4ff97e7",
+        "bundle_binary": "e2177b7a7d3ce85271eb128313cac053a791a3afb756d6e9960e3e0dd7b74c8d",
+        "bundle_cdhash": "4d91069d069327297110d7d12266a70c93ca0e28",
+        "seed_sha256": "7ec2f7fbc9076b1f50856ca9b12788998890d61e4004782f53cf8a8ffd8ab089",
+        "seed_identity": "8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967",
+        "adt_sha256": "f3b514b367591e684954262cf877ceb8e35209ea720d297b9690f25a59a6721b",
+        "fd_sha256": "946982d69c8cf95007f190d5d9e1fc1b465a543d2f7361ef7650c48947304b3e",
+        "kernel_fix13_sha256": "2d8ad7fd9a74041beb35bec0632f9f0023470101308e471cbb163482ac1a7d6b",
+        "uefi_image_sha256": "ece6bd9fc1a796631a527bd6102e88548fd083f0cf89e5bbb671d610ebde4dd0",
+        "build_json_sha256": "2926a16ce99e331c09e9adac58cd96eb8071c76c5bd86ba2a6313f857430e96e",
+        "PianoA830/NativeAdrenoSubmit.o": "f04f4c954b1f626a22510fa5640edfffeb489ee145464f4ba35d1c0085dd757f",
+        "PianoA830/NativeAdrenoVm.o": "59258bce4940de57af29cc3f42a57d45301d19b003d52c008cd9ce846628798b",
+        "PianoA830/NativeAdrenoRing.o": "4ffe33f51e432c772b375a68e295f8228ea6f4cc5d112a6dc46f8864f855d50b",
+        "PianoA830/PianoA830Board.o": "76709d042af624a8b1ac036aa695d759123cde4701ccd7e9f538dfb76825353a"
       },
       "bootargs": {
         "source": "fix14-21g build-A-bundled.json boot_args.boot_args_8cpu minus tool-generated piano-boot-args=ram (input); 2934 bytes merged, tail 1953 bytes, 120 Hz only",

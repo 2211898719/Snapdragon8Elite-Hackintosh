@@ -7,7 +7,7 @@ Rebased from reference/onepluspad-2pro-macos (erhai v0.7.1, 70bcdae):
   kernel/patches/xnu-12377.121.6/local/necp-evaluate-SIGNING_IDENTIFIER-independently-of-APP_ID.patch
 
 Target Debian XNU tree (100% read-only verification):
-  /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu
+  ~/piano-macos-build/Snapdragon8Elite-Hackintosh/out/k273/k27-tree/out/k27/xnu
 
 In macOS 27.3 (26C5035r), nesessionmanager (NESMPathControllerSession) installs
 the local-network privacy chain in increasing policy order:

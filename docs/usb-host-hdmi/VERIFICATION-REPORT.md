@@ -2,15 +2,15 @@
 
 > **Verification Timestamp**: `2026-12-09`
 > **Verification Host**: Debian GNU/Linux (`piano-debian`, `CC=clang`, `CXX=clang++`, `JOBS=2`, `ASAN_OPTIONS=detect_leaks=0`)
-> **Baseline Target**: Live Debian `$SRC` (`/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro`, `5ba8df86` + live `v13.19`) + `onepluspad-2pro-macos` (`erhai v0.7.1`)
-> **Unified Gate Script**: [verify_all.sh](file:///D:/piano-macos/docs/usb-host-hdmi/verify_all.sh) (Debian: `/home/piano/piano-macos-build/usb-host-hdmi/verify_all.sh`, SHA-256 `724f2ebef2e8851130f8745dff44056838b7a282f3f5830fe2526710d4d0f5bd`)
+> **Baseline Target**: Live Debian `$SRC` (`~/piano-macos-build/Snapdragon8Elite-Hackintosh`, `5ba8df86` + live `v13.19`) + `onepluspad-2pro-macos` (`erhai v0.7.1`)
+> **Unified Gate Script**: [verify_all.sh](file:///D:/piano-macos/docs/usb-host-hdmi/verify_all.sh) (Debian: `~/piano-macos-build/usb-host-hdmi/verify_all.sh`, SHA-256 `724f2ebef2e8851130f8745dff44056838b7a282f3f5830fe2526710d4d0f5bd`)
 > **Exit Verdict**: **`ALL_UNIFIED_VERIFICATION_GATES_PASSED` (`exit code 0`, `1m30s`)**
 
 ---
 
 ## 1. Direct Live-`$SRC` Stack Integrity & Windows/Debian SHA-256 Parity
 
-Running `cat /home/piano/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch | git -C "$SRC" apply --check -` directly against live Debian `$SRC` passed cleanly with exit code `0`, leaving `$SRC` byte-identical (`git status --short | sha256sum` before and after: `2c0390ddf86abbbb54550f8c3e36b6f8cc8dc19c44e6da289db924cc46fe3199`), and stacked apply on an ephemeral `$SRC` copy modified `35 files changed, 1352 insertions(+), 254 deletions(-)` with `git diff --check` clean:
+Running `cat ~/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch | git -C "$SRC" apply --check -` directly against live Debian `$SRC` passed cleanly with exit code `0`, leaving `$SRC` byte-identical (`git status --short | sha256sum` before and after: `2c0390ddf86abbbb54550f8c3e36b6f8cc8dc19c44e6da289db924cc46fe3199`), and stacked apply on an ephemeral `$SRC` copy modified `35 files changed, 1352 insertions(+), 254 deletions(-)` with `git diff --check` clean:
 
 | Patch | Size (B) | SHA-256 (Windows & Debian Identical) | Live `$SRC` `--check` |
 |---|---:|---|---|
@@ -69,7 +69,7 @@ Running `cat /home/piano/piano-macos-build/usb-host-hdmi/patches/0[1-6]-*.patch 
    - `Darwin arm64e -Wframe-larger-than=2048` on `PianoDp.cpp` and `DpuFlip.cpp`: `OK`.
    - `Combined IOLog/note gate`: all `52` added format literals across `01..06` are `< 220` bytes.
 5. **Cross-Compiled `arm64e` 4 KiB Binary (`piano-usbc-ctl`)**:
-   - **Debian path**: `/home/piano/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` B, `pageShift=12` = `4096 B`)
+   - **Debian path**: `~/piano-macos-build/usb-host-hdmi/arbiter/piano-usbc-ctl` (`52976` B, `pageShift=12` = `4096 B`)
    - **`sign_macho_4k.py --verify`**: `OK id=org.unixnu.piano.usbc-ctl cdhash=d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0 flags=0x2 plat=0 nSpec=2 pages=9 slots=['0x0', '0x2', '0x10000']`
    - **SHA-256**: `68fcc319e2190ab157d66674268e72e4cb07ab6ed7a2805a9b44025e6b549bac`
    - **40-hex CDHash**: `d7d1d3eb15e6379e596b7fb4ab96c0a7df9619b0`

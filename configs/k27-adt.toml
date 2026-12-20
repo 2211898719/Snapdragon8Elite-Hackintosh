@@ -1,0 +1,101 @@
+# The ADT identity of the k27 kernel collection (macOS 27.0.1 26A434, VirtualMac2,1) on piano, used by
+# tooling/adt/make-piano-adt.py in place of the macos-27.3 OS profile's Mac17,11 tables. Every value below is the VM-era ADT's
+# (the macOS 27.0.1 install was first brought up under the hypervisor), minus its virtual devices; the hardware part comes from
+# dts/piano.dts. Why this identity stays: docs/bringup-debugging.md §5.3 (plan R8: until WindowServer is tried with another one
+# on real hardware).
+
+["payload"."adt"]
+"chip_id" = "8011"
+"unique_chip_id" = "required"
+"packed_data_ramdisk" = true
+# No /arm-io/data-store natively: the Data seed is a RAM disk, but /chosen must not say ephemeral-storage (usermanagerd
+# then skips its persona manager and loginwindow never launches the desktop; piano-macos-boot.py's note).
+"persistent_data" = true
+# XNU's RAM (/chosen darwinboot-memory-size: DarwinBoot allocates this window and hands XNU exactly it, boot_args
+# PhysicalBase/MemorySize). 13 GiB less 2 MiB: the hole-free run 0x8c0000000..0xc00000000 of dts/piano.dts is 13 GiB and DarwinBoot
+# starts the window at the kernel collection's offset in its 2 MiB block (0x4000), so 0x8c0004000 + 0x33fe00000 = 0xbffe04000 is
+# the largest window in it. Needs an FD with firmware/patches/darwinboot/0001 (an older DarwinBoot refuses more than 8 GiB:
+# EFI_COMPROMISED_DATA, no boot); that DarwinBoot shrinks a request it cannot place whole to the largest run, never below 8 GiB.
+# tooling/adt/make-piano-adt.py --ram-window overrides it (0x200000000 for an image with an older FD).
+"owned_memory_size" = "0x33fe00000"
+# The OS volume of the VM's os.img (macOS 27.0.1); natively nothing provides it before the UFS work (M3), so the kernel waits
+# for root there. Kept so the same ADT works the moment a block device with this volume appears.
+"root_match_volume_uuid" = "C73696D4-CAC4-40A0-90CB-7D0463E4E3E6"
+
+["adt"."root"."string"]
+"model" = "VirtualMac2,1"
+"target-type" = "VMA2MACOS"
+"target-sub-type" = "VMA2MACOSAP"
+# Not a unit's serial: the made-up IOPlatformSerialNumber the VM uses (11 characters, piano-macos-boot.py MACOS_SERIAL).
+"serial-number" = "DVMPIANO001"
+
+["adt"."chosen"."string"]
+"osenvironment" = "main"
+"crypto-hash-method" = "sha2-384"
+# The SystemOS volume k27 mounts as the shared-cache carrier (the VM's systemos.img).
+"owner-systemos-uuid" = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+
+["adt"."chosen"."u32"]
+"amfi-only-platform-code" = 1
+"certificate-production-status" = 0
+"certificate-security-mode" = 1
+"effective-production-status-ap" = 0
+"effective-security-mode-sep" = 1
+"kernel-ctrr-to-be-enabled" = 0
+"display-scale" = 2
+"display-rotation" = 0
+
+["adt"."chosen"."bytes"]
+# 27's Image4 kext seeds its nonce magazine from it and panics without; there is no boot manifest, so zeros (SHA-384 size).
+"boot-manifest-hash" = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+["adt"."chosen"."asmb"."u64"]
+# SIP bits as the VM boots (MACOS_LP_SIP0=0x2).
+"lp-sip0" = 2
+
+["adt"."chosen"."asmb"."u32"]
+"lp-sip1" = 1
+
+["adt"."defaults"."u32"]
+"sleep-disabled" = 1
+# Stays 1 natively (2026-11-11): with 0, watchdogd runs as on real hardware, exits twice (no watchdog device) and launchd panics
+# ("watchdogd[297] exited", about 150 s into a run); with 1 a 240 s run has no panic. The vma2 identity above (VirtualMac2,1,
+# VMA2MACOS) is the default; no kext of the native collection matches on it (docs/identity.md: the inventory, the candidates and
+# PIANO_IDENTITY / DESK_IDENTITY, which apply configs/k27-identity/NAME.toml to a test image's ADT).
+"vmm-present" = 1
+"kern.maxvnodes" = 131456
+
+["adt"."product"."string"]
+"model" = "xiaomi,piano"
+"artwork-device-idiom" = "mac"
+"artwork-display-gamut" = "sRGB"
+"compatible-app-variant" = "MacFamily20,1"
+"compatible-device-fallback" = "iPad8,6"
+"fdr-product-type" = "VirtualMac2,1"
+"sub-product-type" = "VirtualMac2,1"
+"unique-model" = "VMA2MACOSAP"
+"partition-style" = "macOS"
+# Display strings only (the VM-era ADT had "Apple Virtual Machine 1" and "virtual machine for ARM-v8.4 with Apple Silicon
+# extensions"): System Information's Model Name and the About window read product-name (VirtualMac2,1 has no entry of its own in
+# ServerInformation's model table), as a Mac's "MacBook Pro (14-inch, 2021)". product-soc-name is XNU's machdep.cpu.brand_string
+# (bsd/dev/arm64/sysctl.c; without it "ARM architecture processor"), System Information's Chip (else "Unknown"), as a Mac's
+# "Apple M1 Pro". The model identifier and every compatible/target-type value above stay the VM's.
+"product-name" = "Xiaomi Pad 8 Pro"
+"product-description" = "Xiaomi Pad 8 Pro"
+"product-soc-name" = "Snapdragon 8 Elite"
+
+["adt"."product"."u32"]
+"artwork-device-subtype" = 0
+"artwork-scale-factor" = 2
+"has-virtualization" = 1
+"thin-bezel" = 1
+
+["adt"."buttons"."string"]
+"compatible" = "buttons"
+"device_type" = "buttons"
+
+["adt"."buttons"."strings"]
+"button-names" = ["hold", "voldown", "volup"]
+
+["adt"."buttons"."u32"]
+"home-button-type" = 2
