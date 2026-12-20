@@ -708,9 +708,9 @@ private:
     uint64_t fDpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fFlips, fFlipCopies;
     // native-gop-display-flip-lossless=1 (default 0): an '&BGA' frame (WindowServer's framebuffers on 27.3) is offered to PianoDpu as
-    // plain 'BGRA' at its plane 0 (gopcompose::flipLayout); off, PianoDpu refuses it by format and it is copied as before.
+    // plain 'BGRA' at its pixel-pitch rows (gopcompose::flipLayout); off, PianoDpu refuses it by format and it is copied as before.
     // The switch is also machdep.native_gop_flip_lossless (root writes 0/1, flip mode only): one boot compares copied and flipped frames.
-    bool fLosslessLayoutLogged;
+    char fFlipDiag[192];                       // piano-gop-flip-diag: the last published flip geometry (zero-initialized)
     uint64_t fLosslessFlips;
     uint64_t fHardwareScaleRefusals = 0, fHardwareScaledFrames = 0;
     IOSurface *fFlippedSurface = nullptr;         // copy thread: last flipped base surface (retained while DPU scans it)
@@ -3075,21 +3075,42 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request,
     request->size = sizeof(*request);
     request->version = kPianoDpuFlipVersion;
     bool normalized = false;
+    uint32_t gopFormat = 0, gopPlanes = 0;
+    uint64_t gopBaseOffset = 0, gopBaseRowBytes = 0, gopPlaneOffset = 0, gopPlaneRowBytes = 0, gopPlaneBpe = 0;
     if (surface) {
-        const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
+        gopFormat = ioSurfacePixelFormat(surface);
+        gopPlanes = ioSurfacePlaneCount(surface);
+        gopBaseOffset = ioSurfaceBaseOffset(surface);
+        gopBaseRowBytes = ioSurfaceBytesPerRow(surface);
         // plane 0 is read only for an '&BGA' surface that has one (no plane accessor with a plane count of 0)
-        const bool planar = format == gopcompose::kFormatBGRALossless && planes >= 1;
-        const gopcompose::FlipLayout layout = gopcompose::flipLayout(
-            format, planes, ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), planar ? ioSurfacePlaneOffset(surface, 0) : 0,
-            planar ? ioSurfacePlaneBytesPerRow(surface, 0) : 0, planar ? ioSurfacePlaneBytesPerElement(surface, 0) : 0,
-            __atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE) != 0);
-        normalized = format == gopcompose::kFormatBGRALossless && layout.format == gopcompose::kFormatBGRA;
+        const bool planar = gopFormat == gopcompose::kFormatBGRALossless && gopPlanes >= 1;
+        if (planar) {
+            gopPlaneOffset = ioSurfacePlaneOffset(surface, 0);
+            gopPlaneRowBytes = ioSurfacePlaneBytesPerRow(surface, 0);
+            gopPlaneBpe = ioSurfacePlaneBytesPerElement(surface, 0);
+        }
+        const uint64_t width = ioSurfaceWidth(surface), height = ioSurfaceHeight(surface);
+        gopcompose::FlipLayout layout = gopcompose::flipLayout(
+            gopFormat, gopPlanes, gopBaseOffset, gopBaseRowBytes, gopPlaneOffset, gopPlaneRowBytes, gopPlaneBpe,
+            __atomic_load_n(&gFlipLossless, __ATOMIC_ACQUIRE) != 0, width);
+        normalized = gopFormat == gopcompose::kFormatBGRALossless && layout.format == gopcompose::kFormatBGRA;
+        // PianoDpu's checkSurface stays the bounds authority; this only keeps a normalized layout that does not
+        // fit the surface's memory from being offered in the first place (a refused flip copies anyway — the
+        // 27.3 layout's memory carries a metadata tail, so plane 0's rows fit inside it).
+        if (normalized) {
+            IOMemoryDescriptor *memory = ioSurfaceMemory(surface);
+            const auto length = memory ? memory->getLength() : 0;
+            if (length > 0 && layout.offset + height * layout.rowBytes > static_cast<uint64_t>(length)) {
+                layout = gopcompose::FlipLayout{gopBaseOffset, gopBaseRowBytes, gopFormat};
+                normalized = false;
+            }
+        }
         request->surface = surface;
         request->memory = ioSurfaceMemory(surface);
         request->offset = layout.offset;
         request->rowBytes = layout.rowBytes;
-        request->width = ioSurfaceWidth(surface);
-        request->height = ioSurfaceHeight(surface);
+        request->width = width;
+        request->height = height;
         if (geometry) {
             request->sourceX = geometry->source.x;
             request->sourceY = geometry->source.y;
@@ -3097,17 +3118,33 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request,
             request->sourceHeight = geometry->source.h;
         }
         request->format = layout.format;
-        request->planes = planes;
+        // A normalized '&BGA' request carries one plane of 4-byte pixels (plane 0, or the top level when the
+        // front end reports no planes); PianoDpu's checkSurface refuses r.planes > 1, and the real 27.3
+        // WindowServer layout reports two.
+        request->planes = normalized ? 1 : gopPlanes;
         request->copyUs = fCopies ? static_cast<uint32_t>(fCopyNs / fCopies / 1000) : 0;
-        if (normalized && !fLosslessLayoutLogged) {
-            fLosslessLayoutLogged = true;
-            GOPLOG("flip '&BGA': plane 0 offset %llu row %llu, 4-byte pixels -> 'BGRA' request (linear; no decode, no copy)\n",
-                  request->offset, request->rowBytes);
-        }
     }
     void *handoff = producerComplete ? reinterpret_cast<void *>(kPianoDpuFlipProducerComplete) : nullptr;
     if (fDpu->callPlatformFunction(fDpuFlipSymbol, false, request, handoff, nullptr, nullptr) != kIOReturnSuccess)
         return false;
+    // piano-gop-flip-diag: the first '&BGA' surface and every distinct refusal publish their exact geometry once
+    // (one GOPLOG line and one IORegistry string), so `ioreg -r -c NativeGopDisplay` answers what the DPU was
+    // asked for without a log flood. Geometry only — no pointers, no privacy.
+    if (surface && (gopFormat == gopcompose::kFormatBGRALossless || request->result != kPianoDpuFlipShown)) {
+        char diag[192];
+        snprintf(diag, sizeof(diag),
+                 "fmt=%#x planes=%u w=%llu h=%llu baseOff=%llu baseRow=%llu p0Off=%llu p0Row=%llu p0Bpe=%llu norm=%u result=%s",
+                 gopFormat, gopPlanes, static_cast<unsigned long long>(request->width),
+                 static_cast<unsigned long long>(request->height), static_cast<unsigned long long>(gopBaseOffset),
+                 static_cast<unsigned long long>(gopBaseRowBytes), static_cast<unsigned long long>(gopPlaneOffset),
+                 static_cast<unsigned long long>(gopPlaneRowBytes), static_cast<unsigned long long>(gopPlaneBpe),
+                 normalized ? 1u : 0u, pianoDpuFlipResultName(request->result));
+        if (strcmp(diag, fFlipDiag) != 0) {
+            strcpy(fFlipDiag, diag);
+            GOPLOG("flip diag: %s\n", diag);
+            setProperty("piano-gop-flip-diag", diag);
+        }
+    }
     static unsigned refusals;
     if (surface && request->result != kPianoDpuFlipShown && refusals++ < 8)
         GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s; copied\n", pianoDpuFlipResultName(request->result),
@@ -5076,7 +5113,9 @@ IOReturn NativeGopDisplay::swap_layer_map(IOMFBSwapIORequest *, unsigned int) {r
 IOReturn NativeGopDisplay::surface_layer_map(IOMFB::AP::DisplayedData *, unsigned int, IOSurface *) {return kIOReturnSuccess;}
 IOReturn NativeGopDisplay::surface_layer_unmap(IOMFB::AP::DisplayedData *, unsigned int) {return kIOReturnSuccess;}
 IOReturn NativeGopDisplay::set_display_device(unsigned int) {return kIOReturnSuccess;}
-IOReturn NativeGopDisplay::get_gamma_table(IOMFBGammaTable *) {return kIOReturnUnsupported;}
+// No gamma hardware behind this provider: answer success and do nothing (the set_gamma_table stub
+// pattern below), so macOS 27.3's WindowServer does not spam "Failed to set ICC curve" every swap.
+IOReturn NativeGopDisplay::get_gamma_table(IOMFBGammaTable *) {return kIOReturnSuccess;}
 
 // piano-dpu-pcc: the gamma table's first 16 words logged when it changes (its layout is what B1d-0 is for) and the table handed to
 // PianoDpu; with piano-dpu-pcc=2 PianoDpu reads 771 words (3 x 257, the 0xc0c-byte layout DpuPcc.h assumes) and fits a diagonal.
@@ -5151,10 +5190,13 @@ IOReturn NativeGopDisplay::nightShiftCall(const char *name, void *value)
 // Each callback is forwarded when M4 is enabled. Deduplication here rate-limits the observer only.
 IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long const (*matrix)[3][3])
 {
+    // Without the color log the family's default applies: success and nothing done (the stub pattern of
+    // set_gamma_table below), not kIOReturnUnsupported — WindowServer asks every swap and the refusal
+    // becomes per-frame "Failed to set ICC matrix" spam. The night-shift forwarding below is unchanged.
     if (!fColorLog)
-        return kIOReturnUnsupported;
+        return kIOReturnSuccess;
     if (!matrix)
-        return fDpuNightShift ? kIOReturnBadArgument : kIOReturnUnsupported;
+        return fDpuNightShift ? kIOReturnBadArgument : kIOReturnSuccess;
     uint64_t m[9];
     for (unsigned r = 0; r < 3; ++r)
         for (unsigned c = 0; c < 3; ++c)
@@ -5170,7 +5212,7 @@ IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long 
     const uint32_t changes = fMatrixChanges;
     IOLockUnlock(fCopyLock);
     const IOReturn result = fDpuNightShift && location == gopcolor::kNightShiftLocation
-        ? nightShiftCall("PianoDpuNightShiftMatrix", m) : kIOReturnUnsupported;
+        ? nightShiftCall("PianoDpuNightShiftMatrix", m) : kIOReturnSuccess;
     if (changed && gopcolor::logged(changes)) {
         long long k[9];
         for (unsigned i = 0; i < 9; ++i)
@@ -5184,8 +5226,9 @@ IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long 
 }
 IOReturn NativeGopDisplay::setBrightnessCorrection(unsigned int value)
 {
+    // Without the color log: success and nothing done (the stub pattern), not a per-frame refusal.
     if (!fColorLog)
-        return kIOReturnUnsupported;
+        return kIOReturnSuccess;
     IOLockLock(fCopyLock);
     const uint32_t calls = ++fCorrectionCalls;
     const bool changed = !fCorrectionChanges || value != fCorrectionLast;
@@ -5199,7 +5242,7 @@ IOReturn NativeGopDisplay::setBrightnessCorrection(unsigned int value)
     // already carries the brightness, and DpuNightShift::corrected() would scale every pixel by it a second time.
     const IOReturn result = (fDpuNightShift && fNightShiftCorr)
                                 ? nightShiftCall("PianoDpuNightShiftCorrection", reinterpret_cast<void *>(uintptr_t(value)))
-                                : kIOReturnUnsupported;
+                                : kIOReturnSuccess;
     if (changed && gopcolor::logged(changes))
         GOPLOG("setBrightnessCorrection #%u (call %u): %#x (%u thousandths, 16.16), matrix calls %u; result %#x\n", changes,
                calls, value, gopcolor::u1616ToMilli(value), matrixCalls, result);

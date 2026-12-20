@@ -40,7 +40,7 @@
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
 #include "SwapChainTimeline.h"
-#include "../../include/DisplayHold.h"
+#include "../../PianoA830/adreno830/DisplayHold.h"   // the family's display-hold ABI (NativeAdrenoPublish.cpp's header)
 #include "../PianoDpu/PianoDpuFlipClient.h"           // pianoPrepareSurface: how the copy's kept maps prepare a surface
 #include "../../PianoDpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
 
@@ -156,31 +156,47 @@ static void testPixels()
   CHECK(bytesPerPixel(kFormatRGhA) == 8 && bytesPerPixel(kFormatBGRA) == 4 && bytesPerPixel(kFormatB3A8) == 4);
 }
 
-// native-gop-display-flip-lossless: which layout a flip offers PianoDpu (flip4 2026-11-15: '&BGA' frames, top-level row 3200)
+// native-gop-display-flip-lossless: which layout a flip offers PianoDpu (the 27.3 WindowServer framebuffers: '&BGA' 3200x2136,
+// two planes, plane 0 row 12800 = 3200 * 4; the m2v-era spelling had one plane and the top-level row 3200 was not the pitch)
 static void testFlipLayout()
 {
-  // enabled, '&BGA' with one plane of 4-byte elements: plane 0's offset and rows, as 'BGRA'
-  FlipLayout l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 12800, 4, true);
+  // enabled, '&BGA' with one plane of 4-byte elements whose row spans the pixel pitch: plane 0's offset and rows, as 'BGRA'
+  FlipLayout l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 12800, 4, true, 3200);
   CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 12800);
-  l = flipLayout(kFormatBGRALossless, 1, 64, 3200, 4096, 12864, 4, true);
+  l = flipLayout(kFormatBGRALossless, 1, 64, 3200, 4096, 12864, 4, true, 3200);
   CHECK(l.format == kFormatBGRA && l.offset == 4096 && l.rowBytes == 12864);
+  // the real 27.3 layout: two planes, plane 0 linear at the pixel pitch (3200 * 4 = 12800) — normalized like one plane
+  l = flipLayout(kFormatBGRALossless, 2, 0, 12800, 0, 12800, 4, true, 3200);
+  CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 12800);
+  // a two-plane surface whose plane 0 row is below the pitch: not normalized (PianoDpu would refuse it anyway)
+  l = flipLayout(kFormatBGRALossless, 2, 0, 3200, 0, 3200, 4, true, 3200);
+  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3200);
+  // no plane accessor but the top-level row spans the pixel pitch: the top level, as 'BGRA'
+  l = flipLayout(kFormatBGRALossless, 0, 0, 12800, 0, 0, 0, true, 3200);
+  CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 12800);
+  // no plane accessor and the top-level row is below the pitch (the old "row 3200"): unchanged, refused by format
+  l = flipLayout(kFormatBGRALossless, 0, 0, 3200, 0, 0, 0, true, 3200);
+  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3200);
+  // no width known (the default): the plane branch still normalizes a 4-byte plane, the top-level branch does not
+  l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 12800, 4, true);
+  CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 12800);
+  l = flipLayout(kFormatBGRALossless, 0, 0, 12800, 0, 0, 0, true);
+  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 12800);
   // disabled: the original layout and format (PianoDpu refuses it by format, the frame is copied)
-  l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 12800, 4, false);
+  l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 12800, 4, false, 3200);
   CHECK(l.format == kFormatBGRALossless && l.offset == 0 && l.rowBytes == 3200);
-  // no plane, two planes, other element sizes: unchanged
-  l = flipLayout(kFormatBGRALossless, 0, 0, 3200, 0, 0, 0, true);
-  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3200);
-  l = flipLayout(kFormatBGRALossless, 2, 0, 3200, 0, 12800, 4, true);
-  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3200);
-  l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 25600, 8, true);
+  l = flipLayout(kFormatBGRALossless, 2, 0, 12800, 0, 12800, 4, false, 3200);
+  CHECK(l.format == kFormatBGRALossless && l.rowBytes == 12800);
+  // other element sizes (8 bytes): unchanged even with the pitch covered
+  l = flipLayout(kFormatBGRALossless, 1, 0, 3200, 0, 25600, 8, true, 3200);
   CHECK(l.format == kFormatBGRALossless && l.rowBytes == 3200);
   // plain 'BGRA' keeps its top-level layout whatever the switch and the plane values
-  l = flipLayout(kFormatBGRA, 1, 128, 12800, 4096, 99, 4, true);
+  l = flipLayout(kFormatBGRA, 1, 128, 12800, 4096, 99, 4, true, 3200);
   CHECK(l.format == kFormatBGRA && l.offset == 128 && l.rowBytes == 12800);
-  l = flipLayout(kFormatBGRA, 0, 0, 12800, 0, 0, 0, false);
+  l = flipLayout(kFormatBGRA, 0, 0, 12800, 0, 0, 0, false, 3200);
   CHECK(l.format == kFormatBGRA && l.offset == 0 && l.rowBytes == 12800);
   // other formats are never renamed
-  l = flipLayout(kFormatRGhA, 1, 0, 25600, 0, 25600, 4, true);
+  l = flipLayout(kFormatRGhA, 1, 0, 25600, 0, 25600, 4, true, 3200);
   CHECK(l.format == kFormatRGhA && l.rowBytes == 25600);
 }
 

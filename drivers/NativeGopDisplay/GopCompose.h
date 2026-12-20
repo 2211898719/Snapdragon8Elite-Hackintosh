@@ -35,15 +35,18 @@ constexpr uint32_t fourcc(char a, char b, char c, char d)
 static constexpr uint32_t kFormatBGRA = fourcc('B', 'G', 'R', 'A');
 static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
-// '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
+// '&BGA': Apple's lossless-compressed spelling of BGRA. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
-// Nothing here compresses: the Metal plugin's frontend renders a planar surface at its plane's address and rows, so plane 0 holds
-// plain BGRA rows (NativeGopDisplay::openSource reads it as such).
+// Nothing here compresses: the Metal plugin's frontend renders the surface at its planes' addresses and rows, so the rows hold
+// plain BGRA (NativeGopDisplay::openSource reads them as such) — the front end reports one plane (the m2v/AdrenoMetal spelling,
+// plane 0's rows the pixel pitch) or two (the 27.3 WindowServer layout, 3200x2136 with row 12800 and a metadata-tailed memory),
+// and the pre-front-end planar spelling logged a top-level "row 3200" for a 3200-wide frame.
 static constexpr uint32_t kFormatBGRALossless = fourcc('&', 'B', 'G', 'A');
 
-// The layout a zero-copy flip offers PianoDpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface with
-// one plane of 4-byte elements is offered as plain 'BGRA' at plane 0's offset and rows (the top-level row of such a surface is not its
-// pixel pitch: flip4 logged "row 3200" for a 3200-wide frame); every other surface keeps its top-level layout and format, which
+// The layout a zero-copy flip offers PianoDpu (native-gop-display-flip-lossless=1, docs/drivers/dpu.md §4.1): an '&BGA' surface is
+// offered as plain 'BGRA' when its rows are pixel pitches — plane 0's offset and rows when it has one or more planes of 4-byte
+// elements, or the top-level offset and rows when it reports no plane accessor and the top-level row already spans the width; a
+// top-level row below the pixel pitch (the old "row 3200") or any other surface keeps its top-level layout and format, which
 // PianoDpu refuses or takes exactly as before. Nothing is read or decoded here; PianoDpu's checks stay the bounds authority.
 struct FlipLayout {
     uint64_t offset, rowBytes;
@@ -51,10 +54,18 @@ struct FlipLayout {
 };
 
 inline FlipLayout flipLayout(uint32_t format, uint32_t planes, uint64_t baseOffset, uint64_t baseRowBytes, uint64_t planeOffset,
-                             uint64_t planeRowBytes, uint64_t planeBytesPerElement, bool losslessEnabled)
+                             uint64_t planeRowBytes, uint64_t planeBytesPerElement, bool losslessEnabled, uint64_t width = 0)
 {
-    if (losslessEnabled && format == kFormatBGRALossless && planes == 1 && planeBytesPerElement == 4)
-        return {planeOffset, planeRowBytes, kFormatBGRA};
+    if (losslessEnabled && format == kFormatBGRALossless) {
+        // A plane of 4-byte elements whose rows span the pixel pitch: offer plane 0 (one plane and the 27.3
+        // two-plane layout alike; a row below the pitch is refused, so a bogus plane never reaches the DPU).
+        if (planes >= 1 && planeBytesPerElement == 4 && planeRowBytes >= width * 4)
+            return {planeOffset, planeRowBytes, kFormatBGRA};
+        // No plane accessor (plane count 0): offer the top level only when its row already spans the pixel
+        // pitch and the width is known.
+        if (planes == 0 && width > 0 && baseRowBytes >= width * 4)
+            return {baseOffset, baseRowBytes, kFormatBGRA};
+    }
     return {baseOffset, baseRowBytes, format};
 }
 static constexpr uint32_t kBlack = 0xff000000u;
