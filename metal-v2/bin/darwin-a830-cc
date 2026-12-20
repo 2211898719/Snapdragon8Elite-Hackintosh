@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Cross-compile wrapper: clang -> arm64e-apple-macos14.0 (Adreno 830 F1 bundle).
+# Environment:
+#   MACOS_SDK  MacOSX SDK root (default: /opt/unixnu-linux/sdks/MacOSX26.1.sdk)
+#   LLVM_BIN   LLVM bin dir with clang/lld (default: /opt/unixnu-linux/llvm/bin)
+# Link invocations (anything but -c/-S/-E/-fsyntax-only/-M/-MM/queries)
+# also get -B"$LLVM_BIN" -fuse-ld=lld.
+MACOS_SDK="${MACOS_SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
+LLVM_BIN="${LLVM_BIN:-/opt/unixnu-linux/llvm/bin}"
+CLANG="${CLANG:-$LLVM_BIN/clang}"
+
+case " $* " in
+  *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*|*" --version "*|*" -dumpmachine "*|*" -dumpversion "*|*" -print-*")
+    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" "$@" ;;
+  *)
+    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -B"$LLVM_BIN" -fuse-ld=lld "$@" ;;
+esac

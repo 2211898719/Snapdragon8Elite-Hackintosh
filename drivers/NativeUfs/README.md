@@ -84,3 +84,32 @@ ShengUfs b11de87 (`UPSTREAM`) with the piano/SM8750 deltas, built as a k27 nativ
   [docs/drivers/ufs.md](../../docs/drivers/ufs.md) §13.
 - Host tests: `tests/run-tests.sh` (the command, queue, link and power code against `tests/UfsModel.h`; the window reader's bounce
   sizes, `tests/RootWindowRead.cpp`; the direct reads' PRDT and command, `tests/RootDirect.cpp`).
+
+## Sm8750Platform kit dependency (external pin)
+
+The SM8750 register facts come from the external SoC kit, pinned in
+`configs/unixnu.lock`:
+
+- Repository: https://github.com/IssacL04/UniXNU-sm8750-common.git
+- Commit: `feaa135df4763e3c19a155402e6b17b124a12e13`
+- Kit: `kits/Sm8750Platform/GccUfs.h` (included as
+  `<Sm8750Platform/GccUfs.h>` by `GccUfs.h` in this directory)
+
+Fetch it at the pinned commit (e.g. into `deps/UniXNU-sm8750-common/`)
+and pass the kit include path when building:
+
+```bash
+tooling/k27/build-native-ufs.sh \
+  -I <path-to-UniXNU-sm8750-common>/kits
+```
+
+`build-native-ufs.sh` must be run with the kit present; without it
+the `#include <Sm8750Platform/GccUfs.h>` fails.
+
+## KC link order
+
+In `configs/k27-native-kexts.txt`, `NativeUfs` must come **before**
+`NativeRamBlock` (lines 6–7): `NativeRamBlock` consumes the store
+symbols (`_native_ufs_store_write_tracked`,
+`_native_ufs_store_write_cached`) that `NativeUfs` defines. Link in
+exactly that order; alphabetical glob order breaks the link.

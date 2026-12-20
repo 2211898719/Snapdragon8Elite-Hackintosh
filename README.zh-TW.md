@@ -28,6 +28,8 @@
   <a href="CONTRIBUTING.md">參與貢獻</a>
 </p>
 
+> 開發者與 AI Agent 從零建置？先看 [建置指南](docs/BUILD-GUIDE.md)。
+
 > 遇到問題？先看 [故障排查](docs/zh-CN/troubleshooting.md)。
 
 ---

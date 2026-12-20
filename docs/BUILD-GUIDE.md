@@ -1,0 +1,118 @@
+# Build Guide — Snapdragon8Elite-Hackintosh
+
+Chinese primary, English technical headers. For developers and AI
+coding agents. This is the single end-to-end build reference:
+environment, exact upstream pins, user-supplied proprietary inputs,
+the 8-step pipeline, and the pitfalls that stop builds.
+
+> [!IMPORTANT]
+> Builds run only on a Linux aarch64 build host (Debian Linux).
+> Never build on the tablet, never `fastboot flash` during testing
+> — use `fastboot boot` RAM images. Never commit Apple / Qualcomm
+> binaries, firmware blobs, seeds, or personal identity files.
+
+## 1. Verified Build Environment & Toolchain
+
+| Component | Verified value |
+|---|---|
+| OS | Debian Linux, aarch64 |
+| C/C++ compiler | clang 23 + lld (`llvm-ar`, `llvm-strip`) |
+| Rust | `rustc` nightly `1.102.0-nightly` (2026-12-03 tested) |
+| Build system | meson 1.12.1, ninja |
+| Python | 3.12+ (`3.14.10` tested) |
+| Apple SDK | `MacOSX26.1.sdk` (cross target `arm64e-apple-macos14.0`) |
+| Cross wrappers | `metal-v2/bin/darwin-a830-cc`, `metal-v2/bin/darwin-a830-cxx` (`MACOS_SDK`, `LLVM_BIN` env-parameterized) |
+
+## 2. Complete Upstream Pin Matrix
+
+Single source of truth: `configs/unixnu.lock` and
+`configs/feeds.toml` (Mesa: `metal-v2/MESA-PIN.md`).
+
+| Component | Git URL | Commit |
+|---|---|---|
+| UniXNU (core CLI / payload / bootimg) | https://github.com/UniXNU/UniXNU.git | `d830d23b0d19c9322d906c21afeca1d6c54aeffe` |
+| UniXNU-sm8750-common (SoC layer, Sm8750Platform kit) | https://github.com/IssacL04/UniXNU-sm8750-common.git | `feaa135df4763e3c19a155402e6b17b124a12e13` |
+| k27 (Droid-VM/macOS-DroidVM tree) | https://github.com/Droid-VM/macOS-DroidVM | `abcbc18f4791b9cd4a3b2a52c92ef8382435376d` |
+| XNU xnu-12377.121.6 | https://github.com/apple-oss-distributions/xnu | `ac9718fb1af618d5ce8678d0dc6e8a58f252216f` |
+| Mu-Silicium (UEFI platform) | https://github.com/Project-Silicium/Mu-Silicium | `e51cd877e31c8fbb322032dc4cb6715e83d25ad3` |
+| piano-uefi (pianoPkg, FD layout) | https://github.com/xiaomi-pad-8-pro-development/android_device_xiaomi_piano-uefi.git | `31545f9392d5f5c2acae14cec2fa3a0aa1de51d4` |
+| DarwinBoot (XNU loader in FD) | https://github.com/UniXNU/DarwinBoot.git | `8544957e04bdc43e2aac9243764ac16979f15c42` |
+| uefi-sheng (BootShim) | https://github.com/UniXNU/uefi-sheng.git | `66421cb7bb5694843aec8de1ca3d1de4c20cca38` |
+| Device-Binaries (Mu submodule, sparse) | https://github.com/Project-Silicium/Device-Binaries.git | `a1501e0c2e642d6ac0d8f52c85af2a67b75a7799` |
+| ArmCpu | https://github.com/UniXNU/ArmCpu.git | `16040839b17e55e01ab1ec0c2b0f73f431fd472b` |
+| ArmDTPlatform | https://github.com/UniXNU/ArmDTPlatform.git | `e8bd8d5de395c6cbc00d762c1bef57dbd15a448d` |
+| GopFramebuffer | https://github.com/UniXNU/GopFramebuffer.git | `d711e8c9de58825c9a758907cb15c409a804a537` |
+| RamBlock | https://github.com/UniXNU/RamBlock.git | `60a54ce8f86161db958fd8e6edf577081b3c9ae7` |
+| XnuPrelink | https://github.com/UniXNU/XnuPrelink.git | `8f4f3866545727e2dc3d2c8cb60f8a87a9539c12` |
+| AppleKeyStoreState | https://github.com/UniXNU/AppleKeyStoreState.git | `58e5461ed3b751e4c91426b72d8686419abe9550` |
+| ShengUfs (NativeUfs base) | https://github.com/UniXNU/ShengUfs.git | `b11de87c234cf4b8f80a8160fb15e6f37a8e5d0c` |
+| ShengNovatekTouch | https://github.com/UniXNU/ShengNovatekTouch.git | `69fdd6223ed2572aa8bd8351e77c53a238276130` |
+| Adreno830 (GPU docs base) | https://github.com/Shad0w23333/Adreno830.git | `1a1321056ffc5428ae925f4680093718b46ca7c2` |
+| ArmSmmu4K | https://github.com/UniXNU/ArmSmmu4K.git | `3ba92451bd44bb742d11758fbfcd3a446ecad685` |
+| Mesa (freedreno/ir3) | https://gitlab.freedesktop.org/mesa/mesa | 26.3.0-devel, 2026-12-05 (see `metal-v2/MESA-PIN.md`) |
+
+## 3. User-Supplied Proprietary Inputs
+
+These are never distributed in this repository:
+
+| Input | Source | Used for |
+|---|---|---|
+| macOS 27.3 (26C5035r) UniversalMac IPSW | Apple official download | Base KC and base seed (Data volume) |
+| Tablet `vendor_a` / `odm_a` firmware | The user's own device, or official OTA | GPU firmware blobs (OS3.0.303 or OS4.0.5) |
+
+GPU firmware staging (both ROMs supported):
+
+```bash
+python3 tooling/k27/stage-piano-gpu-firmware.py --auto-pins --profile os4.0.5
+```
+
+`--auto-pins` generates a matched `Pins.h` + `Firmware.c` from the
+extracted blobs. Stale pins from another ROM are the classic cause
+of `FW bad` boots — see
+[`docs/zh-CN/troubleshooting.md`](zh-CN/troubleshooting.md) §1.
+
+## 4. End-to-End Build Pipeline (8 steps)
+
+1. **Fetch pins** — clone every §2 upstream at its exact commit;
+   fetch the `Sm8750Platform` kit at `feaa135d…`.
+2. **k27 + XNU** — build the k27 kernel from `k27/` patches on
+   top of XNU `xnu-12377.121.6`.
+3. **UEFI FD** — build the piano FD from Mu-Silicium + piano-uefi
+   + DarwinBoot + BootShim.
+4. **Drivers** — build all `drivers/` kexts (NativeUfs first,
+   with the Sm8750Platform kit include path) and run the host
+   tests (`drivers/*/tests/`).
+5. **Metal V2 F1 bundle** — `metal-v2/build-bundle-f1-a830-debian.sh`
+   (Mesa 26.3.0-devel, `darwin-a830-cc`/`-cxx`, 4K signing).
+6. **Trustcache** — stage the bundle + userland and prepend the
+   trust module (`tooling/userland/stage.py`).
+7. **KC link** — link the Kernel Collection strictly in
+   `configs/k27-native-kexts.txt` order (`NativeUfs` before
+   `NativeRamBlock`).
+8. **120 Hz RAM image + gates** — pack the RAM image, then run
+   the mandatory gates:
+
+```bash
+python3 tools/check-kc-gates.py   # 5 KC/image binary hard gates
+python3 tools/repro-check.py      # inventory consistency
+```
+
+Only after both pass may the image be booted on a device.
+
+## 5. AI Agent Pitfalls & Quick Checklist
+
+Before starting, read [`docs/zh-CN/troubleshooting.md`](zh-CN/troubleshooting.md)
+and [`docs/zh-CN/install.md`](zh-CN/install.md). Common traps:
+
+- [ ] Build host is Linux aarch64 only; no Xcode, no tablet builds.
+- [ ] `git status --porcelain` empty before building (`--check-git-clean`).
+- [ ] GPU firmware pins match the ROM's blobs (OS3.0.303 vs OS4.0.5) —
+      use `--auto-pins`; `gen/` is auto-cleaned.
+- [ ] KC link order is `configs/k27-native-kexts.txt`, never alphabetical.
+- [ ] `check-kc-gates.py` + `repro-check.py` pass before any device boot.
+- [ ] RAM window matches the device (24 GB → 21 GiB, 16 GB → 13 GiB,
+      12 GB → 8 GiB); `data-store-lba` derives from the real `macos`
+      partition end LBA.
+- [ ] No proprietary binaries, seeds, firmware blobs, or identity
+      files are committed; `local/` and `docs/handoff/` stay ignored.
+- [ ] Testing uses `fastboot boot` only — never `fastboot flash`.

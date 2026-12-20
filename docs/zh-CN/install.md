@@ -12,6 +12,7 @@
 > - 本项目不分发 Apple 系统文件、高通或小米固件。IPSW 和固件
 >   请从官方渠道自行获取。
 
+> 开发者与 AI Agent 从零构建？先看 [构建指南](../BUILD-GUIDE.md)。
 > 遇到问题？先看 [故障排查](troubleshooting.md)。
 
 ## 目录

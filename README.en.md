@@ -28,6 +28,8 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
+> Building from scratch? Start with the [Build Guide](docs/BUILD-GUIDE.md).
+
 > Running into trouble? See the [Troubleshooting Guide (ZH)](docs/zh-CN/troubleshooting.md).
 
 ---
