@@ -33,9 +33,9 @@
 > [!WARNING]
 > 本项目仍在实验阶段，一切按现状提供。刷机或启动失败可能让设备暂时无法开机，也可能损坏数据，请务必先备份，只在你不介意风险的设备上试用。本项目是社区独立、非营利的开源工作，与 Apple、高通、小米没有任何官方关系。仓库里没有 Apple 系统文件，也没有高通或小米的固件。
 
-| 亮点 | 亮点 | 亮点 |
+| 原生零转译 GPU | 日常生态打通 | 安全测试与三系统 |
 | --- | --- | --- |
-| **原生零转译 GPU**<br>Metal（AIR）→ NIR → IR3 → PM4 直编，脱离 Turnip / Vulkan 转译层 | **日常生态打通**<br>120 Hz 显示、完整蓝牙（含音频）、AirDrop / 接力、67W / 22.5W 快充 | **安全测试与三系统**<br>`fastboot boot` 零写入测试 + UniXNU 三系统切换（Android / macOS / Debian） |
+| Metal（AIR）→ NIR → IR3 → PM4 直编，脱离 Turnip / Vulkan 转译层 | 120 Hz 显示、完整蓝牙（含音频）、AirDrop / 接力、67W / 22.5W 快充 | `fastboot boot` 零写入测试 + UniXNU 三系统切换（Android / macOS / Debian） |
 
 ## 架构与启动链
 

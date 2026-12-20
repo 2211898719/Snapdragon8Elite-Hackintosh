@@ -33,9 +33,9 @@
 > [!WARNING]
 > This project is still experimental and is provided as is. A failed flash or boot can leave your device temporarily unbootable or damage your data, so back up first and only try it on a device you can afford to risk. This is independent, non-profit, open-source community work with no official connection to Apple, Qualcomm or Xiaomi. The repository contains no Apple system files and no Qualcomm or Xiaomi firmware.
 
-| Highlights | Highlights | Highlights |
+| Zero-Translation GPU | Everyday Ecosystem | Safe Testing & Triple-Boot |
 | --- | --- | --- |
-| **Zero-translation GPU**<br>Metal (AIR) → NIR → IR3 → PM4, compiled directly, no Turnip / Vulkan translation layer | **Everyday ecosystem**<br>120 Hz display, full Bluetooth (including audio), AirDrop / Handoff, 67W / 22.5W fast charging | **Safe testing & three systems**<br>Zero-write `fastboot boot` testing + UniXNU three-system switching (Android / macOS / Debian) |
+| Metal (AIR) → NIR → IR3 → PM4 compiled directly, no Turnip / Vulkan translation layer | 120 Hz display, full Bluetooth (including audio), AirDrop / Handoff, 67W / 22.5W fast charging | Zero-write `fastboot boot` testing + UniXNU three-system switching (Android / macOS / Debian) |
 
 ## Architecture & Boot Chain
 
