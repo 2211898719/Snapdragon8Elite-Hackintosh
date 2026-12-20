@@ -321,6 +321,14 @@ static nmv2_compare_func_t map_cmp_func(uint32_t fn) {
     return NMV2_COMPARE_ALWAYS;
 }
 
+/* MAPS-B1: the payload's stencil ops are already 0..7 (objc nm_v2_map_stencil_op); clamp
+ * defensively like the a740 mapper, then cast (pm4-a740 sysmem_3d.cpp:3490-3495). */
+static nmv2_stencil_op_t map_stencil_op_a830(uint32_t op) {
+    return (op <= static_cast<uint32_t>(NMV2_STENCIL_DEC_WRAP))
+               ? static_cast<nmv2_stencil_op_t>(op)
+               : NMV2_STENCIL_KEEP;
+}
+
 static bool resource_is_scanout(const NmResourceDescriptor &rd) {
     return ((rd.visibility.capability_flags & NM_VIS_SCANOUT_COMPATIBLE) != 0u) ||
            ((rd.visibility.capability_flags & NM_VIS_EXTERNAL_SHARED) != 0u) ||
@@ -775,6 +783,15 @@ struct EmitContext {
     bool cs_uche_dirty = false;
     bool ccu_or_a2d_dirty = false;
     bool ccu_depth_dirty = false;
+    /* MAPS-B5: dynamic clip state (NM_CMD_SET_VIEWPORT_SCISSOR flags + NM_CMD_SET_DEPTH_BIAS),
+     * applied per draw over the PSO template; reset per pass in NM_CMD_BEGIN_PASS. */
+    bool dyn_neg1_to_1_valid = false;
+    uint32_t dyn_neg1_to_1 = 0u;
+    bool dyn_clip_valid = false;
+    uint32_t dyn_vp_xform_disable = 0u;
+    uint32_t dyn_znear_clip_disable = 0u;
+    uint32_t dyn_zfar_clip_disable = 0u;
+    bool indirect_wfm_done = false;
     bool cp_mem_write_dirty = false;
     bool has_gpu_writes = false;
     bool in_compute_mode = false;
@@ -1295,6 +1312,16 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
     if (pipe_st && pipe_st->valid) {
         cabi = pipe_st->tmpl;
     }
+    /* MAPS-B5: dynamic clip state (viewport flags / SET_DEPTH_BIAS) over the PSO template. */
+    if (ctx.dyn_neg1_to_1_valid) {
+        cabi.depth_clip_neg1_to_1 =
+            static_cast<uint8_t>(cabi.depth_clip_neg1_to_1 | ctx.dyn_neg1_to_1);
+    }
+    if (ctx.dyn_clip_valid) {
+        cabi.vp_xform_disable = static_cast<uint8_t>(ctx.dyn_vp_xform_disable);
+        cabi.znear_clip_disable = static_cast<uint8_t>(ctx.dyn_znear_clip_disable);
+        cabi.zfar_clip_disable = static_cast<uint8_t>(ctx.dyn_zfar_clip_disable);
+    }
     cabi.vs_const_spans = vs_spans.empty() ? nullptr : vs_spans.data();
     cabi.vs_const_span_count = static_cast<uint32_t>(vs_spans.size());
     cabi.vs_const_max_vec4 = ctx.gfx.vs_const.max_vec4;
@@ -1399,10 +1426,36 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
     (void)relocs;
     (void)reloc_count;
     nmv2_draw_desc_t draw{};
+    /* MT-B5: dynamic clip state is per-tile-replay — GMEM multi-tile passes call this once
+     * per tile, so reset here (not just at BEGIN_PASS): Tile (0,0)'s end-of-pass
+     * SET_DEPTH_BIAS / SET_VIEWPORT_SCISSOR flags must never leak onto Tile 1..N-1's
+     * Draw 0. (indirect_wfm_done stays per-pass.) */
+    ctx.dyn_neg1_to_1_valid = false;
+    ctx.dyn_neg1_to_1 = 0u;
+    ctx.dyn_clip_valid = false;
+    ctx.dyn_vp_xform_disable = 0u;
+    ctx.dyn_znear_clip_disable = 0u;
+    ctx.dyn_zfar_clip_disable = 0u;
     draw.primitive_type = NMV2_PRIM_TRIANGLE;
     draw.instance_count = 1u;
     draw.cull_mode = NMV2_CULL_NONE;
     draw.winding = NMV2_WINDING_CCW;
+    /* MAPS-B1: Metal defaults — before any NM_CMD_SET_DEPTH_STENCIL_STATE the stencil faces
+     * are ALWAYS/KEEP with full masks (pm4-a740 sysmem_3d.cpp:3483-3535 convention), never
+     * zero-initialized FUNC_NEVER/mask-0 that would kill every fragment. */
+    draw.depth_stencil.depth_compare_func = NMV2_COMPARE_ALWAYS;
+    draw.depth_stencil.front.compare_func = NMV2_COMPARE_ALWAYS;
+    draw.depth_stencil.front.stencil_fail_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.front.depth_fail_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.front.depth_stencil_pass_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.front.read_mask = 0xFFu;
+    draw.depth_stencil.front.write_mask = 0xFFu;
+    draw.depth_stencil.back.compare_func = NMV2_COMPARE_ALWAYS;
+    draw.depth_stencil.back.stencil_fail_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.back.depth_fail_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.back.depth_stencil_pass_op = NMV2_STENCIL_KEEP;
+    draw.depth_stencil.back.read_mask = 0xFFu;
+    draw.depth_stencil.back.write_mask = 0xFFu;
     draw.viewport.width = static_cast<double>(nm_rp.render_width);
     draw.viewport.height = static_cast<double>(nm_rp.render_height);
     draw.viewport.zfar = 1.0;
@@ -1833,6 +1886,10 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 draw.scissor.y = vp.scissor_y;
                 draw.scissor.width = vp.scissor_w;
                 draw.scissor.height = vp.scissor_h;
+                /* MAPS-B5①: AppleMetalOpenGLRenderer openGLModeEnabled carries the GL [-1,+1]
+                 * NDC Z range here (viewport flags bit 0); OR-ed over the PSO template per draw. */
+                ctx.dyn_neg1_to_1_valid = true;
+                ctx.dyn_neg1_to_1 = ((vp.flags & NM_VIEWPORT_FLAG_DEPTH_CLIP_NEG1_TO_1) != 0u) ? 1u : 0u;
                 has_explicit_scissor = true;
                 break;
             }
@@ -1842,15 +1899,48 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 }
                 NmDepthStencilPayload ds{};
                 std::memcpy(&ds, payload_base + c.payload_offset, sizeof(ds));
-                draw.depth_stencil.depth_test_enable =
-                    (nm_rp.depth_surface.bo != nullptr) ? ds.depth_test_enable : 0u;
-                draw.depth_stencil.depth_write_enable =
-                    (nm_rp.depth_surface.bo != nullptr) ? ds.depth_write_enable : 0u;
+                /* MAPS-B1: memoryless-capable attachment presence (emitter.cpp:1777-1790);
+                 * the full front/back word unpack follows NativeAdrenoMetalV2.mm:906-913's
+                 * nm_v2_pack_stencil_word layout ([2:0]=cmp, [6:4]=fail, [10:8]=zpass,
+                 * [14:12]=zfail, [16]=valid) and pm4-a740 sysmem_3d.cpp:3483-3535. Before
+                 * this, the zero-initialized faces read as FUNC_NEVER and killed every
+                 * fragment of every stencil-bound 3D pass (1,685/1,685 live draws). */
+                const bool has_d = (nm_rp.depth_surface.bo != nullptr) ||
+                                   ((nm_rp.depth_surface_flags & NMV2_SURFACE_FLAG_MEMORYLESS) != 0u &&
+                                    nm_rp.depth_surface.format != NMV2_FMT_INVALID);
+                const bool has_s = (nm_rp.stencil_surface.bo != nullptr) ||
+                                   ((nm_rp.stencil_surface_flags & NMV2_SURFACE_FLAG_MEMORYLESS) != 0u &&
+                                    nm_rp.stencil_surface.format != NMV2_FMT_INVALID);
+                draw.depth_stencil.depth_test_enable = has_d ? ds.depth_test_enable : 0u;
+                draw.depth_stencil.depth_write_enable = has_d ? ds.depth_write_enable : 0u;
                 draw.depth_stencil.depth_compare_func = map_cmp_func(ds.depth_compare_func);
-                draw.depth_stencil.stencil_test_enable =
-                    (nm_rp.stencil_surface.bo != nullptr) ? ds.stencil_enable : 0u;
-                draw.stencil_ref_front = ds.stencil_ref;
-                draw.stencil_ref_back = ds.stencil_ref;
+                draw.depth_stencil.stencil_test_enable = has_s ? ds.stencil_enable : 0u;
+
+                const bool front_valid = (ds.stencil_front_word & (1u << 16u)) != 0u;
+                const bool back_valid = (ds.stencil_back_word & (1u << 16u)) != 0u;
+                draw.depth_stencil.front.compare_func =
+                    front_valid ? map_cmp_func(ds.stencil_front_word & 0x7u) : NMV2_COMPARE_ALWAYS;
+                draw.depth_stencil.front.stencil_fail_op =
+                    front_valid ? map_stencil_op_a830((ds.stencil_front_word >> 4u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.front.depth_stencil_pass_op =
+                    front_valid ? map_stencil_op_a830((ds.stencil_front_word >> 8u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.front.depth_fail_op =
+                    front_valid ? map_stencil_op_a830((ds.stencil_front_word >> 12u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.front.read_mask = ds.stencil_read_write_mask & 0xFFu;
+                draw.depth_stencil.front.write_mask = (ds.stencil_read_write_mask >> 16u) & 0xFFu;
+                draw.depth_stencil.back.compare_func =
+                    back_valid ? map_cmp_func(ds.stencil_back_word & 0x7u) : NMV2_COMPARE_ALWAYS;
+                draw.depth_stencil.back.stencil_fail_op =
+                    back_valid ? map_stencil_op_a830((ds.stencil_back_word >> 4u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.back.depth_stencil_pass_op =
+                    back_valid ? map_stencil_op_a830((ds.stencil_back_word >> 8u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.back.depth_fail_op =
+                    back_valid ? map_stencil_op_a830((ds.stencil_back_word >> 12u) & 0x7u) : NMV2_STENCIL_KEEP;
+                draw.depth_stencil.back.read_mask = (ds.stencil_read_write_mask >> 8u) & 0xFFu;
+                draw.depth_stencil.back.write_mask = (ds.stencil_read_write_mask >> 24u) & 0xFFu;
+
+                draw.stencil_ref_front = ds.stencil_ref & 0xFFu;
+                draw.stencil_ref_back = (ds.stencil_ref >> 8u) & 0xFFu;
                 break;
             }
             case NM_CMD_SET_BLEND_COLOR: {
@@ -2015,8 +2105,40 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 vfd_st = next_vfd;
                 break;
             }
+            case NM_CMD_SET_DEPTH_BIAS: {
+                /* MAPS-B5②: dynamic polygon offset + clip mode (pm4-a740 emitter.cpp:1809-1844
+                 * / sysmem_3d.cpp:3550-3598; Mesa tu_pipeline.cc:3127-3133, 3562-3571).
+                 * inline_args[0] = bias | slope<<32, [1] = clamp | clip_clamp<<32, [2] = flags. */
+                const uint32_t bias_u = static_cast<uint32_t>(c.inline_args[0] & 0xFFFFFFFFu);
+                const uint32_t slope_u = static_cast<uint32_t>(c.inline_args[0] >> 32u);
+                const uint32_t clamp_u = static_cast<uint32_t>(c.inline_args[1] & 0xFFFFFFFFu);
+                const uint32_t clip_clamp = static_cast<uint32_t>(c.inline_args[1] >> 32u);
+                const uint32_t db_flags = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
+                float fv;
+                std::memcpy(&fv, &bias_u, sizeof(fv));
+                draw.depth_bias = fv;
+                std::memcpy(&fv, &slope_u, sizeof(fv));
+                draw.depth_bias_slope_scale = fv;
+                std::memcpy(&fv, &clamp_u, sizeof(fv));
+                draw.depth_bias_clamp = fv;
+                if ((db_flags & NM_DEPTH_BIAS_FLAG_HAS_CULL_STATE) != 0u) {
+                    draw.cull_mode = map_cull_mode((db_flags >> NM_DEPTH_BIAS_CULL_SHIFT) & NM_DEPTH_BIAS_CULL_MASK);
+                    draw.winding = ((db_flags & NM_DEPTH_BIAS_FLAG_FRONT_CW) != 0u)
+                                       ? NMV2_WINDING_CW : NMV2_WINDING_CCW;
+                }
+                if ((db_flags & NM_DEPTH_BIAS_FLAG_APPLY_CLIP_MODE) != 0u) {
+                    const bool clamp_mode = (clip_clamp != 0u);
+                    const bool vpx = ((db_flags & NM_DEPTH_BIAS_FLAG_VP_XFORM_DISABLE) != 0u);
+                    ctx.dyn_clip_valid = true;
+                    ctx.dyn_vp_xform_disable = vpx ? 1u : 0u;
+                    ctx.dyn_znear_clip_disable = (clamp_mode || vpx) ? 1u : 0u;
+                    ctx.dyn_zfar_clip_disable = (clamp_mode || vpx) ? 1u : 0u;
+                    ctx.dyn_neg1_to_1_valid = true;
+                    ctx.dyn_neg1_to_1 = ((db_flags & NM_DEPTH_BIAS_FLAG_DEPTH_CLIP_NEG1_TO_1) != 0u) ? 1u : 0u;
+                }
+                break;
+            }
             case NM_CMD_SET_FS_PREFETCH:
-            case NM_CMD_SET_DEPTH_BIAS:
             case NM_CMD_SET_VISIBILITY_RESULT:
             case NM_CMD_SIGNAL_FENCE:
             case NM_CMD_WAIT_FENCE:
@@ -2099,7 +2221,12 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 if (!has_pipe || !draw.vs) {
                     return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "drawind no pipe");
                 }
+                /* The a740 layout puts draw_count in the high bits of inline_args[1] and
+                 * stride in inline_args[2] — loop the per-draw indirect buffer like
+                 * pm4-a740 emitter.cpp:2151-2187. */
                 draw.primitive_type = map_prim_type(static_cast<uint32_t>(c.inline_args[1] & 0xFFFFFFFFu));
+                const uint32_t draw_count = static_cast<uint32_t>(c.inline_args[1] >> 32u);
+                const uint32_t stride = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
                 draw.indexed = 0u;
                 draw.is_indirect = 1u;
                 draw.indirect_iova = c.inline_args[0];
@@ -2108,20 +2235,122 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     tile_pending_barrier_mask |= (draw.memory_barrier_mask & ~NMV2_BARRIER_FB_FETCH);
                     break;
                 }
-                /* fix16 Bug2/R2: see NM_CMD_DRAW_PRIMITIVES — indirect draws share the split. */
-                if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
-                    const NmEmitStatus rst = split_sysmem_midpass(
-                        estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
-                    if (rst != NM_EMIT_OK) {
-                        return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind capacity");
+                if (draw_count == 0u) break;   /* safe skip */
+                if (!ctx.indirect_wfm_done) {
+                    /* Reserve the barrier+WAIT_FOR_ME tail through the same sysmem
+                     * mid-pass split (16 dw) before emitting, so a late-in-segment start
+                     * continues in a fresh coherent segment instead of overflowing; then
+                     * the UCHE barrier plus CP_WAIT_FOR_ME — PFP must not prefetch stale
+                     * DRAM indirect args before ME drains UCHE (sysmem_3d.cpp:4510). */
+                    const NmEmitStatus rst_wfm = split_sysmem_midpass(16u, ci);
+                    if (rst_wfm != NM_EMIT_OK) {
+                        return fail_at(rst_wfm, __FILE__, __LINE__, ci, c.opcode, "indirect wfm room");
                     }
+                    const nmv2_status_t wst = nmv2_pm4_emit_rb_to_tpl1_barrier(&ctx.stream, true, false, true, true);
+                    if (wst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(wst), __FILE__, __LINE__, ci, c.opcode, "indirect wfm");
+                    }
+                    const nmv2_status_t mst = nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_WAIT_FOR_ME, NULL, 0u);
+                    if (mst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(mst), __FILE__, __LINE__, ci, c.opcode, "indirect wait_for_me");
+                    }
+                    ctx.indirect_wfm_done = true;
                 }
-                const uint32_t saved_b = draw.memory_barrier_mask;
-                draw.memory_barrier_mask |= tile_pending_barrier_mask;
-                tile_pending_barrier_mask = 0u;
-                const nmv2_status_t st = emit_configured_draw_a830(ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx);
-                draw.memory_barrier_mask = saved_b;
-                if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind");
+                for (uint32_t di = 0u; di < draw_count; ++di) {
+                    draw.indirect_offset = static_cast<uint64_t>(di) * stride;
+                    /* fix16 Bug2/R2: indirect draws share the sysmem mid-pass split. */
+                    if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                        const NmEmitStatus rst = split_sysmem_midpass(
+                            estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
+                        if (rst != NM_EMIT_OK) {
+                            return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind capacity");
+                        }
+                    }
+                    const uint32_t saved_b = draw.memory_barrier_mask;
+                    draw.memory_barrier_mask |= tile_pending_barrier_mask;
+                    tile_pending_barrier_mask = 0u;
+                    const nmv2_status_t st = emit_configured_draw_a830(ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx);
+                    draw.memory_barrier_mask = saved_b;
+                    if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind");
+                }
+                break;
+            }
+
+            case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT: {
+                /* MAPS-B5③: was a missing case — the batch died on "invalid inner cmd"
+                 * (-9). Layout per pm4-a740 emitter.cpp:2188-2196: [0]=index VA, [1]=indirect
+                 * VA, [2]=prim|idx_type<<32, [3]=max_indices|draw_count<<32, [4]=stride. */
+                if (!has_pipe || !draw.vs) {
+                    return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "drawindi no pipe");
+                }
+                const uint64_t idx_va = c.inline_args[0];
+                const uint64_t ind_va = c.inline_args[1];
+                const uint32_t prim_type = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
+                const uint32_t idx_type = static_cast<uint32_t>(c.inline_args[2] >> 32u);
+                const uint32_t max_indices = static_cast<uint32_t>(c.inline_args[3] & 0xFFFFFFFFu);
+                const uint32_t draw_count = static_cast<uint32_t>(c.inline_args[3] >> 32u);
+                const uint32_t stride = static_cast<uint32_t>(c.inline_args[4] & 0xFFFFFFFFu);
+                if (idx_va == 0ULL || ind_va == 0ULL || max_indices == 0u) {
+                    return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "drawindi args");
+                }
+                /* MT-B6: index-type / index-VA / stride alignment (sysmem_3d.cpp:4496-4501). */
+                if (idx_type > static_cast<uint32_t>(NM_INDEX_TYPE_UINT32) ||
+                    (draw_count > 1u && (stride & 3u) != 0u) ||
+                    (idx_va & ((idx_type == NM_INDEX_TYPE_UINT32) ? 3ULL : 1ULL)) != 0ULL) {
+                    return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "drawindi align");
+                }
+                nmv2_bo_t idx_bo{};
+                idx_bo.handle = 1ULL;
+                idx_bo.iova = idx_va;
+                idx_bo.size = static_cast<uint64_t>(max_indices) * ((idx_type == NM_INDEX_TYPE_UINT32) ? 4u : 2u);
+                draw.primitive_type = map_prim_type(prim_type);
+                draw.index_type = idx_type;
+                draw.indexed = 1u;
+                draw.index_bo = &idx_bo;
+                draw.is_indirect = 1u;
+                draw.indirect_iova = ind_va;
+                draw.indirect_offset = 0ULL;
+                if (should_skip_draw_for_tile()) {
+                    tile_pending_barrier_mask |= (draw.memory_barrier_mask & ~NMV2_BARRIER_FB_FETCH);
+                    break;
+                }
+                if (draw_count == 0u) break;
+                if (!ctx.indirect_wfm_done) {
+                    /* MT-B6: reserve the barrier+WAIT_FOR_ME tail (16 dw) BEFORE emitting so a
+                     * late-in-segment start splits instead of overflowing, then the UCHE barrier
+                     * plus CP_WAIT_FOR_ME — PFP must not prefetch stale DRAM indirect args
+                     * before ME drains UCHE (sysmem_3d.cpp:4510 parity). */
+                    const NmEmitStatus rst_wfm = split_sysmem_midpass(16u, ci);
+                    if (rst_wfm != NM_EMIT_OK) {
+                        return fail_at(rst_wfm, __FILE__, __LINE__, ci, c.opcode, "indirect wfm room");
+                    }
+                    const nmv2_status_t wst = nmv2_pm4_emit_rb_to_tpl1_barrier(&ctx.stream, true, false, true, true);
+                    if (wst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(wst), __FILE__, __LINE__, ci, c.opcode, "indirect wfm");
+                    }
+                    const nmv2_status_t mst = nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_WAIT_FOR_ME, NULL, 0u);
+                    if (mst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(mst), __FILE__, __LINE__, ci, c.opcode, "indirect wait_for_me");
+                    }
+                    ctx.indirect_wfm_done = true;
+                }
+                for (uint32_t di = 0u; di < draw_count; ++di) {
+                    draw.indirect_offset = static_cast<uint64_t>(di) * stride;
+                    /* fix16 Bug2/R2: indirect draws share the sysmem mid-pass split. */
+                    if (!nm_rp.use_gmem && !(tile_clip && tile_clip->active)) {
+                        const NmEmitStatus rst = split_sysmem_midpass(
+                            estimate_draw_ib_dwords(ctx, draw, &vfd_st, fb_info), ci);
+                        if (rst != NM_EMIT_OK) {
+                            return fail_at(rst, __FILE__, __LINE__, ci, c.opcode, "emit_draw_indi capacity");
+                        }
+                    }
+                    const uint32_t saved_b = draw.memory_barrier_mask;
+                    draw.memory_barrier_mask |= tile_pending_barrier_mask;
+                    tile_pending_barrier_mask = 0u;
+                    const nmv2_status_t st = emit_configured_draw_a830(ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx);
+                    draw.memory_barrier_mask = saved_b;
+                    if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_indi");
+                }
                 break;
             }
             case NM_CMD_BARRIER: {
@@ -2975,6 +3204,14 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
 
                 nmv2_render_pass_desc_t rp{};
                 std::memset(&rp, 0, sizeof(rp));
+                /* MAPS-B5: dynamic clip/indirect state is per-pass (pm4-a740 pstate reset). */
+                ctx.dyn_neg1_to_1_valid = false;
+                ctx.dyn_neg1_to_1 = 0u;
+                ctx.dyn_clip_valid = false;
+                ctx.dyn_vp_xform_disable = 0u;
+                ctx.dyn_znear_clip_disable = 0u;
+                ctx.dyn_zfar_clip_disable = 0u;
+                ctx.indirect_wfm_done = false;
                 rp.render_width = rp_pl.render_width;
                 rp.render_height = rp_pl.render_height;
                 rp.sample_count = rp_pl.sample_count ? rp_pl.sample_count : 1u;
@@ -3058,6 +3295,16 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     }
                 }
 
+                /* MAPS-B1: memoryless DS planes carry no BO — flag them so the per-draw
+                 * depth/stencil state keeps its tests enabled (the encoder's presence checks
+                 * OR the MEMORYLESS flag with the format, matching emitter.cpp:1777-1790). */
+                if (rp.depth_surface.bo == nullptr && rp.depth_surface.format != NMV2_FMT_INVALID) {
+                    rp.depth_surface_flags |= NMV2_SURFACE_FLAG_MEMORYLESS;
+                }
+                if (rp.stencil_surface.bo == nullptr && rp.stencil_surface.format != NMV2_FMT_INVALID) {
+                    rp.stencil_surface_flags |= NMV2_SURFACE_FLAG_MEMORYLESS;
+                }
+
                 bool pass_uses_fb_fetch = false;
                 bool pass_uses_blend = false;
                 uint32_t pass_draws = 0u;
@@ -3093,8 +3340,18 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                                sop == NM_CMD_DRAW_INDEXED_PRIMITIVES ||
                                sop == NM_CMD_DRAW_PRIMITIVES_INDIRECT ||
                                sop == NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT) {
-                        ++pass_draws;
-                        pass_cmd_words_upper += 384ULL;
+                        /* MT-B6: indirect opcodes carry draw_count in the high half of
+                         * inline_args[1] (non-indexed) / [3] (indexed) — budget every draw,
+                         * not a flat 384 dw, or GMEM single-segment tiles overflow. */
+                        uint32_t cmd_draws = 1u;
+                        if (sop == NM_CMD_DRAW_PRIMITIVES_INDIRECT) {
+                            cmd_draws = static_cast<uint32_t>(commands[scan].inline_args[1] >> 32u);
+                        } else if (sop == NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT) {
+                            cmd_draws = static_cast<uint32_t>(commands[scan].inline_args[3] >> 32u);
+                        }
+                        if (cmd_draws == 0u) cmd_draws = 1u;
+                        pass_draws += cmd_draws;
+                        pass_cmd_words_upper += static_cast<uint64_t>(cmd_draws) * 384ULL;
                     } else {
                         pass_cmd_words_upper +=
                             (static_cast<uint64_t>(commands[scan].payload_bytes) + 3ULL) / 4ULL + 32ULL;
@@ -3388,8 +3645,22 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                 uint64_t est_dw = gplan.use_gmem
                     ? (static_cast<uint64_t>(num_tiles) * (256ULL + static_cast<uint64_t>(pass_draws) * 320ULL))
                     : (512ULL + static_cast<uint64_t>(pass_draws) * 384ULL);
+                /* MT-B4: a SYSMEM MSAA pass pre-clears through GMEM inside rp_begin (up to
+                 * 86+ tiles ~7,500+ dw on mega-surfaces) — force a fresh segment up front so
+                 * the pre-clear never starts near the 16,384-dword IB1 tail. */
+                bool any_load_clear = false;
+                for (uint32_t i = 0u; i < rp.color_count && i < 8u; ++i) {
+                    if (rp.color[i].load_action == NMV2_LOAD_CLEAR) { any_load_clear = true; break; }
+                }
+                if (!any_load_clear && (rp.depth_load_action == NMV2_LOAD_CLEAR ||
+                                        rp.stencil_load_action == NMV2_LOAD_CLEAR)) {
+                    any_load_clear = true;
+                }
+                const bool msaa_sysmem_clear =
+                    (gplan.use_gmem == 0u) && (rp.sample_count > 1u) && any_load_clear;
                 if (ctx.stream.word_count > 128u &&
-                    static_cast<uint64_t>(ctx.stream.word_count) + est_dw > static_cast<uint64_t>(ctx.max_dwords_per_ib)) {
+                    (msaa_sysmem_clear ||
+                     static_cast<uint64_t>(ctx.stream.word_count) + est_dw > static_cast<uint64_t>(ctx.max_dwords_per_ib))) {
                     const uint32_t split_req = (ctx.max_dwords_per_ib > 256u)
                                                    ? (ctx.max_dwords_per_ib - 128u)
                                                    : ctx.max_dwords_per_ib;

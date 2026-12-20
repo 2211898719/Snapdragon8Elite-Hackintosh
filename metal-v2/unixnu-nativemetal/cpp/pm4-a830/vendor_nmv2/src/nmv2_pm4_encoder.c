@@ -36,13 +36,18 @@
                            NMV2_BARRIER_STATE_CCU_INVALIDATED | \
                            NMV2_BARRIER_STATE_WFI_DONE)
 
-/* fix15a 变更1 (B2): fix14 §1B B2 put a `CP_WAIT_FOR_IDLE` after EVERY GMEM store `CP_BLIT`.
- * A single pass stacks 6-7 of them, which serialises all three slices, stretches the in-flight
- * window 3-4x, delays fence retirement and blew up Transient misses (38 -> 112). Default is back
- * to fix13 (no per-blit fence); `NM_V2_POST_BLIT_WFI=1` restores the fix14 ordering for the Maps
- * 173 multi-tile MSAA blanking bisection. Table is pure for the host unit test. */
+/* MAPS-B4 (supersedes fix15a 变更1): fix14's blanket per-blit `CP_WAIT_FOR_IDLE` cost 38 -> 112
+ * Transient misses, so fix15a defaulted it off — which also dropped the trailing `EV_CCU_CLEAN_COLOR`
+ * and let the next tile's `BLIT_EVENT_CLEAR` / depth `EV_CCU_RESOLVE` overwrite `gmem_offset = 0`
+ * while an async `CP_BLIT` was still reading it, and let `gmem_pass_sysmem_teardown`'s
+ * `CCU_INVALIDATE_COLOR` discard the last edge tile's unflushed Color CCU rows (blanks multi-tile
+ * GMEM passes: Maps 173 multi-tile MSAA, Torchlight 3D). The clean+WFI is ALWAYS on now: this
+ * function is only reached from `emit_gmem_store_cp_blit_a830` on non-16x4-aligned edge tiles
+ * (full-screen 3200x2136 WindowServer/GB7 are 16x4-divisible and take `emit_rb_resolve_attachment`
+ * instead — zero calls here, zero regression), and an explicit `NM_V2_POST_BLIT_WFI=0` remains
+ * the escape hatch. Table is pure for the host unit test. */
 bool nmv2_pm4_post_blit_wfi_from_env(const char *value) {
-    return value != NULL && value[0] != '\0' && value[0] != '0';
+    return !(value != NULL && value[0] == '0');
 }
 
 static int g_postBlitWfi = -1; /* -1 = unresolved */
@@ -2966,11 +2971,12 @@ static nmv2_status_t emit_gmem_store_cp_blit_a830(nmv2_pm4_stream_t *stream,
     st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_BLIT, &blit_op, 1u);
     if (st != NMV2_OK) return st;
 
-    /* fix14 §1B B2 -> fix15a 变更1: OFF by default again (fix13 parity, see the switch above).
-     * When opted in, `CP_BLIT` reads GMEM at `gmem_offset = 0` asynchronously; without this fence
-     * the same tile's depth `EV_CCU_RESOLVE` (or the next tile's `BLIT_EVENT_CLEAR` + 3D draw)
-     * overwrites `gmem_offset = 0` with the clear colour while the BLIT is still reading it, which
-     * blanks multi-tile GMEM passes (Maps 173 multi-tile MSAA, Torchlight 3D). */
+    /* MAPS-B4: `CP_BLIT` reads GMEM at `gmem_offset = 0` asynchronously; without this fence the
+     * same tile's depth `EV_CCU_RESOLVE` (or the next tile's `BLIT_EVENT_CLEAR` + 3D draw)
+     * overwrites `gmem_offset = 0` with the clear colour while the BLIT is still reading it, and
+     * the teardown `CCU_INVALIDATE_COLOR` discards the edge tile's unflushed Color CCU rows —
+     * which blanks multi-tile GMEM passes (Maps 173 multi-tile MSAA, Torchlight 3D). Always on
+     * (edge tiles only); `NM_V2_POST_BLIT_WFI=0` is the explicit escape. */
     if (post_blit_wfi_enabled()) {
         st = emit_event7(stream, NMV2_EV_CCU_CLEAN_COLOR);
         if (st != NMV2_OK) return st;
@@ -3620,6 +3626,280 @@ typedef enum {
     NMV2_GMEM_PHASE_TILE_FAST   = 2, /* Per-Tile 轻量 bin 渲染与并发 resolve */
 } nmv2_gmem_phase_t;
 
+/* MAPS-B2/B3 helpers (AUDIT-LIVE-MAPS-PM4-BLACKSCREEN \u00a73 Fixes 2/3). */
+
+/* MAPS-B2: one A2D `BLIT_OP_SCALE` resolve of an MSAA SYSMEM source into its 1x target,
+ * mirroring pm4-a740 sysmem_3d.cpp:1596-1797 `emit_sysmem_msaa_resolve` with the A830
+ * register packing of `emit_gmem_store_cp_blit_a830` above (Mesa tu_clear_blit.cc
+ * store_cp_blit / fd6_view.cc). The caller owns the pre/post CCU sync. */
+static nmv2_status_t emit_sysmem_msaa_resolve_blit_a830(nmv2_pm4_stream_t *stream,
+                                                        const nmv2_surface_desc_t *src,
+                                                        const nmv2_a830_format_info_t *sinfo,
+                                                        const nmv2_surface_desc_t *dst,
+                                                        const nmv2_a830_format_info_t *dinfo,
+                                                        uint32_t rw, uint32_t rh,
+                                                        uint32_t samples) {
+    if (!stream || !src || !src->bo || src->bo->iova == 0u ||
+        !dst || !dst->bo || dst->bo->iova == 0u ||
+        !sinfo || !dinfo || rw == 0u || rh == 0u || samples < 2u) {
+        return NMV2_ERR_INVALID_ARG;
+    }
+    uint64_t src_va = surface_iova(src);
+    uint64_t dst_va = surface_iova(dst);
+    if ((src_va & 0x3FULL) != 0u || (dst_va & 0x3FULL) != 0u) {
+        return NMV2_ERR_INVALID_ARG;
+    }
+    /* MT-B2: rect must fit both surfaces (GRAS_A2D_DEST_BR OOB-SMMU guard). */
+    if (rw > src->width || rh > src->height || rw > dst->width || rh > dst->height) {
+        return NMV2_ERR_INVALID_ARG;
+    }
+    enum nmv2_a6xx_tile_mode stile = src->tiled ? NMV2_TILE6_3 : NMV2_TILE6_LINEAR;
+    enum nmv2_a6xx_tile_mode dtile = dst->tiled ? NMV2_TILE6_3 : NMV2_TILE6_LINEAR;
+    /* Mesa fd6_pipe2swap: tiled always WZYX; linear preserves the format swap. */
+    enum nmv2_a3xx_color_swap src_swap = (stile != NMV2_TILE6_LINEAR) ? NMV2_SWAP_WZYX : sinfo->swap;
+    enum nmv2_a3xx_color_swap dst_swap = (dtile != NMV2_TILE6_LINEAR) ? NMV2_SWAP_WZYX : dinfo->swap;
+    bool is_int_fmt = (sinfo->a2d_out_type == NMV2_OUTPUT_IFMT_2D_UINT ||
+                       sinfo->a2d_out_type == NMV2_OUTPUT_IFMT_2D_SINT);
+
+    nmv2_status_t st = emit_marker(stream, NMV2_RM6_BLIT2DSCALE, false);
+    if (st != NMV2_OK) return st;
+    /* MT-B2: defensive A2D window scissor/offset (emit_clear_2d_raw parity). */
+    st = emit_window_scissor(stream, 0u, 0u, rw - 1u, rh - 1u);
+    if (st != NMV2_OK) return st;
+    st = emit_window_offset(stream, 0u, 0u);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_RB_A2D_PIXEL_CNTL, 0u);
+    if (st != NMV2_OK) return st;
+    uint32_t blt_cntl = (((uint32_t)dinfo->fmt & 0xFFu) << 8) |
+                        (0xFu << 20) |
+                        (((uint32_t)dinfo->r2d_ifmt & 0x7u) << 24);
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_RB_A2D_BLT_CNTL, blt_cntl);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_GRAS_A2D_BLT_CNTL, blt_cntl);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_TPL1_A2D_BLT_CNTL,
+                           ((uint32_t)NMV2_TEX_2D & 0x7u) << 29);
+    if (st != NMV2_OK) return st;
+    uint32_t sp_a2d = (sinfo->r2d_ifmt == NMV2_R2D_FLOAT16 ? 1u : 0u) |
+                      (((uint32_t)dinfo->a2d_out_type & 0x3u) << 1) |
+                      (((uint32_t)dinfo->fmt & 0xFFu) << 3) |
+                      (dinfo->is_srgb ? (1u << 11) : 0u) |
+                      (0xFu << 12);
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A7XX_SP_A2D_OUTPUT_INFO, sp_a2d);
+    if (st != NMV2_OK) return st;
+
+    /* SRC = the MSAA surface; SAMPLES_AVERAGE only for non-integer formats
+     * (Mesa tu_clear_blit.cc:6052-6053: pure-integer resolves pick sample 0). MT-B2: TPL1
+     * source uses FMT6_10_10_10_2_UNORM (0x36) where RB/A2D dest carries the RB-only _DEST
+     * (0x37) — macOS EDR BGR10A2 CAMetalLayer (reference :2436-2437 / :2911). */
+    enum nmv2_a6xx_format src_hw_fmt =
+        (sinfo->fmt == NMV2_FMT6_10_10_10_2_UNORM_DEST) ? NMV2_FMT6_10_10_10_2_UNORM : sinfo->fmt;
+    uint32_t samples_avg = !is_int_fmt ? (1u << 18) : 0u;
+    uint32_t src_info = ((uint32_t)src_hw_fmt & 0xFFu) |
+                        (((uint32_t)stile & 0x3u) << 8) |
+                        (((uint32_t)src_swap & 0x3u) << 10) |
+                        (sinfo->is_srgb ? (1u << 13) : 0u) |
+                        (((uint32_t)map_msaa_samples_u32(samples) & 0x3u) << 14) |
+                        samples_avg |
+                        (1u << 20) | (1u << 22);
+    uint32_t src_regs[5] = {
+        src_info,
+        (src->width & 0x7FFFu) | ((src->height & 0x7FFFu) << 15),
+        (uint32_t)(src_va & 0xFFFFFFFFu),
+        (uint32_t)(src_va >> 32),
+        ((src->stride_bytes >> 6) & 0xFFFFu) << 9
+    };
+    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A7XX_TPL1_A2D_SRC_TEXTURE_INFO, src_regs, 5u);
+    if (st != NMV2_OK) return st;
+    uint32_t zero_flags[3] = { 0u, 0u, 0u };
+    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A7XX_TPL1_A2D_SRC_TEXTURE_FLAG_BASE, zero_flags, 3u);
+    if (st != NMV2_OK) return st;
+
+    /* DEST = the 1x resolve target (the SAMPLES field stays 0 = MSAA_ONE). */
+    uint32_t dst_info_val = ((uint32_t)dinfo->fmt & 0xFFu) |
+                            (((uint32_t)dtile & 0x3u) << 8) |
+                            (((uint32_t)dst_swap & 0x3u) << 10) |
+                            (dinfo->is_srgb ? (1u << 13) : 0u);
+    uint32_t dst_regs[4] = {
+        dst_info_val,
+        (uint32_t)(dst_va & 0xFFFFFFFFu),
+        (uint32_t)(dst_va >> 32),
+        (dst->stride_bytes >> 6) & 0xFFFFu
+    };
+    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_RB_A2D_DEST_BUFFER_INFO, dst_regs, 4u);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_RB_A2D_DEST_FLAG_BUFFER_BASE, zero_flags, 3u);
+    if (st != NMV2_OK) return st;
+
+    uint32_t coords[6] = {
+        0u,
+        ((rw - 1u) & 0x1FFFFu) << 8,
+        0u,
+        ((rh - 1u) & 0x1FFFFu) << 8,
+        nmv2_a8xx_pack_xy14(0u, 0u),
+        nmv2_a8xx_pack_xy14(rw - 1u, rh - 1u)
+    };
+    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A8XX_GRAS_A2D_SRC_XMIN, coords, 6u);
+    if (st != NMV2_OK) return st;
+
+    uint32_t blit_op = (uint32_t)NMV2_BLIT_OP_SCALE;
+    st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_BLIT, &blit_op, 1u);
+    if (st != NMV2_OK) return st;
+
+    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A7XX_TPL1_A2D_WINDOW_OFFSET, 0u);
+    if (st != NMV2_OK) return st;
+    return NMV2_OK;
+}
+
+/* MAPS-B2: per-color-attachment SYSMEM MSAA resolve driver for `emit_rp_end_internal`'s
+ * !use_gmem branch. Live forensics: without it the CAMetalLayer IOSurface addresses appeared
+ * 0 times in batch_0002..0016.pm4 \u2014 a 4x MSAA SYSMEM pass never wrote a byte to the present
+ * target, so the screen kept its initial all-zero black. */
+static nmv2_status_t emit_sysmem_msaa_resolves_a830(nmv2_pm4_stream_t *stream,
+                                                    const nmv2_render_pass_desc_t *desc) {
+    const uint32_t eff = desc->sample_count ? desc->sample_count : 1u;
+    bool any = false;
+    for (uint32_t i = 0u; i < desc->color_count; i++) {
+        nmv2_store_action_t sa = desc->color[i].store_action;
+        if (sa != NMV2_STORE_MULTISAMPLE_RESOLVE && sa != NMV2_STORE_STORE_AND_RESOLVE) continue;
+        const nmv2_surface_desc_t *cs = &desc->color[i].surface;
+        const nmv2_surface_desc_t *rs = &desc->color_resolve[i];
+        if (!cs->bo || cs->bo->iova == 0u || !rs->bo || rs->bo->iova == 0u) continue;
+        uint32_t smp = cs->sample_count ? cs->sample_count : eff;
+        if (smp <= 1u && eff <= 1u) continue;
+        any = true;
+        break;
+    }
+    if (!any) return NMV2_OK;
+
+    /* MT-B1 pre-sync: the A830 UCHE iron law — EV_CACHE_CLEAN *before* EV_CACHE_INVALIDATE7,
+     * or the invalidate discards uncommitted dirty L2 lines; then the CCU resolve-clean plus a
+     * full ME drain (WMW + WFI, nmv2_pm4_emit_rb_to_tpl1_barrier parity) so TPL1 sees the prior
+     * SYSMEM 3D renders (or a previous pass's Store). */
+    nmv2_status_t st = emit_event7(stream, NMV2_EV_CACHE_CLEAN);
+    if (st != NMV2_OK) return st;
+    b6_on_uche_clean(stream);
+    st = emit_event7(stream, NMV2_EV_CACHE_INVALIDATE7);
+    if (st != NMV2_OK) return st;
+    b6_on_uche_inv(stream);
+    st = emit_event7(stream, NMV2_EV_CCU_RESOLVE_CLEAN);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_WAIT_MEM_WRITES, NULL, 0u);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_WAIT_FOR_IDLE, NULL, 0u);
+    if (st != NMV2_OK) return st;
+    b6_on_wfi(stream);
+
+    for (uint32_t i = 0u; i < desc->color_count; i++) {
+        nmv2_store_action_t sa = desc->color[i].store_action;
+        if (sa != NMV2_STORE_MULTISAMPLE_RESOLVE && sa != NMV2_STORE_STORE_AND_RESOLVE) continue;
+        const nmv2_surface_desc_t *cs = &desc->color[i].surface;
+        const nmv2_surface_desc_t *rs = &desc->color_resolve[i];
+        if (!cs->bo || cs->bo->iova == 0u || !rs->bo || rs->bo->iova == 0u) continue;
+        uint32_t smp = cs->sample_count ? cs->sample_count : eff;
+        if (smp <= 1u && eff <= 1u) continue;
+        nmv2_a830_format_info_t sinfo, dinfo;
+        st = validate_surface(cs, &sinfo);
+        if (st != NMV2_OK) return st;
+        st = validate_surface(rs, &dinfo);
+        if (st != NMV2_OK) return st;
+        if (sinfo.fmt != dinfo.fmt) return NMV2_ERR_INVALID_ARG;
+        st = emit_sysmem_msaa_resolve_blit_a830(stream, cs, &sinfo, rs, &dinfo,
+                                                desc->render_width, desc->render_height, smp);
+        if (st != NMV2_OK) return st;
+    }
+
+    /* MT-B1 post-sync: full writeback — CCU clean + UCHE clean + WMW + WFI — so the resolved
+     * CAMetalLayer IOSurface is coherent in DRAM/SLC even when defer_end == true skips the
+     * pass-end tail's own EV_CACHE_CLEAN + WMW. */
+    st = emit_event7(stream, NMV2_EV_CCU_CLEAN_COLOR);
+    if (st != NMV2_OK) return st;
+    b6_on_ccu_clean(stream);
+    st = emit_event7(stream, NMV2_EV_CACHE_CLEAN);
+    if (st != NMV2_OK) return st;
+    b6_on_uche_clean(stream);
+    st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_WAIT_MEM_WRITES, NULL, 0u);
+    if (st != NMV2_OK) return st;
+    st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_WAIT_FOR_IDLE, NULL, 0u);
+    if (st != NMV2_OK) return st;
+    b6_on_wfi(stream);
+    return NMV2_OK;
+}
+
+/* MAPS-B3: SYSMEM MSAA pre-clear through GMEM. A2D CP_BLIT cannot write dst.samples > 1
+ * (Mesa fd6_view.cc:560-566, tu_clear_blit.cc:5310; pm4-a740 sysmem_3d.cpp:676-681 refuses
+ * the same shape), so a 1x A2D clear of a 4x surface leaves 3/4 stale samples (live
+ * forensics: depth kept 0.0f instead of 1.0f, stencil 0x00 instead of 0x80). This runs the
+ * same empty-body chunk loop the flex replay uses (pass begin + per-tile begin/end fast +
+ * pass end) with LOAD_CLEAR + STORE, so every sample macro-block reaches SYSMEM through
+ * the hardware CCU resolve. Returns NMV2_ERR_UNSUPPORTED when GMEM planning is impossible;
+ * the caller then applies the linear width\u00d7samples A2D fallback or refuses TILE6_3 MSAA. */
+static nmv2_status_t emit_sysmem_msaa_preclear_a830(nmv2_pm4_stream_t *stream,
+                                                    const nmv2_render_pass_desc_t *desc) {
+    nmv2_render_pass_desc_t cdesc = *desc;
+    /* The pre-clear is its own GMEM cycle regardless of the outer pass's SYSMEM mode. */
+    cdesc.use_gmem = 1u;
+    /* MT-B3: sanitize to CLEAR-only. A `cdesc = *desc` copy keeps the non-CLEAR attachments'
+     * store actions and resolve targets, so the pre-clear would write uninitialized GMEM
+     * garbage into LOAD_DONT_CARE/LOAD_LOAD surfaces or resolve them before any draw ran. */
+    memset(cdesc.color_resolve, 0, sizeof(cdesc.color_resolve));
+    cdesc.rp_flags &= ~(NMV2_RP_FLAG_HAS_RESOLVE | NMV2_RP_FLAG_USES_FB_FETCH);
+    for (uint32_t i = 0u; i < cdesc.color_count; i++) {
+        if (cdesc.color[i].load_action != NMV2_LOAD_CLEAR) {
+            cdesc.color[i].load_action = NMV2_LOAD_DONT_CARE;
+            cdesc.color[i].store_action = NMV2_STORE_DONT_CARE;
+        } else if (cdesc.color[i].surface.bo != NULL && cdesc.color[i].surface.bo->iova != 0u) {
+            cdesc.color[i].store_action = NMV2_STORE_STORE;
+        } else {
+            cdesc.color[i].store_action = NMV2_STORE_DONT_CARE;   /* memoryless: nothing to write back */
+        }
+    }
+    if (cdesc.depth_load_action != NMV2_LOAD_CLEAR) {
+        cdesc.depth_load_action = NMV2_LOAD_DONT_CARE;
+        cdesc.depth_store_action = NMV2_STORE_DONT_CARE;
+        memset(&cdesc.depth_surface, 0, sizeof(cdesc.depth_surface));
+        cdesc.depth_surface_flags = 0u;
+    } else if (cdesc.depth_surface.bo != NULL && cdesc.depth_surface.bo->iova != 0u) {
+        cdesc.depth_store_action = NMV2_STORE_STORE;
+    } else {
+        cdesc.depth_store_action = NMV2_STORE_DONT_CARE;
+    }
+    if (cdesc.stencil_load_action != NMV2_LOAD_CLEAR) {
+        cdesc.stencil_load_action = NMV2_LOAD_DONT_CARE;
+        cdesc.stencil_store_action = NMV2_STORE_DONT_CARE;
+        memset(&cdesc.stencil_surface, 0, sizeof(cdesc.stencil_surface));
+        cdesc.stencil_surface_flags = 0u;
+    } else if (cdesc.stencil_surface.bo != NULL && cdesc.stencil_surface.bo->iova != 0u) {
+        cdesc.stencil_store_action = NMV2_STORE_STORE;
+    } else {
+        cdesc.stencil_store_action = NMV2_STORE_DONT_CARE;
+    }
+    nmv2_gmem_plan_t plan;
+    nmv2_status_t st = nmv2_pm4_plan_gmem_pass(&cdesc, &plan);
+    if (st != NMV2_OK) return st;
+    if (!plan.valid || !plan.use_gmem) return NMV2_ERR_UNSUPPORTED;
+    /* MT-B4: refuse with 0 bytes emitted when the tile loop would not fit the current IB1
+     * segment (the caller then applies the linear width-samples fallback or errors out). */
+    const uint64_t need_dw = 256ULL + (uint64_t)plan.nbins_x * (uint64_t)plan.nbins_y * 224ULL;
+    const uint64_t room_dw = (stream->word_capacity >= stream->word_count)
+                                 ? ((uint64_t)stream->word_capacity - (uint64_t)stream->word_count)
+                                 : 0ULL;
+    if (need_dw > room_dw) return NMV2_ERR_UNSUPPORTED;
+    st = nmv2_pm4_emit_gmem_pass_begin(stream, &cdesc, &plan);
+    if (st != NMV2_OK) return st;
+    for (uint32_t ty = 0u; ty < plan.nbins_y; ty++) {
+        for (uint32_t tx = 0u; tx < plan.nbins_x; tx++) {
+            st = nmv2_pm4_emit_gmem_tile_begin_fast(stream, &cdesc, &plan, tx, ty);
+            if (st != NMV2_OK) return st;
+            st = nmv2_pm4_emit_gmem_tile_end_fast(stream, &cdesc, &plan, tx, ty);
+            if (st != NMV2_OK) return st;
+        }
+    }
+    st = nmv2_pm4_emit_gmem_pass_end(stream, &cdesc, &plan);
+    if (st != NMV2_OK) return st;
+    return NMV2_OK;
+}
+
 static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
                                             const nmv2_render_pass_desc_t *desc,
                                             const nmv2_gmem_plan_t *plan,
@@ -3709,18 +3989,66 @@ static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
     nmv2_status_t st;
     bool use_gmem = (plan->use_gmem != 0u);
     if (!use_gmem) {
-        /* Perform A2D sysmem clears prior to entering RM6_DIRECT_RENDER */
+        /* MAPS-B3: sample-aware clears. A2D CP_BLIT cannot write dst.samples > 1 (Mesa
+         * fd6_view.cc:560-566, tu_clear_blit.cc:5310; pm4-a740 sysmem_3d.cpp:676-681 refuses
+         * the same shape), so a 1x A2D clear of an MSAA surface leaves 3/4 stale samples
+         * (live forensics: depth kept 0.0f instead of 1.0f, stencil 0x00 instead of 0x80).
+         * MSAA clears pre-clear through GMEM (empty-body LOAD_CLEAR -> STORE chunk loop, full
+         * sample coverage via the hardware CCU resolve); when GMEM planning is impossible the
+         * TILE6_LINEAR fallback widens the A2D rect by the sample count, and TILE6_3 MSAA is
+         * refused rather than silently half-cleared. */
+        const uint32_t eff_s = desc->sample_count ? desc->sample_count : 1u;
+        bool any_msaa_clear = false;
         for (uint32_t i = 0; i < desc->color_count; i++) {
-            if (desc->color[i].load_action == NMV2_LOAD_CLEAR) {
-                nmv2_rect_t area = { 0u, 0u, desc->render_width, desc->render_height };
-                if (area.width > desc->color[i].surface.width) area.width = desc->color[i].surface.width;
-                if (area.height > desc->color[i].surface.height) area.height = desc->color[i].surface.height;
-                st = nmv2_pm4_emit_clear_2d(stream, &desc->color[i].surface, &area,
-                                            desc->color[i].clear_color);
-                if (st != NMV2_OK) return st;
+            uint32_t smp_i = desc->color[i].surface.sample_count ? desc->color[i].surface.sample_count : eff_s;
+            if (desc->color[i].load_action == NMV2_LOAD_CLEAR && smp_i > 1u) { any_msaa_clear = true; break; }
+        }
+        if (!any_msaa_clear && depth_has_backing && desc->depth_load_action == NMV2_LOAD_CLEAR) {
+            uint32_t smp_d = desc->depth_surface.sample_count ? desc->depth_surface.sample_count : eff_s;
+            if (smp_d > 1u) any_msaa_clear = true;
+        }
+        if (!any_msaa_clear && stencil_has_backing && desc->stencil_load_action == NMV2_LOAD_CLEAR) {
+            uint32_t smp_s = desc->stencil_surface.sample_count ? desc->stencil_surface.sample_count : eff_s;
+            if (smp_s > 1u) any_msaa_clear = true;
+        }
+        bool gmem_precleared = false;
+        if (any_msaa_clear) {
+            st = emit_sysmem_msaa_preclear_a830(stream, desc);
+            if (st == NMV2_OK) {
+                gmem_precleared = true;   /* every CLEAR attachment (1x and MSAA) is done */
+            } else if (st != NMV2_ERR_UNSUPPORTED) {
+                return st;
             }
         }
-        if (depth_has_backing && desc->depth_load_action == NMV2_LOAD_CLEAR) {
+        /* Perform A2D sysmem clears prior to entering RM6_DIRECT_RENDER (skipped for the
+         * attachments the GMEM pre-clear already covered). */
+        for (uint32_t i = 0; i < desc->color_count; i++) {
+            if (desc->color[i].load_action != NMV2_LOAD_CLEAR || gmem_precleared) continue;
+            uint32_t smp = desc->color[i].surface.sample_count ? desc->color[i].surface.sample_count : eff_s;
+            nmv2_rect_t area = { 0u, 0u, desc->render_width, desc->render_height };
+            if (area.width > desc->color[i].surface.width) area.width = desc->color[i].surface.width;
+            if (area.height > desc->color[i].surface.height) area.height = desc->color[i].surface.height;
+            if (smp > 1u) {
+                if (desc->color[i].surface.tiled) return NMV2_ERR_UNSUPPORTED;
+                uint32_t cw = (desc->render_width < desc->color[i].surface.width)
+                                  ? desc->render_width : desc->color[i].surface.width;
+                if ((uint64_t)cw * smp > 16384u) return NMV2_ERR_UNSUPPORTED;
+                /* MAPS-B3 fallback: clear through a width-scaled view of the same BO — the
+                 * MSAA-linear row footprint is width*samples pixels at 1x cpp, and the raw
+                 * clear bounds-checks against surface->width. */
+                nmv2_surface_desc_t ms_view = desc->color[i].surface;
+                ms_view.width = cw * smp;
+                nmv2_rect_t wide = { 0u, 0u, cw * smp, area.height };
+                st = nmv2_pm4_emit_clear_2d(stream, &ms_view, &wide, desc->color[i].clear_color);
+            } else {
+                st = nmv2_pm4_emit_clear_2d(stream, &desc->color[i].surface, &area,
+                                            desc->color[i].clear_color);
+            }
+            if (st != NMV2_OK) return st;
+        }
+        if (depth_has_backing && desc->depth_load_action == NMV2_LOAD_CLEAR && !gmem_precleared) {
+            uint32_t smp = desc->depth_surface.sample_count ? desc->depth_surface.sample_count : eff_s;
+            if (smp > 1u) return NMV2_ERR_UNSUPPORTED;   /* TILE6_3 MSAA: no legal 1x A2D clear */
             nmv2_rect_t area = { 0u, 0u, desc->render_width, desc->render_height };
             if (area.width > desc->depth_surface.width) area.width = desc->depth_surface.width;
             if (area.height > desc->depth_surface.height) area.height = desc->depth_surface.height;
@@ -3728,7 +4056,9 @@ static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
             st = emit_clear_2d_raw(stream, &desc->depth_surface, &dinfo, &area, dclear);
             if (st != NMV2_OK) return st;
         }
-        if (stencil_has_backing && desc->stencil_load_action == NMV2_LOAD_CLEAR) {
+        if (stencil_has_backing && desc->stencil_load_action == NMV2_LOAD_CLEAR && !gmem_precleared) {
+            uint32_t smp = desc->stencil_surface.sample_count ? desc->stencil_surface.sample_count : eff_s;
+            if (smp > 1u) return NMV2_ERR_UNSUPPORTED;
             nmv2_rect_t area = { 0u, 0u, desc->render_width, desc->render_height };
             if (area.width > desc->stencil_surface.width) area.width = desc->stencil_surface.width;
             if (area.height > desc->stencil_surface.height) area.height = desc->stencil_surface.height;
@@ -4390,6 +4720,10 @@ gmem_pass_sysmem_teardown:
             if (st != NMV2_OK) return st;
             if (!defer_end) b6_on_ccu_clean(stream);
         }
+        /* MAPS-B2: write the MSAA sources into their 1x color_resolve[i] targets (the
+         * CAMetalLayer IOSurfaces) before the SYSMEM pass ends. */
+        st = emit_sysmem_msaa_resolves_a830(stream, desc);
+        if (st != NMV2_OK) return st;
         if (defer_end) {
             return NMV2_OK;
         }
@@ -4945,9 +5279,21 @@ nmv2_status_t nmv2_pm4_emit_draw_with_cabi_state(nmv2_pm4_stream_t *stream, cons
     st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_GRAS_SU_STEREO_CNTL, 0u);
     if (st != NMV2_OK) return st;
 
-    /* GRAS_CL_CNTL: Z_CLAMP_ENABLE (bit 5) | ZERO_GB_SCALE_Z (bit 6, [0,1] Z) | VP_CLIP_CODE_IGNORE (bit 7) */
+    /* GRAS_CL_CNTL (a6xx.xml a6xx_gras_cl_cntl, A8XX- @0x8200): CLIP_DISABLE(0) |
+     * ZNEAR_CLIP_DISABLE(1) | ZFAR_CLIP_DISABLE(2) | Z_CLAMP_ENABLE(5) | ZERO_GB_SCALE_Z(6,
+     * [0,1] Z unless the dynamic/GL state asks for [-1,1]) | VP_CLIP_CODE_IGNORE(7) |
+     * VP_XFORM_DISABLE(8) | PERSP_DIVISION_DISABLE(9). The clip/xform encoding follows
+     * pm4-a740 sysmem_3d.cpp:3585-3597 (Mesa tu_pipeline.cc:3127-3133, 3562-3571). */
     bool neg1_to_1 = (cabi && cabi->has_cabi_linkage && cabi->depth_clip_neg1_to_1 != 0u);
-    uint32_t cl_cntl = (1u << 5) | (neg1_to_1 ? 0u : (1u << 6)) | (1u << 7);
+    bool vp_xform_dis = (cabi && cabi->has_cabi_linkage && cabi->vp_xform_disable != 0u);
+    bool znear_dis = (cabi && cabi->has_cabi_linkage && cabi->znear_clip_disable != 0u);
+    bool zfar_dis = (cabi && cabi->has_cabi_linkage && cabi->zfar_clip_disable != 0u);
+    uint32_t cl_cntl = (vp_xform_dis ? 0u : (1u << 5))       /* Z_CLAMP_ENABLE = !vp_xform_disable */
+                     | (neg1_to_1 ? 0u : (1u << 6))          /* ZERO_GB_SCALE_Z */
+                     | (1u << 7)                              /* VP_CLIP_CODE_IGNORE */
+                     | (znear_dis ? (1u << 1) : 0u)
+                     | (zfar_dis ? (1u << 2) : 0u)
+                     | (vp_xform_dis ? ((1u << 0) | (1u << 8) | (1u << 9)) : 0u);
     st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_GRAS_CL_CNTL, cl_cntl);
     if (st != NMV2_OK) return st;
 

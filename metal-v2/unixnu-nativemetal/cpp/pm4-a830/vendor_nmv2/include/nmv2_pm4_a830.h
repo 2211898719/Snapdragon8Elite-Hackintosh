@@ -243,6 +243,11 @@ typedef struct nmv2_pm4_cabi_draw_state {
     uint8_t  has_psize;
     uint8_t  raster_discard;
     uint8_t  depth_clip_neg1_to_1;
+    /* MAPS-B5: dynamic GL clip state (NM_CMD_SET_DEPTH_BIAS APPLY_CLIP_MODE / viewport
+     * flags), OR-ed over the PSO template per draw; a6xx_gras_cl_cntl bit positions. */
+    uint8_t  vp_xform_disable;     /* GRAS_CL_CNTL.VP_XFORM_DISABLE (bit 8) */
+    uint8_t  znear_clip_disable;   /* GRAS_CL_CNTL.ZNEAR_CLIP_DISABLE (bit 1) */
+    uint8_t  zfar_clip_disable;    /* GRAS_CL_CNTL.ZFAR_CLIP_DISABLE (bit 2) */
     uint8_t  has_varyings;
     uint8_t  frag_face;
     uint8_t  sample_shading;
