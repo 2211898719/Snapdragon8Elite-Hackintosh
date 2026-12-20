@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Clean-clone gates on Ubuntu: the repo's own checks, the Linux host-test suites a fresh
+# checkout needs to run, and the Metal v2 Rust workspace. Mirrors the local gate list in
+# CONTRIBUTING.md so a push is verified before it lands.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  repo-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # privacy-scan --diff resolves the base object; keep the full history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests (tools/tests)
+        run: python3 -m unittest discover -s tools/tests -v
+      - name: OSS parity
+        run: python3 tools/check-oss-parity.py
+      - name: Reproducible-build inventory (public source hashes)
+        run: python3 tools/repro-check.py --public
+      - name: Privacy scan (lines added since the base)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          BASE=""
+          for CAND in "$PR_BASE_SHA" "$PUSH_BEFORE_SHA"; do
+            if [ -n "$CAND" ] && [ "$CAND" != "0000000000000000000000000000000000000000" ] \
+               && git cat-file -e "${CAND}^{commit}" 2>/dev/null; then
+              BASE="$CAND"
+              break
+            fi
+          done
+          if [ -z "$BASE" ]; then
+            BASE="$(git rev-parse HEAD~1)"
+          fi
+          python3 scripts/ci/privacy-scan.py --diff "$BASE"
+      - name: OSS buildability
+        run: python3 tools/check-oss-buildability.py --ref HEAD
+
+  linux-host-tests:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libssl-dev mtools zlib1g-dev ffmpeg
+      - name: Shared protocols and the firmware loader
+        run: |
+          ./drivers/common/tests/run.sh
+          ./drivers/include/tests/run.sh
+          python3 drivers/common/tests/run-firmware-tests.py
+      - name: Kext host suites
+        run: |
+          ./drivers/PianoDwc3/tests/run.sh
+          ./drivers/PianoAudio/tests/run-audio-host.sh
+          ./drivers/PianoIR/tests/run-ir-host.sh
+          python3 drivers/PianoBluetooth/tests/run-firmware-host.py
+          ./drivers/PianoVideo/tests/run-bringup-host.sh
+      - name: Sensors host tests
+        run: python3 drivers/PianoSensors/tests/run-host-tests.py
+
+  rust-metal-v2-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Workspace tests
+        working-directory: metal-v2/unixnu-nativemetal
+        run: cargo test --workspace
