@@ -2168,25 +2168,62 @@ static inline BOOL nm_v2_is_window_server_proc(void) {
     });
     return sIsWs;
 }
+static inline uint64_t nm_v2_physical_memory_bytes(void) {
+    static uint64_t sPhys = 0ULL;
+    static dispatch_once_t sOnce;
+    dispatch_once(&sOnce, ^{
+        int64_t mem = 0;
+        size_t len = sizeof(mem);
+        if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) == 0 && mem > 0) {
+            sPhys = (uint64_t)mem;
+        }
+    });
+    return sPhys;
+}
+// Post-carveout usable-RAM tiers: 12 GiB -> 16 GB class (e.g. OPD2404 at 13.82 GiB usable) and
+// 20 GiB -> 24+ GB class (e.g. a 24 GB tablet at 21.97 GiB usable, and macOS UMA desktops), so
+// the pool budgets below land every device in its intended tier instead of keying on raw RAM size.
+static inline BOOL nm_v2_is_large_uma_macos(void) {
+    return nm_v2_physical_memory_bytes() >= (12ULL * 1024ULL * 1024ULL * 1024ULL);
+}
+static inline BOOL nm_v2_is_xlarge_uma_macos(void) {
+    return nm_v2_physical_memory_bytes() >= (20ULL * 1024ULL * 1024ULL * 1024ULL);
+}
 static inline uint64_t nm_v2_owned_pool_max_bytes(void) {
     return 128ULL * 1024ULL * 1024ULL;
 }
-// Dedicated bounded owned TEXTURE_2D BO reuse pool (R11: 32 MiB single-RT / 64 MiB total / 64 count
-// with 1.5s TTL so active Chrome/Minecraft staging and RT traffic stays warm without per-frame
-// BoAlloc/BoMap/BoUnmap churn while still draining cleanly to 0 MiB at idle and on PROC_LIMIT_WARN).
-static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytes = 32ULL * 1024ULL * 1024ULL;
+// Dedicated bounded owned TEXTURE_2D BO reuse pool: single-surface cap raised 32 -> 48 MiB for
+// general processes and 64 MiB for WindowServer so a 3200x2136 FP16 Liquid Glass / dynamic-
+// wallpaper surface (52.15 MiB) hits reuse instead of churning BO alloc/free + kernel wiring
+// every frame. The total budget follows post-carveout usable-RAM tiers (>= 20 GiB -> 128 MiB
+// pool with a 96 MiB large-single floor; 12-20 GiB -> 96 MiB; < 12 GiB -> 64 MiB) while
+// WindowServer keeps the verified 128 MiB / 8 s idle floor.
+static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytes = 48ULL * 1024ULL * 1024ULL;
+static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytesWs = 64ULL * 1024ULL * 1024ULL;
+static constexpr uint64_t kNMV2OwnedTexPoolLargeSingleFloorBytes = 96ULL * 1024ULL * 1024ULL;
 static inline uint64_t nm_v2_owned_tex_pool_max_bytes(void) {
-    return 128ULL * 1024ULL * 1024ULL;
+    if (nm_v2_is_window_server_proc()) {
+        return 128ULL * 1024ULL * 1024ULL;
+    }
+    if (nm_v2_is_xlarge_uma_macos()) return 128ULL * 1024ULL * 1024ULL;
+    if (nm_v2_is_large_uma_macos()) return 96ULL * 1024ULL * 1024ULL;
+    return 64ULL * 1024ULL * 1024ULL;
 }
 static inline uint64_t nm_v2_owned_tex_pool_max_single_bytes(void) {
+    uint64_t single = nm_v2_is_window_server_proc()
+        ? kNMV2OwnedTexPoolMaxSingleBytesWs
+        : kNMV2OwnedTexPoolMaxSingleBytes;
+    if (nm_v2_is_xlarge_uma_macos() && single < kNMV2OwnedTexPoolLargeSingleFloorBytes) {
+        single = kNMV2OwnedTexPoolLargeSingleFloorBytes;
+    }
     const uint64_t maxPool = nm_v2_owned_tex_pool_max_bytes();
-    return (kNMV2OwnedTexPoolMaxSingleBytes < maxPool) ? kNMV2OwnedTexPoolMaxSingleBytes : maxPool;
+    return (single < maxPool) ? single : maxPool;
 }
 static constexpr size_t kNMV2OwnedTexPoolMaxCount = 256u;
 static constexpr uint64_t kNMV2OwnedTexPoolIdleTtlNsLegacy __attribute__((unused)) = 1500ULL * 1000ULL * 1000ULL;
 /* Snapdragon-Hackintosh (MIT): prevent 500ms FlattenNode volatile thrashing & churn in WindowServer */
 static inline uint64_t nm_v2_owned_tex_pool_idle_ttl_ns(void) {
-    return 3000ULL * 1000ULL * 1000ULL;
+    return nm_v2_is_window_server_proc() ? (8000ULL * 1000ULL * 1000ULL) : (3000ULL * 1000ULL * 1000ULL);
 }
 static inline uint64_t nm_v2_volatile_idle_ttl_ns(void) {
     return nm_v2_is_window_server_proc() ? (15000ULL * 1000ULL * 1000ULL) : (2000ULL * 1000ULL * 1000ULL);
@@ -2219,6 +2256,39 @@ static inline const char *nm_v2_a830_gpu_private_probe(void) {
     if (sWsDisable && nm_v2_is_window_server_proc()) return "1";
     return raw;
 }
+// DPU UBWC scanout capability query (0 = off, 1 = non-WindowServer surfaces only, 2 = always):
+// `hw.unixnu_dpu_ubwc_scanout` first with the legacy `hw.opd2404_dpu_ubwc_scanout` fallback,
+// cached for 2 s so per-IOSurface-bind paths never repeat the kernel sysctl while a live toggle
+// still lands within two frames. `NM_DISABLE_UBWC_SCANOUT=1` is the hard kill switch. This is
+// the canonical gate a WindowServer UBWC scanout promotion consults before binding a compressed
+// surface for DPU handoff; a promotion candidate must also pass the 64B-aligned pitch sanity
+// gate `(bpr & 63) == 0 && bpr >= w * 4 && bpr <= ubwcLayout.pixel_pitch`.
+static inline int nm_v2_dpu_ubwc_scanout_mode(void) {
+    static const BOOL sEnvDisabled = []() {
+        const char *dis = getenv("NM_DISABLE_UBWC_SCANOUT");
+        return (dis && dis[0] != '\0' && dis[0] != '0') ? YES : NO;
+    }();
+    if (sEnvDisabled) return 0;
+    static std::atomic<uint64_t> sLastCheckNs{0ULL};
+    static std::atomic<int> sCachedMode{0};
+    const uint64_t nowNs = nm_v2_uptime_ns();
+    const uint64_t prevNs = sLastCheckNs.load(std::memory_order_acquire);
+    if (prevNs != 0ULL && nowNs >= prevNs && (nowNs - prevNs) < 2000ULL * 1000ULL * 1000ULL) {
+        return sCachedMode.load(std::memory_order_relaxed);
+    }
+    int val = 0;
+    size_t len = sizeof(val);
+    if (sysctlbyname("hw.unixnu_dpu_ubwc_scanout", &val, &len, nullptr, 0) != 0) {
+        len = sizeof(val);
+        if (sysctlbyname("hw.opd2404_dpu_ubwc_scanout", &val, &len, nullptr, 0) != 0) {
+            val = 0;
+        }
+    }
+    const int clamped = (val >= 0 && val <= 2) ? val : 0;
+    sCachedMode.store(clamped, std::memory_order_relaxed);
+    sLastCheckNs.store(nowNs ? nowNs : 1ULL, std::memory_order_release);
+    return clamped;
+}
 #define kNMV2OwnedTexPoolIdleTtlNs nm_v2_owned_tex_pool_idle_ttl_ns()
 #define kNMV2VolatileIdleTtlNs     nm_v2_volatile_idle_ttl_ns()
 
@@ -2249,34 +2319,102 @@ static inline uint64_t nm_v2_fnv1a_u32(const uint32_t *words, uint32_t count) {
 }
 
 struct NMV2PhysRange {
-    uint32_t iosurfaceId;     // IOSurfaceGetID(surf), or 0 for anonymous / bytesNoCopy host buffer
-    uint64_t fallbackSurfPtr; // (uintptr_t)surf when iosurfaceId == 0 && IOSurface-backed
-    uint64_t cpuBaseAddr;     // CPU VA of byte 0 of this range (for noCopy VA overlap detection)
-    uint64_t relOffset;       // byte offset from IOSurfaceGetBaseAddress(surf) (0 for non-IOSurface)
-    uint64_t byteExtent;      // verified accessible byte extent (> 0 when valid)
-    uint64_t vmObjectId;      // #510 F8: kernel vm_object_id_t (0 if unverified/spanning regions)
-    uint64_t vmObjectOffset;  // #510 F8: byte offset inside vmObjectId
+    uint32_t iosurfaceId;             // IOSurfaceGetID(surf), or 0 for anonymous / bytesNoCopy host buffer
+    uint64_t fallbackSurfPtr;         // (uintptr_t)surf when iosurfaceId == 0 && IOSurface-backed
+    uint64_t cpuBaseAddr;             // CPU VA of byte 0 of this range (for noCopy VA overlap detection)
+    uint64_t relOffset;               // byte offset from IOSurfaceGetBaseAddress(surf) (0 for non-IOSurface)
+    uint64_t byteExtent;              // verified accessible byte extent (> 0 when valid)
+    mutable uint64_t vmObjectId;      // #510 F8: kernel vm_object_id_t (0 if unverified/spanning regions)
+    mutable uint64_t vmObjectOffset;  // #510 F8: byte offset inside vmObjectId
+    // #510 F8: lazy-resolution state, touched only through the Clang __atomic_* builtins below
+    // (0=unqueried, 1=resolving, 2=ready); the struct stays a trivially-copyable POD.
+    mutable uint8_t vmObjQueried;
 };
+
+// #510 F8: the three lazy-resolution states above. ARM64 (Oryon) store-load reordering made the
+// old plain-field version observable half-written: values are always stored before the RELEASE
+// store of READY, and every reader ACQUIRE-loads the state (or the values) through __atomic_*.
+enum NMV2VmObjState : uint8_t {
+    NMV2_VM_OBJ_UNQUERIED = 0u,   // never queried
+    NMV2_VM_OBJ_RESOLVING = 1u,   // a racer holds it; wait for its RELEASE store
+    NMV2_VM_OBJ_READY     = 2u,   // vmObjectId/vmObjectOffset valid
+};
+
+static inline uint8_t nm_v2_vm_obj_state(const NMV2PhysRange &r) {
+    return __atomic_load_n(&r.vmObjQueried, __ATOMIC_ACQUIRE);
+}
+
+static inline uint64_t nm_v2_vm_obj_id(const NMV2PhysRange &r) {
+    return __atomic_load_n(&r.vmObjectId, __ATOMIC_ACQUIRE);
+}
+
+static inline uint64_t nm_v2_vm_obj_off(const NMV2PhysRange &r) {
+    return __atomic_load_n(&r.vmObjectOffset, __ATOMIC_ACQUIRE);
+}
+
+// Mark a range ready with an identity the caller already holds (a root's cached values or a
+// completed query): the two value stores precede the RELEASE state store.
+static inline void nm_v2_vm_obj_stamp(NMV2PhysRange &r, uint64_t obj, uint64_t off) {
+    __atomic_store_n(&r.vmObjectId, obj, __ATOMIC_RELAXED);
+    __atomic_store_n(&r.vmObjectOffset, off, __ATOMIC_RELAXED);
+    __atomic_store_n(&r.vmObjQueried, NMV2_VM_OBJ_READY, __ATOMIC_RELEASE);
+}
+
+// Settle a range to READY: query into locals, CAS-claim it (UNQUERIED -> RESOLVING), write the
+// values, RELEASE-store READY. A racer that lost the CAS (or any reader that finds RESOLVING)
+// waits for the holder's RELEASE store instead of reading half-written state: the wait is
+// unbounded on purpose, so a preempted resolver never lets a racer exit before READY.
+// Ranges that cannot settle (no CPU address / empty extent) and READY ranges are left alone.
+static inline void nm_v2_phys_range_settle(const NMV2PhysRange &r) {
+    uint8_t state = nm_v2_vm_obj_state(r);
+    if (state == NMV2_VM_OBJ_READY || r.cpuBaseAddr == 0ULL || r.byteExtent == 0ULL) return;
+    if (state == NMV2_VM_OBJ_UNQUERIED) {
+        uint64_t obj = 0ULL, off = 0ULL;
+        (void)nm_v2_query_vm_object_identity(r.cpuBaseAddr, r.byteExtent, &obj, &off);
+        uint8_t expected = NMV2_VM_OBJ_UNQUERIED;
+        if (__atomic_compare_exchange_n(&r.vmObjQueried, &expected, NMV2_VM_OBJ_RESOLVING, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&r.vmObjectId, obj, __ATOMIC_RELAXED);
+            __atomic_store_n(&r.vmObjectOffset, off, __ATOMIC_RELAXED);
+            __atomic_store_n(&r.vmObjQueried, NMV2_VM_OBJ_READY, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+    uint32_t spins = 0;
+    while (nm_v2_vm_obj_state(r) == NMV2_VM_OBJ_RESOLVING) {
+        __asm__ __volatile__("" ::: "memory");
+        if (++spins >= 64u) usleep(1);
+    }
+}
 
 static inline NMV2PhysRange nm_v2_make_phys_range(uint32_t iosurfaceId,
                                                   uint64_t fallbackSurfPtr,
                                                   uint64_t cpuBaseAddr,
                                                   uint64_t relOffset,
-                                                  uint64_t byteExtent) {
+                                                  uint64_t byteExtent,
+                                                  BOOL queryVmObj = YES) {
     NMV2PhysRange pr{};
     pr.iosurfaceId = iosurfaceId;
     pr.fallbackSurfPtr = fallbackSurfPtr;
     pr.cpuBaseAddr = cpuBaseAddr;
     pr.relOffset = relOffset;
     pr.byteExtent = byteExtent;
-    if (cpuBaseAddr != 0ULL && byteExtent > 0ULL) {
-        (void)nm_v2_query_vm_object_identity(cpuBaseAddr, byteExtent, &pr.vmObjectId, &pr.vmObjectOffset);
+    // Lazy vmObjectId resolution for IOSurface-backed ranges: `mach_vm_region_recurse` is deferred
+    // until an actual cross-VA overlap comparison with a non-IOSurface range requires it (the
+    // overlap predicate resolves and caches once per range), so per-frame IOSurface binds never
+    // repeat the trap. Anonymous host buffers and empty ranges settle immediately.
+    if (queryVmObj && cpuBaseAddr != 0ULL && byteExtent > 0ULL) {
+        uint64_t obj = 0ULL, off = 0ULL;
+        (void)nm_v2_query_vm_object_identity(cpuBaseAddr, byteExtent, &obj, &off);
+        nm_v2_vm_obj_stamp(pr, obj, off);
+    } else if (cpuBaseAddr == 0ULL || byteExtent == 0ULL) {
+        nm_v2_vm_obj_stamp(pr, 0ULL, 0ULL);
     }
     return pr;
 }
 
 static inline BOOL nm_v2_phys_range_is_unverified_host(const NMV2PhysRange &r) {
-    return (r.byteExtent > 0ULL && r.iosurfaceId == 0u && r.fallbackSurfPtr == 0ULL && r.vmObjectId == 0ULL);
+    return (r.byteExtent > 0ULL && r.iosurfaceId == 0u && r.fallbackSurfPtr == 0ULL && nm_v2_vm_obj_id(r) == 0ULL);
 }
 
 static inline BOOL nm_v2_u64_ranges_overlap(uint64_t aBase, uint64_t aLen,
@@ -2303,9 +2441,32 @@ static inline BOOL nm_v2_phys_ranges_overlap(const NMV2PhysRange &a, const NMV2P
     // #510 F8: Kernel VM object identity accurately detects cross-VA aliasing (e.g. a second
     // mapping of an IOSurface passed to `newBufferWithBytesNoCopy:`) while keeping unrelated
     // host allocations strictly disjoint.
-    if (a.vmObjectId != 0ULL && b.vmObjectId != 0ULL) {
-        if (a.vmObjectId == b.vmObjectId) {
-            return nm_v2_u64_ranges_overlap(a.vmObjectOffset, a.byteExtent, b.vmObjectOffset, b.byteExtent);
+    // Lazy resolution: an IOSurface range that deferred mach_vm_region_recurse while no NoCopy
+    // root existed resolves its vmObjectId ONCE here (cached back into the range) so hot O(M*N)
+    // overlap loops in WindowServer submit never repeat the trap per frame. The three-state
+    // vmObjQueried (0=unqueried, 1=resolving, 2=ready) is only touched through the Clang
+    // __atomic_* builtins: the settle's RELEASE store of READY orders the values after it, and a
+    // racer that finds RESOLVING waits for the holder instead of comparing half-written state.
+    if ((a.iosurfaceId != 0u && nm_v2_vm_obj_state(a) != NMV2_VM_OBJ_READY &&
+         nm_v2_vm_obj_id(b) != 0ULL && a.cpuBaseAddr != 0ULL) ||
+        (b.iosurfaceId != 0u && nm_v2_vm_obj_state(b) != NMV2_VM_OBJ_READY &&
+         nm_v2_vm_obj_id(a) != 0ULL && b.cpuBaseAddr != 0ULL)) {
+        nm_v2_phys_range_settle(a);
+        nm_v2_phys_range_settle(b);
+        const uint64_t aObj = nm_v2_vm_obj_id(a);
+        const uint64_t bObj = nm_v2_vm_obj_id(b);
+        if (aObj != 0ULL && bObj != 0ULL) {
+            return (aObj == bObj) &&
+                   nm_v2_u64_ranges_overlap(nm_v2_vm_obj_off(a), a.byteExtent,
+                                            nm_v2_vm_obj_off(b), b.byteExtent);
+        }
+    }
+    const uint64_t aObj = nm_v2_vm_obj_id(a);
+    const uint64_t bObj = nm_v2_vm_obj_id(b);
+    if (aObj != 0ULL && bObj != 0ULL) {
+        if (aObj == bObj) {
+            return nm_v2_u64_ranges_overlap(nm_v2_vm_obj_off(a), a.byteExtent,
+                                            nm_v2_vm_obj_off(b), b.byteExtent);
         }
         return NO;
     }
@@ -6481,8 +6642,11 @@ nmv2_ios_root_unlocked:
         rRange.cpuBaseAddr = r->_pageAlignedBase;
         rRange.relOffset = 0ULL;
         rRange.byteExtent = r->_totalPinBytes;
-        rRange.vmObjectId = r->_vmObjectId;
-        rRange.vmObjectOffset = r->_vmObjectOffset;
+        // #510 F8: the root caches its kernel VM identity once; stamp it ready (otherwise the
+        // overlap predicate would re-trap mach_vm_region_recurse on every comparison).
+        if (r->_vmObjectId != 0ULL) {
+            nm_v2_vm_obj_stamp(rRange, r->_vmObjectId, r->_vmObjectOffset);
+        }
         BOOL matched = NO;
         for (const NMV2PhysRange &rg : ranges) {
             if (nm_v2_phys_ranges_may_overlap(rg, rRange)) {
@@ -6706,8 +6870,10 @@ nmv2_ios_root_unlocked:
             drRange.cpuBaseAddr = dr->_pageAlignedBase;
             drRange.relOffset = 0ULL;
             drRange.byteExtent = dr->_totalPinBytes;
-            drRange.vmObjectId = dr->_vmObjectId;
-            drRange.vmObjectOffset = dr->_vmObjectOffset;
+            // #510 F8: stamp the root's cached identity ready (see the rRange note above).
+            if (dr->_vmObjectId != 0ULL) {
+                nm_v2_vm_obj_stamp(drRange, dr->_vmObjectId, dr->_vmObjectOffset);
+            }
             holdRanges.push_back(drRange);
         }
         for (const NMV2PhysRange &hr : localScope.leases.hostImportRanges) {
@@ -6823,8 +6989,10 @@ nmv2_ios_root_unlocked:
                 drRange.cpuBaseAddr = dr->_pageAlignedBase;
                 drRange.relOffset = 0ULL;
                 drRange.byteExtent = dr->_totalPinBytes;
-                drRange.vmObjectId = dr->_vmObjectId;
-                drRange.vmObjectOffset = dr->_vmObjectOffset;
+                // #510 F8: stamp the root's cached identity ready (see the rRange note above).
+                if (dr->_vmObjectId != 0ULL) {
+                    nm_v2_vm_obj_stamp(drRange, dr->_vmObjectId, dr->_vmObjectOffset);
+                }
                 for (const NMV2PhysRange &wr : writeRanges) {
                     if (nm_v2_phys_ranges_may_overlap(wr, drRange)) {
                         doMark(dr->_res);
@@ -7919,11 +8087,18 @@ static inline BOOL nmv2_bp_allow(void) {
                     // ranges against future shadow imports/uploads/writebacks until device teardown!
                     const BOOL hadRanges = !_inFlightDirectLeases[i].writeRanges.empty() ||
                                            !_inFlightDirectLeases[i].readRanges.empty();
+                    // #510 F8: settle each range while the lease still pins the IOSurface: a copy
+                    // stuck at vmObjQueried != READY would outlive the mapping, and a recycled
+                    // user VA would then answer identity queries from the overlap checks.
                     for (const NMV2PhysRange &wr : _inFlightDirectLeases[i].writeRanges) {
-                        _faultedDirectRanges.push_back(wr);
+                        NMV2PhysRange settled = wr;
+                        nm_v2_phys_range_settle(settled);
+                        _faultedDirectRanges.push_back(settled);
                     }
                     for (const NMV2PhysRange &rr : _inFlightDirectLeases[i].readRanges) {
-                        _faultedDirectRanges.push_back(rr);
+                        NMV2PhysRange settled = rr;
+                        nm_v2_phys_range_settle(settled);
+                        _faultedDirectRanges.push_back(settled);
                     }
                     if (hadRanges && _backendBox) {
                         os_unfair_lock_lock(&_backendBox->_didModifyFastLock);
@@ -13596,7 +13771,7 @@ static inline MTLPurgeableState nm_v2_effective_purge_state(MTLPurgeableState s,
                         nm_v2_resource_set_sample_count(dev, info.token_id, sampleCount);
                     }
                     if (_layout == NM_LAYOUT_UBWC_4) {
-                        // Preserve UBWC 4.0 0xFF flag-plane initialization (NEVER memset(0) over UBWC flags!).
+                        // Preserve UBWC 4.0 0x1F flag-plane initialization (NEVER memset(0) over UBWC flags!).
                         rc = nm_v2_resource_reset_ubwc_flags(dev, info.token_id, info.token_generation,
                                                              info.token_kind, info.token_flags,
                                                              w, h, fmt, sampleCount, bpr);
@@ -18860,12 +19035,10 @@ static uint64_t nm_v2_argbuf_align_up(uint64_t v, uint64_t a) {
 static void nm_v2_argbuf_walk_struct(MTLStructType *st, uint64_t offsetBase,
                                      std::vector<NMV2ArgBufSlotEntry> &out, uint32_t depth) {
     if (!st || depth > 12u) return;
-    NSArray<MTLStructMember *> *members = nil;
-    @try {
-        members = st.members;
-    } @catch (__unused NSException *e) {
-        return;
-    }
+    // The Metal reflection getters below never throw; this translation unit stays free of ObjC
+    // exception constructs (PR #88/#89) so it also builds under -fno-objc-exceptions.
+    NSArray<MTLStructMember *> *members = st.members;
+    if (!members) return;
     uint64_t cursor = offsetBase;
     for (MTLStructMember *m in members) {
         if (!m) continue;
@@ -18884,8 +19057,7 @@ static void nm_v2_argbuf_walk_struct(MTLStructType *st, uint64_t offsetBase,
             offset = nm_v2_argbuf_align_up(cursor, natAlign ? natAlign : 8ULL);
         }
         const uint32_t argIndex = (uint32_t)m.argumentIndex;
-        MTLArrayType *arr = nil;
-        @try { arr = m.arrayType; } @catch (__unused NSException *e) { arr = nil; }
+        MTLArrayType *arr = m.arrayType;
         if (arr) {
             const uint64_t count = (uint64_t)arr.arrayLength;
             const uint64_t stride = (uint64_t)arr.stride ? (uint64_t)arr.stride
@@ -18894,8 +19066,7 @@ static void nm_v2_argbuf_walk_struct(MTLStructType *st, uint64_t offsetBase,
             uint64_t elemBytes = elemSize ? elemSize : 8ULL;
             const MTLDataType elt = arr.elementType;
             if (elt == MTLDataTypeStruct) {
-                MTLStructType *est = nil;
-                @try { est = [arr elementStructType]; } @catch (__unused NSException *e) {}
+                MTLStructType *est = [arr elementStructType];
                 if (est) {
                     for (uint64_t k = 0ULL; k < count; ++k) {
                         nm_v2_argbuf_walk_struct(est, offset + k * stride, out, depth + 1u);
@@ -18920,8 +19091,7 @@ static void nm_v2_argbuf_walk_struct(MTLStructType *st, uint64_t offsetBase,
             continue;
         }
         if (dt == MTLDataTypeStruct) {
-            MTLStructType *nested = nil;
-            @try { nested = [m structType]; } @catch (__unused NSException *e) {}
+            MTLStructType *nested = [m structType];
             if (nested) {
                 nm_v2_argbuf_walk_struct(nested, offset, out, depth + 1u);
                 cursor = offset + (elemSize ? elemSize : 0ULL);
@@ -33613,7 +33783,7 @@ extern "C" BOOL nm_v2_host_test_ws_apple3_gate(int isWindowServer, const char *e
     // eliminating `BO_CPU_MAP` / `IOConnectMapMemory64` / dcache maintenance overhead for MPS
     // temporary buffers (e.g. `6,553,600 B`) while keeping `NMV2OwnedPool` strictly CPU-mapped.
     static const bool sAllowA830GpuPrivateBuf = []() {
-        const char *e = getenv("NM_V2_DISABLE_A830_GPU_PRIVATE");
+        const char *e = nm_v2_a830_gpu_private_probe();
         return !(e && e[0] != '\0' && e[0] != '0');
     }();
     const BOOL isLargePrivateBuf =
@@ -34141,7 +34311,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
                        sampleCount:(uint32_t)sampleCount
                            outInfo:&info
                           outEpoch:&poolEpoch]) {
-            // Zero backing pixels before resetting UBWC 4.0 flag plane to 0xFF so recycled
+            // Zero backing pixels before resetting UBWC 4.0 flag plane to 0x1F so recycled
             // textures start clean transparent black with zero ghosting trails.
             if (info.cpu_ptr) {
                 const uint64_t zeroBytes = (info.size_bytes != 0ULL && info.size_bytes < ubwcPoolBytes)
@@ -34149,7 +34319,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
                     : ubwcPoolBytes;
                 memset(info.cpu_ptr, 0, (size_t)zeroBytes);
             }
-            // #910 invariant: Re-init UBWC 4.0 flag plane to 0xFF before reusing a pooled UBWC BO!
+            // #910 invariant: Re-init UBWC 4.0 flag plane to 0x1F before reusing a pooled UBWC BO!
             if (nm_v2_resource_reset_ubwc_flags(st->_dev, info.token_id, info.token_generation,
                                                 info.token_kind, info.token_flags,
                                                 (uint32_t)desc.width, (uint32_t)desc.height, fmt,
@@ -34812,8 +34982,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
     const uint16_t fmt = bindBiPlanarYCbCr ? ycbcrFmt : nm_v2_map_mtl_pixel_format(rawMtlFmt);
     const uint32_t surfId = IOSurfaceGetID(iosurface);
     const uint64_t fallbackPtr = (surfId == 0u) ? (uint64_t)(uintptr_t)iosurface : 0ULL;
-    const NMV2PhysRange p0PhysRange =
-        nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)planeAddr, planeRelToSurf, planeBytes);
+    // Always defer `mach_vm_region_recurse` when `surfId != 0`; `nm_v2_phys_ranges_overlap`
+    // lazily resolves `vmObjectId` (once, cached) on the rare cross-comparisons against a
+    // host/NoCopy range instead of trapping on every per-frame IOSurface texture bind.
+    const BOOL needVmObjQuery = (surfId == 0u);
+    NMV2PhysRange p0PhysRange =
+        nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)planeAddr, planeRelToSurf, planeBytes, needVmObjQuery);
 
     // Validate bi-planar plane 1 geometry upfront so per-plane direct/shadow decision is exact (#510).
     uint64_t p1Rel = 0ULL;
@@ -34846,7 +35020,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
         uvW = (uint32_t)((desc.width + 1u) / 2u);
         uvH = (uint32_t)plane1Height;
         plane1Fmt = (ycbcrFmt == NM_FMT_YCBCR_P010) ? NM_FMT_RG16_UNORM : NM_FMT_RG8_UNORM;
-        p1PhysRange = nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)(uintptr_t)plane1Base, p1Rel, p1Bytes);
+        p1PhysRange = nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)(uintptr_t)plane1Base, p1Rel, p1Bytes, needVmObjQuery);
     }
 
     BOOL p0NeedsShadow = nm_v2_plane_needs_shadow((uint64_t)bpr, planeOffsetFromPage);
@@ -34943,6 +35117,17 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
             return nil;
         }
         if (root) {
+            // #510 F8: the root cached this surface's kernel VM identity once at creation; stamp
+            // both planes' ranges ready from it (the plane's offset from the page base added to
+            // the root's page-base offset) so overlap checks never trap per frame.
+            if (root->_vmObjectId != 0ULL) {
+                nm_v2_vm_obj_stamp(p0PhysRange, root->_vmObjectId,
+                                   root->_vmObjectOffset + planeOffsetFromPage);
+                if (bindBiPlanarYCbCr) {
+                    nm_v2_vm_obj_stamp(p1PhysRange, root->_vmObjectId,
+                                       root->_vmObjectOffset + p1OffPage);
+                }
+            }
             uint64_t viewBytes = planeBytes;
             if (planeCount <= 1 && !bindBiPlanarYCbCr && planeHeight <= (size_t)(UINT64_MAX - 3u)) {
                 const uint64_t alignedH = ((uint64_t)planeHeight + 3ULL) & ~3ULL;
@@ -35282,8 +35467,9 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
     }
     const uint32_t surfId = IOSurfaceGetID(iosurface);
     const uint64_t fallbackPtr = (surfId == 0u) ? (uint64_t)(uintptr_t)iosurface : 0ULL;
-    const NMV2PhysRange slicePhysRange =
-        nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)surfAddr + relBase, relBase, sliceAccessible);
+    NMV2PhysRange slicePhysRange =
+        nm_v2_make_phys_range(surfId, fallbackPtr, (uint64_t)surfAddr + relBase, relBase, sliceAccessible,
+                              surfId == 0u);
 
     if (!sliceNeedsShadow) {
         const BOOL wantRo = nm_v2_is_strict_ro_texture_usage(desc.usage);
@@ -35324,6 +35510,12 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
             IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
         }
         if (root) {
+            // #510 F8: stamp the slice range ready from the root's cached identity (the slice's
+            // offset from the page base added to the root's page-base offset).
+            if (root->_vmObjectId != 0ULL) {
+                nm_v2_vm_obj_stamp(slicePhysRange, root->_vmObjectId,
+                                   root->_vmObjectOffset + sliceOffsetFromPage);
+            }
             NmV2ResourceInfo activeInfo{};
             if (nm_v2_resource_create_view(st->_dev, root->_res.token_id, root->_res.token_generation,
                                            root->_res.token_kind, root->_res.token_flags,
@@ -35573,7 +35765,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
         nm_v2_diag_logf("PRE-HEAP size=%llu MiB", (unsigned long long)(alignedSize >> 20));
     }
     static const bool sAllowA830GpuPrivateHeap = []() {
-        const char *e = getenv("NM_V2_DISABLE_A830_GPU_PRIVATE");
+        const char *e = nm_v2_a830_gpu_private_probe();
         return !(e && e[0] != '\0' && e[0] != '0');
     }();
     const uint32_t heapCpuMask =
@@ -39800,27 +39992,25 @@ static void nm_v2_fill_base_limits(id device);
     if (!binding) return nil;
     MTLStructType *st = nil;
     NSUInteger dataSize = 0u, dataAlign = 0u;
-    @try {
-        if ([binding respondsToSelector:@selector(bufferStructType)]) {
-            id (*msgSendId)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-            const id maybeST = msgSendId(binding, @selector(bufferStructType));
-            if ([maybeST isKindOfClass:NSClassFromString(@"MTLStructType")]) st = (MTLStructType *)maybeST;
+    if ([binding respondsToSelector:@selector(bufferStructType)]) {
+        id (*msgSendId)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        const id maybeST = msgSendId(binding, @selector(bufferStructType));
+        if ([maybeST isKindOfClass:NSClassFromString(@"MTLStructType")]) st = (MTLStructType *)maybeST;
+    }
+    if (!st) {
+        NSUInteger (*msgSendUL)(id, SEL) = (NSUInteger (*)(id, SEL))objc_msgSend;
+        if ([binding respondsToSelector:@selector(bufferDataSize)]) {
+            dataSize = msgSendUL(binding, @selector(bufferDataSize));
         }
-        if (!st) {
-            NSUInteger (*msgSendUL)(id, SEL) = (NSUInteger (*)(id, SEL))objc_msgSend;
-            if ([binding respondsToSelector:@selector(bufferDataSize)]) {
-                dataSize = msgSendUL(binding, @selector(bufferDataSize));
-            }
-            if ([binding respondsToSelector:@selector(bufferAlignment)]) {
-                dataAlign = msgSendUL(binding, @selector(bufferAlignment));
-            }
+        if ([binding respondsToSelector:@selector(bufferAlignment)]) {
+            dataAlign = msgSendUL(binding, @selector(bufferAlignment));
         }
-    } @catch (__unused NSException *e) {}
+    }
     if (st) {
-        return [self newIndirectArgumentBufferLayoutWithStructType:st]
-            ? [self newIndirectArgumentEncoderWithLayout:
-                   [self newIndirectArgumentBufferLayoutWithStructType:st]]
-            : nil;
+        // Bind the layout once: the ternary used to walk nm_v2_argbuf_walk_struct twice (and
+        // leak the +1 objects if this TU is ever compiled without ARC).
+        id lay = [self newIndirectArgumentBufferLayoutWithStructType:st];
+        return lay ? [self newIndirectArgumentEncoderWithLayout:lay] : nil;
     }
     const uint32_t wantBytes = (uint32_t)std::max<NSUInteger>(dataSize, 512u);
     const uint32_t wantAlign = (uint32_t)std::max<NSUInteger>(dataAlign, 8u);

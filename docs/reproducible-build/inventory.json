@@ -1458,9 +1458,9 @@
     {
       "root": "debian",
       "path": "package/PianoA830/adreno830/tests",
-      "glob": "test_userclient.cpp",
+      "glob": "test_vm.cpp",
       "inventory_ids": [
-        "test.kernel.test_userclient.cpp"
+        "test.kernel.test_vm.cpp"
       ]
     }
   ],
@@ -2499,6 +2499,14 @@
       "path": "tools/tests/test_identity_and_en0.py",
       "old_sha256": null,
       "new_sha256": "25b73415f2f72ade89b9fa6e895607516e3ec96b3d983d7c2a9882f871fda7c6",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_metal_v2_perf_invariants.py",
+      "old_sha256": null,
+      "new_sha256": "4b365a203026e26d2a8e6d0482a3a2a1effe55981f20730a5486262e654d3926",
       "source": "public-main",
       "class": "A",
       "status": "committed"

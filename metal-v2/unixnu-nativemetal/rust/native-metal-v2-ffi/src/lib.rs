@@ -1805,7 +1805,19 @@ fn resource_alloc_impl(
             },
             cpu_access_mask: req_cpu_access,
             gpu_access_mask: req_gpu_access,
-            capability_flags: 0,
+            // PR #84 NO_CPU_MAP: a GPU-private 2D texture (cpu_access_mask == 0) never needs a CPU
+            // mapping; the backend skips BO_CPU_MAP/map_cpu_view for the flag (chip-gated exactly
+            // like the mask-0 GpuPrivate routing), so render targets stop paying map/unmap churn.
+            // Ubwc4 stays mapped until a GPU-side meta-clear exists: the backend's synchronous 0x1F
+            // flag-plane init and UBWC_APPROVED_BY_BACKEND both need the CPU view.
+            capability_flags: if req_cpu_access == 0
+                && kind == ResourceKind::Texture2D as u16
+                && layout != ImageLayout::Ubwc4 as u16
+            {
+                native_metal_schema::visibility_flags::NO_CPU_MAP
+            } else {
+                0
+            },
         },
         external_handle: if host_import_addr != 0 {
             Some(host_import_addr)
@@ -2001,7 +2013,7 @@ fn resource_alloc_impl(
         g.cache.mark_cpu_written(desc.token);
     }
     if layout == ImageLayout::Ubwc4 as u16 {
-        // Backend initialized the 0xFF uncompressed UBWC flag plane via CPU view; mark dirty
+        // Backend initialized the 0x1F uncompressed UBWC flag plane via CPU view; mark dirty
         // so non-coherent backends clean it before first GPU access.
         g.cache.mark_cpu_written(desc.token);
         g.telemetry.ubwc_alloc_count = g.telemetry.ubwc_alloc_count.saturating_add(1);
@@ -8428,6 +8440,12 @@ fn batch_commit_impl(
             let Ok(mut p) = b.plan.lock() else {
                 return NM_V2_ERR_FAULT;
             };
+            // PR #87: committing with an open render pass rejects without swapping the plan out,
+            // so the active pass is preserved for the encoder that still owns it (the .mm side
+            // auto-closes active encoders at commit; this guard is the deterministic backstop).
+            if p.active_pass_id() != 0 {
+                return NM_V2_ERR_PLAN;
+            }
             core::mem::replace(&mut *p, replacement)
         };
 
@@ -9953,9 +9971,10 @@ pub extern "C" fn nm_v2_host_test_copy_last_frozen_batch(
 }
 
 // fix15d P0-3 (PR#78 `4e2c112a`, minimal extract): lock-free bounded spin on the kernel status page
-// before falling into the `WAIT_FENCE` syscall path. Default budget 45 us, capped at 500 us,
+// before falling into the `WAIT_FENCE` syscall path. Default budget 15 us (PR #79c: 45 us burned
+// more cycles than the syscall it avoided on the 120 Hz WS commit path), capped at 500 us,
 // `NM_V2_WAIT_SPIN_US` to tune, `NM_V2_DISABLE_PR78_SYNC=1` to switch the whole extract off.
-const NMV2_DEFAULT_WAIT_SPIN_US: u64 = 45;
+const NMV2_DEFAULT_WAIT_SPIN_US: u64 = 15;
 const NMV2_MAX_WAIT_SPIN_US: u64 = 500;
 
 fn nm_v2_parse_wait_spin_budget_ns(env_val: Option<&str>) -> u64 {
@@ -11201,12 +11220,12 @@ mod tests {
             NM_V2_OK
         );
         assert!(rt_ubwc.token_id != 0 && (rt_ubwc.gpu_va & 4095) == 0);
-        // Verify backend initialized UBWC flag plane to 0xFF (all uncompressed blocks)
+        // Verify backend initialized UBWC flag plane to 0x1F (all uncompressed blocks)
         assert!(!rt_ubwc.cpu_ptr.is_null());
         let flag_slice = unsafe {
             core::slice::from_raw_parts(rt_ubwc.cpu_ptr.cast::<u8>(), ubwc_c.flag_total_bytes as usize)
         };
-        assert!(flag_slice.iter().all(|&b| b == 0xFF));
+        assert!(flag_slice.iter().all(|&b| b == 0x1F));
 
         // Verify capability flags: UBWC_APPROVED_BY_BACKEND + GMEM_APPROVED_BY_BACKEND, NOT SCANOUT_COMPATIBLE
         {
@@ -15595,7 +15614,8 @@ mod tests {
         nm_v2_batch_destroy(reused);
         nm_v2_batch_destroy(fresh);
 
-        // 3. A failed freeze still returns the plan; purging drops the pool.
+        // 3. Committing with an open pass rejects without dropping the active pass; closing and
+        //    committing (or failing freeze) returns the plan to the pool; purging drops the pool.
         let mut open_pass: *mut NmV2CommandBatch = core::ptr::null_mut();
         assert_eq!(nm_v2_batch_create(dev, &mut open_pass), NM_V2_OK);
         let mut rp = NmV2RenderPassDesc::default();
@@ -17450,7 +17470,7 @@ mod tests {
         let flag_len = u.flag_total_bytes as usize;
         assert!(flag_len > 0);
 
-        // 1. Fresh non-overlapping UBWC_4 heap allocation initializes its UBWC flag plane to 0xFF.
+        // 1. Fresh non-overlapping UBWC_4 heap allocation initializes its UBWC flag plane to 0x1F.
         let mut tex1 = NmV2ResourceInfo::default();
         assert_eq!(
             nm_v2_resource_alloc_in_heap(
@@ -17475,8 +17495,8 @@ mod tests {
         assert!(!tex1.cpu_ptr.is_null());
         let f1 = unsafe { core::slice::from_raw_parts(tex1.cpu_ptr.cast::<u8>(), flag_len) };
         assert!(
-            f1.iter().all(|&b| b == 0xFF),
-            "fresh heap UBWC_4 allocation must initialize flag plane to 0xFF"
+            f1.iter().all(|&b| b == 0x1F),
+            "fresh heap UBWC_4 allocation must initialize flag plane to 0x1F"
         );
 
         // 2. Overlapping placement-heap allocation while tex1 is STILL live must NOT overwrite tex1's bytes.
@@ -17510,7 +17530,7 @@ mod tests {
             "overlapping live heap UBWC_4 allocation must not clobber live alias bytes"
         );
 
-        // 3. After destroying both overlapping resources, reusing offset 0 re-inits flags to 0xFF.
+        // 3. After destroying both overlapping resources, reusing offset 0 re-inits flags to 0x1F.
         assert_eq!(
             nm_v2_resource_destroy(dev, tex1.token_id, tex1.token_generation, tex1.token_kind, tex1.token_flags),
             NM_V2_OK
@@ -17542,8 +17562,8 @@ mod tests {
         );
         let f3 = unsafe { core::slice::from_raw_parts(tex3.cpu_ptr.cast::<u8>(), flag_len) };
         assert!(
-            f3.iter().all(|&b| b == 0xFF),
-            "retired/non-overlapping heap UBWC_4 allocation must re-initialize flag plane to 0xFF"
+            f3.iter().all(|&b| b == 0x1F),
+            "retired/non-overlapping heap UBWC_4 allocation must re-initialize flag plane to 0x1F"
         );
 
         assert_eq!(
@@ -17654,8 +17674,8 @@ mod tests {
         let mut tex_idle = NmV2ResourceInfo::default();
         assert_eq!(alloc_ubwc(off_idle, &mut tex_idle), NM_V2_OK);
         assert!(
-            flags_are(off_idle, 0xFF),
-            "idle + non-overlapping heap root must still run the CPU UBWC flag init (0xFF)"
+            flags_are(off_idle, 0x1F),
+            "idle + non-overlapping heap root must still run the CPU UBWC flag init (0x1F)"
         );
 
         // 2. Root BUSY: one live sibling subresource keeps the heap in use, and an in-flight
@@ -17782,7 +17802,7 @@ mod tests {
 
         // 4. Negative control for cases 2/3 at the SAME slot: retire tex_busy, hand the root back to
         //    the CPU (`prepare_cpu_read` clears `GpuDirty`), then re-allocate the identical UBWC_4
-        //    geometry at off_busy. The flag plane MUST initialize to 0xFF, proving the surviving
+        //    geometry at off_busy. The flag plane MUST initialize to 0x1F, proving the surviving
         //    0x77/0x88 sentinels came from root state and not from an un-initializable offset.
         assert_eq!(
             nm_v2_resource_destroy(
@@ -17810,8 +17830,8 @@ mod tests {
         let mut tex_reinit = NmV2ResourceInfo::default();
         assert_eq!(alloc_ubwc(off_busy, &mut tex_reinit), NM_V2_OK);
         assert!(
-            flags_are(off_busy, 0xFF),
-            "same off_busy slot must re-initialize to 0xFF once the heap root is idle again, proving the case 2/3 skips came from root state"
+            flags_are(off_busy, 0x1F),
+            "same off_busy slot must re-initialize to 0x1F once the heap root is idle again, proving the case 2/3 skips came from root state"
         );
 
         for r in [tex_idle, tex_reinit, tex_dirty, sibling] {

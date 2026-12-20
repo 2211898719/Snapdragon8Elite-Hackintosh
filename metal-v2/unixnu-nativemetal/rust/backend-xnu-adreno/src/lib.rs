@@ -1573,7 +1573,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
     }
 
     /// Re-initialize a recycled owned UBWC 4.0 texture BO exactly like a fresh owned BO: flag plane
-    /// `0xFF` (all blocks uncompressed) and the pixel area zeroed (`nm04a` 64K..2M BO pool
+    /// `0x1F` (all blocks uncompressed) and the pixel area zeroed (`nm04a` 64K..2M BO pool
     /// invariant). Writing only the flags left the previous owner's compressed stream in place, which
     /// the new owner then decoded as raw pixels (block garbage, stale window content).
     pub fn reset_ubwc_flag_plane(
@@ -1636,7 +1636,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
     }
 
     /// Initialize the UBWC 4.0 flag plane of a sub-allocated owned heap BO slice at
-    /// `byte_offset` to `0xFF` (uncompressed), cleaning CPU dcache when owned BOs are not
+    /// `byte_offset` to `0x1F` (uncompressed), cleaning CPU dcache when owned BOs are not
     /// hardware I/O coherent. Writes strictly the flag plane inside
     /// `[byte_offset, byte_offset + size_bytes)` and leaves adjacent/pixel bytes intact.
     pub fn init_ubwc_flag_plane_at_offset(
@@ -3166,8 +3166,15 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
                 };
 
                 let align_log2 = align.trailing_zeros().clamp(12, 24);
+                // PR #84 NO_CPU_MAP: an explicitly flagged GPU-private texture skips the CPU
+                // mapping exactly like the cpu_access_mask == 0 GpuPrivate routing, gated the
+                // same way so non-supporting chips keep the standard mapped path. Ubwc4 stays on
+                // the mapped path until a GPU-side meta-clear exists: the synchronous 0x1F flag
+                // plane fill and UBWC_APPROVED_BY_BACKEND below both need the CPU view.
+                let no_cpu_map = (req.visibility.capability_flags & visibility_flags::NO_CPU_MAP) != 0;
                 let use_a830_gpu_private = self.a830_gpu_private_supported()
-                    && req.visibility.cpu_access_mask == 0;
+                    && ubwc_layout.is_none()
+                    && (req.visibility.cpu_access_mask == 0 || no_cpu_map);
                 let alloc_req = NativeAdrenoAbiBoAlloc {
                     bytes: aligned_sz,
                     align_log2,
@@ -3222,7 +3229,7 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
                     ));
                 }
                 if let Some(u) = ubwc_layout {
-                    // Initialize UBWC 4.0 flag plane to 0xFF (all uncompressed blocks) so even an
+                    // Initialize UBWC 4.0 flag plane to 0x1F (all uncompressed blocks) so even an
                     // uncleared texture never decodes stale metadata garbage.
                     let flag_len = (u.flag_total_bytes as usize).min(aligned_sz as usize);
                     if !ptr.is_null() && flag_len > 0 {
@@ -4752,7 +4759,7 @@ mod tests {
     }
 
     #[test]
-    fn nm04a_reset_ubwc_flag_plane_reinits_flags_to_0xff() {
+    fn nm04a_reset_ubwc_flag_plane_reinits_flags_to_0x1f() {
         let mut backend = XnuAdrenoBackend::new(MockXnuTransport::default(), 1).unwrap();
         let req = ResourceAllocRequest {
             kind: ResourceKind::Texture2D as u16,
@@ -4783,12 +4790,12 @@ mod tests {
             .unwrap();
         let first_flag = unsafe { *ptr };
         let last_flag = unsafe { *ptr.add(4095) };
-        assert_eq!(first_flag, 0xFF, "UBWC4 flag plane must reset to 0xFF uncompressed sentinel");
-        assert_eq!(last_flag, 0xFF);
+        assert_eq!(first_flag, 0x1F, "UBWC4 flag plane must reset to 0x1F uncompressed sentinel");
+        assert_eq!(last_flag, 0x1F);
         backend.free_bo(bo.token).unwrap();
     }
 
-    /// A recycled UBWC4 texture must look exactly like a freshly allocated one (flag plane 0xFF,
+    /// A recycled UBWC4 texture must look exactly like a freshly allocated one (flag plane 0x1F,
     /// compressed pixel area zeroed), so the previous owner's compressed stream is never decoded as
     /// raw pixels by the new owner.
     #[test]
@@ -4825,7 +4832,7 @@ mod tests {
             .reset_ubwc_flag_plane(bo.token, 256, 256, PixelFormat::Bgra8Unorm as u16, 1, 256 * 4)
             .unwrap();
         let bytes = unsafe { core::slice::from_raw_parts(ptr, total) };
-        assert!(bytes[..flag_len].iter().all(|&b| b == 0xFF), "flag plane must be 0xFF");
+        assert!(bytes[..flag_len].iter().all(|&b| b == 0x1F), "flag plane must be 0x1F");
         assert!(
             bytes[flag_len..].iter().all(|&b| b == 0),
             "compressed pixel area must be zeroed like a fresh owned BO"
@@ -4880,8 +4887,8 @@ mod tests {
         let flag_len = u.flag_total_bytes as usize;
         assert!(bytes[..off].iter().all(|&b| b == 0x3C), "bytes before slice untouched");
         assert!(
-            bytes[off..off + flag_len].iter().all(|&b| b == 0xFF),
-            "subrange UBWC flag plane must be 0xFF"
+            bytes[off..off + flag_len].iter().all(|&b| b == 0x1F),
+            "subrange UBWC flag plane must be 0x1F"
         );
         assert!(
             bytes[off + flag_len..].iter().all(|&b| b == 0x3C),
