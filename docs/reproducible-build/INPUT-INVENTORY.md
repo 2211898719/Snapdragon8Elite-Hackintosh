@@ -482,3 +482,5 @@ monorepo 公开 main 基线上的交付同步进 `inventory.json` 的 `oss_audit
 公开 profile 不含设备 LBA、序列号或 MAC；`data-store-lba` 由构建期环境变量提供
 （`check_store_size` 仅在显式给出 `PIANO_MACOS_PART_LAST` 时强制精确窗口）。
 Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
+
+2026-12-20(k273 补丁系列与 OSS parity 门禁回迁):`patches/k27` 0080/0081、`patches/k273` 0002–0007、`tools/check-oss-parity.py` 与 `tools/tests/test_oss_parity.py` 共 10 个新增公开文件已录入 `oss_audit_source_changes`(旧 SHA-256 为 null,即新增);`AGENTS.md`、`tools/check-kc-gates.py`、`tools/tests/test_kc_gates.py` 三条既有跟踪条目已同步为当前内容哈希。`python3 -B tools/repro-check.py --public` 退出 0。

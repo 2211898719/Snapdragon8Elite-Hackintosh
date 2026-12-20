@@ -72,7 +72,7 @@
       "id": "kernel.src.NativeAdrenoSubmit.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoSubmit.cpp",
-      "sha256": "02f05be942fb709cee49d79a55d694d77e2f8dbd13f08d8d04916a084315a0f8",
+      "sha256": "c11e061902340a02eb9c15e7acc178d81be199c8d2ebfa24efa514a3527cf8f9",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (fix14-era; byte-identical Debian/MacBook)",
       "class": "A",
       "status": "committed",
@@ -82,7 +82,7 @@
       "id": "kernel.src.NativeAdrenoVm.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
-      "sha256": "48294fbb5fac869387bc65cc2a4386eaa878f36e1624b91de7a46ce05529e7d4",
+      "sha256": "0e07a9e310230f30209cffca9ec185a7bbc5b46dd89edcbd3d866ff5454f071f",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -92,7 +92,7 @@
       "id": "kernel.src.NativeAdrenoRing.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoRing.cpp",
-      "sha256": "9808c73c026ab11b173790d83ad7be310d9fd35edbea3816533305cf642713cb",
+      "sha256": "7df60a125198b84d4e1b9d96c27422d87646ccc452ddbda0b643f695b6819dbf",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (unchanged by Round 2/3)",
       "class": "A",
       "status": "committed",
@@ -102,7 +102,7 @@
       "id": "kernel.src.A830Fence.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/A830Fence.cpp",
-      "sha256": "668db098545820e99ffb6423d50235afbfc465efb44b4cb8dbf4dbded44c0c25",
+      "sha256": "cfba506c5ede91a0a1f085afe5db638707e9a9b0315e73195ed542c0fe7c1419",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -112,7 +112,7 @@
       "id": "kernel.src.A830Recovery.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/A830Recovery.cpp",
-      "sha256": "0b247432b00fa1e18508b7ddeeb18c463c85e8dfc6a86b11accb23a9e0b3397b",
+      "sha256": "3b87bb8e2a56e5e0e1f3f5d79c7fa1963dad37b4d2142a55c646df46ad720a3a",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -433,17 +433,15 @@
       "note": "Active path overwritten by Round 2/3 (41035eaa). Fix14 bytes preserved at docs/handoff/r916-prep/w2-metal-v2/work/B6-3a/source-snapshot/pm4_a830/src/nmv2_transport_iokit.c (verify in phase 1)."
     },
     {
-      "id": "today.nmv2_transport_iokit.c",
-      "category": "today",
+      "id": "bundle.src.nmv2_transport_iokit.c.fix14",
+      "category": "bundle.F1",
       "path": "native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/vendor_nmv2/src/nmv2_transport_iokit.c",
-      "sha256": "57d5f084fa956fd1d7a5fc5b34ec81ad767ca68bcd20c71c75a6bca52519770e",
-      "origin": "Round 4 fix (R4-New-1/2 helpers). Owner: metal-phase2.",
+      "sha256": "92c2f13c32502ee906fc6fc1057112d06f320fd6ce38ec94ee5680cb2c35ce65",
+      "origin": "fix14-era active tree (matches B6-3a source-snapshot)",
       "class": "A",
       "status": "untracked",
-      "check": "debian",
-      "debian_path": "~/piano-macos-build/native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/vendor_nmv2/src/nmv2_transport_iokit.c",
-      "owner": "Owner: metal-phase2. Recovery: pre-round4 backup ~/bo-lifetime-validation/pre-round4/nmv2_transport_iokit.c (41035eaa) + pre-round3 backup.",
-      "previous_sha256": "41035eaa11114d9fb55bbf6a3185b810718ee7d9312318f5c03982be543aa100"
+      "check": "manual",
+      "note": "Active path overwritten by Round 2/3 (41035eaa). Fix14 bytes preserved at docs/handoff/r916-prep/w2-metal-v2/work/B6-3a/source-snapshot/pm4_a830/src/nmv2_transport_iokit.c (verify in phase 1)."
     },
     {
       "id": "today.nmv2_transport_a830_ffi.c",
@@ -635,7 +633,7 @@
       "id": "script.build-ram-images.py.current",
       "category": "scripts",
       "path": "tooling/bootimg/build-ram-images.py",
-      "sha256": "56cbf3f600df99e44ab87b486ba168460049676c75c614eb5617d8dc718eb8f3",
+      "sha256": "5df36d134cc36e176a12c26e265b50e9c6e25cf35dcc8a09f2e70d792528afec",
       "origin": "HEAD state (UEFI menu reset/shutdown/tools)",
       "class": "A",
       "status": "committed",
@@ -646,7 +644,7 @@
       "id": "script.common.py.current",
       "category": "scripts",
       "path": "tooling/persist/common.py",
-      "sha256": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
+      "sha256": "27242a29898f4af36cc7f053ffe1920b9f28405c75a9664c3b6789631e83151e",
       "origin": "tooling/persist/common.py (monorepo, first-party); byte-identical to the fix14-era overlay 76f66d15",
       "class": "A",
       "status": "committed",
@@ -657,7 +655,7 @@
       "id": "script.base-seed.py",
       "category": "scripts",
       "path": "tooling/persist/base-seed.py",
-      "sha256": null,
+      "sha256": "729637c84a7542c1cb67380e53a9dcf55303b3d3824e882644868ae91e585322",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); pins base seed/trustcache",
       "class": "A",
       "status": "committed",
@@ -667,7 +665,7 @@
       "id": "script.build-esp.py",
       "category": "scripts",
       "path": "tooling/persist/build-esp.py",
-      "sha256": null,
+      "sha256": "e0d810c75f78b05072d9da910a67f133219e447ccefaeefd794ef2021494a150",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); ESP writer (mtools)",
       "class": "A",
       "status": "committed",
@@ -688,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": null,
+      "sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -698,7 +696,7 @@
       "id": "script.build-kc-k27.sh",
       "category": "scripts",
       "path": "tooling/kc/build-kc-k27.sh",
-      "sha256": null,
+      "sha256": "eea4ef2d594836346be52d514207ade16a23e43ef95089ed2b78a644f9b4deb8",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -945,13 +943,14 @@
       "owner": "metal-cpu-tester. Recovery: ~/bo-lifetime-validation/round3-backup/"
     },
     {
-      "id": "switch.fd.piano-uefi-A-bundled",
-      "category": "switch.uefi",
+      "id": "fd.piano-uefi-A-bundled",
+      "category": "fd",
       "path": "backups/neon-efi-pre/piano-uefi-A-bundled.fd",
       "sha256": "946982d69c8cf95007f190d5d9e1fc1b465a543d2f7361ef7650c48947304b3e",
-      "origin": "UPSTREAM lenzhang reference-unit FD only (backups/neon-efi-pre/); user device boots SunUEFI + UniXNU firmware-volume entry (Boot0000)",
+      "origin": "UEFI firmware, extracted/built from neon-efi backup; build source chain not yet traced",
       "class": "B",
-      "status": "backup-only"
+      "status": "backup-only",
+      "check": "manual"
     },
     {
       "id": "switch.fd.menu-keyboard-v6.2",
@@ -1002,7 +1001,7 @@
       "id": "switch.gpt.builder",
       "category": "switch.gpt",
       "path": "tooling/persist/build-gpt.py",
-      "sha256": null,
+      "sha256": "8a8a46fe6ca34bfa0209d524e3a29a390fb9acc4ac63b050c4317c5f967eeaa4",
       "origin": "GPT builder: refuses output if anything beyond entry 35 end, entry 37, and CRCs differs (100 bytes total)",
       "class": "A",
       "status": "committed"
@@ -1207,7 +1206,7 @@
       "id": "seed.stage-soft-metal",
       "category": "seed",
       "path": "tooling/k27/stage-soft-metal.py",
-      "sha256": null,
+      "sha256": "66e79a3ec6c1131ef252892b61488d022bc593085ae627ff52dbedfa430c7cb6",
       "origin": "macOS-only APFS staging: bundle into /Library/GPUBundles, boot-job edits, trust_bundle prepend",
       "class": "A",
       "status": "committed"
@@ -1216,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": null,
+      "sha256": "d838c49e24830ef2ae32440b5f64c400f05fb96d7ff02ca0e11878f5b24ab19a",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -1288,7 +1287,7 @@
       "id": "adapt.gpu-windows",
       "category": "adaptation",
       "path": "tooling/k27/gen-piano-gpu-inputs.py",
-      "sha256": null,
+      "sha256": "c5c0fc0b48fe6988fcdcb7b2c21346de623e48cfb8f86c62051a2de7d412c589",
       "origin": "GPU/KGSL/LLCC windows generated from boot DT, fixed per device; must stay below the XNU window",
       "class": "A",
       "status": "committed"
@@ -1303,13 +1302,15 @@
       "status": "missing"
     },
     {
-      "id": "adapt.window.fix14-21g",
-      "category": "adaptation",
+      "id": "adt.fix14-21g",
+      "category": "adt",
       "path": "out/k27/fix14-21g-piano-k27.adt",
-      "sha256": null,
-      "origin": "DECIDED: fix14-21g 7a925377 runs 21 GiB window (0x540000000 present; 13/8 GiB absent in ADT decode). Current check-ram-window.py cap 0x340000000 would shrink it — restore 21 GiB cap for 24 GB builds",
-      "class": "A",
-      "status": "committed"
+      "sha256": "1534945f24c2a1b4592ed92f75258f5c788e235686054fb953dcbf5b975ff37f",
+      "origin": "generated by tooling/adt/make-piano-adt.py from configs/k27-adt.toml + device identity",
+      "class": "C",
+      "status": "generated",
+      "check": "debian",
+      "debian_path": "out/k27/fix14-21g-piano-k27.adt"
     },
     {
       "id": "adapt.window.candidate-r2",
@@ -1324,7 +1325,7 @@
       "id": "package.one-package",
       "category": "package",
       "path": "docs/testkit/ONE-PACKAGE.md",
-      "sha256": null,
+      "sha256": "3fdf7999eff1094ba07aead1e11100f15d765bb2d7b70dd74f1ae5c479a4dc85",
       "origin": "Decision: shape (ii) pre-built 12/16/24 GB variants (~655 MiB total) + install-volatile.py auto-select; repack tool rejected for now; boot-time detection is long-term only",
       "class": "A",
       "status": "committed"
@@ -1345,7 +1346,7 @@
       "id": "script.boot_args.py",
       "category": "script",
       "path": "tooling/adt/boot_args.py",
-      "sha256": "f78ac9dc05096dec8fe808009d23b68b75ff2e7ca5f5ab52e11bc0a071c7ed2d",
+      "sha256": "577d546b4aa90d13e393fb24dbd8742339d9a4cac7a18357c1ce17451caa5320",
       "origin": "tooling/adt/boot_args.py (monorepo, first-party); overlaid from the fix14-era tree",
       "class": "A",
       "status": "committed"
@@ -1354,7 +1355,7 @@
       "id": "gate.check-kc-gates.py",
       "category": "gate",
       "path": "tools/check-kc-gates.py",
-      "sha256": "ebfbd77c5212a806acfd212f979c40083feea8fc0eb76c06d3ef51580ce464b0",
+      "sha256": "d0c92b7da83c0224272928f8f1b3abb0c24f731aef9a96b3a3b770753cc5a6ce",
       "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
       "class": "A",
       "status": "committed"
@@ -1363,7 +1364,7 @@
       "id": "gate.test_kc_gates.py",
       "category": "gate",
       "path": "tools/tests/test_kc_gates.py",
-      "sha256": "f6e16806ab946ba36a51fe36f75a65241637ec22fe8f38834d72f1be3741908f",
+      "sha256": "54eb2e926d351a26a63d4393c9afd9959722e6c12dbb9c1e775235c63986f52c",
       "origin": "host tests for tools/check-kc-gates.py",
       "class": "A",
       "status": "committed"
@@ -1457,9 +1458,9 @@
     {
       "root": "debian",
       "path": "package/PianoA830/adreno830/tests",
-      "glob": "run-host-tests.py",
+      "glob": "test_userclient.cpp",
       "inventory_ids": [
-        "test.kernel.run-host-tests.py"
+        "test.kernel.test_userclient.cpp"
       ]
     }
   ],
@@ -1545,7 +1546,7 @@
     {
       "path": "AGENTS.md",
       "old_sha256": "e413b908f3e41983254e8817c244c14a661e8e3752d502a51b5e3e85de99eef0",
-      "new_sha256": "c477c9cfa343164ee3140e66b950dab9dc31f063ba70efb5ff275b0323f0c168",
+      "new_sha256": "478396736ca977d3d317efaca07c7706ea514a4358b602cf726a09b12f8563f4",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2185,7 +2186,7 @@
     {
       "path": "tools/check-kc-gates.py",
       "old_sha256": "ebfbd77c5212a806acfd212f979c40083feea8fc0eb76c06d3ef51580ce464b0",
-      "new_sha256": "6dac2876927a1589aaec36d20741fceabcfc48ea8fa272a93b4ef0f571cc907f",
+      "new_sha256": "d0c92b7da83c0224272928f8f1b3abb0c24f731aef9a96b3a3b770753cc5a6ce",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2209,7 +2210,7 @@
     {
       "path": "tools/tests/test_kc_gates.py",
       "old_sha256": "f6e16806ab946ba36a51fe36f75a65241637ec22fe8f38834d72f1be3741908f",
-      "new_sha256": "62e330320a753e2aad96f754f1a2ae9f738cf7a5156a56ff4a6b951221ec07de",
+      "new_sha256": "54eb2e926d351a26a63d4393c9afd9959722e6c12dbb9c1e775235c63986f52c",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2387,6 +2388,86 @@
       "old_sha256": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
       "new_sha256": "27242a29898f4af36cc7f053ffe1920b9f28405c75a9664c3b6789631e83151e",
       "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k27/0080-k27-work-interval-instance-ops-6-7-8-succeed-without-a-performance-controller.patch",
+      "old_sha256": null,
+      "new_sha256": "d8ccb4cf5e490f10dae1bc097597ac254f81fcc88470f6d10495d65ccd06e031",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k27/0081-k27-user-armable-pmic-sdam-restart-reason-with-the-spmi-windows-mapped-once.patch",
+      "old_sha256": null,
+      "new_sha256": "0bd146b3be11e6a5a7a9ec294731dd6e40a4fca4ec37a4f13cbd7f679eb14aec",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0002-k27-single-volume-pianosystem.patch",
+      "old_sha256": null,
+      "new_sha256": "de900e62c89ef9222d25e503542b77068fe21cb9fe40d0a4a2c14510783389d4",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0003-necp-evaluate-SIGNING_IDENTIFIER-independently-of-APP_ID.patch",
+      "old_sha256": null,
+      "new_sha256": "5cca312f2defe36721b20b545539a095023c7dc4e63f457acb2e0ec65d872595",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0004-k273-pipe2-retval-abi.patch",
+      "old_sha256": null,
+      "new_sha256": "570cd5fc9f441a555fa48f544f75bd684ddcc242ce11a286d10e5d502422a654",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0005-k273-pipe2-clofork.patch",
+      "old_sha256": null,
+      "new_sha256": "bc3f39432c2b8fee685bee2b8644d8a7f37fe64c66ca7f002aea44f0fb5f9275",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0006-bsd-complete-darwin26-clofork-and-at-syscall-semantics.patch",
+      "old_sha256": null,
+      "new_sha256": "99153c045c0724b00a369dde1d82406f3ea80009196f97129f5f8a7033c3e810",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0007-vfs-enable-CONFIG_VOLFS-and-traverse-union-mounts-in-volfs.patch",
+      "old_sha256": null,
+      "new_sha256": "d46f6faba61885b1463fb701e8ff3ca06f59726e1163194dfcbcd7a780d1f3d6",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/check-oss-parity.py",
+      "old_sha256": null,
+      "new_sha256": "d802eec6bef97d01a85523ad87ac9dd33a49877e2d9c62946108f9d9aa7c6c8d",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_oss_parity.py",
+      "old_sha256": null,
+      "new_sha256": "a152f34530fff389eac200f750872594bf820a26eabdcb0efac1c2be63898d61",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
     }

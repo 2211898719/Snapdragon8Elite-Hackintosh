@@ -31,6 +31,15 @@ Before planning or modifying anything in a new conversation:
 
 ---
 
+## 2b. Engineering Contract (permanent — outlives any task or wave)
+
+1. **Source-level edits and builds only.** Repo-owned code (`drivers/`, `metal-v2/`, `tooling/`, `configs/`, `tools/`, `docs/`) is modified directly at the source level. Externally pinned upstream trees (XNU/k27, DarwinBoot, Mesa) receive changes only as versioned, clean patch series under `k27/patches/` and `firmware/patches/` — numbered, no duplicate prefixes, provenance recorded in the directory README. Ad-hoc binary patching, `.bak`-style hotfixes and undocumented tablet/Debian-side edits are forbidden: everything that reaches a device must be reproducible from the repository.
+2. **100% OSS parity.** Every validated real-machine improvement — GPU/Display, Video, Wi-Fi/AWDL, Audio, Bluetooth scripts, userland daemons, profiles — is backported into `main` (source, scripts, tests) and recorded in `docs/reproducible-build/inventory.json` + `INPUT-INVENTORY.md` (old and new SHA-256, per PLAN.md §7), then passes clean-clone verification: `python3 tools/check-oss-buildability.py --ref HEAD` and `python3 tools/check-oss-parity.py`. Device-side state that exists only on Debian is not a delivery.
+3. **Clean git hygiene.** Upstream conventional commit subjects (`feat(...)`, `fix(...)`, `chore(...)`); zero internal task labels (P0-style tags, wave/fix generation markers, worker names) in commit messages, filenames, test names and docs; zero `.bak`/`.orig` files; zero forbidden binaries (Mach-O/ELF/`.o`/`.fd`/`.img`/`.mbn`, media fixtures) and zero tracked files > 2 MiB; zero private identifiers (MLB/serial/ROM/MAC/UUID/LAN IP/personal paths) — enforced by `scripts/ci/privacy-scan.py` and `tools/check-oss-parity.py`.
+4. **Boot and kernel gates.** The RAM boot target is 120 Hz only (`piano-dpu-modes=120`). Before any device boot, all five binary hard gates in `tools/check-kc-gates.py` must pass — Gate 3 rejects a placeholder or 0-byte SQE firmware pin, so a weak firmware default cannot slip through. **Never `fastboot flash`**: always RAM-boot (`fastboot boot`), per §2.
+
+---
+
 ## 3. Repository Layout Contract
 
 ```text
@@ -41,7 +50,7 @@ D:\piano-macos\
 ├── CHANGELOG.md               # Verified release ledger with SHA-256 digests
 ├── CONTRIBUTING.md            # Engineering standards, ADRs, commit & binary policies
 ├── AGENTS.md                  # This file — agent governance & startup protocol
-├── LICENSE                    # BSD-2-Clause-Patent
+├── LICENSE                    # MIT (root); drivers/ is BSD-2-Clause-Patent
 ├── .gitignore                 # Strict filter blocking binaries, blobs, local/src trees
 ├── .agents/skills/            # Linux build & device ops skills (piano + sheng)
 ├── docs/
@@ -62,7 +71,7 @@ D:\piano-macos\
 No implementation step may be reported complete unless ALL applicable gates pass and exact tool outputs are observed:
 
 1. **Host Unit Tests**: Every modified component (`NativeGopDisplay`, `PianoBacklight`, `PianoVideo`, `PianoA830`, `KeyStoreStandIn`, `PianoBluetooth` patcher, `pool`/VFS helpers) runs its Linux host tests (`CC=clang CXX=clang++` where FourCC literals exist; `ASAN_OPTIONS=detect_leaks=0` where documented).
-2. **Dual Image & Manifest Gate**: Build both `120hz` and `60hz` RAM images (`PIANO_EXTRA_ARGS=""`, `legacy_clip() < 1023`), pass `verify-ram-images.py build-A-bundled.json`, and verify exact SHA-256 parity after pulling to `D:\piano-macos\out\releases\v<ver>\`.
+2. **RAM Image & Manifest Gate**: Build the 120 Hz RAM image only (`piano-dpu-modes=120`; no parallel 60 Hz build — the 2026-12-19 rule), with `PIANO_EXTRA_ARGS=""` and `legacy_clip() < 1023`; pass `verify-ram-images.py build-A-bundled.json`, and verify exact SHA-256 parity after pulling to the releases directory.
 3. **Static Check before Reboot**: Check `PianoTouch.o` symbol integrity, 0 KC vtable problem slots, `plutil -lint` on plists, and `codesign` + trustcache inclusion of any staged userspace binaries.
 4. **Live Tablet Gate (via `COM4`/`COM5`)**: Verify via RAM `fastboot boot` first; check zero crash loops, target feature behavior, CPU/power telemetry, and update `CHANGELOG.md` + `docs/handoff/EVIDENCE-*.md`.
 

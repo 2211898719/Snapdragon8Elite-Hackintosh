@@ -12,7 +12,14 @@ cleanliness check:
   Gate 2  V2 zero-translation switch markers in the KC.
   Gate 3  GPU firmware pin parity: expected SQE SHA-256 bytes present
           (and forbidden stale-pin bytes absent) in the board object
-          and/or the KC.
+          and/or the KC. With --firmware-dir, the real gen80000_sqe.fw
+          payload bytes (not just the 32-byte pin digest) must be linked
+          into the KC followed by their little-endian size constant, so
+          --no-firmware pins and uncoalesced weak NativeAdrenoFirmware-
+          Defaults defaults cannot pass; a real arm64 Mach-O blob's
+          symbol table is scanned for leftover weak definitions, and
+          --coalesce-report verifies coalesce-weak.py kept the firmware
+          image symbols strong in PianoA830Firmware.o.
   Gate 4  Native kext bundle integrity + kc-build.log vtable/keeping.
   Gate 5  Trustcache contains the target bundle's CDHash.
 
@@ -25,12 +32,29 @@ machine-readable report as well.
 
 import argparse
 import json
+import hashlib
 import plistlib
 import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
+
+# The SHA-256 of 0 bytes: what a placeholder/weak "firmware" default would pin.
+# Gate 3 rejects it — a 0-byte file's hash is never a real GPU firmware pin, so a
+# missing or emptied gen80000_sqe.fw can no longer slip past the gate as a "pass".
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+# A real GPU microcode payload is never this small (gen80000_sqe.fw is ~112 KiB):
+# anything under this is a placeholder, not firmware.
+SQE_PAYLOAD_MIN = 4096
+# The firmware image symbols (asm labels; the report may carry either form).
+COALESCE_SYMBOLS = ("_native_adreno_sqe_firmware_image",
+                    "_native_adreno_sqe_firmware_image_size")
+# Mirrors tooling/k27/coalesce-weak.py's nlist filters.
+MH_MAGIC_64 = 0xfeedfacf
+LC_SYMTAB = 2
+N_STAB, N_EXT, N_TYPE, N_SECT, N_WEAK_DEF = 0xe0, 0x01, 0x0e, 0x0e, 0x0080
 
 MIN_KEEPING_DEFAULT = 60
 MIN_TRUST_ENTRIES = 10000
@@ -204,7 +228,14 @@ def gate2_v2_switch(kc):
 
 def gate3_firmware_pin(blobs, expected_sha256, forbid_sha256=None):
     """blobs: list of (label, bytes). Expected bytes must be present in
-    every blob; forbidden bytes must be absent from every blob."""
+    every blob; forbidden bytes must be absent from every blob.
+
+    The expected hash must not be the SHA-256 of 0 bytes (EMPTY_SHA256): that
+    is a placeholder/weak firmware default, not a pin, and would "pass" against
+    a build that simply carries the empty file's hash."""
+    if (expected_sha256 or "").lower() == EMPTY_SHA256:
+        return False, ("expected SQE hash is the SHA-256 of 0 bytes: a "
+                       "placeholder/weak firmware default, not a pin")
     expected = bytes.fromhex(expected_sha256)
     details = []
     ok = True
@@ -217,6 +248,101 @@ def gate3_firmware_pin(blobs, expected_sha256, forbid_sha256=None):
             absent = forbidden not in blob
             details.append(f"{label}: forbidden_absent={absent}")
             ok = ok and absent
+    return ok, "; ".join(details)
+
+
+def gate3_firmware_payload(kc, sqe_bytes):
+    """The real firmware payload — not just its 32-byte pin digest — must be linked
+    into the KC: the .incbin'd image body followed (within 8-byte alignment, as
+    tooling/k27/stage-piano-gpu-firmware.py emits) by its little-endian size
+    constant. A --no-firmware staging keeps the pin but links the weak
+    NativeAdrenoFirmwareDefaults {0}/size=0 default, which fails this check."""
+    n = len(sqe_bytes)
+    if n < SQE_PAYLOAD_MIN:
+        return False, (f"firmware payload is {n} bytes (< {SQE_PAYLOAD_MIN}): "
+                       f"a placeholder, not the GPU firmware")
+    idx = kc.find(sqe_bytes)
+    if idx < 0:
+        return False, ("kc does not contain the gen80000_sqe.fw payload bytes "
+                       "(only the pin digest?): the weak NativeAdrenoFirmwareDefaults "
+                       "default would be active")
+    tail = kc[idx + n: idx + n + 16]
+    if struct.pack('<Q', n) not in tail:
+        return False, ("kc payload is not followed by its little-endian size "
+                       "constant (stage-piano-gpu-firmware emits .p2align 3 + .quad)")
+    return True, f"kc contains the {n}-byte payload and its size constant"
+
+
+def macho_weak_definitions(blob, names):
+    """If blob is a real arm64 MH_MAGIC_64 Mach-O, return the subset of `names`
+    that still carry a weak definition in its symbol table (what an uncoalesced
+    NativeAdrenoFirmwareDefaults default looks like). Returns None for non-Mach-O
+    blobs (synthetic fixtures) so callers can skip the scan."""
+    if len(blob) < 32 or struct.unpack_from('<I', blob, 0)[0] != MH_MAGIC_64:
+        return None
+    try:
+        ncmds, = struct.unpack_from('<I', blob, 16)
+        offset, table = 32, None
+        for _ in range(ncmds):
+            if offset + 8 > len(blob):
+                break
+            cmd, size = struct.unpack_from('<II', blob, offset)
+            if cmd == LC_SYMTAB and offset + 24 <= len(blob):
+                table = struct.unpack_from('<4I', blob, offset + 8)
+                break
+            offset += size
+        if table is None:
+            return None
+        symoff, nsyms, stroff, strsize = table
+        strings = blob[stroff:stroff + strsize]
+        weak = set()
+        for i in range(nsyms):
+            at = symoff + 16 * i
+            if at + 16 > len(blob):
+                break
+            strx, n_type, n_sect, n_desc, _ = struct.unpack_from('<IBBHQ', blob, at)
+            if n_type & N_STAB or not n_type & N_EXT or n_type & N_TYPE != N_SECT:
+                continue
+            if not n_desc & N_WEAK_DEF:
+                continue
+            if strx >= len(strings):
+                continue
+            end = strings.find(b'\0', strx)
+            name = strings[strx:end if end >= 0 else len(strings)].decode(errors='replace')
+            if name in names:
+                weak.add(name)
+        return weak
+    except (struct.error, ValueError):
+        return None
+
+
+def check_coalesce_report(path):
+    """--coalesce-report: coalesce-weak.py's coalesce-report.json must show the
+    firmware image symbols kept STRONG in PianoA830Firmware.o with the weak
+    NativeAdrenoFirmwareDefaults.o default dropped — otherwise the uncoalesced
+    weak {0} default can still win references in other translation units."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        return False, f"coalesce report unreadable: {exc}"
+    if not isinstance(data, dict):
+        return False, "coalesce report is not a JSON object"
+    details, ok = [], True
+    for sym in COALESCE_SYMBOLS:
+        entry = next((data[k] for k in (sym, sym.lstrip('_')) if k in data), None)
+        if entry is None:
+            ok = False
+            details.append(f"{sym}: no record in the report (an uncoalesced weak "
+                           f"default cannot be ruled out)")
+            continue
+        kept = str(entry.get('kept', ''))
+        kind = str(entry.get('kind', ''))
+        dropped = [str(d) for d in entry.get('dropped', [])]
+        defaults_dropped = any('NativeAdrenoFirmwareDefaults.o' in d for d in dropped)
+        good = kind == 'strong' and 'PianoA830Firmware.o' in kept and defaults_dropped
+        ok = ok and good
+        details.append(f"{sym}: kept={kept or '?'} kind={kind or '?'} "
+                       f"defaults_dropped={defaults_dropped}")
     return ok, "; ".join(details)
 
 
@@ -319,7 +445,12 @@ def main(argv=None) -> int:
     ap.add_argument("--expect-sqe-sha256", help="expected SQE firmware SHA-256 (hex)")
     ap.add_argument("--firmware-dir",
                     help="directory containing gen80000_sqe.fw; its SHA-256 "
-                         "becomes the expected SQE hash")
+                         "becomes the expected SQE hash and its payload bytes "
+                         "must be linked into the KC")
+    ap.add_argument("--coalesce-report",
+                    help="coalesce-weak.py's coalesce-report.json; verifies the "
+                         "firmware image symbols were kept strong in "
+                         "PianoA830Firmware.o with the weak default dropped")
     ap.add_argument("--forbid-sqe-sha256",
                     help="forbidden stale SQE SHA-256 (hex, full or prefix)")
     ap.add_argument("--expect-bundle-cdhash", help="expected bundle CDHash (40 hex)")
@@ -346,10 +477,28 @@ def main(argv=None) -> int:
         return 1
 
     expect_sqe = args.expect_sqe_sha256
+    sqe_bytes = None
     if args.firmware_dir:
-        import hashlib
+        # A missing, 0-byte or tiny gen80000_sqe.fw must fail here, clearly:
+        # hashing it would pin a placeholder and Gate 3 would "pass" on a
+        # build with no real GPU firmware (see EMPTY_SHA256 / SQE_PAYLOAD_MIN).
         sqe = Path(args.firmware_dir) / "gen80000_sqe.fw"
-        expect_sqe = hashlib.sha256(sqe.read_bytes()).hexdigest()
+        if not sqe.is_file():
+            print(f"FAIL  --firmware-dir: no {sqe}")
+            return 1
+        sqe_bytes = sqe.read_bytes()
+        if len(sqe_bytes) == 0:
+            print(f"FAIL  --firmware-dir: {sqe} is 0 bytes: a placeholder, "
+                  f"not the GPU firmware")
+            return 1
+        if len(sqe_bytes) < SQE_PAYLOAD_MIN:
+            print(f"FAIL  --firmware-dir: {sqe} is {len(sqe_bytes)} bytes "
+                  f"(< {SQE_PAYLOAD_MIN}): a placeholder, not the GPU firmware")
+            return 1
+        expect_sqe = hashlib.sha256(sqe_bytes).hexdigest()
+    if expect_sqe and expect_sqe.lower() == EMPTY_SHA256:
+        print("FAIL  --expect-sqe-sha256: the SHA-256 of 0 bytes is not a pin")
+        return 1
 
     results = []
 
@@ -364,8 +513,27 @@ def main(argv=None) -> int:
         blobs = [("kc", kc)]
         if args.board_obj:
             blobs.insert(0, ("board-obj", Path(args.board_obj).read_bytes()))
-        run("Gate 3 firmware pin parity",
-            *gate3_firmware_pin(blobs, expect_sqe, args.forbid_sqe_sha256))
+        ok_pin, detail = gate3_firmware_pin(blobs, expect_sqe, args.forbid_sqe_sha256)
+        if sqe_bytes is not None:
+            # The pin digest alone is not enough: --no-firmware staging compiles
+            # the real 32-byte hash into the board object while the weak
+            # {0}/size=0 NativeAdrenoFirmwareDefaults default stays linked.
+            ok_payload, detail_payload = gate3_firmware_payload(kc, sqe_bytes)
+            ok_pin, detail = ok_pin and ok_payload, f"{detail} | {detail_payload}"
+        # A real arm64 Mach-O blob must carry no weak definition of the firmware
+        # image symbols (an uncoalesced weak default); synthetic blobs skip.
+        weak_hits = []
+        for label, blob in blobs:
+            weak = macho_weak_definitions(blob, COALESCE_SYMBOLS)
+            if weak:
+                weak_hits.append(f"{label}: weak {', '.join(sorted(weak))}")
+        if weak_hits:
+            ok_pin = False
+            detail += f" | uncoalesced weak defaults: {'; '.join(weak_hits)}"
+        if args.coalesce_report:
+            ok_coalesce, detail_coalesce = check_coalesce_report(args.coalesce_report)
+            ok_pin, detail = ok_pin and ok_coalesce, f"{detail} | {detail_coalesce}"
+        run("Gate 3 firmware pin parity", ok_pin, detail)
     else:
         run("Gate 3 firmware pin parity", False,
             "no --expect-sqe-sha256 or --firmware-dir given")

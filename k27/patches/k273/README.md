@@ -6,6 +6,78 @@ on top of the k27 tree's series (xnu-12377 + 0001-0052 + `patches/k27` 0053-...)
 | Patch | What | Source |
 |---|---|---|
 | 0001-darwin26-syscalls.patch | The Darwin 26 system calls the k27 tree leaves as `nosys` (SIGSYS): pipe2 (148), dup3 (149), fchflagsat (214), getumask (215), aio_readv/aio_writev (246/247, ENOTSUP), fsctlat (249), guarded_ftruncate_np (352) | UniXNU `patches/xnu-12377/darwin26-syscalls.patch` at UniXNU 6ae5f831 (2026-11-09), unchanged; BSD-2-Clause-Patent (UniXNU contributors). It is in the series of UniXNU's macos-27.3-26C5035r profile, which runs this userland on xnu-12377. |
+| 0002-k27-single-volume-pianosystem.patch | Backwards-compatible single-volume PianoSystem (S) boot: with `/chosen/owner-systemos-uuid` absent or all-zero the owner cache runs off the read-only apfs root volume instead of requiring the second SystemOS layer (kern_exec.c), the VerifiedRoot manifest check accepts one device (IOKitBSDInit.cpp) and the dyld carrier path treats root==cache (vm_unix.c) | the device tree's own patch (`patches/xnu-12377/0055-k27-single-volume-pianosystem.patch`, piano-macos), byte-identical (sha256 de900e62…), backported 2026-12-20 |
+| 0003-necp-evaluate-SIGNING_IDENTIFIER-independently-of-APP_ID.patch | The local-network privacy chain evaluates a SIGNING_IDENTIFIER filter independently of APP_ID (27.3's nesessionmanager installs them as separate ordered policies) | bigshezhang (GitHub), the device tree's `patches/xnu-12377/0056`, byte-identical (sha256 5cca312f…) |
+| 0004-k273-pipe2-retval-abi.patch | pipe2 returns both descriptors via `retval[0..1]`; the libc wrapper stores them at fildes (the first argument slot still holds the pointer) | lenzhang/UniXNU-xiaomipad8pro `patches/k273/0002` at e6b67916, via the device tree's `patches/xnu-12377/0057`, byte-identical (sha256 570cd5fc…) |
+| 0005-k273-pipe2-clofork.patch | fcntl(F_GETFD) reports FD_CLOFORK | lenzhang/UniXNU-xiaomipad8pro `patches/k273/0003` at e6b67916, via the device tree's `patches/xnu-12377/0058`, byte-identical (sha256 bc3f3943…) |
+| 0006-bsd-complete-darwin26-clofork-and-at-syscall-semantics.patch | The Darwin 26 clofork and at-syscall semantics completed: FD_CLOFORK in F_SETFD, `F_DUPFD_CLOFORK` (115), the fchflagsat flag mask rejecting AT_UNIQUE, fsctlat FSOPT_RESOLVE_BENEATH; adds `bsd/kern/k27_fd_clofork.h` | yzddmr6 (GitHub), via the device tree's `patches/xnu-12377/0059`, byte-identical (sha256 99153c04…) |
+| 0007-vfs-enable-CONFIG_VOLFS-and-traverse-union-mounts-in-volfs.patch | Enables CONFIG_VOLFS and nullfs on the bcm2837 config line and traverses union mounts in the volfs id lookup: `vfs_getrealpath_with_vp` falls through to the mounted-on volume (`unionget:` `MNT_UNION` `mnt_vnodecovered` loop) when the upper mount has no such file id. Touches exactly 3 files: `bsd/conf/files` (`+OPTIONS/nullfs` — clean `cdd3add5` lacks the declaration while `MASTER.arm64.bcm2837` enables `nullfs`), `config/MASTER.arm64.bcm2837` (`nullfs`/`config_mnt_suid`/`config_volfs` on `FILESYS_BASE` + comment sync), `bsd/vfs/vfs_lookup.c` (the `unionget:` loop) | the device tree's `patches/xnu-12377/0060`, carried and trimmed (sha256 d46f6fab…): the `virt_union_lower_mount` extern and its two calls were dropped — that symbol exists only in the excluded dirty union additions, not in clean `cdd3add5`; the label and loop are self-contained against the clean tree (`mnt_vnodecovered` bsd/sys/mount_internal.h, `vnode_mount` bsd/sys/vnode.h, `MNT_UNION` bsd/sys/mount.h, `CONFIG_VOLFS`/`CONFIG_UNION_MOUNTS` config/MASTER) |
 
 UniXNU's other Darwin 26 / macOS patches of that profile (darwin26-kpi, macos-darwin26-kpi, ...) do not apply to the k27 tree, and
 the 27.3 collection's 48 kept kexts reference no kernel symbol the k27 kernel lacks (docs/k273-line.md §1), so none is carried.
+
+## The 2026-12-20 backport audit (source: the active device tree)
+
+Audited against the active tree `~/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree` (xnu at `cdd3add5`,
+`patches/xnu-12377` 0055-0060 + its 67 dirty files), per the parity audit's XNU section. Every decision:
+
+**Carried (0002-0007 above).** The six `patches/xnu-12377/0055-0060` files renumbered into this series: 0002-0006 are
+byte-identical (sha256 above); 0007 is carried and trimmed (its line above) because the device's 0060 also calls
+`virt_union_lower_mount`, which clean `cdd3add5` does not define. Verified: 0002-0006 each apply forward onto the tree's
+HEAD state in series order (after 0001, which 0004/0005/0006 build on) and each reverse-checks against the device's dirty
+state (the device contains them verbatim); the trimmed 0007's three base blobs are byte-equal to clean `cdd3add5`'s
+(`git hash-object` matches `cdd3add5:bsd/conf/files` 7a2a873…, `cdd3add5:bsd/vfs/vfs_lookup.c` da50e08… and
+`cdd3add5:config/MASTER.arm64.bcm2837` 0c52cc6…) and it `git apply --check`s cleanly onto that clean state. And the one file the
+`patches/k27` series also touches — `bsd/kern/kern_exec.c` — keeps 0074's hunks (`native_gpu_addon_stage`, ~8296) applicable
+after 0002's edits (~8126-8212, no textual overlap; `prepare-k27-tree.sh` applies this series before `patches/k27` > 0066).
+No collision with `patches/k27` 0053-0077 anywhere else: the other files (IOKitBSDInit.cpp ~591 vs 0059's ~782, vm_unix.c,
+necp.c, sys_pipe.c, kern_descrip.c, fcntl.h, vfs_lookup.c, vfs_syscalls.c, the bcm2837 config line) are touched by no later
+`patches/k27` patch.
+
+**The device's other dirty XNU state is NOT carried here** — it belongs to separate workstreams that need their own review,
+each verified against the full dirty diff (67 files, +2685/−301 at the audit date):
+
+- *Sandbox/AMFI + GPU-addon view* (the `patches/k27` 0078/0079 line — sandbox GPU bundle mmap and mockfs typenum — and
+  beyond it): `security/mac_vfs.c` (+855, the
+  `native_gpu_addon_stage` view), `mac_base.c`/`mac_file.c`/`mac_internal.h`/`mac_process.c` (`piano_ck_sandbox_allow`
+  bypasses), `bsd/kern/k27_compat.c` (`k27_sandbox_sysctlbyname`: Seatbelt's `kern.hv_vmm_present` read rebound into the
+  sandbox's GOT — a genuinely missing device increment, not covered by any upstream base patch), `kern_newsysctl.c`,
+  `EXTERNAL_HEADERS/TrustCache/Types.h` (the secondary loadable trust-cache chain), `iokit_rpc.c` + `ipc_kobject.c` +
+  `IOUserClient.cpp` (`native_adreno_connect_granted` kobj-map grants), `vfs_conf.c` (`FT_MOCKFS` — the `patches/k27`
+  0079 line).
+- *Code-signing text fixups*: `ubc_subr.c` (`cs_text_fixup*`: `/chosen/text-fixups` + `text-fixup0..7`, applied only to
+  validated pages whose original bytes match), `vm_protos.h`, `vm_fault.c`, `mach_loader.c`, `kern_mman.c`. Genuinely
+  missing; a separate review.
+- *Scheduler tuning*: `sched_amp.c`, `sched_amp_common.c/h` (`sched_amp_fast_spill`, e-core stickiness, rebalance
+  cooldowns, the spill defaults 3/1/1 → 0/0/0), `kern_sysctl.c` (exposes them; on top of 0076). Genuinely missing;
+  separate review.
+- *ARM64 CPU/cache/PAC/memory attributes*: `proc_reg.h` (TCR walks Inner Shareable, FEAT_SSBS2), `locore.s` +
+  `vm_shared_region.c` + `Block_private.h` (the PAC key set), `caches.c`/`caches_internal.h`/`caches_asm.s` + `arm_init.c`
+  (the PIPT/CTR_EL0 probe), `cpuid.c`/`cpuid_internal.h`/`machine_cpuid.c` (CCSIDR), `commpage.c` (crypto extensions),
+  `rtclock.c`, `vm_map.c`/`vm_map_store.c` (16K/VA masks), `zalloc.c` (an 8 GiB zone-VA map).
+- *Audio/workloop performance*: `sys_work_interval.c`'s other hunk (the `WORK_INTERVAL_FLAG_UNRESTRICTED` privilege
+  rework, which pairs with `kern_priv.c`'s removal of the blanket `PRIV_WORK_INTERVAL` allow), `work_interval.c`
+  (thread-group flags for CA render/compositor), `thread_group.c/h`, `kern_event.c` (discover-only workloop probes).
+  These must move together; only the standalone ops 6/7/8 hunk is carried, as `patches/k27` 0080.
+- *nullfs/volfs union additions beyond 0007*: `virt_union_lower_mount` and the union-id tagging (the dirty `vfs_subr.c`/
+  `vfs_syscalls.c`/`vfs_vnops.c`/`vfs_attrlist.c` additions, plus the `vfs_lookup.c` extern and calls the trim dropped),
+  `MASTER.arm64`/`MASTER.arm64.iPhoneOS` (comment sync), `bind_vfsops.c`. The trimmed 0007 references none of them: its
+  `unionget:` loop uses only symbols verified present in clean `cdd3add5` (`mnt_vnodecovered` bsd/sys/mount_internal.h,
+  `vnode_mount` bsd/sys/vnode.h, `MNT_UNION` bsd/sys/mount.h, `CONFIG_VOLFS`/`CONFIG_UNION_MOUNTS` config/MASTER). The one
+  clean-tree piece the config line needs — `bsd/conf/files` `+OPTIONS/nullfs` (clean `cdd3add5` lacks the declaration
+  while `MASTER.arm64.bcm2837` enables `nullfs`; the `optional nullfs` file entries are already in clean
+  `bsd/conf/files`) — is carried by 0007 itself. A clean rebuild with 0007 alone should be confirmed by the next
+  KC build.
+
+**`patches/k27` 0080/0081 (the work-interval ops and the restart-reason entries) live in `patches/k27`, not here**: their
+contexts sit on code that 0069/0071 (both > 0066) add, and `prepare-k27-tree.sh` applies this series at the configured
+tree's 0066 state — 0080/0081 apply after 0076 instead, clear of the `patches/k27` 0078/0079 line.
+
+**0077 (`patches/k27`) consistency**: its `pmap_piano_gpu_wc.h` is byte-identical to the device tree's untracked copy, and
+every line 0077 adds to `pmap.c` is present in the device's `pmap.c` — the device's extra hunks there are the CTR_EL0/icache
+debug above, not a 0077 defect. The audit's "blob prefix differs" note is base-blob drift from those other dirty streams.
+
+**`k27/kc-build273-piano.py`**: no repo gap — `patches/k273-kc/0001` already creates it (what
+`tooling/k273/build-k273-image.sh` requires). The device tree's untracked variant differs only by the sandbox
+`_sysctlbyname` rebind (which needs the excluded `k27_compat.c` increment above) and an argument refactor; carrying it
+alone would break the KC link on a kernel without `_k27_sandbox_sysctlbyname`.

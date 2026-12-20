@@ -1,0 +1,113 @@
+From: piano-macos <piano@localhost>
+Subject: [PATCH 55/55] k27: backwards-compatible single-volume PianoSystem (S) boot
+
+Support single-volume PianoSystem (S) alongside legacy 2-layer MNT_UNION
+when /chosen/owner-systemos-uuid is absent or all-zero.
+---
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8126,7 +8126,8 @@
+ 	if (!cached[0]) {
+ 		if (SecureDTLookupEntry(0, "/chosen", &chosen) != kSuccess ||
+ 		    SecureDTGetProperty(chosen, "owner-systemos-uuid", &value, &size) != kSuccess ||
+-		    size != sizeof(uuid_string_t) || ((const char *)value)[size - 1] || uuid_parse(value, parsed)) {
++		    size != sizeof(uuid_string_t) || ((const char *)value)[size - 1] ||
++		    uuid_parse(value, parsed) || uuid_is_null(parsed)) {
+ 			return 0;
+ 		}
+ 		uuid_unparse_upper(parsed, cached);
+@@ -8138,7 +8139,7 @@
+ static int
+ native_owner_cache_prepare(proc_t p, user_addr_t scratch, user_addr_t *envp)
+ {
+-	uuid_string_t volume;
++	uuid_string_t volume = {0};
+ #if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS
+ #if !CONFIG_UNION_MOUNTS
+ #error The owner composition requires the original native union-mount implementation
+@@ -8184,8 +8185,28 @@
+ 	    native_verified_block_root_authorized(root_device);
+ 	if (!root_authorized) goto done;
+ 	native_owner_cache_stage = 1;
+-	if (!native_owner_systemos_volume_uuid(volume) ||
+-	    !native_verified_block_volume_device(volume, &selected, device_path,
++	if (!native_owner_systemos_volume_uuid(volume)) {
++		/* Single-volume PianoSystem (S) mode: root_mount already carries the OS and dyld shared cache. */
++		if (!(vfs_flags(root_mount) & MNT_RDONLY) ||
++		    strcmp(vfs_statfs(root_mount)->f_fstypename, "apfs") != 0 ||
++		    !native_owner_root_volume_uuid(root_mount, volume)) {
++			error = EAUTH;
++			goto done;
++		}
++		selected = root_device;
++		native_owner_cache_selected_device = selected;
++		native_owner_cache_mounted_device = root_device;
++		native_owner_cache_readonly = 1;
++		native_owner_cache_actual_mount_flags = vfs_flags(root_mount);
++		native_owner_cache_current_root = (uintptr_t)rootvnode;
++		native_owner_cache_native_union = 0;
++		cache_authorized = 1;
++		error = 0;
++		*envp = USER_ADDR_NULL;
++		native_owner_cache_stage = 6;
++		goto done;
++	}
++	if (!native_verified_block_volume_device(volume, &selected, device_path,
+ 	    sizeof(device_path))) goto done;
+ 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
+ 	native_owner_cache_selected_device = selected;
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -591,8 +591,14 @@
+ 	static const char domain[] = "VerifiedRoot.OwnerBootSet.v1";
+ 	uint8_t rootDigest[48], cacheDigest[48], digest[48];
+ 	uint8_t rootRole = 1, cacheRole = 2;
+-	if (rootDevice == cacheDevice ||
+-	    !native_verified_block_manifest_sha384(rootDevice, rootUUID, rootDigest) ||
++	if (rootDevice == cacheDevice) {
++		if (!rootUUID || !cacheUUID || strcmp(rootUUID, cacheUUID) != 0 ||
++		    !native_verified_block_manifest_sha384(rootDevice, rootUUID, rootDigest)) {
++			native_owner_boot_manifest_status = 1;
++			return 0;
++		}
++		memcpy(cacheDigest, rootDigest, sizeof(cacheDigest));
++	} else if (!native_verified_block_manifest_sha384(rootDevice, rootUUID, rootDigest) ||
+ 	    !native_verified_block_manifest_sha384(cacheDevice, cacheUUID, cacheDigest)) {
+ 		native_owner_boot_manifest_status = 1;
+ 		return 0;
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -1416,6 +1416,7 @@
+ native_owner_shared_cache_carrier(vnode_t process_root, vnode_t file)
+ {
+ 	uuid_string_t root_uuid, cache_uuid;
++	const boolean_t single_vol = !native_owner_systemos_volume_uuid(cache_uuid);
+ 	const char *directory = "/private/preboot/System/Library/Caches/com.apple.dyld";
+ 	vnode_t expected_parent = NULLVP, device_vnode;
+ 	dev_t root_device = NODEV, cache_device = NODEV, expected = NODEV;
+@@ -1423,7 +1424,7 @@
+ 	boolean_t authorized = FALSE;
+ 	if (process_root != rootvnode || !file || vnode_vtype(file) != VREG) goto out;
+ 	mount_t root_mount = vnode_mount(process_root), cache_mount = vnode_mount(file);
+-	if (!root_mount || !cache_mount || root_mount == cache_mount ||
++	if (!root_mount || !cache_mount || (!single_vol && root_mount == cache_mount) ||
+ 	    !(vfs_flags(root_mount) & MNT_RDONLY) || !(vfs_flags(cache_mount) & MNT_RDONLY) ||
+ 	    strcmp(vfs_statfs(root_mount)->f_fstypename, "apfs") ||
+ 	    strcmp(vfs_statfs(cache_mount)->f_fstypename, "apfs")) goto out;
+@@ -1437,8 +1438,11 @@
+ 		cache_device = vnode_specrdev(device_vnode);
+ 		vnode_put(device_vnode);
+ 	}
+-	if (root_device == NODEV || cache_device == NODEV || !native_owner_root_volume_uuid(root_mount, root_uuid) ||
+-	    !native_owner_systemos_volume_uuid(cache_uuid) ||
++	if (root_device == NODEV || cache_device == NODEV || !native_owner_root_volume_uuid(root_mount, root_uuid)) goto out;
++	if (single_vol) {
++		strlcpy(cache_uuid, root_uuid, sizeof(cache_uuid));
++	}
++	if (
+ #if defined(XNU_OWNER_CACHE_CARRIER_WRONG_UUID) && XNU_OWNER_CACHE_CARRIER_WRONG_UUID
+ 	    !(cache_uuid[0] ^= 1) ||    /* the negative test: a SystemOS UUID that names no volume */
+ #endif

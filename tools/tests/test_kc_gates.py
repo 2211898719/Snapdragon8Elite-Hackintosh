@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s tools/tests -v
 
 import hashlib
 import importlib.util
+import json
 import os
 import plistlib
 import struct
@@ -119,6 +120,113 @@ class TestGate3(unittest.TestCase):
         ok, _ = gates.gate3_firmware_pin([("kc", blob)], SQE_GOOD, SQE_STALE)
         self.assertFalse(ok)
 
+    def test_fail_empty_hash_placeholder(self):
+        # The SHA-256 of 0 bytes is a placeholder/weak firmware default, never a pin.
+        ok, detail = gates.gate3_firmware_pin([("kc", b"\x00" * 32)], gates.EMPTY_SHA256)
+        self.assertFalse(ok)
+        self.assertIn("0 bytes", detail)
+
+    def test_payload_pass(self):
+        sqe = b"\xa5" * 4096
+        kc = b"head" + sqe + b"\x00" * 8 + struct.pack("<Q", len(sqe)) + b"tail"
+        ok, detail = gates.gate3_firmware_payload(kc, sqe)
+        self.assertTrue(ok, detail)
+
+    def test_payload_fail_pin_only(self):
+        # The --no-firmware shape: the 32-byte pin digest is compiled in, but the
+        # weak {0}/size=0 NativeAdrenoFirmwareDefaults default stays linked.
+        sqe = b"\xa5" * 4096
+        kc = bytes.fromhex(hashlib.sha256(sqe).hexdigest()) + b"\x00" * 64
+        ok, detail = gates.gate3_firmware_payload(kc, sqe)
+        self.assertFalse(ok)
+        self.assertIn("payload bytes", detail)
+
+    def test_payload_fail_missing_size_constant(self):
+        sqe = b"\xa5" * 4096
+        kc = b"head" + sqe + b"\x00" * 64
+        ok, detail = gates.gate3_firmware_payload(kc, sqe)
+        self.assertFalse(ok)
+        self.assertIn("size constant", detail)
+
+    def test_payload_fail_placeholder_size(self):
+        ok, detail = gates.gate3_firmware_payload(b"\x00" * 64, b"\xa5" * 100)
+        self.assertFalse(ok)
+        self.assertIn("placeholder", detail)
+
+
+def make_macho(symbols):
+    """A minimal MH_MAGIC_64 object with one LC_SYMTAB; symbols: (name, weak)."""
+    strtab = b"\0"   # strx 0 is undefined; names start at index 1
+    offsets = {}
+    for name, _ in symbols:
+        offsets[name] = len(strtab)
+        strtab += name.encode() + b"\0"
+    symoff, lc_size = 32 + 24, 24
+    stroff = symoff + 16 * len(symbols)
+    out = bytearray()
+    out += struct.pack("<I", gates.MH_MAGIC_64) + b"\0" * 12
+    out += struct.pack("<II", 1, lc_size) + b"\0" * 8
+    out += struct.pack("<II", 2, lc_size)
+    out += struct.pack("<4I", symoff, len(symbols), stroff, len(strtab))
+    n_type = gates.N_EXT | gates.N_SECT
+    for name, weak in symbols:
+        out += struct.pack("<IBBHQ", offsets[name], n_type, 1,
+                           gates.N_WEAK_DEF if weak else 0, 0)
+    out += strtab
+    return bytes(out)
+
+
+class TestGate3WeakSymbolScan(unittest.TestCase):
+    IMAGE = "_native_adreno_sqe_firmware_image"
+    SIZE = "_native_adreno_sqe_firmware_image_size"
+
+    def test_non_macho_skipped(self):
+        self.assertIsNone(gates.macho_weak_definitions(b"\x00" * 32, (self.IMAGE,)))
+
+    def test_weak_definition_detected(self):
+        blob = make_macho([(self.IMAGE, True), (self.SIZE, False)])
+        self.assertEqual(gates.macho_weak_definitions(blob, (self.IMAGE, self.SIZE)),
+                         {self.IMAGE})
+
+    def test_strong_only_clean(self):
+        blob = make_macho([(self.IMAGE, False), (self.SIZE, False)])
+        self.assertEqual(gates.macho_weak_definitions(blob, (self.IMAGE, self.SIZE)), set())
+
+
+class TestGate3CoalesceReport(unittest.TestCase):
+    def _write(self, doc):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = Path(tmp.name) / "coalesce-report.json"
+        p.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+        return p
+
+    def _good(self):
+        entry = {"kept": "PianoA830Firmware.o", "kind": "strong",
+                 "dropped": ["NativeAdrenoFirmwareDefaults.o"]}
+        return {gates.COALESCE_SYMBOLS[0]: dict(entry), gates.COALESCE_SYMBOLS[1]: dict(entry)}
+
+    def test_pass(self):
+        ok, detail = gates.check_coalesce_report(self._write(self._good()))
+        self.assertTrue(ok, detail)
+
+    def test_fail_missing_symbol(self):
+        ok, detail = gates.check_coalesce_report(self._write({}))
+        self.assertFalse(ok)
+        self.assertIn("no record", detail)
+
+    def test_fail_weak_kind(self):
+        doc = self._good()
+        doc[gates.COALESCE_SYMBOLS[0]]["kind"] = "weak"
+        ok, _ = gates.check_coalesce_report(self._write(doc))
+        self.assertFalse(ok)
+
+    def test_fail_wrong_kept_object(self):
+        doc = self._good()
+        doc[gates.COALESCE_SYMBOLS[0]]["kept"] = "NativeAdrenoFirmwareDefaults.o"
+        ok, _ = gates.check_coalesce_report(self._write(doc))
+        self.assertFalse(ok)
+
 
 class TestGate4(unittest.TestCase):
     def test_pass(self):
@@ -227,6 +335,98 @@ class TestCli(unittest.TestCase):
                              "--expect-bundle-cdhash", "ff" * 20)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("FAIL  Gate 5", proc.stdout)
+
+    def test_cli_fail_zero_byte_firmware_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            fw = Path(tmp) / "fw"
+            fw.mkdir()
+            (fw / "gen80000_sqe.fw").write_bytes(b"")
+            proc = self._run("--kc", kc, "--firmware-dir", fw)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("0 bytes", proc.stdout)
+
+    def test_cli_fail_pin_only_kc_with_firmware_dir(self):
+        # The --no-firmware staging shape: the KC carries the real 32-byte pin
+        # digest but not the firmware payload — Gate 3 must fail, not pass.
+        sqe = b"\xa5" * 4096
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            pin_only = (make_kc(include_sqe=False)
+                        + bytes.fromhex(hashlib.sha256(sqe).hexdigest()))
+            Path(kc).write_bytes(pin_only)
+            fw = Path(tmp) / "fw"
+            fw.mkdir()
+            (fw / "gen80000_sqe.fw").write_bytes(sqe)
+            proc = self._run("--kc", kc, "--trustcache", trust, "--kc-log", log,
+                             "--firmware-dir", fw)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAIL  Gate 3", proc.stdout)
+            self.assertIn("payload bytes", proc.stdout)
+
+    def test_cli_pass_with_firmware_dir_payload(self):
+        sqe = b"\xa5" * 4096
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            linked = (make_kc(include_sqe=False)
+                      + bytes.fromhex(hashlib.sha256(sqe).hexdigest())
+                      + sqe + b"\x00" * 8 + struct.pack("<Q", len(sqe)))
+            Path(kc).write_bytes(linked)
+            fw = Path(tmp) / "fw"
+            fw.mkdir()
+            (fw / "gen80000_sqe.fw").write_bytes(sqe)
+            proc = self._run("--kc", kc, "--trustcache", trust, "--kc-log", log,
+                             "--expect-bundle-cdhash", CDHASH, "--firmware-dir", fw)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("PASS  Gate 3", proc.stdout)
+
+    def test_cli_fail_tiny_firmware_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            fw = Path(tmp) / "fw"
+            fw.mkdir()
+            (fw / "gen80000_sqe.fw").write_bytes(b"\xa5" * 100)
+            proc = self._run("--kc", kc, "--firmware-dir", fw)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("placeholder", proc.stdout)
+
+    def test_cli_coalesce_report_wired(self):
+        sqe = b"\xa5" * 4096
+        entry = {"kept": "PianoA830Firmware.o", "kind": "strong",
+                 "dropped": ["NativeAdrenoFirmwareDefaults.o"]}
+        report = {gates.COALESCE_SYMBOLS[0]: dict(entry),
+                  gates.COALESCE_SYMBOLS[1]: dict(entry)}
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            linked = (make_kc(include_sqe=False)
+                      + bytes.fromhex(hashlib.sha256(sqe).hexdigest())
+                      + sqe + b"\x00" * 8 + struct.pack("<Q", len(sqe)))
+            Path(kc).write_bytes(linked)
+            fw = Path(tmp) / "fw"
+            fw.mkdir()
+            (fw / "gen80000_sqe.fw").write_bytes(sqe)
+            good = Path(tmp) / "coalesce-report.json"
+            good.write_text(json.dumps(report))
+            proc = self._run("--kc", kc, "--trustcache", trust, "--kc-log", log,
+                             "--expect-bundle-cdhash", CDHASH, "--firmware-dir", fw,
+                             "--coalesce-report", good)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("PASS  Gate 3", proc.stdout)
+            self.assertIn("defaults_dropped=True", proc.stdout)
+            bad = Path(tmp) / "bad-report.json"
+            bad.write_text("{}")
+            proc = self._run("--kc", kc, "--trustcache", trust, "--kc-log", log,
+                             "--expect-bundle-cdhash", CDHASH, "--firmware-dir", fw,
+                             "--coalesce-report", bad)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("FAIL  Gate 3", proc.stdout)
+
+    def test_cli_fail_empty_expect_sqe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kc, board, trust, log = self._write_fixtures(tmp)
+            proc = self._run("--kc", kc, "--expect-sqe-sha256", gates.EMPTY_SHA256)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("not a pin", proc.stdout)
 
     def test_cli_json(self):
         with tempfile.TemporaryDirectory() as tmp:

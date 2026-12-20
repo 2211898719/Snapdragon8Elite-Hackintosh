@@ -1,0 +1,359 @@
+From 7af3d6770074e0bf4efd8cdc139cc9c7a50973b7 Mon Sep 17 00:00:00 2001
+From: UniXNU-piano <noreply@unixnu-piano.invalid>
+Date: Sat, 20 Dec 2026 12:00:00 +0800
+Subject: [PATCH] k27: a user-armable PMIC SDAM restart reason, with the SPMI windows mapped once
+
+machdep.piano_restart_reason (root only): 2 arms the one-shot bootloader restart reason in the PMIC SDAM and protects it from the boot guard's health write, 0 clears it; both verify the read-back, and the armed flag latches only after a verified SDAM write (a failed write leaves machdep reading the prior value and starts no restart). The four SPMI windows and the found APID are mapped once through an atomic first-use state machine, so repeated restart-reason reads and writes never call ml_io_map again and leak no kernel_map VA; one lock serializes the SDAM read-modify-write transactions.
+
+---
+diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -5,6 +5,7 @@
+ #include <sys/kernel.h>
+ #include <sys/sysctl.h>
+ #include <sys/errno.h>
++#include <sys/proc.h>
+ #include <kern/debug.h>
+ #if defined(XNU_VM_GUEST)
+ #include <console/piano_reset_reason.h>
+@@ -51,6 +52,18 @@
+ SYSCTL_PROC(_machdep, OID_AUTO, piano_reset_reason_test,
+     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+     sysctl_piano_reset_reason_test, "I", "root-only retained reset record panic test; boot-arg gated");
++static int
++sysctl_piano_reset_reason_prev SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2)
++	if (req->newptr) return EPERM;
++	const char *prev = piano_reset_reason_prev();
++	return SYSCTL_OUT(req, prev, strlen(prev) + 1);
++}
++SYSCTL_PROC(_machdep, OID_AUTO, piano_reset_reason_prev,
++    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, 0, 0,
++    sysctl_piano_reset_reason_prev, "A",
++    "previous boot retained reset reason summary");
+ #endif
+ 
+ #define __STR(x)        #x
+@@ -260,6 +273,33 @@
+     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     0, 0, sysctl_piano_psci_halt, "I",
+     "piano-psci-halt: 1 a restart is PSCI SYSTEM_RESET, a power-off PSCI SYSTEM_OFF (PE_halt_restart); 0 off");
++
++extern int piano_arm_user_restart_reason(uint8_t reason);
++extern uint8_t piano_get_user_restart_reason(void);
++
++static int
++sysctl_piano_restart_reason SYSCTL_HANDLER_ARGS
++{
++	int value = (int)piano_get_user_restart_reason();
++	int error = sysctl_handle_int(oidp, &value, 0, req);
++	if (error || !req->newptr) {
++		return error;
++	}
++	proc_t p = current_proc();
++	if (p == NULL || proc_suser(p) != 0) {
++		return EPERM;
++	}
++	if (value != 0 && value != 2) {
++		return EINVAL;
++	}
++	int err = piano_arm_user_restart_reason((uint8_t)value);
++	return err == 0 ? 0 : (err == EINVAL ? EINVAL : EIO);
++}
++
++SYSCTL_PROC(_machdep, OID_AUTO, piano_restart_reason,
++    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED,
++    0, 0, sysctl_piano_restart_reason, "I",
++    "piano: write 2 to arm the PMIC SDAM bootloader restart reason (then reboot), 0 to clear; root only");
+ #endif /* defined(XNU_VM_GUEST) */
+ 
+ #if defined(HAS_IPI)
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 6211af2..db07175 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -62,6 +62,7 @@
+ #include <vm/vm_map_xnu.h>
+ #include <vm/vm_kern_xnu.h>
+ #include <sys/codesign.h>
++#include <sys/errno.h>
+ #include <sys/kdebug.h>
+ #include <kern/coalition.h>
+ #include <pexpert/device_tree.h>
+@@ -1122,50 +1123,155 @@ piano_spmi_wait(volatile uint32_t *status)
+ 	return false;
+ }
+ 
++/*
++ *one atomic first-use mapping cache for the four SPMI windows and the found APID. Repeated
++ * restart-reason reads/writes (boot guard health decisions, machdep.piano_restart_reason) reuse the
++ * cached VAs and never call ml_io_map again (0 bytes of kernel_map VA leaked per call).
++ * State: 0 uninitialised, 1 mapping in progress, 2 ready, 3 failed (cached error in s_spmi_map_err).
++ */
++static volatile uint32_t s_spmi_map_state = 0;
++static int s_spmi_map_err = -1;
++static volatile uint32_t *s_spmi_core_va = NULL;
++static volatile uint32_t *s_spmi_cnfg_va = NULL;
++static volatile uint32_t *s_spmi_obsv_va = NULL;
++static volatile uint32_t *s_spmi_chnl_va = NULL;
++static uint32_t s_spmi_apid = 0;
++static volatile uint8_t s_armed_restart_reason = 0;
++static volatile uint32_t s_sdam_write_lock = 0;
++
++void piano_restart_begin(const char *who, int wait);
++int piano_arm_user_restart_reason(uint8_t reason);
++uint8_t piano_get_user_restart_reason(void);
++
+ static int
+-piano_set_restart_reason(uint8_t reason, const char *who)
+-{
+-	volatile uint32_t *core = (volatile uint32_t *)ml_io_map(SPMI_CORE, 0x3000);
+-	volatile uint32_t *cnfg = (volatile uint32_t *)ml_io_map(SPMI_CNFG, 0x1000);
+-	if (core == NULL || cnfg == NULL) {
+-		return -1;
+-	}
+-	uint32_t version = core[0], count = core[1] & 0x7ff;
+-	if ((version >> 28) != 7 || count == 0 || count > 1024) {
+-		return -2;
+-	}
+-	uint32_t apid = count;
+-	for (uint32_t i = 0; i < count; i++) {
+-		uint32_t map = core[(0x2000 >> 2) + i];
+-		if (map != 0 && ((map >> 8) & 0xfff) == SDAM_PPID && (cnfg[i] & 7) == 0) {
+-			apid = i;
+-			break;
++piano_spmi_map_once(void)
++{
++	uint32_t expected = 0;
++	if (__atomic_compare_exchange_n(&s_spmi_map_state, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		int err = 0;
++		volatile uint32_t *core = NULL, *cnfg = NULL, *obsv = NULL, *chnl = NULL;
++		uint32_t version = 0, count = 0, apid = 0, map = 0;
++		vm_offset_t obsv_page = 0;
++		core = (volatile uint32_t *)ml_io_map(SPMI_CORE, 0x3000);
++		cnfg = (volatile uint32_t *)ml_io_map(SPMI_CNFG, 0x1000);
++		if (core == NULL || cnfg == NULL) {
++			err = -1;
++			goto done;
++		}
++		version = core[0];
++		count = core[1] & 0x7ff;
++		if ((version >> 28) != 7 || count == 0 || count > 1024) {
++			err = -2;
++			goto done;
++		}
++		apid = count;
++		for (uint32_t i = 0; i < count; i++) {
++			map = core[(0x2000 >> 2) + i];
++			if (map != 0 && ((map >> 8) & 0xfff) == SDAM_PPID && (cnfg[i] & 7) == 0) {
++				apid = i;
++				break;
++			}
++		}
++		if (apid == count) {
++			err = -3;
++			goto done;
+ 		}
++		obsv_page = ml_io_map((SPMI_OBSV + 0x20ULL * apid) & ~0xfffULL, 0x1000);
++		obsv = (volatile uint32_t *)(obsv_page + ((0x20ULL * apid) & 0xfff));
++		chnl = (volatile uint32_t *)ml_io_map(SPMI_CHNL + 0x1000ULL * apid, 0x1000);
++		if (obsv_page == 0 || chnl == NULL) {
++			err = -4;
++			goto done;
++		}
++		s_spmi_core_va = core;
++		s_spmi_cnfg_va = cnfg;
++		s_spmi_obsv_va = obsv;
++		s_spmi_chnl_va = chnl;
++		s_spmi_apid = apid;
++	done:
++		s_spmi_map_err = err;
++		__atomic_store_n(&s_spmi_map_state, err == 0 ? 2u : 3u, __ATOMIC_RELEASE);
++		return err;
+ 	}
+-	if (apid == count) {
+-		return -3;
++	while (__atomic_load_n(&s_spmi_map_state, __ATOMIC_ACQUIRE) == 1u) {
++		delay(10);
+ 	}
+-	vm_offset_t obsv_page = ml_io_map((SPMI_OBSV + 0x20ULL * apid) & ~0xfffULL, 0x1000);
+-	volatile uint32_t *obsv = (volatile uint32_t *)(obsv_page + ((0x20ULL * apid) & 0xfff));
+-	volatile uint32_t *chnl = (volatile uint32_t *)ml_io_map(SPMI_CHNL + 0x1000ULL * apid, 0x1000);
+-	if (obsv_page == 0 || chnl == NULL) {
++	return __atomic_load_n(&s_spmi_map_state, __ATOMIC_ACQUIRE) == 2u ? 0 : s_spmi_map_err;
++}
++
++static int
++piano_set_restart_reason(uint8_t reason, const char *who)
++{
++	int map_err = piano_spmi_map_once();
++	if (map_err != 0) {
++		return map_err;
++	}
++	if (s_spmi_core_va == NULL || s_spmi_cnfg_va == NULL || s_spmi_obsv_va == NULL || s_spmi_chnl_va == NULL) {
+ 		return -4;
+ 	}
++	volatile uint32_t *obsv = s_spmi_obsv_va;
++	volatile uint32_t *chnl = s_spmi_chnl_va;
++	const uint32_t apid = s_spmi_apid;
++	/* One SDAM read-modify-write at a time: the boot guard's health write and a user arm
++	 * must not interleave their OBSV/CHNL transactions on the shared window. */
++	while (__atomic_exchange_n(&s_sdam_write_lock, 1u, __ATOMIC_ACQUIRE)) {
++		delay(10);
++	}
+ 	obsv[0] = (1u << 27) | (SDAM_REASON << 4);             /* read 1 byte */
+ 	if (!piano_spmi_wait(&obsv[2])) {
++		__atomic_store_n(&s_sdam_write_lock, 0u, __ATOMIC_RELEASE);
+ 		return -5;
+ 	}
+ 	uint8_t old = (uint8_t)obsv[6];
+ 	chnl[4] = (uint32_t)((old & 1) | (uint8_t)(reason << 1));
+ 	chnl[0] = (0u << 27) | (SDAM_REASON << 4);              /* write 1 byte */
+ 	if (!piano_spmi_wait(&chnl[2])) {
++		__atomic_store_n(&s_sdam_write_lock, 0u, __ATOMIC_RELEASE);
+ 		return -6;
+ 	}
+ 	obsv[0] = (1u << 27) | (SDAM_REASON << 4);
+ 	(void)piano_spmi_wait(&obsv[2]);
+ 	uint8_t now = (uint8_t)obsv[6];
+ 	printf("%s: SDAM restart reason 0x%02x -> 0x%02x (APID %u)\n", who, old, now, apid);
+-	return (now >> 1) == reason ? 0 : -7;                    /* k27 0063: the read-back must say it */
++	int result = (now >> 1) == reason ? 0 : -7;             /* k27 0063: the read-back must say it */
++	__atomic_store_n(&s_sdam_write_lock, 0u, __ATOMIC_RELEASE);
++	return result;
++}
++
++/*
++ *machdep.piano_restart_reason user entry. 2 arms the one-shot bootloader
++ * restart reason (and protects it from the boot guard's health write with the
++ * restart word); 0 clears it. Both write SDAM 0x7100:0x48 and verify the read-back.
++ */
++int
++piano_arm_user_restart_reason(uint8_t reason)
++{
++	if (reason != 0 && reason != 2) {
++		return EINVAL;
++	}
++	if (reason == 2) {
++		/* Write and verify the SDAM first: a failed write must not leave machdep reading an
++		 * armed reason that is not in the SDAM (and must not start the restart either). */
++		int err = piano_set_restart_reason(2, "machdep.piano_restart_reason");
++		if (err != 0) {
++			return EIO;
++		}
++		__atomic_store_n(&s_armed_restart_reason, 2u, __ATOMIC_RELEASE);
++		piano_restart_begin("machdep.piano_restart_reason", 1);
++		return 0;
++	}
++	int err = piano_set_restart_reason(0, "machdep.piano_restart_reason");
++	if (err != 0) {
++		return EIO;
++	}
++	__atomic_store_n(&s_armed_restart_reason, 0u, __ATOMIC_RELEASE);
++	return 0;
++}
++
++uint8_t
++piano_get_user_restart_reason(void)
++{
++	return __atomic_load_n(&s_armed_restart_reason, __ATOMIC_ACQUIRE);
+ }
+ 
+ static void
+@@ -1453,6 +1559,8 @@ piano_guard_healthy(uint64_t now)
+ 	piano_guard_state = PIANO_GUARD_HEALTHY;
+ 	if (piano_guard_keep_reason) {
+ 		printf("piano-boot-guard: healthy after %u s, restart reason stays bootloader (piano-reset-to)\n", piano_guard_secs);
++	} else if (__atomic_load_n(&s_armed_restart_reason, __ATOMIC_ACQUIRE) == 2) {
++		printf("piano-boot-guard: healthy after %u s, restart reason stays bootloader (machdep.piano_restart_reason=2)\n", piano_guard_secs);
+ 	} else if (!piano_restart_guard_enter(&piano_restart_word)) {
+ 		/* k27 0069: a restart has begun; its reason (bootloader for "reset fastboot") must survive until the reset */
+ 		printf("piano-boot-guard: healthy after %u s, but a restart began at %llu ms (%s): the restart reason is left as it is\n",
+diff --git a/osfmk/console/piano_reset_reason.h b/osfmk/console/piano_reset_reason.h
+--- a/osfmk/console/piano_reset_reason.h
++++ b/osfmk/console/piano_reset_reason.h
+@@ -205,5 +205,6 @@
+ bool piano_reset_reason_panic_claim(void);
+ void piano_reset_reason_panic_publish(const char *text);
+ bool piano_reset_reason_test_enabled(void);
++const char *piano_reset_reason_prev(void);
+ #endif
+ #endif
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -593,6 +593,15 @@
+  */
+ static struct prr_context piano_reason;
+ static bool piano_reason_test;
++static char piano_reason_prev[512] = "unavailable";
++static uint32_t piano_reason_prev_ready;
++
++static void
++piano_reason_set_prev(const char *summary)
++{
++	strlcpy(piano_reason_prev, summary, sizeof(piano_reason_prev));
++	__atomic_store_n(&piano_reason_prev_ready, 1, __ATOMIC_RELEASE);
++}
+ 
+ static uint64_t
+ piano_reason_uptime(void)
+@@ -630,8 +639,12 @@
+ {
+ 	uint32_t enabled = 1, test = 0;
+ 	(void)PE_parse_boot_argn("piano-reset-reason", &enabled, sizeof(enabled));
+-	if (!enabled) return;
++	if (!enabled) {
++		piano_reason_set_prev("disabled");
++		return;
++	}
+ 	if (!prr_layout_ok(pstore_base, pstore_bytes)) {
++		piano_reason_set_prev("disabled: unqualified pstore layout");
+ 		printf("reset-reason: disabled: unqualified pstore layout\n");
+ 		return;
+ 	}
+@@ -642,11 +655,13 @@
+ 	    !piano_reason_dt_bound(layout, "pstore-size", PRR_PSTORE_BYTES) ||
+ 	    !piano_reason_dt_bound(layout, "reset-reason-base", PRR_BASE) ||
+ 	    !piano_reason_dt_bound(layout, "reset-reason-size", PRR_BYTES)) {
++		piano_reason_set_prev("disabled: missing or mismatched ADT reservation");
+ 		printf("reset-reason: disabled: missing or mismatched ADT reservation\n");
+ 		return;
+ 	}
+ 	vm_offset_t va = ml_io_map((vm_offset_t)PRR_BASE, (vm_size_t)PRR_BYTES);
+ 	if (!va) {
++		piano_reason_set_prev("disabled: mapping failed");
+ 		printf("reset-reason: disabled: mapping failed\n");
+ 		return;
+ 	}
+@@ -662,10 +677,14 @@
+ 			text[i] = c >= 32 && c <= 126 ? (char)c : '.';
+ 		}
+ 		text[event.text_bytes] = 0;
+-		printf("reset-reason: previous boot class=%s generation=%llu boot-session=%llu uptime-ms=%llu bytes=%u text=%s damaged=%u\n",
++		snprintf(piano_reason_prev, sizeof(piano_reason_prev),
++		    "class=%s generation=%llu boot-session=%llu uptime-ms=%llu bytes=%u text=%s damaged=%u",
+ 		    piano_reason_name(event.reason), event.generation, event.boot_session,
+ 		    event.uptime_ns / 1000000, event.text_bytes, text, (unsigned)damaged);
++		__atomic_store_n(&piano_reason_prev_ready, 1, __ATOMIC_RELEASE);
++		printf("reset-reason: previous boot %s\n", piano_reason_prev);
+ 	} else {
++		piano_reason_set_prev(previous == PRR_NONE ? "none" : "invalid");
+ 		printf("reset-reason: previous boot %s (unknown reset cause)\n", previous == PRR_NONE ? "none" : "invalid");
+ 	}
+ 	/* Read and print before clear; retain epoch continuity in an independent stamp. */
+@@ -709,6 +728,12 @@
+ {
+ 	return __atomic_load_n(&piano_reason.ready, __ATOMIC_ACQUIRE) && piano_reason_test;
+ }
++
++const char *
++piano_reset_reason_prev(void)
++{
++	return __atomic_load_n(&piano_reason_prev_ready, __ATOMIC_ACQUIRE) ? piano_reason_prev : "unavailable";
++}
+ #endif
+ 
+ void console_pstore_init(void);
