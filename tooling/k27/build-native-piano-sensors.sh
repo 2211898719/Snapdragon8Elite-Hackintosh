@@ -22,10 +22,10 @@ tail -1 "$O/host-tests-auto.log"
 # The copies stay byte for byte their originals (but for their provenance lines), which their owners never have to change.
 for f in FatVolume.c FatVolume.h; do
   diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
-    || { echo "Error: package/PianoSensors/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
+    || { echo "Error: drivers/PianoSensors/$f has drifted from drivers/PianoPower/$f" >&2; exit 1; }
 done
 diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianosensors/namespace pianousb/') <(tail -n +2 "$D/drivers/PianoDwc3/SmmuStream.h") \
-  > /dev/null || { echo "Error: package/PianoSensors/SmmuStream.h has drifted from package/PianoDwc3/SmmuStream.h" >&2; exit 1; }
+  > /dev/null || { echo "Error: drivers/PianoSensors/SmmuStream.h has drifted from drivers/PianoDwc3/SmmuStream.h" >&2; exit 1; }
 python3 "$D/tooling/k27/build-native-kext.py" PianoSensors "$P/PianoSensors.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
   "$P/SensorsRpc.c" "$P/SensorsArena.c" "$P/SensorsPack.c" "$P/SensorsSsc.c" "$P/SensorsPb.c" "$P/SensorsClient.c" "$P/SensorsGuard.c" \
   "$P/SensorsPolicy.c" "$P/SensorsFixed.c" "$P/SensorsOrient.c" "$P/SensorsLoad.c" "$P/FatVolume.c" "$P/SensorsStream.c" "$P/SensorsAddon.c" \

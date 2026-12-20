@@ -20,7 +20,8 @@ The [arm-io.*] nodes of configs/k27-gop-display.toml go under /arm-io: /arm-io/g
 --machine-env FILE: the per-unit identity file (tools/gen-identity.py writes it; default PIANO_MACHINE_ENV, else config/machine.env
   when present, never committed). PIANO_SERIAL overrides the root serial-number, PIANO_MLB the root mlb-serial-number, PIANO_ROM
   /chosen/mac-address-wifi0 plus a 64 KiB 'NVV3' /chosen/nvram-proxy-data carrying 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:{MLB,ROM}
-  (paired with /chosen/nvram-raw = 0, which IONVRAMV3Handler requires), PIANO_SOC_NAME or --soc-name overrides product-soc-name.
+  (paired with /chosen/nvram-raw = 0, which IONVRAMV3Handler requires), PIANO_SOC_NAME (environment or this file) or
+  --soc-name overrides product-soc-name.
   The exported PIANO_* environment wins over the file; values are never printed and the public tomls keep their defaults.
 Environment: UNIXNU_RESEARCH (default ~/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research).
 """
@@ -124,12 +125,13 @@ def machine_env_path(explicit, environ=None):
 
 
 def read_machine_env(path):
-    """KEY=VALUE lines of a machine-env file (comments and blanks skipped); the same shape gen-identity.py writes."""
+    """KEY=VALUE lines of a machine-env file (comments and blanks skipped); the same shape gen-identity.py writes,
+    plus the optional PIANO_SOC_NAME (gen-identity.py does not write it, but a unit may keep it here)."""
     values = {}
     for line in Path(path).read_text().splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             key, value = line.split('=', 1)
-            if key.strip() in IDENTITY_KEYS:
+            if key.strip() in IDENTITY_KEYS or key.strip() == 'PIANO_SOC_NAME':
                 values[key.strip()] = value.strip()
     return values
 
@@ -166,8 +168,9 @@ def parse_prefix(text, label='PIANO_MAC_PREFIX'):
 
 def identity_values(args, environ=None):
     """The per-unit identity for this ADT: the machine-env file's keys, then the PIANO_* environment over them
-    (an exported variable wins over the file). Returns (serial, mlb, rom, soc, prefix) with every value validated;
-    each is None when unset. The rom/prefix pair must agree when both are set."""
+    (an exported variable wins over the file); PIANO_SOC_NAME follows the same order behind --soc-name.
+    Returns (serial, mlb, rom, soc, prefix) with every value validated; each is None when unset.
+    The rom/prefix pair must agree when both are set."""
     environ = os.environ if environ is None else environ
     values = {}
     path = machine_env_path(args.machine_env, environ)
@@ -184,7 +187,8 @@ def identity_values(args, environ=None):
     prefix = parse_prefix(values['PIANO_MAC_PREFIX']) if values.get('PIANO_MAC_PREFIX') else None
     if rom is not None and prefix is not None and not rom.startswith(prefix):
         raise SystemExit('PIANO_ROM must start with the PIANO_MAC_PREFIX bytes (gen-identity.py keeps them together)')
-    soc = args.soc_name or environ.get('PIANO_SOC_NAME') or None
+    # --soc-name, then the exported variable, then the identity file's own PIANO_SOC_NAME; the toml default wins over none.
+    soc = args.soc_name or environ.get('PIANO_SOC_NAME') or values.get('PIANO_SOC_NAME') or None
     return serial, mlb, rom, soc, prefix
 
 
@@ -256,9 +260,10 @@ def main():
     p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
     # The per-unit identity (tools/gen-identity.py writes config/machine.env; the PIANO_* environment overrides the file):
     # PIANO_SERIAL -> root serial-number, PIANO_MLB -> root mlb-serial-number, PIANO_ROM -> /chosen mac-address-wifi0 and
-    # the 'NVV3' /chosen/nvram-proxy-data (paired with /chosen/nvram-raw = 0), PIANO_SOC_NAME or --soc-name -> product-soc-name.
+    # the 'NVV3' /chosen/nvram-proxy-data (paired with /chosen/nvram-raw = 0), PIANO_SOC_NAME (environment or the identity
+    # file) or --soc-name -> product-soc-name.
     p.add_argument('--machine-env', type=Path, help='the per-unit identity file (default: PIANO_MACHINE_ENV, else config/machine.env when present)')
-    p.add_argument('--soc-name', default=os.environ.get('PIANO_SOC_NAME'), help="override product-soc-name (default: PIANO_SOC_NAME, else the identity toml's)")
+    p.add_argument('--soc-name', default=None, help="override product-soc-name (default: the PIANO_SOC_NAME environment or the identity file's, else the identity toml's)")
     a = p.parse_args()
     dtb = a.dtb_out or a.output.with_suffix('.hw.dtb')
     dtb.parent.mkdir(parents=True, exist_ok=True)

@@ -3,11 +3,18 @@
 // 1 kHz kept, -3 dB near 38 Hz), the ceiling that no input crosses, start muted and the fades, the test tone's level, length and
 // shape, the stream guard, the single-producer ring with its overrun and underrun handling.
 //   cc -std=c11 -Wall -Wextra -Werror pcm_host.c ../AudioSafety.c -lm && ./a.out
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../AudioSafety.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static unsigned checks;
 #define CHECK(x) do {if (!(x)) {fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1);} ++checks;} while (0)

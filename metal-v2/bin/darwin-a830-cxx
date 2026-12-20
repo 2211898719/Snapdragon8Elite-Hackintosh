@@ -17,5 +17,5 @@ case " $* " in
   *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*|*" --version "*|*" -dumpmachine "*|*" -dumpversion "*|*" -print-*")
     exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" "$@" ;;
   *)
-    exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" -B"$LLVM_BIN" --ld-path="$LD" "$@" ;;
+    exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" -B"$LLVM_BIN" -fuse-ld=lld --ld-path="$LD" "$@" ;;
 esac

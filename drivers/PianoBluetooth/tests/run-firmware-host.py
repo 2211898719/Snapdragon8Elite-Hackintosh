@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
-p = root / 'package/PianoBluetooth'
+p = root / 'drivers/PianoBluetooth'
 with tempfile.TemporaryDirectory(prefix='bt-fw-host-') as tmp:
     inc = Path(tmp)
     (inc / 'IOKit').mkdir()
@@ -24,7 +24,7 @@ extern void bt_fw_free(void *);
     binary = inc / 'firmware_host'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
-                    '-I', str(inc), '-I', str(p), '-I', str(root / 'package/PianoPower'),
+                    '-I', str(inc), '-I', str(p), '-I', str(root / 'drivers/PianoPower'),
                     str(p / 'tests/firmware_host.c'), str(p / 'BtFirmware.c'),
-                    str(root / 'package/PianoPower/FatVolume.c'), '-o', str(binary)], check=True)
+                    str(root / 'drivers/PianoPower/FatVolume.c'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

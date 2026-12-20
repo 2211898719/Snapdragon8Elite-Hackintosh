@@ -2263,7 +2263,7 @@ static inline const char *nm_v2_a830_gpu_private_probe(void) {
 // the canonical gate a WindowServer UBWC scanout promotion consults before binding a compressed
 // surface for DPU handoff; a promotion candidate must also pass the 64B-aligned pitch sanity
 // gate `(bpr & 63) == 0 && bpr >= w * 4 && bpr <= ubwcLayout.pixel_pitch`.
-static inline int nm_v2_dpu_ubwc_scanout_mode(void) {
+static inline __attribute__((unused)) int nm_v2_dpu_ubwc_scanout_mode(void) {
     static const BOOL sEnvDisabled = []() {
         const char *dis = getenv("NM_DISABLE_UBWC_SCANOUT");
         return (dis && dis[0] != '\0' && dis[0] != '0') ? YES : NO;

@@ -19,6 +19,9 @@
 //     stops), the two channels mixed to mono after the first 100 ms, both paths at once.
 //   cc -std=c11 -Wall -Wextra -Werror live_host.c ../AudioLive.c ../AudioSession.c ../AudioAmps.c ../Fs19xx.c ../AudioSha256.c \
 //      ../AudioSequence.c ../PianoAudioReach.c ../PianoGpr.c ../AudioSafety.c ../AudioDspLink.c -lm && ./a.out
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <errno.h>
@@ -28,6 +31,10 @@
 #include "../AudioLive.h"
 #include "../PianoGpr.h"
 #include "synthetic_fsm.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static unsigned checks;
 static void dump(void);

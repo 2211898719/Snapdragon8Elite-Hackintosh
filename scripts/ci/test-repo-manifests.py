@@ -424,7 +424,7 @@ class Regressions(unittest.TestCase):
         self.write(source, '// Example source\n')
         validate_kext_build(self.root, ['Example'])
         (self.root / source).unlink()
-        with self.assertRaisesRegex(ValueError, r'missing source package/Example/Example\.cpp'):
+        with self.assertRaisesRegex(ValueError, r'missing source drivers/Example/Example\.cpp'):
             validate_kext_build(self.root, ['Example'])
 
     def test_native_wrapper_refuses_private_source(self):

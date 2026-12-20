@@ -103,7 +103,6 @@ struct Page {
 constexpr unsigned kMaxPages = 48;
 Page gPages[kMaxPages];
 unsigned gPageCount, gMapFailures;
-uint64_t gLoads;
 
 uintptr_t pageVa(uint64_t pa)
 {
@@ -126,7 +125,6 @@ uint32_t load(uint64_t pa)
     ++gMapFailures;
     return 0xffffffffu;
   }
-  ++gLoads;
   return rd32(va + uintptr_t(pa & 0xfff));
 }
 

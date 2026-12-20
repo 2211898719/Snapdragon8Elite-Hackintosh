@@ -381,7 +381,7 @@ def sensor_pack_addon(adt):
     path = Path(value).resolve()
     if not any(path.is_relative_to((DEVICE / d).resolve()) for d in ('out', 'private')):
         raise SystemExit(f'PIANO_SENSOR_PACK={value}: a sensor pack is taken only from this repository\'s out/ or private/ (it holds the '
-                         'unit\'s calibration; package/PianoSensors/tools/make-sensor-pack.py writes it there)')
+                         'unit\'s calibration; drivers/PianoSensors/tools/make-sensor-pack.py writes it there)')
     if not path.is_file():
         raise SystemExit(f'PIANO_SENSOR_PACK={value} is missing')
     spec = importlib.util.spec_from_file_location('sensor_addon', DEVICE / 'drivers/PianoSensors/tools/sensor_addon.py')

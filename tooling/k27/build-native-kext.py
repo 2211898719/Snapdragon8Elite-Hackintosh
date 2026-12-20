@@ -64,7 +64,11 @@ for source in args.sources:
         command += ['-U', define[2:]] if define.startswith('U:') else ['-D', define]
     command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier', '-Wno-missing-designated-field-initializers']
-    env = dict(os.environ, CCC_OVERRIDE_OPTIONS='+-Wno-error=missing-designated-field-initializers')
+    # Append to, rather than replace, any CCC_OVERRIDE_OPTIONS the caller already set (host checklists and
+    # wrapper scripts pass their own suppressions; clobbering them would re-enable -Werror on those).
+    override = '+-Wno-error=missing-designated-field-initializers'
+    existing = os.environ.get('CCC_OVERRIDE_OPTIONS')
+    env = dict(os.environ, CCC_OVERRIDE_OPTIONS=' '.join([*existing.split(), override]) if existing else override)
     # The kernel's recipe names its compiler and target (arm64e-apple-ios) but no sysroot: an SDKROOT from the caller's
     # environment (a macOS SDK) would become the sysroot and fail -Wincompatible-sysroot (host checklist run of 2026-11-13).
     env.pop('SDKROOT', None)

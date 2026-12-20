@@ -16,5 +16,5 @@ case " $* " in
   *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*|*" --version "*|*" -dumpmachine "*|*" -dumpversion "*|*" -print-*")
     exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" "$@" ;;
   *)
-    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -B"$LLVM_BIN" --ld-path="$LD" "$@" ;;
+    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -B"$LLVM_BIN" -fuse-ld=lld --ld-path="$LD" "$@" ;;
 esac

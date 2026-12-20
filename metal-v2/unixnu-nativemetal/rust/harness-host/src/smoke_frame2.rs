@@ -84,20 +84,10 @@ const OFF_F2_V8_VS_HALF4_IO: u64 = 0x7800;
 const OFF_F2_V8_FS_HALF4_IO: u64 = 0x7900;
 const OFF_F2_V9_CS_SSBO8: u64 = 0x7A00;
 
-const F2_V6_VS_PNTC_IR3: &[u8] = include_bytes!("../assets/frame2_v6/f2_v6_vs_pntc.ir3.bin");
-const F2_V6_FS_PNTC_IR3: &[u8] = include_bytes!("../assets/frame2_v6/f2_v6_fs_pntc.ir3.bin");
-const F2_FS_FULL16_THREAD64_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v6/f2_fs_full16_thread64.ir3.bin");
-const F2_FS_PVTMEM_SPILL_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v6/f2_fs_pvtmem_spill.ir3.bin");
-const F2_CS_LONG_GT127_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v6/f2_cs_long_instrlen_gt127.ir3.bin");
-const F2_V8_VS_HALF4_IO_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v8/f2_v8_vs_half4_io.ir3.bin");
-const F2_V8_FS_HALF4_IO_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v8/f2_v8_fs_half4_io.ir3.bin");
-const F2_V9_CS_SSBO8_IR3: &[u8] =
-    include_bytes!("../assets/frame2_v9/f2_v9_cs_ssbo8.ir3.bin");
+// The Frame #2 shader fixtures are local products of the Metal -> ir3 pipeline (assets/ is not
+// committed), so a clean clone may lack them: build.rs generates these constants from whichever
+// files exist and stubs the rest, and the suite skips gracefully instead of failing to compile.
+include!(concat!(env!("OUT_DIR"), "/frame2_assets.rs"));
 
 const F2_VTX_BO_BYTES: u64 = 4096;
 const F2_IDX_BO_BYTES: u64 = 4096;
@@ -1559,6 +1549,11 @@ pub fn run_rpc_smoke_frame2(addr: &str, timeout: Duration) -> Smoke3dSuiteReport
         coredump_excerpt: String::new(),
     };
 
+    if !F2_FRAME2_ASSETS_PRESENT {
+        println!("skipping: missing local fixture (frame2_*.ir3.bin; run the Metal -> ir3 asset build)");
+        return rep;
+    }
+
     let mut client = match NmrpClient::connect(addr, timeout) {
         Ok(c) => c,
         Err(e) => {
@@ -2133,6 +2128,10 @@ mod tests {
 
     #[test]
     fn offline_frame2_batches_emit_valid_pm4_and_decode_via_cffdump() {
+        if !F2_FRAME2_ASSETS_PRESENT {
+            println!("skipping: missing local fixture (frame2_*.ir3.bin; run the Metal -> ir3 asset build)");
+            return;
+        }
         let mk = |id: u64, kind: ResourceKind| NmResourceToken {
             id,
             generation: 1,

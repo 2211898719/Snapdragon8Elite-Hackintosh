@@ -22,6 +22,6 @@ python3 tooling/camera/sensor-tables.py header data/camera "$build_dir/CameraTab
 # The model writes whole 16 MiB frames, so use the native build's -O1.
 "${CXX:-c++}" -std=c++20 -O1 -g -Wall -Wextra -Werror \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I package/PianoCamera -I package/PianoPower -I package/PianoKeyboard -I package/include -I "$build_dir" \
-  package/PianoCamera/tests/camera_host.cpp -o "$build_dir/camera_host"
+  -I drivers/PianoCamera -I drivers/PianoPower -I drivers/PianoKeyboard -I drivers/include -I "$build_dir" \
+  drivers/PianoCamera/tests/camera_host.cpp -o "$build_dir/camera_host"
 PIANO_CAMERA_MANIFEST=data/camera/MANIFEST "$build_dir/camera_host"

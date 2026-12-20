@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Host tests of the run-time firmware loader (package/include/PianoFirmware.h, package/common/PianoFirmware*.c) and its tools
+"""Host tests of the run-time firmware loader (drivers/include/PianoFirmware.h, drivers/common/PianoFirmware*.c) and its tools
 (tooling/persist/firmware.py), end to end on synthetic files:
 
   stage    firmware.py stage writes the pins and the embedded symbols (a pinned file and a bare one, which becomes private)
@@ -15,7 +15,7 @@
   c++      pins.h and PianoFirmware.h in C++20 (the kexts' language)
   kernel   PianoFirmwareCore.c and FatVolume.c compile freestanding, AArch64 general registers only
 
-Run by the kexts' build scripts that use the loader, and by hand: python3 package/common/tests/run-firmware-tests.py"""
+Run by the kexts' build scripts that use the loader, and by hand: python3 drivers/common/tests/run-firmware-tests.py"""
 import hashlib
 import importlib.util
 import os
@@ -30,8 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parent
 REPO = COMMON.parents[1]
-INCLUDE = REPO / 'package/include'
-FAT = REPO / 'package/PianoPower'          # FatVolume.c, the copy the loader's users compile
+INCLUDE = REPO / 'drivers/include'
+FAT = REPO / 'drivers/PianoPower'          # FatVolume.c, the copy the loader's users compile
 TOOL = REPO / 'tooling/persist/firmware.py'
 CFLAGS = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 
@@ -149,59 +149,63 @@ def main():
         for path in [*(staged / 'PianoTest').iterdir(), src / 'short.bin', src / 'flipped.bin']:
             mtools('mcopy', '-i', image, path, f'::/EFI/UniXNU/firmware/PianoTest/{path.name}')
 
-        # the loader, then the addon of the pins in the test binary itself
-        exe = t / 'firmware_host'
-        run(os.environ.get('CC', 'cc'), *CFLAGS, '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-I', t, HERE / 'firmware_host.c',
-            COMMON / 'PianoFirmwareCore.c', COMMON / 'PianoFirmwareZlib.c', FAT / 'FatVolume.c', t / 'symbols.c', '-lz', '-o', exe)
-        pins = fw.kc_pins(exe)
-        assert [p['path'] for p in pins] == ['PianoTest/big.bin', 'PianoTest/good.bin', 'PianoTest/unit.bin'], pins
-        assert [p['private'] for p in pins] == [False, False, True]
-        found, problems = fw.staged(pins, staged)
-        assert len(found) == 3 and not problems
-        addon = t / 'addon.bin'
-        run(sys.executable, TOOL, 'addon', exe, addon, '--dir', staged, capture_output=True)
-        entries = fw.parse_addon(addon.read_bytes())
-        assert [(n, len(d)) for n, _, d in entries] == [('EFI/UniXNU/firmware/PianoTest/big.bin', len(big)),
-                                                        ('EFI/UniXNU/firmware/PianoTest/good.bin', len(good)),
-                                                        ('EFI/UniXNU/firmware/PianoTest/unit.bin', len(unit))]
-        result = subprocess.run([exe, image, addon], capture_output=True, text=True)
-        print((result.stdout + result.stderr).strip())
-        if result.returncode:
-            sys.exit('FAIL: firmware_host')
-
-        # one addon for every user: PianoSensors' pack entry (its own tool's) and the firmware entries in one container, as
-        # build-ram-images.py makes it, accepted by PianoSensors' reader and by the loader
-        sensors = REPO / 'package/PianoSensors'
-        if (sensors / 'SensorsAddon.c').is_file() and (sensors / 'tools/sensor_addon.py').is_file():
-            tool = module(sensors / 'tools/sensor_addon.py', 'sensor_addon')
-            pack = b'SSCPACK1' + bytes(8) + struct.pack('<Q', 4096) + bytes(4096 - 24)
-            shared = t / 'shared.addon'
-            shared.write_bytes(fw.container(fw.parse_addon(tool.addon_bytes(pack)) + fw.firmware_entries(found)))
-            check_exe = t / 'shared_addon_host'
-            run(os.environ.get('CC', 'cc'), *CFLAGS, '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-I', sensors, HERE / 'shared_addon_host.c',
-                sensors / 'SensorsAddon.c', COMMON / 'PianoFirmwareCore.c', FAT / 'FatVolume.c', '-o', check_exe)
-            result = subprocess.run([check_exe, shared, 'EFI/UniXNU/firmware/PianoTest/good.bin'], capture_output=True, text=True)
+        if sys.platform == 'darwin':
+            # the loader, then the addon of the pins in the test binary itself
+            exe = t / 'firmware_host'
+            run(os.environ.get('CC', 'cc'), *CFLAGS, '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-I', t, HERE / 'firmware_host.c',
+                COMMON / 'PianoFirmwareCore.c', COMMON / 'PianoFirmwareZlib.c', FAT / 'FatVolume.c', t / 'symbols.c', '-lz', '-o', exe)
+            pins = fw.kc_pins(exe)
+            assert [p['path'] for p in pins] == ['PianoTest/big.bin', 'PianoTest/good.bin', 'PianoTest/unit.bin'], pins
+            assert [p['private'] for p in pins] == [False, False, True]
+            found, problems = fw.staged(pins, staged)
+            assert len(found) == 3 and not problems
+            addon = t / 'addon.bin'
+            run(sys.executable, TOOL, 'addon', exe, addon, '--dir', staged, capture_output=True)
+            entries = fw.parse_addon(addon.read_bytes())
+            assert [(n, len(d)) for n, _, d in entries] == [('EFI/UniXNU/firmware/PianoTest/big.bin', len(big)),
+                                                            ('EFI/UniXNU/firmware/PianoTest/good.bin', len(good)),
+                                                            ('EFI/UniXNU/firmware/PianoTest/unit.bin', len(unit))]
+            result = subprocess.run([exe, image, addon], capture_output=True, text=True)
             print((result.stdout + result.stderr).strip())
             if result.returncode:
-                sys.exit('FAIL: shared_addon_host')
+                sys.exit('FAIL: firmware_host')
 
-        # pins: noise, duplicates, conflicts; check and dump-addon
-        raw = exe.read_bytes()
-        one = raw[raw.find(fw.MAGIC):raw.find(fw.MAGIC) + fw.PIN.size]
-        assert len(fw.pins_in(b'PianoFw1' + bytes(200) + one + one + b'PianoFw1junk')) == 1
-        other = bytearray(one)
-        other[-1] ^= 1
-        try:
-            fw.pins_in(one + bytes(8) + bytes(other))
-            raise AssertionError('conflicting pins accepted')
-        except SystemExit:
-            pass
-        (staged / 'PianoTest/good.bin').write_bytes(good[:-2])
-        check = subprocess.run([sys.executable, TOOL, 'check', exe, '--dir', staged], capture_output=True, text=True)
-        assert check.returncode == 1 and 'PianoTest/good.bin' in check.stdout, check.stdout
-        listing = subprocess.run([sys.executable, TOOL, 'dump-addon', addon], check=True, capture_output=True, text=True).stdout
-        assert listing.count('EFI/UniXNU/firmware/PianoTest/') == 3
-        print('PASS pins: found in a binary, noise skipped, duplicates merged, conflicts refused; check reports a changed copy')
+            # one addon for every user: PianoSensors' pack entry (its own tool's) and the firmware entries in one container, as
+            # build-ram-images.py makes it, accepted by PianoSensors' reader and by the loader
+            sensors = REPO / 'drivers/PianoSensors'
+            if (sensors / 'SensorsAddon.c').is_file() and (sensors / 'tools/sensor_addon.py').is_file():
+                tool = module(sensors / 'tools/sensor_addon.py', 'sensor_addon')
+                pack = b'SSCPACK1' + bytes(8) + struct.pack('<Q', 4096) + bytes(4096 - 24)
+                shared = t / 'shared.addon'
+                shared.write_bytes(fw.container(fw.parse_addon(tool.addon_bytes(pack)) + fw.firmware_entries(found)))
+                check_exe = t / 'shared_addon_host'
+                run(os.environ.get('CC', 'cc'), *CFLAGS, '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-I', sensors, HERE / 'shared_addon_host.c',
+                    sensors / 'SensorsAddon.c', COMMON / 'PianoFirmwareCore.c', FAT / 'FatVolume.c', '-o', check_exe)
+                result = subprocess.run([check_exe, shared, 'EFI/UniXNU/firmware/PianoTest/good.bin'], capture_output=True, text=True)
+                print((result.stdout + result.stderr).strip())
+                if result.returncode:
+                    sys.exit('FAIL: shared_addon_host')
+
+            # pins: noise, duplicates, conflicts; check and dump-addon
+            raw = exe.read_bytes()
+            one = raw[raw.find(fw.MAGIC):raw.find(fw.MAGIC) + fw.PIN.size]
+            assert len(fw.pins_in(b'PianoFw1' + bytes(200) + one + one + b'PianoFw1junk')) == 1
+            other = bytearray(one)
+            other[-1] ^= 1
+            try:
+                fw.pins_in(one + bytes(8) + bytes(other))
+                raise AssertionError('conflicting pins accepted')
+            except SystemExit:
+                pass
+            (staged / 'PianoTest/good.bin').write_bytes(good[:-2])
+            check = subprocess.run([sys.executable, TOOL, 'check', exe, '--dir', staged], capture_output=True, text=True)
+            assert check.returncode == 1 and 'PianoTest/good.bin' in check.stdout, check.stdout
+            listing = subprocess.run([sys.executable, TOOL, 'dump-addon', addon], check=True, capture_output=True, text=True).stdout
+            assert listing.count('EFI/UniXNU/firmware/PianoTest/') == 3
+            print('PASS pins: found in a binary, noise skipped, duplicates merged, conflicts refused; check reports a changed copy')
+        else:
+            print('SKIP firmware_host, shared_addon_host and the binary pins: CommonCrypto/CommonDigest.h and the '
+                  'Mach-O __TEXT,__const embedded symbols are Darwin-only (stage, ADT and C++ pin checks ran)')
 
         # the ADT slot
         plain = fake_adt(fw)
@@ -224,17 +228,21 @@ def main():
                 note = f', and to {real.name} ({len(data)} bytes)'
         print(f'PASS adt: the GpuAddon slot added to a synthetic ADT{note}, the rest unchanged, idempotent, as DarwinBoot walks it')
 
-        # C++ and the kernel's constraints
         cpp = t / 'pins.cpp'
         cpp.write_text('#include <cstddef>\n#include "pins.h"\nstatic_assert(sizeof(PianoFirmwarePin) == 136);\n'
                        'static_assert(offsetof(PianoFirmwarePin, size) == 96 && offsetof(PianoFirmwarePin, sha256) == 104);\n'
                        'const PianoFirmwarePin *use() {return &piano_fw_pianotest_good_pin;}\n')
         run(os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', INCLUDE, '-I', t, '-c', cpp, '-o', t / 'pins.o')
-        for source in (COMMON / 'PianoFirmwareCore.c', FAT / 'FatVolume.c'):
-            run(os.environ.get('CC', 'cc'), '-std=c11', '-target', 'arm64-apple-macos13', '-ffreestanding', '-fno-builtin',
-                '-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-c', source,
-                '-o', t / 'k.o')
-        print('PASS c++ and kernel constraints: the pins in C++20; PianoFirmwareCore.c and FatVolume.c freestanding, general registers only')
+        print('PASS c++: the pins compile in C++20 against the staged header')
+        if sys.platform == 'darwin':
+            for source in (COMMON / 'PianoFirmwareCore.c', FAT / 'FatVolume.c'):
+                run(os.environ.get('CC', 'cc'), '-std=c11', '-target', 'arm64-apple-macos13', '-ffreestanding', '-fno-builtin',
+                    '-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-I', INCLUDE, '-I', COMMON, '-I', FAT, '-c', source,
+                    '-o', t / 'k.o')
+            print('PASS kernel constraints: PianoFirmwareCore.c and FatVolume.c freestanding, general registers only')
+        else:
+            print('SKIP kernel-constraint compile: PianoFirmwareCore.c and FatVolume.c freestanding check uses Apple clang '
+                  '(-target arm64-apple-macos13 -mgeneral-regs-only)')
     print('PASS firmware loader host tests')
 
 

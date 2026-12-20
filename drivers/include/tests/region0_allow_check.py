@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# firmware/patches/darwinboot/region0-allow.json (what DarwinBoot publishes for region0) and package/include/PianoExtraRam.h (what the
+# firmware/patches/darwinboot/region0-allow.json (what DarwinBoot publishes for region0) and drivers/include/PianoExtraRam.h (what the
 # kexts accept) must agree: every allowed run with its use tag and stage, every never-use span. Also checks the JSON itself: 2 MiB
 # alignment, sizes, no overlap between allowed runs and never spans, everything inside region0.
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 J = ROOT / "firmware/patches/darwinboot/region0-allow.json"
-H = ROOT / "package/include/PianoExtraRam.h"
+H = ROOT / "drivers/include/PianoExtraRam.h"
 PATCH_DIR = J.parent
 SLAB = 2 << 20
 USE = {"UseAny": 0, "UseGpu": 1, "UseDsp": 2, "UseVideo": 3, "UseCamera": 4, "UseDisplay": 5, "UseNone": None}

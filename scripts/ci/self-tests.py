@@ -5,9 +5,9 @@
     python3 scripts/ci/self-tests.py [--list] [--only SUBSTR ...] [--jobs N] [--junit FILE]
 
 What runs:
-  - Python test scripts (test-*.py, test_*.py, run-*-tests.py, run-*-host.py) under package/, tooling/, firmware/, scripts/;
+  - Python test scripts (test-*.py, test_*.py, run-*-tests.py, run-*-host.py) under drivers/, tooling/, firmware/, scripts/;
   - shell test scripts (test-*.sh, run-tests.sh, run-*-host.sh, tests/run.sh) there;
-  - C/C++ host tests (package/**/tests/*.c, *.cpp) whose header carries their build line
+  - C/C++ host tests (drivers/**/tests/*.c, *.cpp) whose header carries their build line
     (`c++ -std=c++20 ... NAME.cpp -o /tmp/NAME && /tmp/NAME`): compiled in their own directory, the binary in a temporary
     directory, then run.
 Entries in scripts/ci/self-tests.skip (one path per line, `#` and a reason after it) are excluded from standalone runs.
@@ -52,7 +52,7 @@ SANITIZED_SHELL_SUITES = {'drivers/common/tests/run.sh', 'drivers/include/tests/
 TIMEOUT = int(os.environ.get('SELFTEST_TIMEOUT', '600'))
 PY_RE = re.compile(r'(^|/)(test[-_][^/]*\.py|run-[^/]*(?:tests?|-host)\.py)$')
 SH_RE = re.compile(r'(^|/)(test-[^/]*\.sh|run-tests\.sh|run-[^/]*-host\.sh|tests/run\.sh)$')
-C_RE = re.compile(r'^package/.*/tests/[^/]+\.(c|cc|cpp)$')
+C_RE = re.compile(r'^drivers/.*/tests/[^/]+\.(c|cc|cpp)$')
 # a build line in the first lines of a host test: `c++ ... -o /tmp/NAME && /tmp/NAME [args]`
 BUILD_RE = re.compile(
     r'((?:xcrun\s+)?(?:c\+\+|clang\+\+|clang|cc)\s+[^\n]*?-o\s+'

@@ -197,6 +197,23 @@ class MakePianoAdtIdentityTests(unittest.TestCase):
         self.assertEqual(mlb, SYNTHETIC_MLB)            # the file keeps the rest
         self.assertEqual(rom, SYNTHETIC_ROM)
 
+    def test_soc_name_priority_chain(self):
+        # --soc-name > the exported PIANO_SOC_NAME > the identity file's PIANO_SOC_NAME > the toml default (None).
+        env_file = Path(self._tmp.name) / 'machine.env'
+        env_file.write_text(f'PIANO_MLB={SYNTHETIC_MLB}\nPIANO_SOC_NAME=SOC-FROM-FILE\n')
+        _s, _m, _r, soc, _p = self.mod.identity_values(self.args(machine_env=env_file), environ={})
+        self.assertEqual(soc, 'SOC-FROM-FILE')                       # the file's own value is read
+        _s, _m, _r, soc, _p = self.mod.identity_values(self.args(machine_env=env_file),
+                                                       environ={'PIANO_SOC_NAME': 'SOC-FROM-ENV'})
+        self.assertEqual(soc, 'SOC-FROM-ENV')                        # the exported variable wins
+        _s, _m, _r, soc, _p = self.mod.identity_values(self.args(machine_env=env_file, soc_name='SOC-FROM-FLAG'),
+                                                       environ={'PIANO_SOC_NAME': 'SOC-FROM-ENV'})
+        self.assertEqual(soc, 'SOC-FROM-FLAG')                       # the flag wins
+        bare = Path(self._tmp.name) / 'machine-bare.env'
+        bare.write_text(f'PIANO_MLB={SYNTHETIC_MLB}\n')
+        _s, _m, _r, soc, _p = self.mod.identity_values(self.args(machine_env=bare), environ={})
+        self.assertIsNone(soc)                                      # nothing set: the toml default stays
+
     def test_default_machine_env_auto_detection(self):
         config_dir = Path(self._tmp.name) / 'config'
         config_dir.mkdir()

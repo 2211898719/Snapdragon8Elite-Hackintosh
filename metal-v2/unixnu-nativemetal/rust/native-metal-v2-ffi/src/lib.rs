@@ -10499,11 +10499,11 @@ mod tests {
     fn wait_spin_budget_timeout_and_status_page_guards() {
         use backend_xnu_adreno::abi::status_page::{FLAG_IRQ_RETIRE, FLAG_POISONED};
 
-        assert_eq!(nm_v2_parse_wait_spin_budget_ns(None), 45_000);
+        assert_eq!(nm_v2_parse_wait_spin_budget_ns(None), 15_000);
         assert_eq!(nm_v2_parse_wait_spin_budget_ns(Some("0")), 0);
         assert_eq!(nm_v2_parse_wait_spin_budget_ns(Some(" 120 ")), 120_000);
         assert_eq!(nm_v2_parse_wait_spin_budget_ns(Some("9999")), 500_000);
-        assert_eq!(nm_v2_parse_wait_spin_budget_ns(Some("not-a-number")), 45_000);
+        assert_eq!(nm_v2_parse_wait_spin_budget_ns(Some("not-a-number")), 15_000);
 
         // Guard (a): require FLAG_IRQ_RETIRE set and FLAG_POISONED clear.
         assert!(!nm_v2_status_page_can_spin(0, 10, 10));
@@ -15614,7 +15614,8 @@ mod tests {
         nm_v2_batch_destroy(reused);
         nm_v2_batch_destroy(fresh);
 
-        // 3. Committing with an open pass rejects without dropping the active pass; closing and
+        // 3. Committing with an open pass rejects without swapping the plan out (PR #87: the plan
+        //    stays with the batch and is dropped with it, so the pool stays empty); closing and
         //    committing (or failing freeze) returns the plan to the pool; purging drops the pool.
         let mut open_pass: *mut NmV2CommandBatch = core::ptr::null_mut();
         assert_eq!(nm_v2_batch_create(dev, &mut open_pass), NM_V2_OK);
@@ -15630,7 +15631,7 @@ mod tests {
         assert_eq!(nm_v2_batch_begin_render_pass_mrt_ex(open_pass, &rp, core::ptr::null(), 0, 0), NM_V2_OK);
         assert_eq!(nm_v2_batch_commit(dev, open_pass, &mut fence), NM_V2_ERR_PLAN);
         nm_v2_batch_destroy(open_pass);
-        assert_eq!(pool_len(dev), 1);
+        assert_eq!(pool_len(dev), 0, "the rejected plan stays with the batch, not the pool");
         assert_eq!(nm_v2_device_purge_pools(dev), NM_V2_OK);
         assert_eq!(pool_len(dev), 0);
         nm_v2_device_destroy(dev);

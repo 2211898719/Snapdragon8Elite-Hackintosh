@@ -91,7 +91,7 @@ def main():
         # A third-party arm64e image does not load into an arm64 host process (and the VM's has a modified ad-hoc signature):
         # the device build is not the host build. Turnip for this check: an arm64 macOS build of the same source.
         print(f'vulkan_smoke: SKIP: {args.turnip} is {"/".join(archs) or "unreadable"}, not arm64; build an arm64 host Turnip '
-              '(-Dtu-darwin-abi-dir=package/PianoA830/abi) for this check')
+              '(-Dtu-darwin-abi-dir=drivers/PianoA830/abi) for this check')
         return 0
     smoke = out / 'vulkan_smoke'
     if not args.vulkan_include:

@@ -3,9 +3,16 @@
 // Host tests of SensorsOrient.c: each state from the gravity vector, the hold, the hysteresis around the diagonal, the dead zones
 // (nothing reported), shaking and free fall ignored, noise, the extremes of the input, and a sweep of every direction of the sphere
 // against the floating point geometry (the angles the header promises).
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <math.h>
 #include "check.h"
 #include "../SensorsOrient.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static int32_t fx(double g) {return (int32_t)lround(g * 65536.0);}
 

@@ -19,6 +19,38 @@ fn main() {
     println!("cargo:rerun-if-changed={}", pm4_dir.join("include").display());
     println!("cargo:rerun-if-changed={}", schema_inc.display());
 
+    // The Frame #2 shader fixtures are local products of the Metal -> ir3 pipeline (assets/ is
+    // git-ignored), so a clean clone may lack them. Generate the suite's constants here: embed
+    // each file that exists, stub the ones missing, and let the suite skip gracefully instead of
+    // failing to compile.
+    let frame2_assets = [
+        ("F2_V6_VS_PNTC_IR3", "frame2_v6/f2_v6_vs_pntc.ir3.bin"),
+        ("F2_V6_FS_PNTC_IR3", "frame2_v6/f2_v6_fs_pntc.ir3.bin"),
+        ("F2_FS_FULL16_THREAD64_IR3", "frame2_v6/f2_fs_full16_thread64.ir3.bin"),
+        ("F2_FS_PVTMEM_SPILL_IR3", "frame2_v6/f2_fs_pvtmem_spill.ir3.bin"),
+        ("F2_CS_LONG_GT127_IR3", "frame2_v6/f2_cs_long_instrlen_gt127.ir3.bin"),
+        ("F2_V8_VS_HALF4_IO_IR3", "frame2_v8/f2_v8_vs_half4_io.ir3.bin"),
+        ("F2_V8_FS_HALF4_IO_IR3", "frame2_v8/f2_v8_fs_half4_io.ir3.bin"),
+        ("F2_V9_CS_SSBO8_IR3", "frame2_v9/f2_v9_cs_ssbo8.ir3.bin"),
+    ];
+    let mut generated = String::new();
+    let mut all_present = true;
+    for (name, rel) in frame2_assets {
+        let path = manifest_dir.join("assets").join(rel);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_file() {
+            generated.push_str(&format!(
+                "const {name}: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/assets/{rel}\"));\n"
+            ));
+        } else {
+            generated.push_str(&format!("const {name}: &[u8] = &[];\n"));
+            all_present = false;
+        }
+    }
+    generated.push_str(&format!("const F2_FRAME2_ASSETS_PRESENT: bool = {all_present};\n"));
+    std::fs::write(out_dir.join("frame2_assets.rs"), generated)
+        .expect("write frame2_assets.rs");
+
     let sources = [
         "ib_writer.cpp",
         "emitter.cpp",

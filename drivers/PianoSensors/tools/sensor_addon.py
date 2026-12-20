@@ -26,7 +26,7 @@ MAX_PACK = 4 << 20                             # SensorsLoad.h SL_MAX_BYTES
 def check_pack(data):
     """A sensor pack as PianoSensors' loader takes it (SensorsPack.h): "SSCPACK1", its own size at +16, at most 4 MiB. ValueError if not."""
     if len(data) < 32 or data[:8] != b'SSCPACK1' or int.from_bytes(data[16:24], 'little') != len(data):
-        raise ValueError('not a sensor pack (package/PianoSensors/tools/make-sensor-pack.py)')
+        raise ValueError('not a sensor pack (drivers/PianoSensors/tools/make-sensor-pack.py)')
     if len(data) > MAX_PACK:
         raise ValueError(f'{len(data)} bytes; PianoSensors takes at most 4 MiB')
 

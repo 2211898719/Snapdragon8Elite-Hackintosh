@@ -45,13 +45,13 @@ bash "$P/tests/run-audio-host.sh" --out "$O/host-tests"
 # The copies stay byte for byte their originals (but for their provenance lines), which their owners never have to change.
 for f in FatVolume.c FatVolume.h; do
   diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
-    || { echo "Error: package/PianoAudio/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
+    || { echo "Error: drivers/PianoAudio/$f has drifted from drivers/PianoPower/$f" >&2; exit 1; }
 done
 diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianoaudio/namespace pianousb/') <(tail -n +2 "$D/drivers/PianoDwc3/SmmuStream.h") \
-  > /dev/null || { echo "Error: package/PianoAudio/SmmuStream.h has drifted from package/PianoDwc3/SmmuStream.h" >&2; exit 1; }
+  > /dev/null || { echo "Error: drivers/PianoAudio/SmmuStream.h has drifted from drivers/PianoDwc3/SmmuStream.h" >&2; exit 1; }
 diff <(tail -n +4 "$P/BitI2c.h" | sed 's/namespace pianoaudio/namespace pianokeyboard/; s/PIANO_AUDIO_BIT_I2C_H/PIANO_KEYBOARD_BIT_I2C_H/') \
   <(tail -n +2 "$D/drivers/PianoKeyboard/BitI2c.h") > /dev/null \
-  || { echo "Error: package/PianoAudio/BitI2c.h has drifted from package/PianoKeyboard/BitI2c.h" >&2; exit 1; }
+  || { echo "Error: drivers/PianoAudio/BitI2c.h has drifted from drivers/PianoKeyboard/BitI2c.h" >&2; exit 1; }
 python3 "$D/drivers/common/tests/run-firmware-tests.py"   # the shared run-time firmware loader (docs/kc-space.md 6)
 python3 -I "$D/tooling/audio/spk-prot-extract.py" --self-test    # the private files' tools, on synthetic data
 python3 -I "$D/tooling/audio/spk-dolby-extract.py" --self-test

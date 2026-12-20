@@ -66,7 +66,7 @@ def check_descriptors(repo, names):
                     raise Refused(f'{path.name}: codeless personality {name_!r} names {owner!r}, not one of its com.apple.* libraries')
             continue
         if not objects.is_absolute() or not objects.resolve().is_relative_to(repo / 'out/native-kexts'):
-            raise Refused(f'{path.name}: its objects ({objects}) are not built from package/ into out/native-kexts')
+            raise Refused(f'{path.name}: its objects ({objects}) are not built from drivers/ into out/native-kexts')
     return len(names)
 
 

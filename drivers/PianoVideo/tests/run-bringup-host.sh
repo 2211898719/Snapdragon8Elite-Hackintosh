@@ -11,7 +11,7 @@ checks=(-O1 -g -Wall -Wextra -Werror '-fsanitize=address,undefined' -fno-sanitiz
 host_cflags=()
 host_libs=()
 if [ "$(uname -s)" != Darwin ]; then
-  host_cflags=(-I out/linux-host-include)
+  host_cflags=(-I drivers/include/linux-host)
   host_libs=(-lcrypto)
 fi
 export ASAN_OPTIONS="${ASAN_OPTIONS:-halt_on_error=1:detect_leaks=0}"
@@ -61,8 +61,14 @@ run_video_test() {
         "drivers/PianoVideo/tests/$test.cpp" "${host_libs[@]}" -o "$build_dir/$test"
       "$build_dir/$test"
       if [ "$test" = hevc_host ]; then
-        python3 drivers/PianoVideo/tests/hevc_files_host.py --host "$build_dir/hevc_host" \
-          drivers/PianoVideo/tests/fixtures/v9/main10-1080.mp4 drivers/PianoVideo/tests/fixtures/v9/main8-1080.mp4
+        # The owned v9 HEVC fixtures are not committed (OSS hygiene) and ffprobe is a host tool: run the
+        # file check only when both are present, so a clean clone skips it with a note instead of failing.
+        if [ -f drivers/PianoVideo/tests/fixtures/v9/main10-1080.mp4 ] && [ -f drivers/PianoVideo/tests/fixtures/v9/main8-1080.mp4 ] && command -v ffprobe >/dev/null 2>&1; then
+          python3 drivers/PianoVideo/tests/hevc_files_host.py --host "$build_dir/hevc_host" \
+            drivers/PianoVideo/tests/fixtures/v9/main10-1080.mp4 drivers/PianoVideo/tests/fixtures/v9/main8-1080.mp4
+        else
+          echo "PianoVideo: optional v9 HEVC .mp4 fixtures or ffprobe absent; skipping hevc_files_host.py" >&2
+        fi
       fi
       ;;
   esac

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../../.." && pwd)
-P="$D/package/PianoIR"
+P="$D/drivers/PianoIR"
 
 flags=(-Wall -Wextra -Werror)
 if [ "${1:-}" = --sanitize ]; then
@@ -20,8 +20,8 @@ else
   exit 2
 fi
 
-"${CC:-cc}" -std=c11 "${flags[@]}" -c "$D/package/PianoTouch/GeniSpi.c" -o "$out/GeniSpi.o"
-"${CXX:-c++}" -std=c++20 "${flags[@]}" -I "$P" -I "$D/package/PianoTouch" "$P/tests/ir_checks.cpp" "$out/GeniSpi.o" -o "$out/ir_checks"
+"${CC:-cc}" -std=c11 "${flags[@]}" -c "$D/drivers/PianoTouch/GeniSpi.c" -o "$out/GeniSpi.o"
+"${CXX:-c++}" -std=c++20 "${flags[@]}" -I "$P" -I "$D/drivers/PianoTouch" "$P/tests/ir_checks.cpp" "$out/GeniSpi.o" -o "$out/ir_checks"
 "$out/ir_checks"
 
 if [ "$(uname)" = Darwin ]; then

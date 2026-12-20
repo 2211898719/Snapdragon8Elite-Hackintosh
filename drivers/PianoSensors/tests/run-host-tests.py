@@ -38,6 +38,10 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+if sys.platform != 'darwin':
+    # Linux ASan has no usable leak detector for these synthetic harnesses; the same default the video suite uses.
+    os.environ.setdefault('ASAN_OPTIONS', 'halt_on_error=1:detect_leaks=0')
+
 HERE = Path(__file__).resolve().parent
 PKG = HERE.parent
 REPO_OUT = PKG.parents[1] / 'out' / 'host-tests'   # ignored; the pack tool writes only under out/ or private/
@@ -288,12 +292,16 @@ def main():
                 addon, pack)
         if 'kernel' in want:
             # the kernel's constraints: no C library, no floating point registers (AArch64 -mgeneral-regs-only)
-            for name in PORTABLE:
-                subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-target', 'arm64-apple-macos13', '-ffreestanding', '-fno-builtin',
-                                '-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-I', str(PKG), '-I', str(INCLUDE), '-I', str(AUTO),
-                                '-c', str(PKG / name),
-                                '-o', str(out / 'k.o')], check=True)
-            print(f'PASS kernel constraints: {len(PORTABLE)} portable files freestanding, general registers only')
+            if sys.platform == 'darwin':
+                for name in PORTABLE:
+                    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-target', 'arm64-apple-macos13', '-ffreestanding', '-fno-builtin',
+                                    '-mgeneral-regs-only', '-Wall', '-Wextra', '-Werror', '-I', str(PKG), '-I', str(INCLUDE), '-I', str(AUTO),
+                                    '-c', str(PKG / name),
+                                    '-o', str(out / 'k.o')], check=True)
+                print(f'PASS kernel constraints: {len(PORTABLE)} portable files freestanding, general registers only')
+            else:
+                print('SKIP kernel constraints: the freestanding check compiles with Apple clang '
+                      '(-target arm64-apple-macos13 -mgeneral-regs-only)')
     print('PASS PianoSensors host tests')
 
 

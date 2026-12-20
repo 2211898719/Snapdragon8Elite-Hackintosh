@@ -447,7 +447,7 @@ def check_sensor_pack(path):
         raise SystemExit(f'--sensor-pack: {path} is missing')
     data = path.read_bytes()
     if len(data) < 32 or data[:8] != b'SSCPACK1' or int.from_bytes(data[16:24], 'little') != len(data):
-        raise SystemExit(f'--sensor-pack: {path} is not a sensor pack (package/PianoSensors/tools/make-sensor-pack.py)')
+        raise SystemExit(f'--sensor-pack: {path} is not a sensor pack (drivers/PianoSensors/tools/make-sensor-pack.py)')
     if len(data) > 4 << 20:
         raise SystemExit(f'--sensor-pack: {path} has {len(data)} bytes; PianoSensors takes at most 4 MiB')
     return path

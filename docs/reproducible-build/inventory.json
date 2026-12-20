@@ -371,7 +371,7 @@
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
       "path": "drivers/NativeUfs/NativeUfs.cpp",
-      "sha256": "b47e038317a6e4398bdcedd4951003fcee57450d66d2816c63382fcb757e9c4e",
+      "sha256": "e269513c8aab95f63c892d295fce189fb45395e08c3d11fcd92aee05e678235d",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",
@@ -633,7 +633,7 @@
       "id": "script.build-ram-images.py.current",
       "category": "scripts",
       "path": "tooling/bootimg/build-ram-images.py",
-      "sha256": "5df36d134cc36e176a12c26e265b50e9c6e25cf35dcc8a09f2e70d792528afec",
+      "sha256": "5ea73759451b798d904b233c79032731c91c8ad1490b64c35894b7893610ba45",
       "origin": "HEAD state (UEFI menu reset/shutdown/tools)",
       "class": "A",
       "status": "committed",
@@ -665,7 +665,7 @@
       "id": "script.build-esp.py",
       "category": "scripts",
       "path": "tooling/persist/build-esp.py",
-      "sha256": "e0d810c75f78b05072d9da910a67f133219e447ccefaeefd794ef2021494a150",
+      "sha256": "a9a014881254e5087e0cdde825a551b121331aa99180aa74f65ff9ad394b6e48",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); ESP writer (mtools)",
       "class": "A",
       "status": "committed",
@@ -1287,7 +1287,7 @@
       "id": "adapt.gpu-windows",
       "category": "adaptation",
       "path": "tooling/k27/gen-piano-gpu-inputs.py",
-      "sha256": "c5c0fc0b48fe6988fcdcb7b2c21346de623e48cfb8f86c62051a2de7d412c589",
+      "sha256": "91005ab487918a7dabc87fca1027d40f156454e9d361fd27f420ff98d28260a0",
       "origin": "GPU/KGSL/LLCC windows generated from boot DT, fixed per device; must stay below the XNU window",
       "class": "A",
       "status": "committed"
@@ -1658,7 +1658,7 @@
     {
       "path": "metal-v2/bin/darwin-a830-cc",
       "old_sha256": "650ce24504de9f4f05868ee763afaef982cabbb2993c947bb85b04e7d10f8fe8",
-      "new_sha256": "318a8c3c14068089ec25441c5bdf9ac86224f1241b3f59c3c6f9f3327468e675",
+      "new_sha256": "5e73a26f4f345d57146757c35ec4d9cc189cea2b299e13e3418ddb9e59dbf9cc",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1666,7 +1666,7 @@
     {
       "path": "metal-v2/bin/darwin-a830-cxx",
       "old_sha256": "fb52f8eea984f9dfc15746f2e53a9bee4b83b55f233b226609333a827c21e08b",
-      "new_sha256": "d2f7f28606b69190b82bf0bf5fef8678a5d8572ba379702f569a3e8b5de0a7bd",
+      "new_sha256": "a9f0dbb83fdf42beefaea87c96e83ac16e04c711647fce1a313330fac835b196",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1722,7 +1722,7 @@
     {
       "path": "tooling/bootimg/build-ram-images.py",
       "old_sha256": "aa9c35999b11ea3537180bc281d591515a16ebc0aeba8ee5f863a88639c29630",
-      "new_sha256": "5df36d134cc36e176a12c26e265b50e9c6e25cf35dcc8a09f2e70d792528afec",
+      "new_sha256": "5ea73759451b798d904b233c79032731c91c8ad1490b64c35894b7893610ba45",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1762,7 +1762,7 @@
     {
       "path": "tooling/firmware/setup-mu.sh",
       "old_sha256": "8a06ef04f9a08f2477ca05a30756e87287e73c0d8a7a9b4d876f300610f9dfa3",
-      "new_sha256": "1cdc9c671965cdb88846027c3241e8b4981e36a9fc129735c801c7048012ebf1",
+      "new_sha256": "ed0a9738517b2210661007ee4bf4b264aec948bc006c969a0d0372f59b3f73ba",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1802,7 +1802,7 @@
     {
       "path": "tooling/k27/build-native-piano-audio.sh",
       "old_sha256": "8d5977e3948f2309e8148cba118597f45f60d983b273fea27ee857ab2e00ed82",
-      "new_sha256": "8d5977e3948f2309e8148cba118597f45f60d983b273fea27ee857ab2e00ed82",
+      "new_sha256": "87324825a0395520554abcbbb0f990f640b253482cbd6fb45f3c0480d4f055d7",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1898,7 +1898,7 @@
     {
       "path": "tooling/k27/build-native-piano-sensors.sh",
       "old_sha256": "b3e4c7ce32b1c81a1585ac00a308abfcb3163de2223c19def3fc4c170a4ca33b",
-      "new_sha256": "b3e4c7ce32b1c81a1585ac00a308abfcb3163de2223c19def3fc4c170a4ca33b",
+      "new_sha256": "2321984a1e8818177f87ee008a243fbc404d680c370923b6fd838a7e64f6fb2a",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1938,7 +1938,7 @@
     {
       "path": "tooling/k27/build-native-piano-video.sh",
       "old_sha256": "7427e38293b5d1b3236e35e9d0107dae8dadab67b77da85ca6b0d97995e3099f",
-      "new_sha256": "20f8311f7050acda5b2f76910c7f931df9aeffa744cd349e48e66cd448e6638c",
+      "new_sha256": "5a3192b85c177312d11024c8e5b7b5c09a760949c2f62577d4260d054be5c155",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2274,7 +2274,7 @@
     {
       "path": "tooling/adt/make-piano-adt.py",
       "old_sha256": "2edd224a27631d1e8f99ee28fbbf107a9dfab6a43591783d88dd034c14571276",
-      "new_sha256": "0a2db6cfd6e2e4ccb99db15272e3e337a711fede2e3639434ead08e9fea32473",
+      "new_sha256": "d267573839017d485a8b8da24161e99e735c9b1fb9e2aeb3dc8aac1d6c6c4f13",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2498,7 +2498,7 @@
     {
       "path": "tools/tests/test_identity_and_en0.py",
       "old_sha256": null,
-      "new_sha256": "25b73415f2f72ade89b9fa6e895607516e3ec96b3d983d7c2a9882f871fda7c6",
+      "new_sha256": "1db1ddc770a2c3cebb982f1039b56fb3c22a69b80606278c644ede0b785940db",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2507,6 +2507,14 @@
       "path": "tools/tests/test_metal_v2_perf_invariants.py",
       "old_sha256": null,
       "new_sha256": "4b365a203026e26d2a8e6d0482a3a2a1effe55981f20730a5486262e654d3926",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_linux_clean_clone_build.py",
+      "old_sha256": null,
+      "new_sha256": "b7084c5921f7638b1037ce841e548d47ef2a2b3ca6ad7dbd6a4508067780357f",
       "source": "public-main",
       "class": "A",
       "status": "committed"

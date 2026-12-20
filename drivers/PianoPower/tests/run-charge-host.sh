@@ -5,7 +5,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../../.." && pwd)
 # shellcheck source=scripts/ci/host-test-jobs.sh
 source "$D/scripts/ci/host-test-jobs.sh"
-P=$D/package/PianoPower
+P=$D/drivers/PianoPower
 T=$(mktemp -d "${TMPDIR:-/tmp}/piano-charge-host.XXXXXXXX")
 trap 'rm -rf -- "$T"' EXIT
 for f in PianoMca ChargePolicy QcomQrtr; do
@@ -24,25 +24,25 @@ compile_and_run() {
 run_charge_test() {
   case $1 in
     contract_link_host|pdo_firmware_host|fastcharge_host)
-      compile_and_run "$1" -I "$D/package/include" "$T/ChargePolicy.o" "$T/PianoMca.o"
+      compile_and_run "$1" -I "$D/drivers/include" "$T/ChargePolicy.o" "$T/PianoMca.o"
       ;;
     policy_host)
       compile_and_run "$1" "$T/ChargePolicy.o"
       ;;
     power_host)
-      compile_and_run "$1" -I "$D/package/include" "$T/PianoMca.o" "$T/ChargePolicy.o" "$T/QcomQrtr.o"
+      compile_and_run "$1" -I "$D/drivers/include" "$T/PianoMca.o" "$T/ChargePolicy.o" "$T/QcomQrtr.o"
       ;;
     cp_driver_host_san)
       compile_and_run "$1" "${san[@]}"
       ;;
     cp_session_host)
       "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$P" -c "$P/ChargePumpSession.c" -o "$T/ChargePumpSession.o"
-      compile_and_run "$1" -I "$D/package/include" "$T/ChargePumpSession.o" "$T/ChargePolicy.o"
+      compile_and_run "$1" -I "$D/drivers/include" "$T/ChargePumpSession.o" "$T/ChargePolicy.o"
       ;;
     cp_session_host_san)
       "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${san[@]}" -I "$P" -c "$P/ChargePumpSession.c" -o "$T/ChargePumpSession_san.o"
       "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${san[@]}" -I "$P" -c "$P/ChargePolicy.c" -o "$T/ChargePolicy_san.o"
-      compile_and_run "$1" "${san[@]}" -I "$D/package/include" "$T/ChargePumpSession_san.o" "$T/ChargePolicy_san.o"
+      compile_and_run "$1" "${san[@]}" -I "$D/drivers/include" "$T/ChargePumpSession_san.o" "$T/ChargePolicy_san.o"
       ;;
     *)
       compile_and_run "$1"
@@ -55,9 +55,9 @@ run_charge_sim() {
   # The full qualification runs `cp_sim_host 10000`. This suite runs both fuzz loops at 1000, with ASan/UBSan.
   local f
   for f in ChargePumpSession ChargeMipps ChargePolicy PianoMca; do
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${san[@]}" -I "$P" -I "$D/package/include" -c "$P/$f.c" -o "$T/${f}_cpsim.o" || return
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "${san[@]}" -I "$P" -I "$D/drivers/include" -c "$P/$f.c" -o "$T/${f}_cpsim.o" || return
   done
-  "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -O1 "${san[@]}" -I "$P" -I "$D/package/include" "$P/tests/cp_sim_host.cpp" \
+  "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -O1 "${san[@]}" -I "$P" -I "$D/drivers/include" "$P/tests/cp_sim_host.cpp" \
     "$T/ChargePumpSession_cpsim.o" "$T/ChargeMipps_cpsim.o" "$T/ChargePolicy_cpsim.o" "$T/PianoMca_cpsim.o" -o "$T/cp_sim_host" || return
   CPSIM_REAL_FUZZ=1000 "$T/cp_sim_host" 1000
 }

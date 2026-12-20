@@ -3,6 +3,9 @@
 // SensorsLoad.c over FatVolume.c on a FAT32 image made by mtools as build-esp.py makes the ESP (4096-byte sectors, one per cluster),
 // holding a pack from tools/make-sensor-pack.py at SL_PATH, a damaged copy, a directory and a file too big:
 //   load IMAGE
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #define _DARWIN_C_SOURCE
 #include <stdio.h>
 #include <sys/stat.h>

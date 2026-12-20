@@ -48,7 +48,11 @@ run_test spkprot_host "$P/AudioSpkProt.c" "${sequence[@]}"
 run_test fs19xx_host "${amp_drivers[@]}"
 run_test amps_host "${amps[@]}"
 run_test pcm_host "$P/AudioSafety.c"
-run_test control_host
+if [ "$(uname -s)" = Darwin ]; then
+  run_test control_host
+else
+  echo "SKIP control_host (Darwin-only mach/message.h)"
+fi
 run_test timing_host
 run_test dsplink_host "$P/AudioDspLink.c" "$P/PianoGpr.c"
 run_test session_host "${session[@]}"

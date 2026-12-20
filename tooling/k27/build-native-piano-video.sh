@@ -7,7 +7,7 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 P=$D/drivers/PianoVideo; O=$D/out/native-kexts/PianoVideo
 mkdir -p "$O/host-tests" "$O/gen" "$O/host-tests/enc_stubs/IOKit" "$O/host-tests/enc_stubs/kern" "$O/host-tests/enc_stubs/pexpert"
 CC_HOST_FLAGS=(); CC_HOST_LIBS=()
-if [ "$(uname)" != Darwin ]; then CC_HOST_FLAGS=(-I "$D/out/linux-host-include"); CC_HOST_LIBS=(-lcrypto); fi
+if [ "$(uname)" != Darwin ]; then CC_HOST_FLAGS=(-I "$D/drivers/include/linux-host"); CC_HOST_LIBS=(-lcrypto); fi
 "$D/drivers/include/tests/run.sh"
 python3 "$D/drivers/common/tests/run-firmware-tests.py"
 for f in FatVolume.c FatVolume.h QcomMdt.c QcomMdt.h; do
