@@ -4,8 +4,7 @@
 // as requested, the float voltage as 2 mV - 3600, the charge current not at all) and of the PD source (9 V when asked, if it
 // offers it). Every planned write is checked against the policy's allowlist and the owner's ceilings. Build and run:
 //   cc -std=c11 -Wall -Wextra -Werror -c package/PianoPower/ChargePolicy.c -o /tmp/ChargePolicy.o
-//   c++ -std=c++20 -Wall -Wextra -Werror -I package/PianoPower package/PianoPower/tests/policy_host.cpp /tmp/ChargePolicy.o \
-//     -o /tmp/policy_host && /tmp/policy_host
+//   c++ -std=c++20 -Wall -Wextra -Werror -I drivers/PianoPower drivers/PianoPower/tests/policy_host.cpp /tmp/ChargePolicy.o -o /tmp/policy_host && /tmp/policy_host
 // (tooling/k27/build-native-piano-power.sh runs it before the kext; the wiring into PianoPower is tested in power_host.cpp.)
 #include <algorithm>
 #include <cstdio>

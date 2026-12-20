@@ -2370,7 +2370,7 @@
     {
       "path": "tooling/userland/sync-runtime.sh",
       "old_sha256": null,
-      "new_sha256": "bc4b4ee9d2907a84d97618723f947efad76cd71c89fbd4fbc4142725ea6a7e94",
+      "new_sha256": "3b9f501fdf1592d16d5efd8b55a22ce9b141ba3456d521a1f04c698d68583e62",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2378,7 +2378,7 @@
     {
       "path": "tools/tests/test_profile_and_userland.py",
       "old_sha256": null,
-      "new_sha256": "2a7294d3b093d0d521e75cdf8cd79ff31d32495a63f39354d44262dc9e66ab87",
+      "new_sha256": "ceda5cdfb0e71d6e5e679ee9937e2959ab84d1166c8f76daf0465687e561f11f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2514,7 +2514,7 @@
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
       "old_sha256": null,
-      "new_sha256": "b7084c5921f7638b1037ce841e548d47ef2a2b3ca6ad7dbd6a4508067780357f",
+      "new_sha256": "21986aa020ad262523430f90037df18ae6cf1e5453d813ade0fd93fac4958563",
       "source": "public-main",
       "class": "A",
       "status": "committed"

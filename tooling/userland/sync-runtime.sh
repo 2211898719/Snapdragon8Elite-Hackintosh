@@ -19,6 +19,23 @@ done
 ROOT=$(cd "$ROOT" && pwd -P)
 SCRIPT_DIR=$(cd "$(dirname "$0")/../.." && pwd -P)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+# stat(1) ships two incompatible dialects (BSD's -f format vs GNU's -c); pick once so the mode/owner
+# probes never read the wrong dialect's output (GNU stat -f %Lp exits 0 with junk, which would then
+# fail chmod). The owner group follows the platform: wheel on Darwin, root elsewhere.
+if stat --version >/dev/null 2>&1; then
+  stat_mode() { stat -c %a "$1"; }
+  stat_uid() { stat -c %u "$1"; }
+  stat_gid() { stat -c %g "$1"; }
+  stat_owner() { stat -c '%U:%G' "$1"; }
+else
+  stat_mode() { stat -f %Lp "$1"; }
+  stat_uid() { stat -f %u "$1"; }
+  stat_gid() { stat -f %g "$1"; }
+  stat_owner() { stat -f '%Su:%Sg' "$1"; }
+fi
+if [[ "$(uname)" == Darwin ]]; then OWNER_GROUP=wheel; else OWNER_GROUP=root; fi
+# Receipt hashes: shasum where present, sha256sum otherwise (same "<hash>  <path>" shape).
+if command -v shasum >/dev/null 2>&1; then HASH_CMD=(shasum -a 256); else HASH_CMD=(sha256sum); fi
 STATE="$ROOT/private/var/db/piano-userland"
 BACKUP="$STATE/backups/$STAMP"
 RECEIPT="$STATE/receipt.tsv"
@@ -34,14 +51,14 @@ backup_file() {
 install_file() {
   local src=$1 dst=$2 mode=$3 label=$4 current owner
   [[ -f $src ]] || { echo "missing source: $src" >&2; return 1; }
-  current=$(stat -f %Lp "$dst" 2>/dev/null || stat -c %a "$dst" 2>/dev/null || true)
-  owner=$(stat -f '%Su:%Sg' "$dst" 2>/dev/null || true)
-  if [[ $ROOT != / ]]; then owner=root:wheel; fi
-  if [[ -f $dst ]] && cmp -s "$src" "$dst" && [[ $current == "$mode" && $owner == root:wheel ]]; then echo "unchanged $label"; return 0; fi
+  current=$(stat_mode "$dst" 2>/dev/null || true)
+  owner=$(stat_owner "$dst" 2>/dev/null || true)
+  if [[ $ROOT != / ]]; then owner="root:$OWNER_GROUP"; fi
+  if [[ -f $dst ]] && cmp -s "$src" "$dst" && [[ $current == "$mode" && $owner == "root:$OWNER_GROUP" ]]; then echo "unchanged $label"; return 0; fi
   echo "would install $label"; CHANGES=$((CHANGES + 1)); ((APPLY)) || return 0
   backup_file "$dst"; mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; chmod "$mode" "$dst"
-  if [[ $ROOT == / ]]; then chown root:wheel "$dst"; fi
-  printf '%s\t%s\t%s\n' "$STAMP" "$label" "$(shasum -a 256 "$dst" | awk '{print $1}')" >> "$RECEIPT"
+  if [[ $ROOT == / ]]; then chown "root:$OWNER_GROUP" "$dst"; fi
+  printf '%s\t%s\t%s\n' "$STAMP" "$label" "$("${HASH_CMD[@]}" "$dst" | awk '{print $1}')" >> "$RECEIPT"
 }
 install_tree() {
   local src=$1 dst=$2 label=$3
@@ -50,10 +67,10 @@ install_tree() {
   echo "would install $label"; CHANGES=$((CHANGES + 1)); ((APPLY)) || return 0
   backup_file "$dst"; mkdir -p "$(dirname "$dst")"
   # An already-restricted bundle on the live root cannot be rm -rf'd: clear SF_RESTRICTED first (Darwin only).
-  if [[ $ROOT == / && -e $dst ]]; then chflags -R norestricted "$dst" 2>/dev/null || true; fi
+  if [[ $ROOT == / && "$(uname)" == Darwin && -e $dst ]]; then chflags -R norestricted "$dst" 2>/dev/null || true; fi
   rm -rf "$dst"; cp -R "$src" "$dst"; chmod -R go-w "$dst"
-  if [[ $ROOT == / ]]; then chown -R root:wheel "$dst"; chflags -R restricted "$dst" 2>/dev/null || true; fi
-  printf '%s\t%s\t%s\n' "$STAMP" "$label" "$(find "$dst" -type f -exec shasum -a 256 {} \; | shasum -a 256 | awk '{print $1}')" >> "$RECEIPT"
+  if [[ $ROOT == / && "$(uname)" == Darwin ]]; then chown -R "root:$OWNER_GROUP" "$dst"; chflags -R restricted "$dst" 2>/dev/null || true; fi
+  printf '%s\t%s\t%s\n' "$STAMP" "$label" "$(find "$dst" -type f -exec "${HASH_CMD[@]}" {} \; | "${HASH_CMD[@]}" | awk '{print $1}')" >> "$RECEIPT"
 }
 install_file "$SCRIPT_DIR/tooling/native/piano-persist/piano-persist.sh" "$(target /usr/local/libexec/piano-persist)" 755 piano-persist
 install_file "$SCRIPT_DIR/tooling/native/piano-persist/org.piano.persist.plist" "$(target /Library/LaunchDaemons/org.piano.persist.plist)" 644 piano-persist-plist
@@ -79,9 +96,9 @@ if ((FIX_APPLE)) && [[ -L $APPLE ]]; then
         backup_file "$APPLE"; source_path="$ROOT$link"; tmp="$APPLE.piano-tmp.$$"
         [[ -d $source_path ]] || { echo 'refusing SystemOS target that is not a readable directory' >&2; exit 1; }
         mkdir -p "$(dirname "$APPLE")" "$tmp"
-        mode=$(stat -f %Lp "$source_path" 2>/dev/null || stat -c %a "$source_path")
-        uid=$(stat -f %u "$source_path" 2>/dev/null || stat -c %u "$source_path")
-        gid=$(stat -f %g "$source_path" 2>/dev/null || stat -c %g "$source_path")
+        mode=$(stat_mode "$source_path")
+        uid=$(stat_uid "$source_path")
+        gid=$(stat_gid "$source_path")
         cp -a "$source_path/." "$tmp/"
         chmod "$mode" "$tmp"
         rm "$APPLE"; mv "$tmp" "$APPLE"; [[ $ROOT != / ]] || chown "$uid:$gid" "$APPLE"
@@ -93,8 +110,14 @@ elif ((FIX_APPLE)); then echo '/Library/Apple is already a directory or absent';
 if ((CLEAN_GPU_FLOOR)); then
   LEGACY=$(target /Library/LaunchDaemons/org.droidvm.run.0.plist)
   LEGACY_XML=
-  if [[ -f $LEGACY ]] && command -v plutil >/dev/null 2>&1; then
-    LEGACY_XML=$(plutil -convert xml1 -o - "$LEGACY" 2>/dev/null || true)
+  if [[ -f $LEGACY ]]; then
+    if command -v plutil >/dev/null 2>&1; then
+      LEGACY_XML=$(plutil -convert xml1 -o - "$LEGACY" 2>/dev/null || true)
+    else
+      # No plutil off Darwin: read the file as-is (an XML plist greps directly; a binary one
+      # simply will not match, reporting the override absent, as before).
+      LEGACY_XML=$(cat "$LEGACY" 2>/dev/null || true)
+    fi
   fi
   if [[ -n $LEGACY_XML ]] && printf '%s' "$LEGACY_XML" | grep -q 'machdep.piano_gpu_input_floor=607'; then
     echo 'would remove exact legacy gpu_input_floor=607 override'; CHANGES=$((CHANGES + 1))
@@ -104,9 +127,9 @@ if ((CLEAN_GPU_FLOOR)); then
       # "; "-chained ProgramArguments string keeps its other commands and none is left dangling.
       perl -0pi -e 's/(?:;\s*)?(?:\/usr\/sbin\/)?sysctl(?:\s+-w)?\s+machdep\.piano_gpu_input_floor=607\b//g' "$tmp"
       if grep -q 'machdep.piano_gpu_input_floor=607' "$tmp"; then echo 'gpu_input_floor=607 survived the strip' >&2; rm -f "$tmp"; exit 1; fi
-      plutil -lint "$tmp" >/dev/null
+      if command -v plutil >/dev/null 2>&1; then plutil -lint "$tmp" >/dev/null; fi
       chmod 644 "$tmp"
-      if [[ $ROOT == / ]]; then chown root:wheel "$tmp"; fi
+      if [[ $ROOT == / ]]; then chown "root:$OWNER_GROUP" "$tmp"; fi
       mv "$tmp" "$LEGACY"
       printf '%s\t%s\t%s\n' "$STAMP" clean-legacy-gpu-floor removed >> "$RECEIPT"
     fi

@@ -155,6 +155,7 @@ class TestVerifiedOnlyGlobalsAndDeadVariables(unittest.TestCase):
 C_TESTS = (
     "drivers/PianoAudio/tests/pcm_host.c",
     "drivers/PianoAudio/tests/live_host.c",
+    "drivers/PianoAudio/tests/session_host.c",
     "drivers/PianoSensors/tests/orient.c",
     "drivers/PianoSensors/tests/load.c",
     "drivers/PianoSensors/tests/bringup.c",
@@ -168,6 +169,15 @@ class TestHostCTestPortability(unittest.TestCase):
             result = subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
                                      str(REPO / rel)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, f"{rel}: {result.stderr}")
+
+    def test_no_comment_backslash_hazards_in_driver_sources(self):
+        # A trailing backslash in a // comment is a -Wcomment multi-line-comment hazard under
+        # GCC -Werror (clang stays quiet, so only a gcc-built host test ever sees it).
+        for ext in ("*.c", "*.h", "*.cpp", "*.mm"):
+            for path in sorted((REPO / "drivers").rglob(ext)):
+                for i, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+                    self.assertNotRegex(line, r"^\s*//.*\\$",
+                                        f"{path.relative_to(REPO)}:{i} ends a // comment with a backslash")
 
     def test_feature_and_math_guards_present(self):
         load = (REPO / "drivers" / "PianoSensors" / "tests" / "load.c").read_text()

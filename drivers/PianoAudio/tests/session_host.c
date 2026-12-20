@@ -11,8 +11,7 @@
 //     status changes, the watchdog: the amplifiers go down at once, nothing new goes to the DSP that should not, what was done is
 //     undone, the levels after are skipped;
 //   - level 5 without the DSP, a missing amplifier, a preset that is not the stock file.
-//   cc -std=c11 -Wall -Wextra -Werror session_host.c ../AudioSession.c ../AudioAmps.c ../Fs19xx.c ../AudioSha256.c \
-//      ../AudioSequence.c ../PianoAudioReach.c ../PianoGpr.c ../AudioSafety.c ../AudioDspLink.c && ./a.out
+//   cc -std=c11 -Wall -Wextra -Werror session_host.c ../AudioSession.c ../AudioAmps.c ../Fs19xx.c ../AudioSha256.c ../AudioSequence.c ../PianoAudioReach.c ../PianoGpr.c ../AudioSafety.c ../AudioDspLink.c && ./a.out
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
