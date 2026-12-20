@@ -5,8 +5,16 @@
 <h1 align="center">Snapdragon8Elite-Hackintosh</h1>
 
 <p align="center">
-  <b>在驍龍 8 至尊版平板上，從 UEFI 直接開機進入 macOS 27 —— 原生零轉譯 Metal</b><br>
+  <b>在驍龍 8 至尊版平板上，從 UEFI 直接啟動 macOS 27 —— 原生零轉譯 Metal</b><br>
   小米平板 8 Pro · SM8750 · 8 核 Oryon · Adreno 830 · macOS 27.3（26C5035r）
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/SoC-SM8750%20Snapdragon%208%20Elite-111827?style=flat-square" alt="SM8750">
+  <img src="https://img.shields.io/badge/GPU-Adreno%20830%20Native%20Metal%20V2-b45309?style=flat-square" alt="Adreno 830 Native Metal V2">
+  <img src="https://img.shields.io/badge/macOS-27.3%20(26C5035r)-1f2937?style=flat-square" alt="macOS 27.3">
+  <img src="https://img.shields.io/badge/Display-120%20Hz-0f766e?style=flat-square" alt="120 Hz">
+  <img src="https://img.shields.io/badge/License-MIT-374151?style=flat-square" alt="MIT License">
 </p>
 
 <p align="center">
@@ -25,11 +33,13 @@
 > [!WARNING]
 > 本專案仍在實驗階段，一切依現狀提供。刷機或開機失敗可能讓裝置暫時無法開機，也可能損壞資料，請務必先備份，只在你不介意風險的裝置上試用。本專案是社群獨立、非營利的開源工作，與 Apple、高通、小米沒有任何官方關係。倉庫裡沒有 Apple 系統檔案，也沒有高通或小米的韌體。
 
-## 這是什麼
+| 亮點 | 亮點 | 亮點 |
+| --- | --- | --- |
+| **原生零轉譯 GPU**<br>Metal（AIR）→ NIR → IR3 → PM4 直編，脫離 Turnip / Vulkan 轉譯層 | **日常生態打通**<br>120 Hz 顯示、完整藍牙（含音訊）、AirDrop / 接力、67W / 22.5W 快充 | **安全測試與三系統**<br>`fastboot boot` 零寫入測試 + UniXNU 三系統切換（Android / macOS / Debian） |
 
-Snapdragon8Elite-Hackintosh 讓 macOS 27 **直接跑在驍龍 8 至尊版（SM8750）平板上**：不用虛擬機器，也不借 Linux 宿主。
+## 架構與啟動鏈
 
-```
+```text
 fastboot boot（測試）  ──► RAM 映像（UEFI FD + k27 核心 + ADT + 酬載）
                               │
                               ▼
@@ -41,69 +51,82 @@ fastboot boot（測試）  ──► RAM 映像（UEFI FD + k27 核心 + ADT + �
                          ESP 分區酬載 ──► DarwinBoot ──► XNU（EL1）+ 原生驅動
 ```
 
+零轉譯管線對比：
+
+```text
+本專案： Metal（AIR）→ NIR → IR3 → PM4 → Adreno 830      零 Vulkan / Turnip 開銷
+傳統路徑： Metal → Vulkan / Turnip → IR3 → PM4 → Adreno 830   轉譯層開銷
+```
+
 核心是 Apple 開源 XNU 的 k27 移植線（xnu-12377 + 修補 0001–0076），由 `UniXNU-xiaomipad8pro` 原始碼樹（`5ba8df86`）建置。驅動基座來自 `lenzhang/UniXNU-xiaomipad8pro`；本專案在此之上增加了 Native Metal V2 原生零轉譯 GPU 路徑（AIR → NIR → IR3 → PM4）、BO/fence 閉環、完整藍牙和三系統切換等工作。所有 kext 與 macOS 27.3 附帶的 kext 一起連結成 Kernel Collection。
 
-**GPU 零轉譯**是本專案的核心：AIR → NIR → IR3 → PM4 直接編譯成 Adreno 830 原生指令，不經過 Turnip/Vulkan 轉譯層。桌面合成和系統直接跑在原生驅動上。
+## 實測跑分
 
-## 跑分（Geekbench 7，同一台小米平板 8 Pro）
+小米平板 8 Pro 同機實測（Geekbench 7）：
 
-| 項目 | macOS 27.3（本專案，原生零轉譯） | Debian Linux（同機） | Windows（同機，文件參考） |
-| --- | ---: | ---: | ---: |
-| CPU 單核 | **2,479** | 2,639 | 2,350 |
-| CPU 多核 | **8,717** | 9,326 | 9,000 |
-| GPU Metal | **12,095** | — | 18,800 |
+| 測試項 | macOS 27.3（原生零轉譯） | 同機參考（Debian / Windows） | 備註與對比 |
+| --- | ---: | ---: | --- |
+| CPU 單核 | **2,479** | Debian `2,639` / Windows `2,350` | 達同機 Debian **93.9%**（fix13 實測日誌） |
+| CPU 多核 | **8,717** | Debian `9,326` / Windows `9,000` | 達同機 Debian **93.5%**（fix13 實測日誌） |
+| GPU Metal | **12,095** | Windows `18,800`（文件參考） | **100% 原生零轉譯**；fix13 為 `12,022`（11/11 子項全通過） |
 
-fix13 上 GPU Metal 為 12,022，11 個子測試全部通過。轉譯路徑的歷史最高分為 14,387，但主線堅持原生零轉譯。分數將在正式發布版本上重新實測。測試方法和逐版本最佳化見[跑分與最佳化](docs/zh-CN/benchmarks.md)。
+轉譯路徑的歷史最高分為 14,387，但主線堅持原生零轉譯。分數將在正式發布版本上重新實測。測試方法和逐版本最佳化見[跑分與最佳化](docs/zh-CN/benchmarks.md)。
 
-## 硬體支援
+## 硬體支援與待辦
 
-| 功能 | 狀態 | 說明 |
+| 子系統 / 功能 | 狀態 | 說明 |
 | --- | :---: | --- |
-| Oryon CPU（8 核） | ✅ | 全核 SMP，與 Android 對齊的頻率曲線，TSENS 溫控限頻 |
-| Adreno 830 原生 Metal（零轉譯） | ✅ | 原生 Metal V2 桌面合成與系統渲染（AIR → NIR → IR3 → PM4，無 Turnip/Vulkan 轉譯層），4 KiB 分頁顯存與 4 GiB 客戶端視窗 |
-| 內建螢幕 120 Hz | ✅ | 120 Hz 更新率、夜覽（DSPP PCC）、自動亮度、原生截圖 |
-| UFS 儲存 / APFS | ✅ | 從內建 UFS 啟動與持久安裝，Data 盤保留，並行讀寫與寫回加速 |
-| 觸控螢幕 | ✅ | 原生內建多指手勢（點按、長按、捲動、雙指縮放、旋轉、防誤觸），綁定內建顯示器 |
-| 鍵盤保護套 / 觸控板 | ✅ | 原生打字與觸控板，登入視窗與引導選單均可用 |
-| Wi-Fi | ✅ | 開機自動連線、開關控制、斷線自動重連 |
-| 藍牙 | ✅ | 藍牙鍵盤、藍牙滑鼠/觸控板、藍牙耳機與音箱音訊、手機配對 |
-| 隔空投送 / 接力 | ✅ | AirDrop（AWDL）雙向傳輸、接力等蘋果生態功能 |
-| 喇叭 / 麥克風 | ✅ | 原廠杜比音效外放，內建麥克風（含 RNNoise 降噪）與主動全雙工 |
-| 電池 / 充電 | ✅ | 電量與充電狀態顯示，小米原裝 67W 充電器約 22.5W 快充，支援 80% 充電上限 |
-| 攝影機 | ✅ | Photo Booth 前置即時預覽，前後攝影機錄影 |
-| 視訊硬體解碼 | ✅ | Iris 視訊核心 H.264 / HEVC 硬體解碼（Safari、QuickTime、Chrome 流暢播放） |
-| Safari / Chrome GPU 加速 | ✅ | 免參數 WebGL 2 與 WebGPU（Adreno 830 硬體適配） |
-| 多系統切換（Android / macOS / Debian） | ✅ | UniXNU 引導選單三系統切換（不觸碰預留 Windows 分區） |
-| 第三方 Metal 應用相容 | 🔧 | 地圖（Maps）、火炬之光 II 等部分應用視窗黑屏修復中 |
-| 視訊硬體編碼（Iris VPU） | 🔧 | 480p / 1080p H.264 硬體編碼自檢已通過，系統級接入除錯中 |
-| USB 主機 / OTG | 🔧 | 控制器已能啟動，VBUS 供電與外設列舉除錯中 |
-| 外接顯示器（USB-C DP） | 🔧 | 除錯中 |
-| 自動旋轉 | 🔧 | 加速度計資料已通，日常自動旋轉除錯中 |
-| 睡眠與喚醒 | ⏳ | 保護套與電源鍵策略已具備，物理實機待驗證 |
-| FaceTime | ⏳ | 攝影機與麥克風權限已就緒，視訊通話預覽待驗證 |
+| **CPU** · Oryon 8 核 | ✅ | 全核 SMP，與 Android 對齊的頻率曲線，TSENS 溫控限頻 |
+| **GPU** · Adreno 830 原生 Metal（零轉譯） | ✅ | 原生 Metal V2 桌面合成與系統渲染（AIR → NIR → IR3 → PM4，無 Turnip/Vulkan 轉譯層），4 KiB 分頁顯存與 4 GiB 客戶端視窗 |
+| **顯示** · 內建螢幕 120 Hz | ✅ | 120 Hz 更新率、夜覽（DSPP PCC）、自動亮度、原生截圖 |
+| **儲存** · UFS / APFS 持久安裝 | ✅ | 從內建 UFS 啟動與持久安裝，Data 盤保留，並行讀寫與寫回加速 |
+| **輸入** · 觸控螢幕 | ✅ | 原生內建多指手勢（點按、長按、捲動、雙指縮放、旋轉、防誤觸），綁定內建顯示器 |
+| **輸入** · 鍵盤保護套 / 觸控板 | ✅ | 原生打字與觸控板，登入視窗與引導選單均可用 |
+| **網絡** · Wi-Fi | ✅ | 開機自動連線、開關控制、斷線自動重連 |
+| **無線** · 藍牙 | ✅ | 藍牙鍵盤、藍牙滑鼠/觸控板、藍牙耳機與音箱音訊、手機配對 |
+| **生態** · 隔空投送 / 接力 | ✅ | AirDrop（AWDL）雙向傳輸、接力等蘋果生態功能 |
+| **音訊** · 喇叭 / 麥克風 | ✅ | 原廠杜比音效外放，內建麥克風（含 RNNoise 降噪）與主動全雙工 |
+| **電源** · 電池與充電 | ✅ | 電量與充電狀態顯示，小米原裝 67W 充電器約 22.5W 快充，支援 80% 充電上限 |
+| **影像** · 攝影機 | ✅ | Photo Booth 前置即時預覽，前後攝影機錄影 |
+| **媒體** · 視訊硬體解碼 | ✅ | Iris 視訊核心 H.264 / HEVC 硬體解碼（Safari、QuickTime、Chrome 流暢播放） |
+| **瀏覽器** · Safari / Chrome GPU 加速 | ✅ | 免參數 WebGL 2 與 WebGPU（Adreno 830 硬體適配） |
+| **引導** · 三系統切換（Android / macOS / Debian） | ✅ | UniXNU 引導選單三系統切換（不觸碰預留 Windows 分區） |
+| **應用** · 第三方 Metal 應用相容 | 🔧 | 地圖（Maps）、火炬之光 II 等部分應用視窗黑屏修復中 |
+| **媒體** · 視訊硬體編碼（Iris VPU） | 🔧 | 480p / 1080p H.264 硬體編碼自檢已通過，系統級接入除錯中 |
+| **輸入** · USB 主機 / OTG | 🔧 | 控制器已能啟動，VBUS 供電與外設列舉除錯中 |
+| **顯示** · 外接顯示器（USB-C DP） | 🔧 | 除錯中 |
+| **輸入** · 自動旋轉 | 🔧 | 加速度計資料已通，日常自動旋轉除錯中 |
+| **電源** · 睡眠與喚醒 | ⏳ | 保護套與電源鍵策略已具備，物理實機待驗證 |
+| **影像** · FaceTime | ⏳ | 攝影機與麥克風權限已就緒，視訊通話預覽待驗證 |
 
-✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。目前僅在小米平板 8 Pro（原廠 ROM OS3.0.303.0 / OS4.0.5）上驗證過；不支援 144 Hz、指紋與 NPU。
+✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證
+
+支援範圍：小米平板 8 Pro · 原廠 ROM OS3.0.303.0 / OS4.0.5 · 不支援 144 Hz、指紋與 NPU。
 
 ## 快速開始
 
 完整步驟見 **[安裝教學](docs/zh-CN/install.md)**。大致流程如下：
 
-1. 先跑 [`tools/doctor.sh`](tools/doctor.sh) 檢查環境和輸入雜湊。
-2. 從你自己下載的 macOS IPSW 和裝置原廠分割區提取 Apple / 高通檔案（本倉庫不散布這些檔案）。
-3. 用 [`tools/gen-identity.py`](tools/gen-identity.py)（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）為本機生成獨立的序列號、MAC 前綴和平台 UUID。
-4. 用 [`tools/install-volatile.py`](tools/install-volatile.py)（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)）：自動偵測 12 / 16 / 24 GB 記憶體、驗證 SHA-256 並印出確切的 `fastboot boot` 命令。
-5. 先用 `fastboot boot` 以 RAM 開機測試，不寫入 UFS。
+```bash
+bash tools/doctor.sh
+python3 tools/gen-identity.py
+python3 tools/install-volatile.py
+fastboot boot boot-piano-macos-ram-<variant>.img
+```
 
-`build.sh`、`verify.sh` 與容器化建置仍在進行中，見 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
+- [`tools/gen-identity.py`](tools/gen-identity.py)（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）：生成序列號、MAC 前綴和平台 UUID。
+- [`tools/install-volatile.py`](tools/install-volatile.py)（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)）：自動偵測 12 / 16 / 24 GB 記憶體、驗證 SHA-256 並印出確切的 `fastboot boot` 命令。
 
 > [!IMPORTANT]
 > 每台裝置都必須用 `gen-identity.py` 生成自己的身分。不要複製別人的 `config/machine.env`，也不要把自己的提交到倉庫（該檔案權限為 0600，已被 `.gitignore` 排除）。
+
+`build.sh`、`verify.sh` 與容器化建置仍在進行中，見 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
 
 ## 儲存庫結構
 
 | 路徑 | 內容 |
 | --- | --- |
-| [`tools/`](tools/) | 建置與驗證工具：[`doctor.sh`](tools/doctor.sh)、[`gen-identity.py`](tools/gen-identity.py)（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）、[`install-volatile.py`](tools/install-volatile.py)、[`repro-check.py`](tools/repro-check.py) 已就緒；`build.sh` / `verify.sh` 正在準備中 |
+| [`tools/`](tools/) | 建置與驗證工具：`doctor.sh`、`gen-identity.py`（[直接下載](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）、`install-volatile.py`、`repro-check.py` 已就緒；`build.sh` / `verify.sh` 正在準備中 |
 | [`docs/`](docs/) | 文件：安裝教學、跑分、可重現建置計畫與證據 |
 | [`config/`](config/) | 每機設定範本（`machine.env.example`） |
 | [`reviews/`](reviews/) | 審查記錄 |
@@ -116,13 +139,20 @@ fix13 上 GPU Metal 為 12,022，11 個子測試全部通過。轉譯路徑的�
 
 ## 致謝
 
-本專案站在這些開源專案的肩膀上（按字母排序）：[AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux)（XNU/Linux 引導與核心參考）、[apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)（Apple 開放原始碼 XNU）、[Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 核心、KC 工具鏈與 seed 血統）、[gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal)（原生零轉譯 Metal 參考）、[IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common)（Sm8750Platform 工具包）、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)（裝置原始碼基座）、[mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa)（freedreno / ir3 / adreno_pm4 設計參考）、[mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng)（UniXNU-sheng 分支參考）、[Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)（UEFI 韌體框架）、[ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson)（GPU / 著色器管線參考）、[slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI)（SunUEFI 啟動與分區命名來源）、[Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3)（AIR → IR3 著色器編譯參考）、[Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno)（Adreno 驅動參考）、[sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（`gen-identity.py` 與文件格式參考）、[torvalds/linux](https://github.com/torvalds/linux)（`drm/msm` / `dma-buf` / `fastrpc` 設計參考）、[UniXNU](https://github.com/UniXNU/UniXNU)（組織：UniXNU、NativeMetal、Ath12kWifi、DarwinBoot、ArmDTPlatform、AdrenoMetal、GopFramebuffer、UniXNU-sm8550-common）、[u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver)（WCN7860 Wi-Fi 驅動參考）、[yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（Adreno 830 / SM8750 參考）、[yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline)（主線 Linux 核心參考）、[zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)（AirDrop / AWDL 協定參考），以及所有貢獻者。完整列表見 `refs/INDEX.md`。
+| 領域 | 專案與說明 |
+| --- | --- |
+| **核心、引導與工具鏈** | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)（Apple 開放原始碼 XNU） · [Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 核心、KC 工具鏈與 seed 血統） · [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)（UEFI 韌體框架） · [UniXNU](https://github.com/UniXNU/UniXNU)（組織：UniXNU、NativeMetal、Ath12kWifi、DarwinBoot、ArmDTPlatform、AdrenoMetal、GopFramebuffer、UniXNU-sm8550-common） · [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux)（XNU/Linux 引導與核心參考） · [mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng)（UniXNU-sheng 分支參考） · [torvalds/linux](https://github.com/torvalds/linux)（`drm/msm` / `dma-buf` / `fastrpc` 設計參考） |
+| **GPU 與原生 Metal 管線** | [gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal)（原生零轉譯 Metal 參考） · [mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa)（freedreno / ir3 / adreno_pm4 設計參考） · [Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3)（AIR → IR3 著色器編譯參考） · [Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno)（Adreno 驅動參考） · [ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson)（GPU / 著色器管線參考） |
+| **裝置基座與無線/生態驅動** | [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)（裝置原始碼基座） · [IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common)（Sm8750Platform 工具包） · [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（Adreno 830 / SM8750 參考） · [yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline)（主線 Linux 核心參考） · [u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver)（WCN7860 Wi-Fi 驅動參考） · [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)（AirDrop / AWDL 協定參考） · [slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI)（SunUEFI 啟動與分區命名來源） |
+| **工具與社群參考** | [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（`gen-identity.py` 與文件格式參考） |
+
+以及所有貢獻者。完整列表見 `refs/INDEX.md`。
 
 ## 授權
 
 本專案原創程式碼以 [MIT 授權](LICENSE) 發布，第三方程式碼說明見 [NOTICE](NOTICE)。各原始檔案以檔案頭標註的授權為準。
 
-## 捐贈
+## 支援與贊賞
 
 如果這個專案對你有幫助，歡迎請作者喝杯咖啡：
 

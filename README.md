@@ -10,6 +10,14 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/SoC-SM8750%20Snapdragon%208%20Elite-111827?style=flat-square" alt="SM8750">
+  <img src="https://img.shields.io/badge/GPU-Adreno%20830%20Native%20Metal%20V2-b45309?style=flat-square" alt="Adreno 830 Native Metal V2">
+  <img src="https://img.shields.io/badge/macOS-27.3%20(26C5035r)-1f2937?style=flat-square" alt="macOS 27.3">
+  <img src="https://img.shields.io/badge/Display-120%20Hz-0f766e?style=flat-square" alt="120 Hz">
+  <img src="https://img.shields.io/badge/License-MIT-374151?style=flat-square" alt="MIT License">
+</p>
+
+<p align="center">
   <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.en.md">English</a>
 </p>
 
@@ -25,11 +33,13 @@
 > [!WARNING]
 > 本项目仍在实验阶段，一切按现状提供。刷机或启动失败可能让设备暂时无法开机，也可能损坏数据，请务必先备份，只在你不介意风险的设备上试用。本项目是社区独立、非营利的开源工作，与 Apple、高通、小米没有任何官方关系。仓库里没有 Apple 系统文件，也没有高通或小米的固件。
 
-## 这是什么
+| 亮点 | 亮点 | 亮点 |
+| --- | --- | --- |
+| **原生零转译 GPU**<br>Metal（AIR）→ NIR → IR3 → PM4 直编，脱离 Turnip / Vulkan 转译层 | **日常生态打通**<br>120 Hz 显示、完整蓝牙（含音频）、AirDrop / 接力、67W / 22.5W 快充 | **安全测试与三系统**<br>`fastboot boot` 零写入测试 + UniXNU 三系统切换（Android / macOS / Debian） |
 
-Snapdragon8Elite-Hackintosh 让 macOS 27 **直接跑在骁龙 8 至尊版（SM8750）平板上**：不用虚拟机，也不借 Linux 宿主。
+## 架构与启动链
 
-```
+```text
 fastboot boot（测试）  ──► RAM 镜像（UEFI FD + k27 内核 + ADT + 载荷）
                               │
                               ▼
@@ -41,69 +51,82 @@ fastboot boot（测试）  ──► RAM 镜像（UEFI FD + k27 内核 + ADT + �
                          ESP 分区载荷 ──► DarwinBoot ──► XNU（EL1）+ 原生驱动
 ```
 
+零转译管线对比：
+
+```text
+本项目： Metal（AIR）→ NIR → IR3 → PM4 → Adreno 830      零 Vulkan / Turnip 开销
+传统路径： Metal → Vulkan / Turnip → IR3 → PM4 → Adreno 830   转译层开销
+```
+
 内核是 Apple 开源 XNU 的 k27 移植线（xnu-12377 + 补丁 0001–0076），由 `UniXNU-xiaomipad8pro` 源码树（`5ba8df86`）构建。驱动基座来自 `lenzhang/UniXNU-xiaomipad8pro`；本项目在此之上增加了 Native Metal V2 原生零转译 GPU 路径（AIR → NIR → IR3 → PM4）、BO/fence 闭环、完整蓝牙和三系统切换等工作。所有 kext 与 macOS 27.3 自带的 kext 一起链接成 Kernel Collection。
 
-**GPU 零转译**是本项目的核心：AIR → NIR → IR3 → PM4 直接编译成 Adreno 830 原生指令，不经过 Turnip/Vulkan 转译层。桌面合成和系统直接跑在原生驱动上。
+## 实测跑分
 
-## 跑分（Geekbench 7，同一台小米平板 8 Pro）
+小米平板 8 Pro 同机实测（Geekbench 7）：
 
-| 项目 | macOS 27.3（本项目，原生零转译） | Debian Linux（同机） | Windows（同机，文档参考） |
-| --- | ---: | ---: | ---: |
-| CPU 单核 | **2,479** | 2,639 | 2,350 |
-| CPU 多核 | **8,717** | 9,326 | 9,000 |
-| GPU Metal | **12,095** | — | 18,800 |
+| 测试项 | macOS 27.3（原生零转译） | 同机参考（Debian / Windows） | 备注与对比 |
+| --- | ---: | ---: | --- |
+| CPU 单核 | **2,479** | Debian `2,639` / Windows `2,350` | 达同机 Debian **93.9%**（fix13 实测日志） |
+| CPU 多核 | **8,717** | Debian `9,326` / Windows `9,000` | 达同机 Debian **93.5%**（fix13 实测日志） |
+| GPU Metal | **12,095** | Windows `18,800`（文档参考） | **100% 原生零转译**；fix13 为 `12,022`（11/11 子项全通过） |
 
-fix13 上 GPU Metal 为 12,022，11 个子测试全部通过。转译路径的历史最高分为 14,387，但主线坚持原生零转译。分数将在正式发布版本上重新实测。测试方法和逐版本优化见[跑分与优化](docs/zh-CN/benchmarks.md)。
+转译路径的历史最高分为 14,387，但主线坚持原生零转译。分数将在正式发布版本上重新实测。测试方法和逐版本优化见[跑分与优化](docs/zh-CN/benchmarks.md)。
 
-## 硬件支持
+## 硬件支持与待办
 
-| 功能 | 状态 | 说明 |
+| 子系统 / 功能 | 状态 | 说明 |
 | --- | :---: | --- |
-| Oryon CPU（8 核） | ✅ | 全核 SMP，与 Android 对齐的频率曲线，TSENS 温控限频 |
-| Adreno 830 原生 Metal（零转译） | ✅ | 原生 Metal V2 桌面合成与系统渲染（AIR → NIR → IR3 → PM4，无 Turnip/Vulkan 转译层），4 KiB 分页显存与 4 GiB 客户端窗口 |
-| 内置屏幕 120 Hz | ✅ | 120 Hz 刷新率、夜览（DSPP PCC）、自动亮度、原生截图 |
-| UFS 存储 / APFS | ✅ | 从内置 UFS 启动与持久安装，Data 盘保留，并发读写与写回加速 |
-| 触摸屏 | ✅ | 原生内置多指手势（点按、长按、滚动、双指缩放、旋转、防误触），绑定内置显示器 |
-| 键盘保护套 / 触控板 | ✅ | 原生打字与触控板，登录窗口与引导菜单均可用 |
-| Wi-Fi | ✅ | 开机自动连接、开关控制、断线自动重连 |
-| 蓝牙 | ✅ | 蓝牙键盘、蓝牙鼠标/触控板、蓝牙耳机与音箱音频、手机配对 |
-| 隔空投送 / 接力 | ✅ | AirDrop（AWDL）双向传输、接力等苹果生态功能 |
-| 扬声器 / 麦克风 | ✅ | 原厂杜比音效外放，内置麦克风（含 RNNoise 降噪）与主动全双工 |
-| 电池 / 充电 | ✅ | 电量与充电状态显示，小米原装 67W 充电器约 22.5W 快充，支持 80% 充电上限 |
-| 摄像头 | ✅ | Photo Booth 前置实时预览，前后摄像头录像 |
-| 视频硬件解码 | ✅ | Iris 视频核心 H.264 / HEVC 硬件解码（Safari、QuickTime、Chrome 流畅播放） |
-| Safari / Chrome GPU 加速 | ✅ | 免参数 WebGL 2 与 WebGPU（Adreno 830 硬件适配） |
-| 多系统切换（Android / macOS / Debian） | ✅ | UniXNU 引导菜单三系统切换（不触碰预留 Windows 分区） |
-| 第三方 Metal 应用兼容 | 🔧 | 地图（Maps）、火炬之光 II 等部分应用窗口黑屏修复中 |
-| 视频硬件编码（Iris VPU） | 🔧 | 480p / 1080p H.264 硬件编码自检已通过，系统级接入调试中 |
-| USB 主机 / OTG | 🔧 | 控制器已能启动，VBUS 供电与外设枚举调试中 |
-| 外接显示器（USB-C DP） | 🔧 | 调试中 |
-| 自动旋转 | 🔧 | 加速度计数据已通，日常自动旋转调试中 |
-| 睡眠与唤醒 | ⏳ | 保护套与电源键策略已具备，物理实机待验证 |
-| FaceTime | ⏳ | 摄像头与麦克风权限已就绪，视频通话预览待验证 |
+| **CPU** · Oryon 8 核 | ✅ | 全核 SMP，与 Android 对齐的频率曲线，TSENS 温控限频 |
+| **GPU** · Adreno 830 原生 Metal（零转译） | ✅ | 原生 Metal V2 桌面合成与系统渲染（AIR → NIR → IR3 → PM4，无 Turnip/Vulkan 转译层），4 KiB 分页显存与 4 GiB 客户端窗口 |
+| **显示** · 内置屏幕 120 Hz | ✅ | 120 Hz 刷新率、夜览（DSPP PCC）、自动亮度、原生截图 |
+| **存储** · UFS / APFS 持久安装 | ✅ | 从内置 UFS 启动与持久安装，Data 盘保留，并发读写与写回加速 |
+| **输入** · 触摸屏 | ✅ | 原生内置多指手势（点按、长按、滚动、双指缩放、旋转、防误触），绑定内置显示器 |
+| **输入** · 键盘保护套 / 触控板 | ✅ | 原生打字与触控板，登录窗口与引导菜单均可用 |
+| **网络** · Wi-Fi | ✅ | 开机自动连接、开关控制、断线自动重连 |
+| **无线** · 蓝牙 | ✅ | 蓝牙键盘、蓝牙鼠标/触控板、蓝牙耳机与音箱音频、手机配对 |
+| **生态** · 隔空投送 / 接力 | ✅ | AirDrop（AWDL）双向传输、接力等苹果生态功能 |
+| **音频** · 扬声器 / 麦克风 | ✅ | 原厂杜比音效外放，内置麦克风（含 RNNoise 降噪）与主动全双工 |
+| **电源** · 电池与充电 | ✅ | 电量与充电状态显示，小米原装 67W 充电器约 22.5W 快充，支持 80% 充电上限 |
+| **影像** · 摄像头 | ✅ | Photo Booth 前置实时预览，前后摄像头录像 |
+| **媒体** · 视频硬件解码 | ✅ | Iris 视频核心 H.264 / HEVC 硬件解码（Safari、QuickTime、Chrome 流畅播放） |
+| **浏览器** · Safari / Chrome GPU 加速 | ✅ | 免参数 WebGL 2 与 WebGPU（Adreno 830 硬件适配） |
+| **引导** · 三系统切换（Android / macOS / Debian） | ✅ | UniXNU 引导菜单三系统切换（不触碰预留 Windows 分区） |
+| **应用** · 第三方 Metal 应用兼容 | 🔧 | 地图（Maps）、火炬之光 II 等部分应用窗口黑屏修复中 |
+| **媒体** · 视频硬件编码（Iris VPU） | 🔧 | 480p / 1080p H.264 硬件编码自检已通过，系统级接入调试中 |
+| **输入** · USB 主机 / OTG | 🔧 | 控制器已能启动，VBUS 供电与外设枚举调试中 |
+| **显示** · 外接显示器（USB-C DP） | 🔧 | 调试中 |
+| **输入** · 自动旋转 | 🔧 | 加速度计数据已通，日常自动旋转调试中 |
+| **电源** · 睡眠与唤醒 | ⏳ | 保护套与电源键策略已具备，物理实机待验证 |
+| **影像** · FaceTime | ⏳ | 摄像头与麦克风权限已就绪，视频通话预览待验证 |
 
-✅ 已在实机验证 · 🔧 调试中 · ⏳ 待验证。目前仅在小米平板 8 Pro（原厂 ROM OS3.0.303.0 / OS4.0.5）上验证过；不支持 144 Hz、指纹与 NPU。
+✅ 已在实机验证 · 🔧 调试中 · ⏳ 待验证
+
+支持范围：小米平板 8 Pro · 原厂 ROM OS3.0.303.0 / OS4.0.5 · 不支持 144 Hz、指纹与 NPU。
 
 ## 快速开始
 
 完整步骤见 **[安装教程](docs/zh-CN/install.md)**。大致流程如下：
 
-1. 先跑 [`tools/doctor.sh`](tools/doctor.sh) 检查环境和输入哈希。
-2. 从你自己下载的 macOS IPSW 和设备原厂分区提取 Apple / 高通文件（本仓库不分发这些文件）。
-3. 用 [`tools/gen-identity.py`](tools/gen-identity.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）为本机生成独立的序列号、MAC 前缀和平台 UUID。
-4. 用 [`tools/install-volatile.py`](tools/install-volatile.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)）：自动检测 12 / 16 / 24 GB 内存、校验 SHA-256 并打印确切的 `fastboot boot` 命令。
-5. 先用 `fastboot boot` 以 RAM 启动测试，不写入 UFS。
+```bash
+bash tools/doctor.sh
+python3 tools/gen-identity.py
+python3 tools/install-volatile.py
+fastboot boot boot-piano-macos-ram-<variant>.img
+```
 
-`build.sh`、`verify.sh` 与容器化构建仍在进行中，见 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
+- [`tools/gen-identity.py`](tools/gen-identity.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）：生成序列号、MAC 前缀和平台 UUID。
+- [`tools/install-volatile.py`](tools/install-volatile.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)）：自动检测 12 / 16 / 24 GB 内存、校验 SHA-256 并打印确切的 `fastboot boot` 命令。
 
 > [!IMPORTANT]
 > 每台设备都必须用 `gen-identity.py` 生成自己的身份。不要复制别人的 `config/machine.env`，也不要把自己的提交到仓库（该文件权限为 0600，已被 `.gitignore` 排除）。
+
+`build.sh`、`verify.sh` 与容器化构建仍在进行中，见 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 | --- | --- |
-| [`tools/`](tools/) | 构建与校验工具：[`doctor.sh`](tools/doctor.sh)、[`gen-identity.py`](tools/gen-identity.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）、[`install-volatile.py`](tools/install-volatile.py)、[`repro-check.py`](tools/repro-check.py) 已就绪；`build.sh` / `verify.sh` 正在准备中 |
+| [`tools/`](tools/) | 构建与校验工具：`doctor.sh`、`gen-identity.py`（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）、`install-volatile.py`、`repro-check.py` 已就绪；`build.sh` / `verify.sh` 正在准备中 |
 | [`docs/`](docs/) | 文档：安装教程、跑分、可复现构建计划与证据 |
 | [`config/`](config/) | 每机配置模板（`machine.env.example`） |
 | [`reviews/`](reviews/) | 审查记录 |
@@ -116,13 +139,20 @@ fix13 上 GPU Metal 为 12,022，11 个子测试全部通过。转译路径的�
 
 ## 致谢
 
-本项目站在这些开源项目的肩膀上（按字母排序）：[AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux)（XNU/Linux 引导与内核参考）、[apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)（Apple 开源 XNU）、[Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 内核、KC 工具链与 seed 血统）、[gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal)（原生零转译 Metal 参考）、[IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common)（Sm8750Platform 工具包）、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)（设备源码基座）、[mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa)（freedreno / ir3 / adreno_pm4 设计参考）、[mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng)（UniXNU-sheng 分支参考）、[Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)（UEFI 固件框架）、[ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson)（GPU / 着色器管线参考）、[slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI)（SunUEFI 启动与分区命名来源）、[Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3)（AIR → IR3 着色器编译参考）、[Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno)（Adreno 驱动参考）、[sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（`gen-identity.py` 与文档格式参考）、[torvalds/linux](https://github.com/torvalds/linux)（`drm/msm` / `dma-buf` / `fastrpc` 设计参考）、[UniXNU](https://github.com/UniXNU/UniXNU)（组织：UniXNU、NativeMetal、Ath12kWifi、DarwinBoot、ArmDTPlatform、AdrenoMetal、GopFramebuffer、UniXNU-sm8550-common）、[u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver)（WCN7860 Wi-Fi 驱动参考）、[yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（Adreno 830 / SM8750 参考）、[yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline)（主线 Linux 内核参考）、[zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)（AirDrop / AWDL 协议参考），以及所有贡献者。完整列表见 `refs/INDEX.md`。
+| 领域 | 项目与说明 |
+| --- | --- |
+| **内核、引导与工具链** | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu)（Apple 开源 XNU） · [Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 内核、KC 工具链与 seed 血统） · [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)（UEFI 固件框架） · [UniXNU](https://github.com/UniXNU/UniXNU)（组织：UniXNU、NativeMetal、Ath12kWifi、DarwinBoot、ArmDTPlatform、AdrenoMetal、GopFramebuffer、UniXNU-sm8550-common） · [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux)（XNU/Linux 引导与内核参考） · [mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng)（UniXNU-sheng 分支参考） · [torvalds/linux](https://github.com/torvalds/linux)（`drm/msm` / `dma-buf` / `fastrpc` 设计参考） |
+| **GPU 与原生 Metal 管线** | [gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal)（原生零转译 Metal 参考） · [mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa)（freedreno / ir3 / adreno_pm4 设计参考） · [Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3)（AIR → IR3 着色器编译参考） · [Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno)（Adreno 驱动参考） · [ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson)（GPU / 着色器管线参考） |
+| **设备基座与无线/生态驱动** | [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)（设备源码基座） · [IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common)（Sm8750Platform 工具包） · [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（Adreno 830 / SM8750 参考） · [yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline)（主线 Linux 内核参考） · [u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver)（WCN7860 Wi-Fi 驱动参考） · [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)（AirDrop / AWDL 协议参考） · [slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI)（SunUEFI 启动与分区命名来源） |
+| **工具与社区参考** | [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)（`gen-identity.py` 与文档格式参考） |
+
+以及所有贡献者。完整列表见 `refs/INDEX.md`。
 
 ## 许可证
 
 本项目原创代码以 [MIT 许可证](LICENSE) 发布，第三方代码说明见 [NOTICE](NOTICE)。各源文件以文件头标注的许可证为准。
 
-## 捐赠
+## 支持与赞赏
 
 如果这个项目对你有帮助，欢迎请作者喝杯咖啡：
 

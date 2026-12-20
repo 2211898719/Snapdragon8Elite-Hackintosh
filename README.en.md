@@ -5,8 +5,16 @@
 <h1 align="center">Snapdragon8Elite-Hackintosh</h1>
 
 <p align="center">
-  <b>macOS 27 booting straight from UEFI on a Snapdragon 8 Elite tablet — native, zero-translation Metal</b><br>
+  <b>Boot macOS 27 straight from UEFI on a Snapdragon 8 Elite tablet — Native Zero-Translation Metal</b><br>
   Xiaomi Pad 8 Pro · SM8750 · 8-core Oryon · Adreno 830 · macOS 27.3 (26C5035r)
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/SoC-SM8750%20Snapdragon%208%20Elite-111827?style=flat-square" alt="SM8750">
+  <img src="https://img.shields.io/badge/GPU-Adreno%20830%20Native%20Metal%20V2-b45309?style=flat-square" alt="Adreno 830 Native Metal V2">
+  <img src="https://img.shields.io/badge/macOS-27.3%20(26C5035r)-1f2937?style=flat-square" alt="macOS 27.3">
+  <img src="https://img.shields.io/badge/Display-120%20Hz-0f766e?style=flat-square" alt="120 Hz">
+  <img src="https://img.shields.io/badge/License-MIT-374151?style=flat-square" alt="MIT License">
 </p>
 
 <p align="center">
@@ -25,11 +33,13 @@
 > [!WARNING]
 > This project is still experimental and is provided as is. A failed flash or boot can leave your device temporarily unbootable or damage your data, so back up first and only try it on a device you can afford to risk. This is independent, non-profit, open-source community work with no official connection to Apple, Qualcomm or Xiaomi. The repository contains no Apple system files and no Qualcomm or Xiaomi firmware.
 
-## What is it
+| Highlights | Highlights | Highlights |
+| --- | --- | --- |
+| **Zero-translation GPU**<br>Metal (AIR) → NIR → IR3 → PM4, compiled directly, no Turnip / Vulkan translation layer | **Everyday ecosystem**<br>120 Hz display, full Bluetooth (including audio), AirDrop / Handoff, 67W / 22.5W fast charging | **Safe testing & three systems**<br>Zero-write `fastboot boot` testing + UniXNU three-system switching (Android / macOS / Debian) |
 
-Snapdragon8Elite-Hackintosh runs macOS 27 **directly on a Snapdragon 8 Elite (SM8750) tablet**: no virtual machine, no Linux host.
+## Architecture & Boot Chain
 
-```
+```text
 fastboot boot (testing)  ──► RAM image (UEFI FD + k27 kernel + ADT + payload)
                               │
                               ▼
@@ -41,89 +51,108 @@ Disk install            ──► ABL → BootShim + UniXNU FD → boot menu (un
                          ESP partition payload ──► DarwinBoot ──► XNU (EL1) + native drivers
 ```
 
+Zero-translation pipeline comparison:
+
+```text
+This project: Metal (AIR) → NIR → IR3 → PM4 → Adreno 830      Zero Vulkan / Turnip overhead
+Traditional:  Metal → Vulkan / Turnip → IR3 → PM4 → Adreno 830  Translation-layer overhead
+```
+
 The kernel is the k27 port of Apple's open-source XNU (xnu-12377 + patches 0001–0076), built from the `UniXNU-xiaomipad8pro` source tree (`5ba8df86`). The driver base comes from `lenzhang/UniXNU-xiaomipad8pro`; this project adds the Native Metal V2 zero-translation GPU path (AIR → NIR → IR3 → PM4), the BO/fence closure, full Bluetooth and three-system switching on top. All kexts are linked into a Kernel Collection together with the kexts shipped with macOS 27.3.
 
-**GPU zero translation** is the core of this project: AIR → NIR → IR3 → PM4 are compiled directly to native Adreno 830 instructions, with no Turnip/Vulkan translation layer. Desktop compositing and the system run directly on the native driver.
+## Benchmarks
 
-## Benchmarks (Geekbench 7, same Xiaomi Pad 8 Pro)
+Measured on the same Xiaomi Pad 8 Pro (Geekbench 7):
 
-| Item | macOS 27.3 (this project, native zero-translation) | Debian Linux (same device) | Windows (same device, documentation reference) |
-| --- | ---: | ---: | ---: |
-| CPU single-core | **2,479** | 2,639 | 2,350 |
-| CPU multi-core | **8,717** | 9,326 | 9,000 |
-| GPU Metal | **12,095** | — | 18,800 |
+| Test | macOS 27.3 (native zero-translation) | Same-device reference (Debian / Windows) | Notes & comparison |
+| --- | ---: | ---: | --- |
+| CPU single-core | **2,479** | Debian `2,639` / Windows `2,350` | **93.9%** of same-device Debian (fix13 measured log) |
+| CPU multi-core | **8,717** | Debian `9,326` / Windows `9,000` | **93.5%** of same-device Debian (fix13 measured log) |
+| GPU Metal | **12,095** | Windows `18,800` (documentation reference) | **100% native zero-translation**; fix13 was `12,022` (11/11 subtests passed) |
 
-On fix13 the GPU Metal score was 12,022 with all 11 subtests passing. The highest translation-path score on record is 14,387, but the main line stays native zero-translation. Scores will be re-run on the final release. Methodology and per-version optimization notes are in [Benchmarks](docs/zh-CN/benchmarks.md).
+The historical translation-path peak was 14,387, but the main line stays native zero-translation. Scores will be re-run on the final release. Methodology and per-version optimization notes are in [Benchmarks](docs/zh-CN/benchmarks.md).
 
-## Hardware support
+## Hardware Support & Roadmap
 
-| Feature | Status | Notes |
+| Subsystem / Feature | Status | Notes |
 | --- | :---: | --- |
-| Oryon CPU (8 cores) | ✅ | Full SMP, Android-aligned frequency curve, TSENS thermal throttling |
-| Adreno 830 native Metal (zero translation) | ✅ | Native Metal V2 desktop compositing and system rendering (AIR → NIR → IR3 → PM4, no Turnip/Vulkan translation layer), 4 KiB paged VRAM and 4 GiB client window |
-| Built-in display 120 Hz | ✅ | 120 Hz refresh rate, Night Shift (DSPP PCC), auto brightness, native screenshots |
-| UFS storage / APFS | ✅ | Boots and persistent installs from built-in UFS, Data volume preserved, concurrent read/write and write-back acceleration |
-| Touchscreen | ✅ | Native built-in multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection), bound to the built-in display |
-| Keyboard cover / trackpad | ✅ | Native typing and trackpad, usable in the login window and boot menu |
-| Wi-Fi | ✅ | Auto-connect on boot, toggle control, automatic reconnect |
-| Bluetooth | ✅ | Bluetooth keyboard, mouse/trackpad, headphone/speaker audio, phone pairing |
-| AirDrop / Handoff | ✅ | AirDrop (AWDL) bidirectional transfer, Handoff and other Apple ecosystem features |
-| Speakers / microphone | ✅ | Stock Dolby audio output, built-in microphone (with RNNoise noise reduction) and active full-duplex |
-| Battery / charging | ✅ | Battery and charging status, about 22.5 W fast charging with the stock Xiaomi 67W charger, 80% charge limit supported |
-| Camera | ✅ | Photo Booth front-camera live preview, front and rear video recording |
-| Hardware video decoding | ✅ | Iris video core H.264 / HEVC hardware decoding (smooth Safari, QuickTime, Chrome playback) |
-| Safari / Chrome GPU acceleration | ✅ | Parameter-free WebGL 2 and WebGPU (Adreno 830 hardware adaptation) |
-| Multi-system switching (Android / macOS / Debian) | ✅ | UniXNU boot menu three-system switching (reserved Windows partition untouched) |
-| Third-party Metal app compatibility | 🔧 | Some apps (Maps, Torchlight II) still have black-screen windows being fixed |
-| Hardware video encoding (Iris VPU) | 🔧 | 480p / 1080p H.264 hardware encoding self-tests pass; system-level integration in debugging |
-| USB host / OTG | 🔧 | Controller starts; VBUS power and device enumeration in debugging |
-| External display (USB-C DP) | 🔧 | In debugging |
-| Auto-rotation | 🔧 | Accelerometer data flows; everyday auto-rotation in debugging |
-| Sleep and wake | ⏳ | Cover and power-key policies in place; physical hardware verification pending |
-| FaceTime | ⏳ | Camera and microphone permissions ready; video-call preview pending verification |
+| **CPU** · Oryon 8 cores | ✅ | Full SMP, Android-aligned frequency curve, TSENS thermal throttling |
+| **GPU** · Adreno 830 native Metal (zero translation) | ✅ | Native Metal V2 desktop compositing and system rendering (AIR → NIR → IR3 → PM4, no Turnip/Vulkan translation layer), 4 KiB paged VRAM and 4 GiB client window |
+| **Display** · Built-in display 120 Hz | ✅ | 120 Hz refresh rate, Night Shift (DSPP PCC), auto brightness, native screenshots |
+| **Storage** · UFS / APFS persistent install | ✅ | Boots and persistent installs from built-in UFS, Data volume preserved, concurrent read/write and write-back acceleration |
+| **Input** · Touchscreen | ✅ | Native built-in multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection), bound to the built-in display |
+| **Input** · Keyboard cover / trackpad | ✅ | Native typing and trackpad, usable in the login window and boot menu |
+| **Network** · Wi-Fi | ✅ | Auto-connect on boot, toggle control, automatic reconnect |
+| **Wireless** · Bluetooth | ✅ | Bluetooth keyboard, mouse/trackpad, headphone/speaker audio, phone pairing |
+| **Ecosystem** · AirDrop / Handoff | ✅ | AirDrop (AWDL) bidirectional transfer, Handoff and other Apple ecosystem features |
+| **Audio** · Speakers / microphone | ✅ | Stock Dolby audio output, built-in microphone (with RNNoise noise reduction) and active full-duplex |
+| **Power** · Battery & charging | ✅ | Battery and charging status, about 22.5 W fast charging with the stock Xiaomi 67W charger, 80% charge limit supported |
+| **Imaging** · Camera | ✅ | Photo Booth front-camera live preview, front and rear video recording |
+| **Media** · Hardware video decoding | ✅ | Iris video core H.264 / HEVC hardware decoding (smooth Safari, QuickTime, Chrome playback) |
+| **Browser** · Safari / Chrome GPU acceleration | ✅ | Parameter-free WebGL 2 and WebGPU (Adreno 830 hardware adaptation) |
+| **Boot** · Multi-system switching (Android / macOS / Debian) | ✅ | UniXNU boot menu three-system switching (reserved Windows partition untouched) |
+| **Apps** · Third-party Metal app compatibility | 🔧 | Some apps (Maps, Torchlight II) still have black-screen windows being fixed |
+| **Media** · Hardware video encoding (Iris VPU) | 🔧 | 480p / 1080p H.264 hardware encoding self-tests pass; system-level integration in debugging |
+| **Input** · USB host / OTG | 🔧 | Controller starts; VBUS power and device enumeration in debugging |
+| **Display** · External display (USB-C DP) | 🔧 | In debugging |
+| **Input** · Auto-rotation | 🔧 | Accelerometer data flows; everyday auto-rotation in debugging |
+| **Power** · Sleep and wake | ⏳ | Cover and power-key policies in place; physical hardware verification pending |
+| **Imaging** · FaceTime | ⏳ | Camera and microphone permissions ready; video-call preview pending verification |
 
-✅ Verified on real hardware · 🔧 In debugging · ⏳ To be verified. Verified only on the Xiaomi Pad 8 Pro (stock ROM OS3.0.303.0 / OS4.0.5); 144 Hz, fingerprint and NPU are not supported.
+✅ Verified on real hardware · 🔧 In debugging · ⏳ To be verified
 
-## Quick start
+Supported scope: Xiaomi Pad 8 Pro · stock ROM OS3.0.303.0 / OS4.0.5 · 144 Hz, fingerprint and NPU are not supported.
+
+## Quick Start
 
 Full steps are in the **[Installation guide](docs/zh-CN/install.md)**. Roughly:
 
-1. Run [`tools/doctor.sh`](tools/doctor.sh) to check the environment and input hashes.
-2. Extract Apple / Qualcomm files yourself from a macOS IPSW you download and from your own device's stock partitions (this repository does not distribute them).
-3. Generate a unique identity for this machine with [`tools/gen-identity.py`](tools/gen-identity.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)) (serial number, MAC prefix and platform UUID).
-4. Run [`tools/install-volatile.py`](tools/install-volatile.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)): auto-detects 12 / 16 / 24 GB RAM, verifies SHA-256, and prints the exact `fastboot boot` command.
-5. Test first with `fastboot boot` (RAM boot, no UFS writes).
+```bash
+bash tools/doctor.sh
+python3 tools/gen-identity.py
+python3 tools/install-volatile.py
+fastboot boot boot-piano-macos-ram-<variant>.img
+```
 
-`build.sh`, `verify.sh` and the containerized build are in progress — see [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md).
+- [`tools/gen-identity.py`](tools/gen-identity.py) ([direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)): generates serial number, MAC prefix and platform UUID.
+- [`tools/install-volatile.py`](tools/install-volatile.py) ([direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)): auto-detects 12 / 16 / 24 GB RAM, verifies SHA-256, and prints the exact `fastboot boot` command.
 
 > [!IMPORTANT]
 > Every device must generate its own identity with `gen-identity.py`. Never copy someone else's `config/machine.env`, and never commit your own (it is mode 0600 and excluded by `.gitignore`).
 
-## Repository layout
+`build.sh`, `verify.sh` and the containerized build are in progress — see [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md).
+
+## Repository Layout
 
 | Path | Contents |
 | --- | --- |
-| [`tools/`](tools/) | Build and verification tools: [`doctor.sh`](tools/doctor.sh), [`gen-identity.py`](tools/gen-identity.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)), [`install-volatile.py`](tools/install-volatile.py), [`repro-check.py`](tools/repro-check.py) ready; `build.sh` / `verify.sh` in progress |
+| [`tools/`](tools/) | Build and verification tools: `doctor.sh`, `gen-identity.py` ([direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)), `install-volatile.py`, `repro-check.py` ready; `build.sh` / `verify.sh` in progress |
 | [`docs/`](docs/) | Documentation: installation guide, benchmarks, reproducible-build plan and evidence |
 | [`config/`](config/) | Per-machine config template (`machine.env.example`) |
 | [`reviews/`](reviews/) | Review records |
 | [`refs/INDEX.md`](refs/INDEX.md) | Pinned upstream reference snapshot index |
 | [`src/UniXNU-xiaomipad8pro/`](src/UniXNU-xiaomipad8pro/) | Device source (submodule, full history kept) |
-| `out/` | Build output (not committed) |
 
 ## Contributing
 
-Feedback goes through [GitHub Issues](https://github.com/mccding/Snapdragon8Elite-Hackintosh/issues) and contributions through pull requests. Every PR must pass `doctor.sh → build.sh → verify.sh`, update `inventory.json`, pass `tools/repro-check.py`, and contain no binaries or personal data; device-related changes must attach RAM-boot test evidence. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Feedback goes to [GitHub Issues](https://github.com/mccding/Snapdragon8Elite-Hackintosh/issues) and contributions via pull requests. Every PR must pass `doctor.sh → build.sh → verify.sh`, update `inventory.json`, pass `tools/repro-check.py`, and contain no binaries or personal data; device changes need RAM-boot evidence. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
-This project stands on the shoulders of these open-source projects (alphabetical): [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux) (XNU/Linux boot and kernel reference), [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) (Apple open-source XNU), [Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) (k27 kernel, KC toolchain, and seed lineage), [gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal) (native zero-translation Metal reference), [IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common) (Sm8750Platform kits), [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) (device source base), [mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa) (freedreno / ir3 / adreno_pm4 design reference), [mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng) (UniXNU-sheng branch reference), [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) (UEFI firmware framework), [ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson) (GPU / shader pipeline reference), [slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI) (SunUEFI boot and partition naming origin), [Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3) (AIR → IR3 shader compilation reference), [Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno) (Adreno driver reference), [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) (`gen-identity.py` and document format reference), [torvalds/linux](https://github.com/torvalds/linux) (`drm/msm` / `dma-buf` / `fastrpc` design reference), [UniXNU](https://github.com/UniXNU/UniXNU) (organization: UniXNU, NativeMetal, Ath12kWifi, DarwinBoot, ArmDTPlatform, AdrenoMetal, GopFramebuffer, UniXNU-sm8550-common), [u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver) (WCN7860 Wi-Fi driver reference), [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (Adreno 830 / SM8750 reference), [yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline) (mainline Linux kernel reference), [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) (AirDrop / AWDL protocol reference), and all contributors. Full list: `refs/INDEX.md`.
+| Area | Projects & notes |
+| --- | --- |
+| **Kernel, boot & toolchain** | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) (Apple open-source XNU) · [Droid-VM/macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) (k27 kernel, KC toolchain, and seed lineage) · [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) (UEFI firmware framework) · [UniXNU](https://github.com/UniXNU/UniXNU) (organization: UniXNU, NativeMetal, Ath12kWifi, DarwinBoot, ArmDTPlatform, AdrenoMetal, GopFramebuffer, UniXNU-sm8550-common) · [AFK-surf/xnulinux](https://github.com/AFK-surf/xnulinux) (XNU/Linux boot and kernel reference) · [mccding/UniXNU-sheng](https://github.com/mccding/UniXNU-sheng) (UniXNU-sheng branch reference) · [torvalds/linux](https://github.com/torvalds/linux) (`drm/msm` / `dma-buf` / `fastrpc` design reference) |
+| **GPU & native Metal pipeline** | [gdsjzh/SnapMetal](https://github.com/gdsjzh/SnapMetal) (native zero-translation Metal reference) · [mesa/mesa](https://gitlab.freedesktop.org/mesa/mesa) (freedreno / ir3 / adreno_pm4 design reference) · [Snapintosh/air2ir3](https://github.com/Snapintosh/air2ir3) (AIR → IR3 shader compilation reference) · [Snapintosh/SnapAdreno](https://github.com/Snapintosh/SnapAdreno) (Adreno driver reference) · [ry-diffusion/Crimson](https://github.com/ry-diffusion/Crimson) (GPU / shader pipeline reference) |
+| **Device base & wireless / ecosystem drivers** | [lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro) (device source base) · [IssacL04/UniXNU-sm8750-common](https://github.com/IssacL04/UniXNU-sm8750-common) (Sm8750Platform kits) · [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (Adreno 830 / SM8750 reference) · [yzddmr6/xiaomipad-8pro-mainline](https://github.com/yzddmr6/xiaomipad-8pro-mainline) (mainline Linux kernel reference) · [u0er/Unixnu-WCN7860-WiFiDriver](https://github.com/u0er/Unixnu-WCN7860-WiFiDriver) (WCN7860 Wi-Fi driver reference) · [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) (AirDrop / AWDL protocol reference) · [slwyts/Project-SunUEFI](https://github.com/slwyts/Project-SunUEFI) (SunUEFI boot and partition naming origin) |
+| **Tools & community references** | [sqlsec/Snapdragon-Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) (`gen-identity.py` and document format reference) |
+
+And all contributors. Full list: `refs/INDEX.md`.
 
 ## License
 
 This project's original code is released under the [MIT License](LICENSE); third-party code is described in [NOTICE](NOTICE). Each source file follows the license in its header.
 
-## Donation
+## Support
 
 If this project helps you, consider buying the author a coffee:
 
