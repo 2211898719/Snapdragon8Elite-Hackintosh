@@ -442,7 +442,7 @@ def exact_store_mode(args):
     return modes[0] if modes else '0'
 
 
-def macos_payload(work, kc, trust, seed, adt, utc, extra_ram=False):
+def macos_payload(work, kc, trust, seed, adt, utc, extra_ram=False, profile=None):
     stage = work / 'macos-stage'
     payloads = stage / 'EFI/UniXNU/Payloads'
     payloads.mkdir(parents=True)
@@ -466,10 +466,17 @@ def macos_payload(work, kc, trust, seed, adt, utc, extra_ram=False):
             raise SystemExit(f'--extra-ram: {error}') from error
     # PIANO_EXTRA_ARGS: more kernel arguments for one test image (e.g. piano-usb=2, docs/drivers/usb-device-debug.md).
     extra = os.environ.get('PIANO_EXTRA_ARGS', '').split()
-    store = {'data-persist', 'data-store-replace', 'data-store-flatten'} & {x.split('=', 1)[0] for x in extra}
+    profile_extra = []
+    if profile:
+        profile_module = importlib.util.spec_from_file_location('profile_args', DEVICE / 'tooling/adt/profile_args.py')
+        profile_args = importlib.util.module_from_spec(profile_module)
+        profile_module.loader.exec_module(profile_args)
+        profile_extra = profile_args.load_profile(profile, os.environ)
+    store = {'data-persist', 'data-store-lba', 'data-store-replace', 'data-store-flatten'} & {x.split('=', 1)[0] for x in extra}
     if store:
-        raise SystemExit(f'PIANO_EXTRA_ARGS: {", ".join(sorted(store))}: use PIANO_DATA_PERSIST / PIANO_DATA_STORE_REPLACE / '
-                         'PIANO_DATA_STORE_FLATTEN (checked against the installed seed, docs/data-store.md)')
+        raise SystemExit(f'PIANO_EXTRA_ARGS: {", ".join(sorted(store))}: use managed data-store options, not extra arguments')
+    if profile:
+        extra = profile_args.merge_args(profile_extra, extra)
     # PIANO_EXACT_ARGS: an installed entry's arguments verbatim (tooling/k273/build-dual-esp.py's record "k273.cmdline"), for the RAM
     # test of that entry: its data-persist (and data-store-lba) checked as PIANO_DATA_PERSIST's would be, PIANO_EXTRA_ARGS after it
     # (e.g. piano-reset-after=N piano-reset-to=bootloader), the 1-CPU entry with cpus=1 for sheng-smp=1.
@@ -488,9 +495,18 @@ def macos_payload(work, kc, trust, seed, adt, utc, extra_ram=False):
         persist, store_record = data_store_args(seed, kc, base, exact_mode=mode)
         base += persist
     else:
-        persist, store_record = data_store_args(seed, kc, extra)
-        base = deny_exec(fast_boot(K27_ARGS, extra), extra, deny_exec_env())
-        base = [x for x in base if not x.startswith('data-persist=')] + persist + [f'droidvm-utc={utc}'] + extra
+        # --profile is the daily-driver line: the profile's own arguments (merged with PIANO_EXTRA_ARGS above), never the
+        # bringup K27_ARGS set (-v, debug=0x14e, droidvm-tz, native-ufs-diagnostics stay out). A profile build asks for
+        # data-persist=2 unless PIANO_DATA_PERSIST explicitly overrides it (0: a volatile RAM test, no store LBA needed).
+        if profile:
+            exact_mode = '2' if os.environ.get('PIANO_DATA_PERSIST') is None else None
+            persist, store_record = data_store_args(seed, kc, extra, exact_mode=exact_mode)
+            base = deny_exec(extra, (), deny_exec_env())
+            base = [x for x in base if x.split('=', 1)[0] != 'data-persist'] + persist + [f'droidvm-utc={utc}']
+        else:
+            persist, store_record = data_store_args(seed, kc, extra)
+            base = deny_exec(fast_boot(K27_ARGS, extra), extra, deny_exec_env())
+            base = [x for x in base if not x.startswith('data-persist=')] + persist + [f'droidvm-utc={utc}'] + extra
     one, smp, tail = boot_entry_args(ba, base, force=os.environ.get('PIANO_BOOT_ARGS_SPLIT', '0') == '1')
     boot_args = None
     if tail:
@@ -587,6 +603,8 @@ def main():
     p.add_argument('--seed', type=Path)
     p.add_argument('--adt', type=Path)
     p.add_argument('--extra-ram', action='store_true', help='add the shared extra-RAM reservation placeholder to the payload ADT')
+    p.add_argument('--profile', type=Path, default=Path(os.environ['PIANO_PROFILE']) if os.environ.get('PIANO_PROFILE') else None,
+                   help='public boot profile TOML (also PIANO_PROFILE)')
     p.add_argument('--utc', type=int, default=int(time.time()))
     a = p.parse_args()
     macos_inputs = (a.kc, a.trust, a.seed, a.adt)
@@ -601,8 +619,8 @@ def main():
               'fd': {'file': a.fd.name, 'name': a.fd_name, 'sha256': sha(a.fd)}, 'dtb_sha256': sha(a.dtb),
               'mkbootimg_sha256': MKBOOTIMG_SHA256, 'images': {}}
     if a.kc and a.adt:
-        # XNU's RAM window (configs/k27-adt.toml owned_memory_size): an FD whose DarwinBoot lacks firmware/patches/darwinboot/0001
-        # refuses an ADT asking for more than 8 GiB, and the image would not boot.
+        # XNU's RAM window (configs/k27-adt.toml owned_memory_size): an FD without the patched DarwinBoot bound refuses requests
+        # above 8 GiB, and the image would not boot.
         common = persist_common()
         window, bound = common.adt_ram_window(a.adt), common.fd_ram_window(a.fd)
         if window is not None and window > bound:
@@ -617,7 +635,7 @@ def main():
         report['images'][image.name] = {**info, 'payload_sha256': sha(ramdisk), 'payload_bytes': ramdisk.stat().st_size,
                                         'sha256': sha(image), 'bytes': image.stat().st_size}
         if a.kc:
-            ramdisk, extra = macos_payload(work, a.kc, a.trust, a.seed, a.adt, a.utc, a.extra_ram)
+            ramdisk, extra = macos_payload(work, a.kc, a.trust, a.seed, a.adt, a.utc, a.extra_ram, a.profile)
             image, info = pack(a.out, a.fd, a.dtb, ramdisk, work, f'boot-piano-macos-ram-{a.fd_name}')
             report['images'][image.name] = {**info, **extra, 'payload_sha256': sha(ramdisk), 'payload_bytes': ramdisk.stat().st_size,
                                             'kc_sha256': sha(a.kc), 'trust_sha256': sha(a.trust),

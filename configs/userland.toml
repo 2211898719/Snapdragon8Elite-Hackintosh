@@ -120,7 +120,7 @@ default_on = true
 [[unit.file]]
 source = "tooling/native/pianousb-shell/pianousb-shell.c"
 build = "cc"
-inputs = ["package/include/PianoBootArgs.h"]
+inputs = ["drivers/include/PianoBootArgs.h"]
 arch = "arm64"
 dest = "/usr/local/libexec/pianousb-shell"
 mode = "0755"
@@ -206,6 +206,43 @@ dest = "/Library/LaunchDaemons/com.unixnu.piano-policy-agent.plist"
 mode = "0644"
 
 [[unit]]
+name = "piano-persist"
+about = "preserves non-identity NVRAM and Bluetooth/Wi-Fi preference state across boot sessions; hostname defaults to the generic piano name"
+default_on = true
+
+[[unit.file]]
+source = "tooling/native/piano-persist/piano-persist.sh"
+build = "copy"
+dest = "/usr/local/libexec/piano-persist"
+mode = "0755"
+
+[[unit.file]]
+source = "tooling/native/piano-persist/org.piano.persist.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/org.piano.persist.plist"
+mode = "0644"
+
+[[unit]]
+name = "piano-thermald"
+about = "publishes PianoThermal state changes to macOS thermal pressure notifications"
+default_on = true
+
+[[unit.file]]
+source = "drivers/PianoThermal/thermald/piano-thermald.c"
+inputs = ["drivers/PianoThermal/thermald/ThermalNotifyMap.h"]
+build = "cc"
+arch = "arm64"
+frameworks = ["Foundation", "IOKit"]
+dest = "/usr/local/libexec/piano-thermald"
+mode = "0755"
+
+[[unit.file]]
+source = "drivers/PianoThermal/thermald/org.piano.thermald.plist"
+build = "copy"
+dest = "/Library/LaunchDaemons/org.piano.thermald.plist"
+mode = "0644"
+
+[[unit]]
 name = "piano-slim-session"
 about = "piano-policy-agent's login hook (docs/policy.md section 4.1): an Aqua agent that posts com.unixnu.piano.slim.session once per login, so the agent applies Save to the new session's jobs"
 default_on = true
@@ -225,13 +262,13 @@ default_on = true
 build = "script"
 command = ["tooling/k27/build-piano-rotated.sh"]
 output = "out/piano-rotated/piano-rotated"
-inputs = ["tooling/k27/build-piano-rotated.sh", "package/PianoAuto/*.[ch]", "package/PianoAuto/daemon/*", "package/PianoAuto/tests/*",
-          "package/PianoSensors/*.[ch]", "package/PianoBacklight/*.h", "package/include/*.h"]
+inputs = ["tooling/k27/build-piano-rotated.sh", "drivers/PianoAuto/*.[ch]", "drivers/PianoAuto/daemon/*", "drivers/PianoAuto/tests/*",
+          "drivers/PianoSensors/*.[ch]", "drivers/PianoBacklight/*.h", "drivers/include/*.h"]
 dest = "/usr/local/libexec/piano-rotated"
 mode = "0755"
 
 [[unit.file]]
-source = "package/PianoAuto/daemon/com.unixnu.piano-rotated.plist"
+source = "drivers/PianoAuto/daemon/com.unixnu.piano-rotated.plist"
 build = "copy"
 dest = "/Library/LaunchAgents/com.unixnu.piano-rotated.plist"
 mode = "0644"
@@ -258,8 +295,8 @@ default_on = true
 source = "tooling/native/piano-ir/piano-ir.c"
 build = "cc"
 arch = "arm64"
-cflags = ["-I", "package/PianoIR"]
-inputs = ["package/PianoIR/IrWave.h", "package/PianoIR/PianoIRClient.h"]
+cflags = ["-I", "drivers/PianoIR"]
+inputs = ["drivers/PianoIR/IrWave.h", "drivers/PianoIR/PianoIRClient.h"]
 frameworks = ["IOKit", "CoreFoundation"]
 dest = "/usr/local/bin/piano-ir"
 mode = "0755"
@@ -273,7 +310,7 @@ default_on = true
 source = "tooling/native/piano-camera-grab/piano-camera-grab.c"
 build = "cc"
 arch = "arm64"
-cflags = ["-I", "package/PianoCamera"]
+cflags = ["-I", "drivers/PianoCamera"]
 frameworks = ["IOKit", "CoreFoundation"]
 dest = "/usr/local/bin/piano-camera-grab"
 mode = "0755"
@@ -406,7 +443,7 @@ default_on = true
 [[unit.file]]
 source = "tooling/native/piano-brightness-sync/piano-brightness-sync.m"
 build = "cc"
-inputs = ["package/include/PianoBootArgs.h", "tooling/native/piano-brightness-sync/SyncPolicy.h"]
+inputs = ["drivers/include/PianoBootArgs.h", "tooling/native/piano-brightness-sync/SyncPolicy.h"]
 arch = "arm64"
 cflags = ["-fobjc-arc"]
 frameworks = ["Foundation", "IOKit"]
@@ -459,7 +496,7 @@ default_on = true
 source = "tooling/native/piano-wifi-join/piano-wifi-join.m"
 frameworks = ["Foundation", "CoreWLAN", "Security", "CoreLocation"]
 cflags = ["-fobjc-arc"]
-inputs = ["tooling/native/piano-wifi-join/BootJoin.h", "package/PianoWifi/WifiProfile.h"]
+inputs = ["tooling/native/piano-wifi-join/BootJoin.h", "drivers/PianoWifi/WifiProfile.h"]
 build = "cc"
 arch = "arm64"
 dest = "/usr/local/libexec/piano-wifi-join"

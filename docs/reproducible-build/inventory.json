@@ -1720,9 +1720,9 @@
     },
     {
       "path": "tooling/bootimg/build-ram-images.py",
-      "old_sha256": "3e1b869a31c8728f61ea68ae5adbbe83bd3902432a079f62a2b04c0c1f99f32c",
-      "new_sha256": "aa9c35999b11ea3537180bc281d591515a16ebc0aeba8ee5f863a88639c29630",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "aa9c35999b11ea3537180bc281d591515a16ebc0aeba8ee5f863a88639c29630",
+      "new_sha256": "5df36d134cc36e176a12c26e265b50e9c6e25cf35dcc8a09f2e70d792528afec",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     },
@@ -1752,9 +1752,9 @@
     },
     {
       "path": "tooling/firmware/build-fd.sh",
-      "old_sha256": "939d2c3799e28da76d6dd745a0320bcfec1838b07c332f2aa1a1a57f75319cad",
-      "new_sha256": "d0091c2147fb577c2b2644b6d0027c71fb84fb9832c0bd82d64a56ad6b327155",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "d0091c2147fb577c2b2644b6d0027c71fb84fb9832c0bd82d64a56ad6b327155",
+      "new_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     },
@@ -2176,9 +2176,9 @@
     },
     {
       "path": "tooling/userland/make-k273-data-seed-linux.sh",
-      "old_sha256": "3bec786a7598292cedc2b079ba47e1844bd77eba72c30907ed11dbd82fb42e0d",
-      "new_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
+      "new_sha256": "7e866e4cf09e9f670959b5b9c912f318328c530ffbf1671d17a3e6877b1e2e94",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     },
@@ -2227,6 +2227,166 @@
       "old_sha256": "4f4dd8c9c477d856eab73825f6754112fe41c97c4081acbeceef6128d9958b1d",
       "new_sha256": "0ce74c3f10969db9098397088a7edcb56ac81c86dd5a83aab2e7d73812aa0b28",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/k27-adt.toml",
+      "old_sha256": "cdeb5fe6caadffcd42a0ee710e2db2c233d7916cf4d07aab3f0c5ed9dce2ba56",
+      "new_sha256": "fddbcf3ee36b2f66e081f1a6aa12f510348aaf8b4e911cbe72c642ad739661e8",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/k273-adt.toml",
+      "old_sha256": "b1104b7fa08c1c95cd9ab1cc05fa6bf94d525f0a84ecb1c01fd76d4aae158a68",
+      "new_sha256": "2943e507f3527aea1fe715937d6ec4d78d11ef099ee10c48dd56b7516f83ae85",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/userland.toml",
+      "old_sha256": "be602a1cd403d93854b58091293c09a424c8447f0ec507cbc61d0f7a38268540",
+      "new_sha256": "43cd6f3ff7873f04aeb4f9c0e05e3875bb870fca8b9b06c83d6508af41d32b7a",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch",
+      "old_sha256": "1b8e50da63aaa94b8eafe7ba8ae691b7f49fcdf3a1c5ac9fa26cf1370b6a476e",
+      "new_sha256": "f4653e277ed292bf762f3044c32ac74ecc0a647f4bcc3e49dea323a2904f4263",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/check-ram-window.py",
+      "old_sha256": "518e8df98c05f7f42af4ddc724b300688e4f2d93abc154d65d651d5258ce0b93",
+      "new_sha256": "83a9c9135c7bc5cf21c13fb33e6168c2ce1204d4a954c69dedf3d72602dd9bfa",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/make-piano-adt.py",
+      "old_sha256": "2edd224a27631d1e8f99ee28fbbf107a9dfab6a43591783d88dd034c14571276",
+      "new_sha256": "8cde32b6c668df7b9379f055c6d56941b21e01159b1cae660bc9b4590f5df892",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-policy-agent/piano-policy-agent.sh",
+      "old_sha256": "eff283212766104723bb0739b32a95b7acf474c75554716671acb26eb2077217",
+      "new_sha256": "501bee49bbd56e58570b0aca4a7223e94c0dba21e1be0a90406522d7895ef71b",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/profiles/piano-120hz-v2.toml",
+      "old_sha256": null,
+      "new_sha256": "0f9a520bc242506d5e43da5e3ef9dcf89a0edd6d419cfc8c397981745908a61c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/firmware/cover-keyboard-backlight.md",
+      "old_sha256": null,
+      "new_sha256": "a0f3917f1156e0cc849df1e3e9fc51b2d7f2310d872ccdc41958712c64264d43",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoThermal/thermald/ThermalNotifyMap.h",
+      "old_sha256": null,
+      "new_sha256": "ffffb11fb141881438cc2fb1e1afb2304a24548da35ec9e8d7894f0b456b3f97",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoThermal/thermald/org.piano.thermald.plist",
+      "old_sha256": null,
+      "new_sha256": "6b20e740000312cb4d1f578c1f44e333c27df4100f74d8854c2131a006ba9d62",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoThermal/thermald/piano-thermald.c",
+      "old_sha256": null,
+      "new_sha256": "8670417b7a14587ca09d9b5626b2b10ef816f30ec4f7b99ec88bdea47763464c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch",
+      "old_sha256": null,
+      "new_sha256": "6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/optional/mu-silicium-v6.2/0010-pianoPkg-coverkbd-backlight-v6.2.patch",
+      "old_sha256": null,
+      "new_sha256": "f293431c09395a3db94e68f96fcd0f8eff14b529e6aae288907a04b8487419d0",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/profile_args.py",
+      "old_sha256": null,
+      "new_sha256": "d4d9b369eb24e53c7aeefc79dc8aec2d5ddd73375f4d5595dd7a8e5fe1e80330",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-persist/org.piano.persist.plist",
+      "old_sha256": null,
+      "new_sha256": "386b593b85348c2f69cd2455a8ed48a49144b8e1289bbd282b0c6e93df39263f",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-persist/piano-persist.sh",
+      "old_sha256": null,
+      "new_sha256": "b5b1bb974573b6f680fcae5512f2f99f1fe15b56c6c80911f3647f64e1c53890",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/userland/sync-runtime.sh",
+      "old_sha256": null,
+      "new_sha256": "bc4f63fa2303cc12a4d5086f85c1742bcb38ca08959ffcb9f0005baf2daff261",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_profile_and_userland.py",
+      "old_sha256": null,
+      "new_sha256": "f1e2eed4a3ac64f808440f84af1e96c2bf98744ea9641924a3e03372012841fe",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/persist/common.py",
+      "old_sha256": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
+      "new_sha256": "27242a29898f4af36cc7f053ffe1920b9f28405c75a9664c3b6789631e83151e",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     }

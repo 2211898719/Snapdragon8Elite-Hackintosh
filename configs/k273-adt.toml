@@ -13,7 +13,7 @@
 "packed_data_ramdisk" = true
 # No /arm-io/data-store natively: configs/k27-adt.toml's note.
 "persistent_data" = true
-# configs/k27-adt.toml's note: 13 GiB less 2 MiB, needs an FD with firmware/patches/darwinboot/0001.
+# configs/k27-adt.toml's note: 13 GiB less 2 MiB; --ram-window supports 9, 13 or 21 GiB less 2 MiB, needs an FD with firmware/patches/darwinboot/0001.
 "owned_memory_size" = "0x33fe00000"
 # The System volume of 27.3's OS image (141-22233-021.dmg, the profile's [root] os_volume_uuid), the OS window of the 27.3 root
 # image on linux_data (tooling/k273/make-root-image.sh). make-piano-adt.py --root-volume-uuid overrides it.

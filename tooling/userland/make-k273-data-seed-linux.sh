@@ -255,6 +255,8 @@ files_to_install = [
     ('tooling/userland/piano-login-front/com.unixnu.piano-login-front.plist', 'Library/LaunchAgents/com.unixnu.piano-login-front.plist', 0o644),
     ('tooling/native/piano-policy-agent/piano-policy-agent.sh', 'usr/local/libexec/piano-policy-agent', 0o755),
     ('tooling/native/piano-policy-agent/com.unixnu.piano-policy-agent.plist', 'Library/LaunchDaemons/com.unixnu.piano-policy-agent.plist', 0o644),
+    ('tooling/native/piano-persist/piano-persist.sh', 'usr/local/libexec/piano-persist', 0o755),
+    ('tooling/native/piano-persist/org.piano.persist.plist', 'Library/LaunchDaemons/org.piano.persist.plist', 0o644),
     ('tooling/native/piano-policy-agent/com.unixnu.piano-slim-session.plist', 'Library/LaunchAgents/com.unixnu.piano-slim-session.plist', 0o644),
     ('tooling/native/piano-lw-quiet/piano-lw-quiet.sh', 'usr/local/libexec/piano-lw-quiet', 0o755),
     ('tooling/native/piano-lw-quiet/com.unixnu.piano-lw-quiet.plist', 'Library/LaunchDaemons/com.unixnu.piano-lw-quiet.plist', 0o644),
@@ -264,6 +266,17 @@ files_to_install = [
     ('tooling/native/pianousb-shell/com.unixnu.pianousb-shell.plist', 'Library/LaunchDaemons/com.unixnu.pianousb-shell.plist', 0o644),
     ('out/v9-tools/gpu-qualification-pixels', 'usr/local/bin/gpu-qualification-pixels', 0o755),
 ]
+thermald_bin = os.environ.get('PIANO_THERMALD_BIN')
+if thermald_bin:
+    thermald_source = repo_root / 'drivers/PianoThermal/thermald/piano-thermald.c'
+    thermald_header = repo_root / 'drivers/PianoThermal/thermald/ThermalNotifyMap.h'
+    assert thermald_source.is_file() and thermald_header.is_file(), 'missing piano-thermald source inputs'
+    thermald_bin = str(Path(thermald_bin).resolve())
+    assert Path(thermald_bin).is_file(), 'PIANO_THERMALD_BIN must name the locally built piano-thermald executable'
+    files_to_install.extend([
+        (thermald_bin, 'usr/local/libexec/piano-thermald', 0o755),
+        ('drivers/PianoThermal/thermald/org.piano.thermald.plist', 'Library/LaunchDaemons/org.piano.thermald.plist', 0o644),
+    ])
 for src_rel, dst_rel, mode in files_to_install:
     src_path = repo_root / src_rel
     assert src_path.is_file(), f'missing {src_path}'

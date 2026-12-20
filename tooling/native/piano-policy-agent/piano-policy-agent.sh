@@ -77,16 +77,47 @@ write_mode() {   # suffix, label, value
   fi
 }
 
-energy_modes() {
+PREV_LPM=""
+PREV_HPM=""
+
+energy_modes() {   # optional argument: startup (the daemon's first sync only)
   local lpmv hpmv
   read_modes || { say "Energy Mode read failed: skipping sysctl writes"; return; }
-  # Either notification may arrive after both values changed. Low Power takes precedence during the two writes.
-  if [ "$lpmv" = 1 ]; then
+
+  if [ "${1:-}" = startup ]; then
+    # Startup sync honors active macOS modes without allowing notifyd's initial
+    # zero values to clear the kernel's boot policy.
+    PREV_LPM="$lpmv"
+    PREV_HPM="$hpmv"
+    [ "$lpmv" = 1 ] && write_mode lpm "Low Power Mode" 1
+    [ "$hpmv" = 1 ] && write_mode hpm "High Power Mode" 1
+    return
+  fi
+
+  if [ -z "$PREV_HPM" ]; then
+    # A one-shot --event has no baseline yet: write the observed modes now (either
+    # notification may arrive after both values changed; Low Power takes precedence
+    # during the two writes), so a 1 -> 0 transition is never skipped, then track them.
+    PREV_LPM="$lpmv"
+    PREV_HPM="$hpmv"
+    if [ "$lpmv" = 1 ]; then
+      write_mode lpm "Low Power Mode" "$lpmv"
+      write_mode hpm "High Power Mode" "$hpmv"
+    else
+      write_mode hpm "High Power Mode" "$hpmv"
+      write_mode lpm "Low Power Mode" "$lpmv"
+    fi
+    return
+  fi
+
+  if [ "$lpmv" != "$PREV_LPM" ]; then
+    PREV_LPM="$lpmv"
     write_mode lpm "Low Power Mode" "$lpmv"
+  fi
+
+  if [ "$hpmv" != "$PREV_HPM" ]; then
+    PREV_HPM="$hpmv"
     write_mode hpm "High Power Mode" "$hpmv"
-  else
-    write_mode hpm "High Power Mode" "$hpmv"
-    write_mode lpm "Low Power Mode" "$lpmv"
   fi
 }
 
@@ -426,7 +457,7 @@ case "${1:-}" in
 esac
 
 say "started (pid $$): Low Power Mode -> machdep.piano_policy_lpm; High Power Mode -> machdep.piano_policy_hpm; a cover closed without sleep -> display sleep; the power state of background services (slim)"
-energy_modes
+energy_modes startup
 slim_start || exit 1
 slim start
 notifyutil -w "$LPM" -w "$HPM" -w "$LID" -w "$SRC" -w "$SESSION" -w "$TICK" | while read -r key _; do

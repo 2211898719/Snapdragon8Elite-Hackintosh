@@ -341,9 +341,22 @@ def check_store_size(seed, args=()):
                              f'{seed["logical_bytes"]}-byte seed), not {lba}: the binding keeps it from opening any other place')
         return
     if part == 'macos':
-        expected = store_first(257780730, seed['store_blocks'])
-        if expected < 116748032 or lba != expected:
-            raise SystemExit(f'a Data store on macos needs data-store-lba={expected} (>= 116748032, clear of SHNGROOT), not {lba}')
+        # The window's place is the device's own: NativeUfs checks first = part_last + 1 - reserve - blocks, so any LBA at
+        # or past the SHNGROOT-clear floor can be this device's Data store window start. PIANO_MACOS_PART_LAST (the macos
+        # partition's end LBA) pins the exact window when the partition table is known.
+        part_last = os.environ.get('PIANO_MACOS_PART_LAST', '').strip()
+        if part_last:
+            try:
+                expected = store_first(int(part_last, 0), seed['store_blocks'])
+            except ValueError:
+                raise SystemExit(f'PIANO_MACOS_PART_LAST={part_last}: not an integer LBA')
+            if lba != expected:
+                raise SystemExit(f'a Data store on macos needs data-store-lba={expected} (this device\'s window for its '
+                                 f'{part_last} partition end), not {lba}')
+            return
+        if lba is None or lba < 116748032:
+            raise SystemExit(f'a Data store on macos needs data-store-lba (the Data store window start LBA, at least '
+                             f'116748032, clear of SHNGROOT), not {lba}')
         return
     if part != 'linux_rootfs':
         raise SystemExit(f'native-ufs-root-part={part}: no Data store layout is known there')

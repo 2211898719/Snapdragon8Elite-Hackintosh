@@ -1,0 +1,41 @@
+diff --git a/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoEarlyPogo.h b/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoEarlyPogo.h
+--- a/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoEarlyPogo.h
++++ b/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoEarlyPogo.h
+@@ -26,7 +26,9 @@
+ #define POGO_WN8030_BOOT_ID  0xC8U
+ 
+ #define POGO_CMD_TOUCHPAD        0x21U
++#define POGO_CMD_BACKLIGHT       0x23U
+ #define POGO_CMD_KEYBOARD_POWER  0x25U
++#define POGO_BACKLIGHT_LEVEL     80U
+ 
+ #define POGO_FRAME_BYTES  68U
+ #define POGO_HDR_WIRE     66U
+diff --git a/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoCoverKeyboardDxe.c b/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoCoverKeyboardDxe.c
+--- a/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoCoverKeyboardDxe.c
++++ b/uefi/pianoPkg/Drivers/PianoCoverKeyboardDxe/PianoCoverKeyboardDxe.c
+@@ -1377,14 +1377,22 @@ STATIC UINTN PianoEarlyPogoPoll (POGO_STATE *P, UINT64 NowTicks) {
+         {
+           int  WasAttached = P->Attached;
+           PogoFrameReport (P, Frame);
+           if (!WasAttached && P->Attached) {
+             PK_U8  Wire[POGO_CMD_WIRE];
++            int    OkBl;
+             PianoPogoBuildRuntimeCmd (POGO_CMD_TOUCHPAD, 1U, Wire);
+             (VOID)I2cXfer (P, Wire, POGO_CMD_WIRE, NULL, 0U);
+             DelayUs (P->Freq, 3000U);
+             PianoPogoBuildRuntimeCmd (POGO_CMD_KEYBOARD_POWER, 1U, Wire);
+             (VOID)I2cXfer (P, Wire, POGO_CMD_WIRE, NULL, 0U);
++            DelayUs (P->Freq, 3000U);
++            PianoPogoBuildRuntimeCmd (POGO_CMD_BACKLIGHT, POGO_BACKLIGHT_LEVEL, Wire);
++            OkBl = I2cXfer (P, Wire, POGO_CMD_WIRE, NULL, 0U);
++            if (!OkBl) {
++              DelayUs (P->Freq, 3000U);
++              OkBl = I2cXfer (P, Wire, POGO_CMD_WIRE, NULL, 0U);
++            }
+             P->KeepaliveTick = NowTicks + UsToTicks (P->Freq, 12000000U);
+-            LogMilestone ("run: attach=1");
++            LogMilestone (OkBl ? "run: attach=1 bl=80" : "run: attach=1 bl=err");
+           }
+         }
+       }

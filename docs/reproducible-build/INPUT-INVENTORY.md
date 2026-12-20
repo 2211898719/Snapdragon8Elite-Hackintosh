@@ -456,3 +456,29 @@ IPSW→input-seed extraction script.
 `inventory.json` 的 `oss_audit_source_changes` 记录从公开基线重新整理的构建和验证输入。
 每个条目包含旧 SHA-256、新 SHA-256、来源提交、类别 A 及状态。可执行位由 Git 记录。
 Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
+
+### 21 GiB 窗口、120Hz v2 profile 与运行时同步改动
+
+monorepo 公开 main 基线上的交付同步进 `inventory.json` 的 `oss_audit_source_changes`（来源统一记为 `public-main`）：
+
+- 更新既有登记项的新 SHA-256：`tooling/bootimg/build-ram-images.py`、
+  `tooling/firmware/build-fd.sh`、`tooling/userland/make-k273-data-seed-linux.sh`、
+  `configs/k27-adt.toml`、`tooling/native/piano-policy-agent/piano-policy-agent.sh`。
+- 登记本次修改的其余源文件：`configs/k273-adt.toml`、`configs/userland.toml`、
+  `firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch`、
+  `tooling/adt/check-ram-window.py`、`tooling/adt/make-piano-adt.py`、`tooling/persist/common.py`。
+- 登记新增源文件（旧 SHA 为空）：`configs/profiles/piano-120hz-v2.toml`、
+  `tooling/adt/profile_args.py`、`tooling/native/piano-persist/piano-persist.sh`、
+  `tooling/native/piano-persist/org.piano.persist.plist`、`tooling/userland/sync-runtime.sh`、
+  `drivers/PianoThermal/thermald/piano-thermald.c`、`drivers/PianoThermal/thermald/ThermalNotifyMap.h`、
+  `drivers/PianoThermal/thermald/org.piano.thermald.plist`、
+  `firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch`、
+  `firmware/patches/optional/mu-silicium-v6.2/0010-pianoPkg-coverkbd-backlight-v6.2.patch`、
+  `docs/firmware/cover-keyboard-backlight.md`、`tools/tests/test_profile_and_userland.py`。
+
+内存窗口现为可选 9/13/21 GiB 档（默认仍 13 GiB），`check-ram-window.py` 与
+`build-fd.sh` 的 DarwinBoot 上界检查同步到 0x540000000；`make-piano-adt.py` 在请求超过
+13 GiB 时把临时 dtb 的 `/memory` 节点与 `payload.dram_size` 扩到 0x540000000 后再生成。
+公开 profile 不含设备 LBA、序列号或 MAC；`data-store-lba` 由构建期环境变量提供
+（`check_store_size` 仅在显式给出 `PIANO_MACOS_PART_LAST` 时强制精确窗口）。
+Linux 全链路和设备验证仍须使用相应构建产物的独立清单。

@@ -1,0 +1,26 @@
+--- a/DarwinBootPkg/Driver/WindowSize.h
++++ b/DarwinBootPkg/Driver/WindowSize.h
+@@ -4,8 +4,8 @@
+ // Allocation still requires one real conventional-memory run. This is a
+ // parser bound, never a declaration of available RAM.
+-// 13 GiB: the largest hole-free DRAM run of a 16 GiB SM8750 board
+-// (0x8c0000000..0xc00000000); XNU's boot tables and zone map are sized for it.
+-#define DARWIN_WINDOW_MAX   0x340000000ULL
++// 21 GiB: the largest hole-free DRAM run of a 24 GiB SM8750 board
++// (0x8c0000000..0xe00000000); XNU uses 20 GiB within 4K KVA budget.
++#define DARWIN_WINDOW_MAX   0x540000000ULL
+ // A request above this may shrink to the largest run when no run holds it
+ // whole (UEFI's own allocations at the top of DRAM), never below it: the
+ // window every board ran with before the bound was raised.
+--- a/Test/window-size.c
++++ b/Test/window-size.c
+@@ -2,7 +2,7 @@
+ #include <assert.h>
+ #include "../DarwinBootPkg/Driver/WindowSize.h"
+ int main(void) {
+- const unsigned long long yes[]={0x10000000ULL,0xe0000000ULL,0x100000000ULL,0x130000000ULL,0x200000000ULL,0x33fe00000ULL,0x340000000ULL};
+- const unsigned long long no[]={0,0xfffffffULL,0x10000001ULL,0x130001000ULL,0x340200000ULL,0x33fe01000ULL,~0ULL};
++ const unsigned long long yes[]={0x10000000ULL,0xe0000000ULL,0x100000000ULL,0x130000000ULL,0x200000000ULL,0x33fe00000ULL,0x340000000ULL,0x23fe00000ULL,0x53fe00000ULL,0x540000000ULL};
++ const unsigned long long no[]={0,0xfffffffULL,0x10000001ULL,0x130001000ULL,0x540200000ULL,0x33fe01000ULL,~0ULL};
+ for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);++i)assert(DarwinWindowSizeValid(yes[i]));
+ for(unsigned i=0;i<sizeof(no)/sizeof(no[0]);++i)assert(!DarwinWindowSizeValid(no[i]));

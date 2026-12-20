@@ -39,15 +39,36 @@ except ModuleNotFoundError:
 
 DEVICE = Path(__file__).resolve().parents[2]
 RESEARCH = Path(os.environ.get('UNIXNU_RESEARCH', Path.home() / 'Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research'))
-sys.path.insert(0, str(RESEARCH / 'UniXNU/scripts'))
-from unixnu.config import load_toml  # noqa: E402
-from unixnu import devicetree  # noqa: E402
-from unixnu.devicetree import generate  # noqa: E402
-from unixnu.profiles import merge  # noqa: E402
+
+# The DRAM ranges: dts/piano.dts and configs/board.toml carry the 13 GiB run 0x8c0000000..0xc00000000; generate() caps an
+# owned-memory request at min(0x540000000, payload dram_size), so the 21 GiB tier needs both grown to 0x540000000.
+DRAM_13G = 0x340000000
+DRAM_21G = '0x540000000'
+
+
+def dram_size_for(owned_memory_size):
+    """The payload dram_size an owned-memory request needs: None keeps the DTS/board's 13 GiB range (a 9 or 13 GiB window
+    fits inside it unchanged); above it, the whole 0x540000000 range."""
+    return DRAM_21G if owned_memory_size > DRAM_13G else None
+
+
+def dram_grow_command(dtb):
+    """fdtput growing the temporary dtb's /memory@8c0000000 to 0x8c0000000 + 0x540000000 (two-cell size)."""
+    return ['fdtput', '-t', 'x', str(dtb), '/memory@8c0000000', 'reg', '8', 'c0000000', '5', '40000000']
+
+
+def unixnu_modules():
+    """UniXNU's generator modules (imported here so loading this file needs no research tree; the tools run from main())."""
+    sys.path.insert(0, str(RESEARCH / 'UniXNU/scripts'))
+    from unixnu.config import load_toml  # noqa: E402
+    from unixnu import devicetree  # noqa: E402
+    from unixnu.devicetree import generate  # noqa: E402
+    from unixnu.profiles import merge  # noqa: E402
+    return load_toml, devicetree, generate, merge
 
 
 @contextlib.contextmanager
-def arm_io_children(extra):
+def arm_io_children(devicetree, extra):
     """generate() with more /arm-io children: UniXNU's generator makes /arm-io from the DTS's unixnu,adt-name entries only, through
     its module-level node(), which this wraps for the duration."""
     original = devicetree.node
@@ -79,6 +100,7 @@ def bt_address(path, required):
 
 
 def main():
+    load_toml, devicetree, generate, merge = unixnu_modules()
     p = argparse.ArgumentParser()
     p.add_argument('output', type=Path)
     p.add_argument('--unique-chip-id', required=True)
@@ -94,7 +116,7 @@ def main():
     p.add_argument('--vmm-present', type=int, choices=(0, 1))
     # XNU's RAM window (/chosen darwinboot-memory-size) instead of configs/k27-adt.toml's owned_memory_size: 0x200000000 for an image
     # or ESP booted by an FD whose DarwinBoot lacks firmware/patches/darwinboot/0001 (it refuses more than 8 GiB).
-    p.add_argument('--ram-window', type=lambda v: int(v, 0), help='bytes, 2 MiB steps, 256 MiB to 13 GiB')
+    p.add_argument('--ram-window', type=lambda v: int(v, 0), help='bytes, 2 MiB steps, 256 MiB to 21 GiB')
     p.add_argument('--extra-ram', action='store_true',
                    help='add the 384-byte /chosen/piano-extra-ram placeholder for DarwinBoot GPU and region0 pools')
     p.add_argument('--bt-address-file', type=Path, help='the unit Bluetooth address (default: private/bluetooth-address if present)')
@@ -123,7 +145,18 @@ def main():
     if a.vmm_present is not None:
         config['adt']['defaults']['u32']['vmm-present'] = a.vmm_present
     if a.ram_window is not None:
+        if not 0x10000000 <= a.ram_window <= 0x53fe00000 or a.ram_window % 0x200000:
+            raise SystemExit('--ram-window must be 256 MiB to 21 GiB minus 2 MiB in 2 MiB steps')
         config['payload']['adt']['owned_memory_size'] = hex(a.ram_window)
+    # The 21 GiB tier: generate() caps the request at min(0x540000000, the dtb's /memory size == payload dram_size), and
+    # dts/piano.dts + configs/board.toml carry the 13 GiB range. Grow the temporary dtb's /memory node and the config's
+    # dram_size so the request passes; 9/13 GiB (and the 13 GiB default) keep the range untouched.
+    owned = config.get('payload', {}).get('adt', {}).get('owned_memory_size')
+    if owned:
+        grown = dram_size_for(int(owned, 0) if isinstance(owned, str) else int(owned))
+        if grown:
+            subprocess.run(dram_grow_command(dtb), check=True)
+            config['payload']['dram_size'] = grown
     extra = []
     if a.gop_display:
         nodes = load_toml(DEVICE / 'configs/k27-gop-display.toml').get('arm-io', {})
@@ -136,7 +169,7 @@ def main():
     extra.append(devicetree.node('bluetooth', [('device_type', b'bluetooth\0'),
                                               ('transport-encoding', struct.pack('<I', 1)),
                                               ('transport-speed', struct.pack('<I', 3200000))]))
-    with arm_io_children(extra):
+    with arm_io_children(devicetree, extra):
         tree = generate(dtb, config, unique_chip_id=a.unique_chip_id, data=a.data, trust=a.trust, addon=a.addon)
     if a.extra_ram:
         sys.path.insert(0, str(Path(__file__).resolve().parent))

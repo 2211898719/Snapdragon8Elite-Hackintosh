@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Offline check of XNU's RAM window for an image's inputs: what DarwinBoot (firmware/patches/darwinboot/0001) will place, against
+"""Offline check of XNU's RAM window for an image's inputs: what the patched DarwinBoot (firmware/patches/darwinboot/) will place, against
 the ADT's DRAM range, the FD's bound and the k27 kernel's limits. No device is touched.
 
     check-ram-window.py --adt ADT --kc KC [--fd FD]
 
-DarwinBoot takes the first free run that holds the request at the kernel collection's offset in its 2 MiB block (AllocateWindow);
-with the whole run 0x8c0000000..0xc00000000 of dts/piano.dts free, that is 0x8c0000000 + the offset. A request no run holds whole
-is shrunk to the largest run, never below 8 GiB (DarwinWindowFit). Exit 1 when the window cannot be what the ADT says.
+DarwinBoot takes the first free run that holds the request at the kernel collection's offset in its 2 MiB block. It supports
+9/13/21 GiB windows on the 24 GiB board and keeps the 13 GiB ADT as the default. Exit 1 when the window cannot be what the ADT says.
 """
 import argparse
 import importlib.util
@@ -16,10 +15,18 @@ import sys
 from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parents[2]
-RUN = (0x8c0000000, 0xc00000000)           # dts/piano.dts memory@8c0000000: the hole-free run (docs/el1-hyp-notes.md section 3)
+RUN = (0x8c0000000, 0xe00000000)           # 9/13/21 GiB tiers on the 24 GiB board
 BLOCK = 0x200000
-DARWIN_WINDOW_MAX, OLD_MAX = 0x340000000, 0x200000000
+WINDOW_TIERS = (0x240000000, 0x340000000, 0x540000000)
+DARWIN_WINDOW_MAX, OLD_MAX = WINDOW_TIERS[-1], 0x200000000
 BOOTSTRAP_PAGES = 48                        # k27 0051: BOOTSTRAP_TABLE_SIZE, 2 + 2 x (1 GiB regions) used
+VALID_ADT_TIERS = tuple(value - BLOCK for value in WINDOW_TIERS)
+
+
+def valid_window(request, bound=DARWIN_WINDOW_MAX):
+    """True when an ADT request fits the FD bound and the supported aligned size range."""
+    return (request % BLOCK == 0 and 0x10000000 <= request <= DARWIN_WINDOW_MAX and
+            request <= bound)
 
 
 def load(name, path):
@@ -106,7 +113,7 @@ def main():
         bound = load('persist_common', DEVICE / 'tooling/persist/common.py').fd_ram_window(a.fd)
     regions = (start + window - 1) // (1 << 30) - start // (1 << 30) + 1 if window else 0
     problems = []
-    if request % BLOCK or not 0x10000000 <= request <= DARWIN_WINDOW_MAX:
+    if not valid_window(request, DARWIN_WINDOW_MAX):
         problems.append(f'request {request:#x} is outside DarwinBoot\'s bound or not in 2 MiB steps')
     if request > bound:
         problems.append(f'request {request:#x} is past the FD\'s DarwinBoot bound {bound:#x}: that DarwinBoot refuses the ADT')
