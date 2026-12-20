@@ -220,6 +220,9 @@ Most kernel items are fixed. The remaining work is R1-5 (replay), R1-7/8/11/12, 
   - CI green twice in a row;
   - an on-device smoke test with the Data store resuming.
 - Phase 0 is the read-only input inventory, which `metal-refs` starts now. Phases 1–4 begin after this round of GPU BO/fence fixes passes review.
+- **Checkpoint (2026-12-20 10:18):**
+  - Done: Phase 0 inventory (116 items, `tools/repro-check.py` exit 0), 3 zero-build tools (`tools/gen-identity.py`, `tools/install-volatile.py`, `tools/doctor.sh`, 11/11 unit tests PASS), universal guide `docs/zh-CN/install.md`, and private repo `https://github.com/mccding/Snapdragon8Elite-Hackintosh` pushed cleanly (`main` @ `e402bd5`, 0 leaks).
+  - Remaining 4 items for next update: (1) fork submodule `mccding/UniXNU-xiaomipad8pro` with approved BO/fence fixes + KC restore + NativeUfs v9/kits + k27-tree + F1/FD pins; (2) IPSW → input seed automation script; (3) `container/Containerfile` + `tools/fetch/` + `tools/build.sh` + `tools/verify.sh`; (4) three-system `detect-layout.py` / `plan.py` / `apply.sh` (dynamically computing `macos` partition LBA and strictly excluding Android & `windows` #37).
 - TASK-OSS-001 is published only after TASK-REPRO-001 passes acceptance.
 
 ### TASK-OSS-001 — turn the project into the user's own open-source project (user decision 2026-12-20, scheduled after BO/fence review approval)
