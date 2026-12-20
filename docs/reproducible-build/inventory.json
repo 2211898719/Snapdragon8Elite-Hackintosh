@@ -2274,7 +2274,7 @@
     {
       "path": "tooling/adt/make-piano-adt.py",
       "old_sha256": "2edd224a27631d1e8f99ee28fbbf107a9dfab6a43591783d88dd034c14571276",
-      "new_sha256": "8cde32b6c668df7b9379f055c6d56941b21e01159b1cae660bc9b4590f5df892",
+      "new_sha256": "0a2db6cfd6e2e4ccb99db15272e3e337a711fede2e3639434ead08e9fea32473",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2290,7 +2290,7 @@
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
       "old_sha256": null,
-      "new_sha256": "0f9a520bc242506d5e43da5e3ef9dcf89a0edd6d419cfc8c397981745908a61c",
+      "new_sha256": "574827d5d36e22b779d37ddc96a997eb369c03b6a74ca082e7759ce42361d808",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,7 +2370,7 @@
     {
       "path": "tooling/userland/sync-runtime.sh",
       "old_sha256": null,
-      "new_sha256": "bc4f63fa2303cc12a4d5086f85c1742bcb38ca08959ffcb9f0005baf2daff261",
+      "new_sha256": "bc4b4ee9d2907a84d97618723f947efad76cd71c89fbd4fbc4142725ea6a7e94",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2483,6 +2483,22 @@
       "path": "k27/patches/k27/0079-k27-mockfs-small-typenum.patch",
       "old_sha256": null,
       "new_sha256": "fa450e5ab6d8231afc35bd7fd4129df2a197959ae3176763ce676ecd3f518131",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/nvv3.py",
+      "old_sha256": null,
+      "new_sha256": "c32704c1d7fcb0ff73e4177614878aea475f5f7506f2837c72ec4647de916682",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_identity_and_en0.py",
+      "old_sha256": null,
+      "new_sha256": "25b73415f2f72ade89b9fa6e895607516e3ec96b3d983d7c2a9882f871fda7c6",
       "source": "public-main",
       "class": "A",
       "status": "committed"

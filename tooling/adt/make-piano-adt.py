@@ -4,7 +4,7 @@ hardware from dts/piano.dts (+ UniXNU-sm8750-common's sm8750.dtsi), identity fro
 macos-27.3 profile, the rest of board.toml as it is.
 
   make-piano-adt.py OUTPUT.adt --unique-chip-id HEX [--data] [--trust] [--addon] [--dtb-out FILE] [--psci-method smc|hvc] [--no-gop-display]
-                    [--bt-address-file FILE | --no-bt-address]
+                    [--bt-address-file FILE | --no-bt-address] [--machine-env FILE] [--soc-name NAME]
 
 --data / --trust: the payload carries a Data seed / trust cache (their /chosen/memory-map slots).
 --addon: the payload carries Payloads/kernel.macho.gpuaddon (the /chosen/memory-map GpuAddon slot DarwinBoot fills): a RAM test image
@@ -17,6 +17,11 @@ The [arm-io.*] nodes of configs/k27-gop-display.toml go under /arm-io: /arm-io/g
   by default private/bluetooth-address when that file exists (never committed: .gitignore), --no-bt-address none. It goes into
   /arm-io/piano-bt as the six-byte property bt-address, which PianoBluetooth's level 4 writes to the controller
   (docs/drivers/bluetooth.md section 8.3). No driver matches that node; the value is never printed.
+--machine-env FILE: the per-unit identity file (tools/gen-identity.py writes it; default PIANO_MACHINE_ENV, else config/machine.env
+  when present, never committed). PIANO_SERIAL overrides the root serial-number, PIANO_MLB the root mlb-serial-number, PIANO_ROM
+  /chosen/mac-address-wifi0 plus a 64 KiB 'NVV3' /chosen/nvram-proxy-data carrying 4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:{MLB,ROM}
+  (paired with /chosen/nvram-raw = 0, which IONVRAMV3Handler requires), PIANO_SOC_NAME or --soc-name overrides product-soc-name.
+  The exported PIANO_* environment wins over the file; values are never printed and the public tomls keep their defaults.
 Environment: UNIXNU_RESEARCH (default ~/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research).
 """
 import argparse
@@ -99,6 +104,129 @@ def bt_address(path, required):
     return raw
 
 
+# The per-machine identity (--machine-env / PIANO_* environment): the same five keys tools/gen-identity.py writes into the
+# git-ignored config/machine.env (0600, never committed). Values never appear in a message.
+ALNUM_UPPER = frozenset('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+IDENTITY_KEYS = ('PIANO_SERIAL', 'PIANO_MLB', 'PIANO_ROM', 'PIANO_MAC_PREFIX', 'PIANO_PLATFORM_UUID')
+
+
+def machine_env_path(explicit, environ=None):
+    """The machine-env file: the explicit --machine-env, else PIANO_MACHINE_ENV, else config/machine.env when it exists
+    (the private/bluetooth-address pattern: a public tree without the file injects nothing)."""
+    environ = os.environ if environ is None else environ
+    if explicit:
+        return Path(explicit)
+    env = environ.get('PIANO_MACHINE_ENV')
+    if env:
+        return Path(env)
+    default = DEVICE / 'config' / 'machine.env'
+    return default if default.exists() else None
+
+
+def read_machine_env(path):
+    """KEY=VALUE lines of a machine-env file (comments and blanks skipped); the same shape gen-identity.py writes."""
+    values = {}
+    for line in Path(path).read_text().splitlines():
+        if '=' in line and not line.lstrip().startswith('#'):
+            key, value = line.split('=', 1)
+            if key.strip() in IDENTITY_KEYS:
+                values[key.strip()] = value.strip()
+    return values
+
+
+def check_token(value, lengths, label):
+    """An uppercase-ASCII-alphanumeric token of one of the given lengths (the M3/DRID v2 rules)."""
+    raw = value.encode('ascii', 'ignore')
+    if len(raw) not in lengths or any(chr(b) not in ALNUM_UPPER for b in raw):
+        raise SystemExit(f'{label}: must be uppercase ASCII alphanumeric (length {lengths})')
+    return value
+
+
+def parse_rom(text, label='PIANO_ROM'):
+    """Twelve lowercase hex characters: the six bytes of a locally-administered unicast Wi-Fi MAC."""
+    t = text.strip()
+    if len(t) != 12 or any(c not in '0123456789abcdef' for c in t):
+        raise SystemExit(f'{label}: must be 12 lowercase hex characters')
+    try:
+        raw = bytes.fromhex(t)
+    except ValueError:
+        raise SystemExit(f'{label}: invalid hex') from None
+    if raw[0] & 1 or raw in (bytes(6), b'\xff' * 6):
+        raise SystemExit(f'{label}: must be a unicast non-zero MAC')
+    return raw
+
+
+def parse_prefix(text, label='PIANO_MAC_PREFIX'):
+    """The four-byte MAC prefix (colon-separated or bare hex), for the ROM-prefix agreement check."""
+    t = text.strip().replace(':', '')
+    if len(t) != 8 or any(c not in '0123456789abcdefABCDEF' for c in t):
+        raise SystemExit(f'{label}: must be four bytes of hex')
+    return bytes.fromhex(t.lower())
+
+
+def identity_values(args, environ=None):
+    """The per-unit identity for this ADT: the machine-env file's keys, then the PIANO_* environment over them
+    (an exported variable wins over the file). Returns (serial, mlb, rom, soc, prefix) with every value validated;
+    each is None when unset. The rom/prefix pair must agree when both are set."""
+    environ = os.environ if environ is None else environ
+    values = {}
+    path = machine_env_path(args.machine_env, environ)
+    if path is not None:
+        if not path.exists():
+            raise SystemExit(f'{path}: no such machine-env file')
+        values = read_machine_env(path)
+    for key in ('PIANO_SERIAL', 'PIANO_MLB', 'PIANO_ROM', 'PIANO_MAC_PREFIX'):
+        if environ.get(key):
+            values[key] = environ[key]
+    serial = check_token(values['PIANO_SERIAL'], (10, 11, 12), 'PIANO_SERIAL') if values.get('PIANO_SERIAL') else None
+    mlb = check_token(values['PIANO_MLB'], (17,), 'PIANO_MLB') if values.get('PIANO_MLB') else None
+    rom = parse_rom(values['PIANO_ROM']) if values.get('PIANO_ROM') else None
+    prefix = parse_prefix(values['PIANO_MAC_PREFIX']) if values.get('PIANO_MAC_PREFIX') else None
+    if rom is not None and prefix is not None and not rom.startswith(prefix):
+        raise SystemExit('PIANO_ROM must start with the PIANO_MAC_PREFIX bytes (gen-identity.py keeps them together)')
+    soc = args.soc_name or environ.get('PIANO_SOC_NAME') or None
+    return serial, mlb, rom, soc, prefix
+
+
+def apply_identity(config, serial=None, mlb=None, rom=None, soc=None):
+    """The identity overrides on the merged ADT config, exactly where the generator reads them: the root
+    serial-number / mlb-serial-number strings, the /chosen mac-address-wifi0 bytes (hex), and the
+    product-soc-name string. The public tomls keep their truthful defaults; nothing here is written back."""
+    root = config.setdefault('adt', {}).setdefault('root', {}).setdefault('string', {})
+    if serial is not None:
+        root['serial-number'] = serial
+    if mlb is not None:
+        root['mlb-serial-number'] = mlb
+    if rom is not None:
+        config['adt']['chosen'].setdefault('bytes', {})['mac-address-wifi0'] = rom.hex()
+    if soc is not None:
+        config['adt']['product'].setdefault('string', {})['product-soc-name'] = soc
+
+
+def inject_nvram(tree, mlb=None, rom=None):
+    """Swap /chosen to the 64 KiB 'NVV3' proxy carrying this machine's MLB/ROM, paired with
+    /chosen/nvram-raw = <u32 0> (without it IONVRAMV3Handler creation fails and XNU panics; see
+    docs/apple-ecosystem/platform-identity/PLATFORM-IDENTITY-DESIGN.md §1.2)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import boot_args
+    import nvv3
+    bank = nvv3.build(mlb=mlb, rom=rom)
+    root = boot_args.load(tree)
+    chosen = boot_args.chosen(root)
+    updates = {'nvram-bank-size': struct.pack('<I', len(bank)),
+               'nvram-proxy-data': bank,
+               'nvram-raw': struct.pack('<I', 0)}
+    seen = set()
+    for prop in chosen[0]:
+        if prop[0] in updates:
+            prop[1], prop[2] = len(updates[prop[0]]), updates[prop[0]]
+            seen.add(prop[0])
+    for key, value in updates.items():
+        if key not in seen:
+            chosen[0].append([key, len(value), value, None])
+    return boot_args.serialize(root)
+
+
 def main():
     load_toml, devicetree, generate, merge = unixnu_modules()
     p = argparse.ArgumentParser()
@@ -126,6 +254,11 @@ def main():
     p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
     p.add_argument('--root-volume-uuid', default=os.environ.get('PIANO_ROOT_VOLUME_UUID'))
     p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
+    # The per-unit identity (tools/gen-identity.py writes config/machine.env; the PIANO_* environment overrides the file):
+    # PIANO_SERIAL -> root serial-number, PIANO_MLB -> root mlb-serial-number, PIANO_ROM -> /chosen mac-address-wifi0 and
+    # the 'NVV3' /chosen/nvram-proxy-data (paired with /chosen/nvram-raw = 0), PIANO_SOC_NAME or --soc-name -> product-soc-name.
+    p.add_argument('--machine-env', type=Path, help='the per-unit identity file (default: PIANO_MACHINE_ENV, else config/machine.env when present)')
+    p.add_argument('--soc-name', default=os.environ.get('PIANO_SOC_NAME'), help="override product-soc-name (default: PIANO_SOC_NAME, else the identity toml's)")
     a = p.parse_args()
     dtb = a.dtb_out or a.output.with_suffix('.hw.dtb')
     dtb.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +281,9 @@ def main():
         if not 0x10000000 <= a.ram_window <= 0x53fe00000 or a.ram_window % 0x200000:
             raise SystemExit('--ram-window must be 256 MiB to 21 GiB minus 2 MiB in 2 MiB steps')
         config['payload']['adt']['owned_memory_size'] = hex(a.ram_window)
+    # The per-unit identity overrides (None keeps the toml's truthful defaults: DVMPIANO001, Snapdragon 8 Elite, Mac17,11).
+    serial, mlb, rom, soc, _prefix = identity_values(a)
+    apply_identity(config, serial=serial, mlb=mlb, rom=rom, soc=soc)
     # The 21 GiB tier: generate() caps the request at min(0x540000000, the dtb's /memory size == payload dram_size), and
     # dts/piano.dts + configs/board.toml carry the 13 GiB range. Grow the temporary dtb's /memory node and the config's
     # dram_size so the request passes; 9/13 GiB (and the 13 GiB default) keep the range untouched.
@@ -171,16 +307,25 @@ def main():
                                               ('transport-speed', struct.pack('<I', 3200000))]))
     with arm_io_children(devicetree, extra):
         tree = generate(dtb, config, unique_chip_id=a.unique_chip_id, data=a.data, trust=a.trust, addon=a.addon)
+    if mlb is not None or rom is not None:
+        tree = inject_nvram(tree, mlb=mlb, rom=rom)
     if a.extra_ram:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from adt_extra_ram import add_extra_ram
         tree = add_extra_ram(tree)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_bytes(tree)
+    injected = ([what for what, on in (('root serial-number', serial is not None),
+                                       ('root mlb-serial-number', mlb is not None),
+                                       ('/chosen mac-address-wifi0', rom is not None),
+                                       ("'NVV3' /chosen/nvram-proxy-data + /chosen/nvram-raw", mlb is not None or rom is not None),
+                                       ('product-soc-name override', soc is not None)) if on]
+                if (serial is not None or mlb is not None or rom is not None or soc is not None) else [])
     print(f'{a.output}: {len(tree)} bytes (hardware {dtb}, identity {identity.name}){", with /arm-io/gop-display" if a.gop_display else ""}'
           f'{", with the GpuAddon slot" if a.addon else ""}'
           f'{", with /arm-io/piano-bt (a private Bluetooth address)" if address else ""}'
-          f'{", with /chosen piano-extra-ram" if a.extra_ram else ""}')
+          f'{", with /chosen piano-extra-ram" if a.extra_ram else ""}'
+          f'{", with per-unit identity (" + ", ".join(injected) + ")" if injected else ""}')
 
 
 if __name__ == '__main__':

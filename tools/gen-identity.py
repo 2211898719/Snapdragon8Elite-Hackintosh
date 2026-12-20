@@ -29,12 +29,22 @@ header). Every install must have its own values: never copy someone else's
 machine.env, and never publish yours. Values are random and only need the
 right *format*; they are not registered with Apple.
 
-Piano fields (no MLB/ECID injection point exists in the piano ADT, so those
-are omitted):
+Piano fields:
 
     PIANO_SERIAL          10-char Apple randomized serial (2021+ alphabet)
+    PIANO_MLB             17-char Crockford Base32 logic board serial
+    PIANO_ROM             6-byte locally-administered unicast Wi-Fi MAC as
+                          12 lowercase hex chars: PIANO_MAC_PREFIX + 2 random
+                          bytes
     PIANO_MAC_PREFIX      4-byte locally-administered unicast MAC prefix
     PIANO_PLATFORM_UUID   uppercase RFC 4122 UUIDv4
+
+tooling/adt/make-piano-adt.py reads this file (--machine-env; the default when
+present) and the PIANO_* environment: PIANO_SERIAL becomes the ADT root
+serial-number, PIANO_MLB the root mlb-serial-number, PIANO_ROM
+/chosen/mac-address-wifi0 plus a valid-CRC32 64 KiB 'NVV3'
+/chosen/nvram-proxy-data carrying 4D1EDE05-...:{MLB,ROM}. Without them the ADT
+keeps the public toml defaults.
 
     tools/gen-identity.py            # create config/machine.env from the example
     tools/gen-identity.py --force    # replace an existing identity
@@ -53,14 +63,19 @@ DEFAULT_ENV = ROOT / "config" / "machine.env"
 EXAMPLE = ROOT / "config" / "machine.env.example"
 # Apple's randomized 10-character serials (2021+) avoid vowels and look-alikes.
 SERIAL_ALPHABET = "CDFGHJKLMNPQRTVWXY0123456789"
-KEYS = ("PIANO_SERIAL", "PIANO_MAC_PREFIX", "PIANO_PLATFORM_UUID")
+# Crockford Base32, the alphabet the M3 identity packer and DRID v2 use for MLB.
+CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+KEYS = ("PIANO_SERIAL", "PIANO_MLB", "PIANO_ROM", "PIANO_MAC_PREFIX", "PIANO_PLATFORM_UUID")
 
 
 def new_identity() -> dict:
     mac = [secrets.randbits(8) for _ in range(4)]
     mac[0] = (mac[0] & 0xFC) | 0x02  # locally administered, unicast
+    rom = bytes(mac) + bytes(secrets.randbits(8) for _ in range(2))
     return {
         "PIANO_SERIAL": "".join(secrets.choice(SERIAL_ALPHABET) for _ in range(10)),
+        "PIANO_MLB": "".join(secrets.choice(CROCKFORD_ALPHABET) for _ in range(17)),
+        "PIANO_ROM": rom.hex(),
         "PIANO_MAC_PREFIX": ":".join(f"{b:02x}" for b in mac),
         "PIANO_PLATFORM_UUID": str(uuid.uuid4()).upper(),
     }
