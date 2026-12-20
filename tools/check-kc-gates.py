@@ -242,8 +242,11 @@ def gate4_kext_integrity(kc, kc_log_text=None, min_keeping=MIN_KEEPING_DEFAULT):
                f"missing_mandatory={missing or 'none'}"]
     ok = len(found) >= 29 and not missing
     if kc_log_text is not None:
-        bad_vtables = [ln for ln in kc_log_text.splitlines()
-                       if "vtable check" in ln and "0 problem slots" not in ln]
+        vtables = [ln for ln in kc_log_text.splitlines() if "vtable check" in ln]
+        bad_vtables = [ln for ln in vtables if not re.search(r'\b0 problem slots\b', ln)]
+        if not vtables:
+            details.append('KC log is missing vtable check output')
+            ok = False
         keeping_match = re.search(r"keeping (\d+) kexts", kc_log_text)
         keeping = int(keeping_match.group(1)) if keeping_match else None
         if keeping is None:
@@ -370,8 +373,11 @@ def main(argv=None) -> int:
     kc_log_text = None
     if args.kc_log:
         kc_log_text = Path(args.kc_log).read_text(errors="replace")
-    run("Gate 4 kext & vtable integrity",
-        *gate4_kext_integrity(kc, kc_log_text, args.min_keeping))
+    if kc_log_text is None:
+        run("Gate 4 kext & vtable integrity", False, "no --kc-log given")
+    else:
+        run("Gate 4 kext & vtable integrity",
+            *gate4_kext_integrity(kc, kc_log_text, args.min_keeping))
 
     if trustcache is not None and args.expect_bundle_cdhash:
         try:

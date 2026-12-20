@@ -143,6 +143,12 @@ class TestGate4(unittest.TestCase):
         self.assertFalse(gates.gate4_kext_integrity(make_kc(), low)[0])
 
 
+    def test_no_vtable_evidence_and_nonzero_ending_in_zero_fail(self):
+        kc = b' '.join(f'com.unixnu.driver.Test{n}'.encode() for n in range(29))
+        kc += b' ' + b' '.join(f'com.unixnu.driver.{name}'.encode() for name in gates.MANDATORY_BUNDLES)
+        for lines in ('keeping 60 kexts', 'vtable check sample: 10 problem slots\nkeeping 60 kexts'):
+            self.assertFalse(gates.gate4_kext_integrity(kc, lines)[0])
+
 class TestGate5(unittest.TestCase):
     def test_pass(self):
         ok, detail = gates.gate5_trustcache(make_trustcache(), CDHASH)

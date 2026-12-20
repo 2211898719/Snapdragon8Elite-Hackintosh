@@ -1577,7 +1577,7 @@
     {
       "path": "docs/BUILD-GUIDE.md",
       "old_sha256": "c982acd6a404bf6234c070dd458e452a667a4106d89c76e46d41f2acc9e0adbf",
-      "new_sha256": "dd90f4f7271357be29f3c1e28feaac3e260793978f1b94a26defac42a4aa2c29",
+      "new_sha256": "fa39b0a12ee25088a96d72b233cf04e6d038960d5876e7ed26a937ac961493cb",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2183,9 +2183,33 @@
       "status": "committed"
     },
     {
+      "path": "tools/check-kc-gates.py",
+      "old_sha256": "ebfbd77c5212a806acfd212f979c40083feea8fc0eb76c06d3ef51580ce464b0",
+      "new_sha256": "6dac2876927a1589aaec36d20741fceabcfc48ea8fa272a93b4ef0f571cc907f",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
       "path": "tools/check-oss-buildability.py",
       "old_sha256": "f871e9499b635b1f04b8fcd210cb91c54571e39f0a3606c9c1e721d9615ae9d2",
       "new_sha256": "ee76c666de7729b0efdca76648a431c728d08bb888c7a97b7a1b9f824b5e4774",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/repro-check.py",
+      "old_sha256": "2e1252fd1fb957cbd2638120826ef53a917308f59f2b51b5b67d7272c6c0388e",
+      "new_sha256": "277f8fc6842e01f57a090fa7c7d6bc2ac2cf2286bb07dda40dad97bc19dcc423",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_kc_gates.py",
+      "old_sha256": "f6e16806ab946ba36a51fe36f75a65241637ec22fe8f38834d72f1be3741908f",
+      "new_sha256": "62e330320a753e2aad96f754f1a2ae9f738cf7a5156a56ff4a6b951221ec07de",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"

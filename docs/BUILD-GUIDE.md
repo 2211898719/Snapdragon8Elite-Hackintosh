@@ -104,6 +104,7 @@ of `FW bad` boots — see
 
 ```bash
 python3 tools/check-oss-buildability.py --ref HEAD
+python3 tools/repro-check.py --public
 python3 tools/check-kc-gates.py --image "$RAM_IMAGE" --firmware-dir "$GPU_FW_DIR" \
   --expect-bundle-cdhash "$BUNDLE_CDHASH" --kc-log "$KC_LOG" --check-git-clean "$PWD"
 python3 tools/repro-check.py --inventory "$RELEASE_INPUT_INVENTORY" --skip-debian

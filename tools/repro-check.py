@@ -79,12 +79,34 @@ def main():
     ap.add_argument("--debian-user", default="piano")
     ap.add_argument("--debian-root", default="~/piano-macos-build/Snapdragon8Elite-Hackintosh")
     ap.add_argument("--skip-debian", action="store_true")
+    ap.add_argument("--public", action="store_true", help="verify only public source hashes without SSH")
     ap.add_argument("--skip-local", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
     doc = json.loads(Path(args.inventory).read_text())
     problems = []
+
+    if args.public:
+        root = Path(args.local_root).resolve()
+        records = doc.get('oss_audit_source_changes', [])
+        if not records or args.skip_local:
+            ap.error('--public requires local checks and a public source inventory')
+        paths = set()
+        for item in records:
+            rel = Path(item['path'])
+            path = root / rel
+            if rel.is_absolute() or '..' in rel.parts or rel in paths or item.get('class') != 'A':
+                problems.append(f'INVALID public source path: {rel}')
+                continue
+            paths.add(rel)
+            if not path.is_file() or path.is_symlink() or sha256_local(path) != item['new_sha256']:
+                problems.append(f'MISMATCH or missing public source: {rel}')
+        for issue in problems:
+            print(issue)
+        if not problems:
+            print(f'repro-check: {len(records)} public source hashes match')
+        return bool(problems)
 
     def check_one(item_id, expected, root_kind, local_path=None, debian_path=None):
         if root_kind == "local":
