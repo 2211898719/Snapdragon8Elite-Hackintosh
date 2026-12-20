@@ -59,11 +59,10 @@ struct Step {
   uint32_t khz;
 };
 // The normal scene's tables (trigger, clear, the cap at and above the trigger).
-constexpr Step kCluster0[] = {{15000, 13000, 2745600}, {35000, 32000, 2745600}, {37000, 35000, 2400000}, {39000, 37000, 1996800},
-                              {41000, 39000, 1555200}, {43000, 41000, 1555200}, {44000, 43000, 1555200}, {45000, 44000, 1363200},
-                              {46000, 45000, 960000},  {48000, 46000, 748800}};
-constexpr Step kCluster1[] = {{15000, 13000, 3072000}, {34000, 32000, 2649600}, {37000, 35000, 1958400}, {39000, 38000, 1958400},
-                              {39500, 39000, 1689600}, {40000, 39500, 1401600}, {44000, 42000, 1017600}};
+constexpr Step kCluster0[] = {{15000, 13000, 3532800}, {44000, 41000, 3321600}, {46500, 43500, 3072000},
+                              {48500, 45500, 2745600}, {50000, 47500, 2400000}, {52000, 49000, 1555200}};
+constexpr Step kCluster1[] = {{15000, 13000, 4089600}, {44000, 41000, 3801600}, {46500, 43500, 3513600},
+                              {48500, 45500, 3072000}, {50000, 47500, 2649600}, {52000, 49000, 1689600}};
 constexpr unsigned kCluster0Steps = sizeof kCluster0 / sizeof kCluster0[0], kCluster1Steps = sizeof kCluster1 / sizeof kCluster1[0];
 inline uint32_t skinFaultCap(unsigned cluster) { return cluster ? kCluster1[kCluster1Steps - 1].khz : kCluster0[kCluster0Steps - 1].khz; }
 
@@ -91,7 +90,7 @@ struct BurstConfig {
   uint32_t khz = 0;              // the burst's cap (0: no burst)
   uint32_t windowMs = 1500;      // the longest burst (the stock first-launch boost)
   uint32_t gapMs = 500;          // from the end of one burst to the next onset that may open one
-  int32_t limitMilli = 48000;    // no burst from this skin temperature up (the stock boost limit)
+  int32_t limitMilli = 51000;    // no burst from this skin temperature up
 };
 
 class Burst {
@@ -239,7 +238,7 @@ struct SceneTable {
 inline SceneTable sceneTable(Scene s)
 {
   if (s == Scene::nolimits) return SceneTable{{kNolimits0, kNolimits1}, {1, 1}, 51000, "nolimits"};
-  return SceneTable{{kCluster0, kCluster1}, {kCluster0Steps, kCluster1Steps}, 48000, "normal"};
+  return SceneTable{{kCluster0, kCluster1}, {kCluster0Steps, kCluster1Steps}, 51000, "normal"};
 }
 inline Scene sceneFor(bool highPower) { return highPower ? Scene::nolimits : Scene::normal; }
 

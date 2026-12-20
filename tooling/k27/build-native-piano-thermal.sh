@@ -26,6 +26,10 @@ mkdir -p "$O/host-tests"
 "$D/drivers/common/tests/run.sh" >&2
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/uplow_host.cpp" -o "$O/host-tests/uplow_host"
 "$O/host-tests/uplow_host" || { echo "Error: PianoThermal uplow interrupt host tests failed" >&2; exit 1; }
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -pthread -I "$P" "$P/tests/envelope_governor_host.cpp" -o "$O/host-tests/envelope_governor_host"
+"$O/host-tests/envelope_governor_host" || { echo "Error: PianoThermal envelope/schedutil callback host tests failed" >&2; exit 1; }
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/governor_model_host.cpp" -o "$O/host-tests/governor_model_host"
+"$O/host-tests/governor_model_host" || { echo "Error: PianoThermal governor model host tests failed" >&2; exit 1; }
 DTB=${PIANO_DTB:-$D/out/inputs/piano-boot.dtb}
 if [ -f "$DTB" ] && command -v dtc > /dev/null; then
   "$O/host-tests/thermal_host" --map > "$O/host-tests/map.txt"

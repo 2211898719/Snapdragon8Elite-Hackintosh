@@ -943,7 +943,7 @@ static void testNativeBrightness()
       CHECK(native.classify(150 << 16, 0) == NativeIntent::kFollow);
       const auto move = native.classify(172 << 16, 9000);
       CHECK(move == NativeIntent::kUserMove);
-      CHECK(streamChoice(move, true, false) == StreamChoice::automaticTrim);
+      CHECK(streamChoice(move, true, false) == StreamChoice::follow);
       CHECK(streamChoice(move, true, true) == StreamChoice::follow);
       CHECK(streamChoice(NativeIntent::kFollow, true, false) == StreamChoice::follow);
       CHECK(streamChoice(move, false, true) == StreamChoice::manualLevel);
@@ -1072,6 +1072,7 @@ static void testAndroidBrightness()
     Controller ctl(model);
     Config cfg = config(0);
     cfg.android = cfg.autoAllowed = true;
+    cfg.fullRange = false;
     ctl.configure(cfg);
     CHECK(ctl.survey() && ctl.start());
     CHECK(ctl.floor() == (mismatch ? 128 : PA_SDR_MIN_CODE));
@@ -1101,6 +1102,7 @@ static void testUserLevel()
   Config cf = config(0);
   cf.floor = PA_SDR_MIN_CODE;
   cf.android = cf.autoAllowed = true;
+  cf.fullRange = false;
   c.configure(cf);
   CHECK(c.survey() && c.start() && c.ceiling() == PA_SDR_MAX_CODE && c.exponential() && c.floor() == PA_SDR_MIN_CODE);
   c.display(true, 1, 1);
@@ -1187,6 +1189,26 @@ static void testUserLevel()
   CHECK(narrow.step(INT32_MIN) && narrow.code() == 32);
   CHECK(narrow.step(INT32_MAX) && narrow.code() >= 32 && narrow.code() <= kFullScale && narrow.automatic());
   checkWhitelist(l, 128);
+
+  // Full-range default (2047) & thermal safety cap (1952 when hot, restored to 2047 when cool)
+  Model fm = qualifiedPwmPair();
+  Controller fctl(fm);
+  Config fcfg = config(0);
+  fcfg.android = fcfg.autoAllowed = true;   // default fcfg.fullRange == true
+  fctl.configure(fcfg);
+  CHECK(fctl.survey() && fctl.start() && fctl.sdrModel());
+  CHECK(fctl.floor() == PA_SDR_MIN_CODE && fctl.ceiling() == PA_HBM_MAX_CODE && !fctl.thermalCap());
+  CHECK(fm.code(0) == PA_HBM_MAX_CODE && fm.code(1) == PA_HBM_MAX_CODE);
+  const NativeBrightness fullRef(fctl.floor(), fctl.ceiling(), true, fctl.sdrModel());
+  CHECK(fullRef.bounded() && fullRef.fullRange() && fullRef.maxFixed() == PA_SDR_MAX_FIXED);
+  uint16_t fullCode = 0;
+  CHECK(fullRef.decode(PA_SDR_MAX_FIXED, fullCode) && fullCode == PA_HBM_MAX_CODE);
+  fctl.manualCode(fullCode, kNativeRequest);
+  CHECK(fm.code(0) == 2047 && fm.code(1) == 2047);
+  CHECK(fctl.setThermalCap(true) && fctl.ceiling() == PA_SDR_MAX_CODE && fctl.thermalCap());
+  CHECK(fm.code(0) == PA_SDR_MAX_CODE && fm.code(1) == PA_SDR_MAX_CODE);
+  CHECK(fctl.setThermalCap(false) && fctl.ceiling() == PA_HBM_MAX_CODE && !fctl.thermalCap());
+  checkWhitelist(fm, fctl.floor());
 }
 
 static void setPwm(Model &m, unsigned ic, uint16_t duty)
@@ -1215,6 +1237,7 @@ static void testPwmContract()
     Config cfg = config(0);
     cfg.floor = floor;
     cfg.android = cfg.autoAllowed = true;
+    cfg.fullRange = false;
     ctl.configure(cfg);
     CHECK(ctl.survey() && m.writes().empty());
     m.trace.clear();
@@ -1264,31 +1287,83 @@ static void testPwmContract()
     CHECK(publishAmbientSnapshot(snapshot, ctl, revision, true));
     CHECK(snapshot.numbers["target"] == 1000 && snapshot.numbers["lux"] == 12000 && snapshot.numbers["valid"] == 1);
     CHECK(reference.decode(100u << 16, code) && code == pa_sdr_code(100u << 16));
+    CHECK(m.logged("contract=exp-pwm-full supported=1 reason=ok context=apply"));
+    auto hasPwmReads = [](const std::vector<Model::Access> &trace) {
+      for (const auto &a : trace)
+        if (!a.write && (a.reg == kRegPwmLsb || a.reg == kRegPwmMsb || a.reg == kRegCfg1 || a.reg == kRegIfs || a.reg == kRegOpt2))
+          return true;
+      return false;
+    };
+    m.trace.clear();
+    const size_t linesBeforeManual = m.lines.size();
     ctl.manualCode(code, kNativeRequest);
     CHECK(!ctl.ambientState().requested() && !ctl.autoActive());
-    CHECK(m.logged("contract=exp-pwm-full supported=1 reason=ok context=apply"));
+    CHECK(!hasPwmReads(m.trace));   // normal brightness change does not re-run 16-read checkFullPwm
+    for (size_t li = linesBeforeManual; li < m.lines.size(); ++li)
+      CHECK(m.lines[li].find("PianoBacklightPWMV1") == std::string::npos);
+    // Repeated manualCode with same code in manual mode performs 0 I2C reads/writes.
+    m.trace.clear();
+    ctl.manualCode(code, kNativeRequest);
+    CHECK(m.trace.empty());
+    // Step and ambient updates also skip 16-read checkFullPwm and PWM log spam.
+    ctl.step(1, "test");
+    CHECK(!hasPwmReads(m.trace));
+    CHECK(ctl.automatic(true, "test") && !ctl.autoActive());
+    m.trace.clear();
+    CHECK(ctl.ambient(800, 3000, "fresh reference ALS") && ctl.autoActive());
+    CHECK(!hasPwmReads(m.trace));
+    // manualCode(same) while automatic mode is active still transitions out of automatic mode.
+    const uint16_t autoCode = ctl.code();
+    ctl.manualCode(autoCode, "auto-exit-same");
+    CHECK(!ctl.ambientState().automatic() && !ctl.ambientState().requested());
+    CHECK(m.logged("automatic brightness: off, a level was set by auto-exit-same"));
+    m.trace.clear();
+    ctl.manualCode(autoCode, "auto-exit-same-repeat");
+    CHECK(m.trace.empty());
     CHECK(ctl.automatic(true, "test") && !ctl.autoActive());
     CHECK(ctl.ambient(800, 3000, "fresh reference ALS") && ctl.autoActive());
     ctl.sleep(true);
     CHECK(!ctl.autoActive() && !ctl.ambientState().valid());
     setPwm(m, 1, 2046);
+    m.trace.clear();
     ctl.sleep(false);
+    CHECK(hasPwmReads(m.trace));   // wake re-runs checkFullPwm
     CHECK(m.logged("contract=exp-pwm-full supported=0 reason=pwm-not-full context=wake"));
     CHECK(!ctl.pwmQualified());
     CHECK(ctl.floor() == (floor == 128 ? 178 : 921) && ctl.ceiling() == 1952);
-    m.readReplies[{0, kRegPwmMsb}] = {-1};
+    // Brightness steps do not re-run checkFullPwm or emit PWM logs.
+    m.trace.clear();
+    const size_t linesBeforeStep = m.lines.size();
     ctl.percent(75, "test");
-    CHECK(m.logged("contract=exp-pwm-full supported=0 reason=pwm-read context=apply"));
+    CHECK(!hasPwmReads(m.trace));
+    CHECK(!ctl.pwmQualified());
+    for (size_t li = linesBeforeStep; li < m.lines.size(); ++li)
+      CHECK(m.lines[li].find("PianoBacklightPWMV1") == std::string::npos);
+    m.readReplies[{0, kRegPwmMsb}] = {-1};
+    ctl.sleep(true);
+    ctl.sleep(false);
+    CHECK(m.logged("contract=exp-pwm-full supported=0 reason=pwm-read context=wake"));
     CHECK(!ctl.pwmQualified());
     setPwm(m, 1, 2047);
-    ctl.percent(76, "test");
-    CHECK(m.lines.back().find("contract=exp-pwm-full supported=1 reason=ok context=apply") != std::string::npos);
+    ctl.sleep(true);
+    m.lines.clear();
+    ctl.sleep(false);
+    CHECK(m.lines.back().find("contract=exp-pwm-full supported=1 reason=ok context=wake") != std::string::npos);
+    CHECK(!m.logged("PianoBacklightPWMV1 ic="));   // passing wake suppresses per-IC PWM spam
     CHECK(ctl.pwmQualified());
     m.reg[1][kRegCfg1] = 0x57;
+    m.trace.clear();
+    ctl.percent(76, "test");
+    CHECK(!hasPwmReads(m.trace) && ctl.pwmQualified());
+    m.trace.clear();
     ctl.percent(76, "same code");
-    CHECK(!ctl.pwmQualified() && m.logged("supported=0 reason=mode context=apply"));
+    CHECK(m.trace.empty());
+    ctl.sleep(true);
+    ctl.sleep(false);
+    CHECK(!ctl.pwmQualified() && m.logged("supported=0 reason=mode context=wake"));
     CHECK(m.reg[1][kRegCfg1] == 0x57 && ctl.ceiling() == 1952);
     m.reg[1][kRegCfg1] = 0x53;
+    m.lines.clear();
     ctl.display(true, 1, 1);
     ctl.display(false, 1, 0);
     ctl.sleep(true);
@@ -1380,6 +1455,7 @@ static void testPwmRefusal()
   Controller ctl(m);
   Config cfg = config(0);
   cfg.android = true;
+  cfg.fullRange = false;
   ctl.configure(cfg);
   CHECK(ctl.survey() && ctl.start() && ctl.ceiling() == 1952);
   CHECK(m.logged("contract=exp-pwm-off supported=1 reason=ok context=boot"));
@@ -1392,6 +1468,56 @@ static void testPwmRefusal()
   CHECK(unavailable.logged("supported=0 reason=pwm-read context=boot"));
   CHECK(unavailable.code(0) == 2047 && unavailable.code(1) == 2047 && !fallback.pending());
   checkWhitelist(unavailable, fallback.floor());
+}
+
+// Regression for early boot before piano-brightness-sync takes its lease: WindowServer's unleased
+// EDR ramp (600 -> 400.2 nits) while automatic mode owns the panel must follow without corrupting trim_.
+static void testBootEdrRampUnleased()
+{
+  Model m = qualifiedPwmPair();
+  Controller c(m);
+  Config cf = config(0);
+  cf.floor = PA_SDR_MIN_CODE;
+  cf.android = cf.autoAllowed = true;
+  cf.fullRange = false;
+  c.configure(cf);
+  CHECK(c.survey() && c.start() && c.ceiling() == PA_SDR_MAX_CODE && c.floor() == PA_SDR_MIN_CODE);
+  c.display(true, 1, 1);
+  CHECK(c.ambient(200, 1, "PianoSensors") && c.autoActive());
+  const uint16_t alsCode = m.code(0);
+  CHECK(alsCode > PA_SDR_MIN_CODE && alsCode < 1000 && c.ambientState().trim() == 0);
+
+  auto bitsOf = [](double d) { uint64_t b; std::memcpy(&b, &d, 8); return b; };
+  const bool autoOwns = c.ambientState().requested() && !c.autoFault();
+  CHECK(autoOwns);
+  Lease lease;
+  NativeIntent intent;
+  intent.reset(0);
+
+  // Settle at 600 nits, then ramp down 600 -> 400.2 nits at t+34..55s while managed == false.
+  const struct { uint64_t ms; double nits; NativeIntent::Kind expectedIntent; } steps[] = {
+    { 1000, 600.0, NativeIntent::kFollow },
+    { 34000, 520.0, NativeIntent::kUserMove },
+    { 45000, 450.0, NativeIntent::kUserMove },
+    { 55000, 400.2, NativeIntent::kUserMove },
+  };
+  for (const auto &step : steps) {
+    CHECK(!lease.active(step.ms));
+    const int32_t fixed = nitsFixedFromDouble(bitsOf(step.nits));
+    const NativeIntent::Kind kind = intent.classify(fixed, step.ms);
+    CHECK(kind == step.expectedIntent);
+    CHECK(streamChoice(kind, autoOwns, lease.active(step.ms)) == StreamChoice::follow);
+  }
+  CHECK(c.autoActive() && c.ambientState().trim() == 0 && c.ambientState().pendingLevel() == 0);
+  CHECK(m.code(0) == alsCode && m.code(1) == alsCode);
+
+  // Daemon-reported move still trims the automatic curve, and manual mode still uses WindowServer stream.
+  const NativeBrightness adapter(c.floor(), c.ceiling(), true);
+  uint16_t moveCode = 0;
+  CHECK(adapter.decode(uint32_t(nitsFixedFromDouble(bitsOf(20.0))), moveCode));
+  CHECK(c.userLevel(moveCode, "piano-brightness-sync") && c.autoActive());
+  CHECK(c.ambientState().trim() == int(moveCode) - int(alsCode));
+  CHECK(streamChoice(NativeIntent::kUserMove, false, false) == StreamChoice::manualLevel);
 }
 
 int main()
@@ -1413,6 +1539,7 @@ int main()
   testNativeBrightness();
   testAndroidBrightness();
   testUserLevel();
+  testBootEdrRampUnleased();
   testPwmContract();
   testPwmRefusal();
   if (failures) {

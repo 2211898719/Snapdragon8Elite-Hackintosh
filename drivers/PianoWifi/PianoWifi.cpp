@@ -74,6 +74,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IODeviceTreeSupport.h>   // gIODTPlane: /chosen/mac-address-wifi0
 #include <libkern/libkern.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -100,15 +101,29 @@
 #include "WifiSmmuWindow.h"
 #include "WifiSta.h"
 #include "WifiAssocSnapshot.h"
+#include "WifiApple80211.h"
 #include "WifiUserControl.h"
 #include "WifiSurvey.h"
 #include "WifiWlfw.h"
+#include "WifiAwdlProbe.h"
+#include "WifiAwdlEngine.h"
 #define PIANO_WCN_RAILS_KERNEL
 #include <PianoWcnRails.h>   // the PMU's six rails, shared with PianoBluetooth (docs/drivers/bluetooth.md section 7)
 
 using namespace pianowifi;
 
-namespace { WifiUserControl gUserControl; WifiBootPower gBootPower; }
+namespace {
+WifiUserControl gUserControl;
+WifiBootPower gBootPower;
+void awdlProbeBeginLevel6();
+void awdlProbeReportLevel6();
+void awdlProbeEndLevel6(bool handOff);
+void awdlPlanSw2wbmInArena();
+void awdlProgramSw2wbmInChip();
+bool awdlEngineEvent(uint32_t id, const uint8_t *payload, uint32_t length, uint64_t now);
+void awdlEngineTurn(uint64_t now, bool stopping);
+void awdlEngineQuiesce();
+}  // namespace
 
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
@@ -136,9 +151,13 @@ struct Args {
   uint32_t l8, l8status, l8blocks, l8tracems;
   uint32_t sleepOff, rejoin, dropTest, clientWaitMs;
   uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, en0, ps, psIdleMs, l8stats, bgScanS, phy, apple80211;
-  uint32_t rxba, reoPool, kickoutEnds;
+  uint32_t rxba, reoPool, kickoutEnds, noAsyncSbs, awdl;
+  char country[3];   // piano-wifi-country=XX: the radio's country; empty keeps the firmware's own domain
 };
 Args gArgs;
+// The country every pass of the ladder puts the radio in: piano-wifi-country's, then the last one a SET 51 of the
+// front end had the firmware confirm (a restart's pass asks for it again). Only the radio's thread writes it.
+char gCountryWanted[3];
 
 uint32_t bootArg(const char *name, uint32_t fallback)
 {
@@ -244,7 +263,8 @@ void readArgs()
   // Daily Wi-Fi starts from airportd's SET20. The file is still available to
   // the userland helper and to kernel-only RAM probes.
   gArgs.nativeBoot = bootArg("piano-wifi-native-boot", 0) != 0;
-  gArgs.currentJoinReceipt = bootArg("piano-wifi-join-current", 0) == 1;
+  // On by default: the join helper's fallback then follows the current association, not any SET20 of this boot.
+  gArgs.currentJoinReceipt = bootArg("piano-wifi-join-current", 1) == 1;
   gArgs.l7file = !gArgs.nativeBoot && bootArg("piano-wifi-l7file", 1);
   gArgs.l7cands = bootArg("piano-wifi-l7cands", 4);
   if (!gArgs.l7cands || gArgs.l7cands > kStaCandidatesMax) gArgs.l7cands = 4;
@@ -324,7 +344,7 @@ void readArgs()
   // rate's ceiling), 1 HT, 2 HT and VHT; what the network offers decides the rest (WifiHtVht.h). The root-only sysctl
   // machdep.piano_wifi_phy changes it at run time and makes the station join again with it.
   gArgs.phy = bootArg("piano-wifi-phy", 0);
-  if (gArgs.phy > 2) gArgs.phy = 0;
+  if (gArgs.phy > kPhyHe) gArgs.phy = 0;
   // piano-wifi-rxba=N (boot 10s, WifiBa.h): the access point's block-ack requests (it asks for them on an HT or VHT association,
   // none on a legacy one): 0 not answered (boot 10r), 1 accepted without A-MSDUs (the default), 2 declined, 3 accepted with
   // A-MSDUs as asked; machdep.piano_wifi_rxba changes it at run time (the station joins again). piano-wifi-reopool=0: every
@@ -334,12 +354,22 @@ void readArgs()
   gArgs.reoPool = bootArg("piano-wifi-reopool", 1) ? 1 : 0;
   // piano-wifi-kickout-ends=1 (2026-11-20, WIFI-DEAF-REJOIN.md): the firmware's kickout ends the association, as before
   gArgs.kickoutEnds = bootArg("piano-wifi-kickout-ends", 0) ? 1 : 0;
+  gArgs.noAsyncSbs = bootArg("piano-wifi-no-async-sbs", 0);
   // piano-wifi-bgscan=S (review of ee9980a, #3): a background scan every S s while associated, its list published for the
   // menu's snapshot; by default 120 with the menu binding on (piano-wifi-apple80211=1), 0 (only a fast pass's one) without.
   gArgs.apple80211 = bootArg("piano-wifi-apple80211", 0);
+  gArgs.awdl = bootArg("piano-wifi-awdl", 0) ? 1u : 0u;
   gArgs.bgScanS = bootArg("piano-wifi-bgscan", gArgs.apple80211 ? 120 : 0);
   if (gArgs.bgScanS && gArgs.bgScanS < 30) gArgs.bgScanS = 30;
   if (gArgs.sleepOff == 2 && !(gArgs.level >= 8 && gArgs.restart)) gArgs.sleepOff = 1;   // no restart: nothing brings it back
+  // piano-wifi-country=XX: two capital letters, the build's system region. Anything else is not a country: the firmware's
+  // own domain stays, and level 6 says so.
+  char country[4] = {};
+  if (PE_parse_boot_argn("piano-wifi-country", country, sizeof country) && countryValid(country) && !country[2]) {
+    gArgs.country[0] = country[0];
+    gArgs.country[1] = country[1];
+  }
+  for (unsigned i = 0; i < 3; ++i) gCountryWanted[i] = gArgs.country[i];
 }
 
 uint64_t nowMs();
@@ -1306,13 +1336,21 @@ PIANO_WCN_KERNEL_RAILS(gWcn, PianoWcnTagWifi, "PianoWifi", wcnVrm, hwPmic, nullp
 unsigned wcnPutOwners() { return piano_wcn_rails_put(&gWcn.rails, PIANO_WCN_WLAN | (gArgs.release ? unsigned(PIANO_WCN_RELEASE) : 0u)); }
 void wcnPut() { (void)wcnPutOwners(); }
 // A level from 3 up gave the chip up: the PCIe NoC's vote goes (PCIe0 is Wi-Fi's alone), the rails' owner bit with it.
+// Collapse PCIe0 and its PHY after WLAN_EN is low and PERST# is asserted.
+PcieSleepState pcieDownNow()
+{
+  if (!gWin[kWinGcc].va || !gWin[kWinTcsr].va || !gWin[kWinParf].va) return {};
+  return pciePowerDown(gHw);
+}
 bool gChipHeld;   // level 2 came up and nothing has given the chip up since (the restart powers it down only then)
-void chipPut()
+PcieSleepState chipRelease()
 {
   nocVote(false);
   wcnPut();
   gChipHeld = false;
+  return pcieDownNow();
 }
+void chipPut() { (void)chipRelease(); }
 
 Options options()
 {
@@ -2748,7 +2786,8 @@ bool gFastNext;               // the next pass is a fast one (restartWait decide
 ScanEntry gLastNet;           // the network of the last open port (a copy of the join's choice; its name is never logged)
 bool gLastNetValid;
 Ce gCe;
-HttRx gHtt;                         // the receive rings and their buffers (P23), out of the same window
+HttRx *gHttPtr = nullptr;           // heap-allocated (174 KiB) to preserve KC __DATA headroom
+#define gHtt (*gHttPtr)
 bool gHttPlanned;
 Dp gDp;                             // level 8: the data path's rings (WifiDp.h), out of the same window
 bool gDpPlanned;
@@ -2828,6 +2867,11 @@ void publishScan(IOService *owner, const ScanList &list, bool full)
   snprintf(line, sizeof line, "%u network(s), %u frame(s) (%u beacon, %u probe), %u ignored, %u dropped", list.count,
            list.frames, list.beacons, list.probes, list.ignored, list.dropped);
   owner->setProperty("piano-wifi-scan-summary", line);
+  // One line per network for the boot's first two lists (and every list with piano-wifi-bssid=1); after that the summary only:
+  // a list of up to kScanEntriesMax networks every background scan would otherwise be that many console lines on this thread.
+  static uint32_t detailed;
+  if (!full && detailed >= 2) return;
+  ++detailed;
   for (uint32_t i = 0; i < list.count; ++i) {
     const ScanEntry &entry = list.entries[i];
     char bssid[24] = {};
@@ -2853,6 +2897,7 @@ void level8Program(const char *where)
 {
   const uint32_t before = gArena.used;
   gDpPlanned = dpPlan(gDp, gArena, &gHtt);
+  if (gArgs.awdl && gDpPlanned) awdlPlanSw2wbmInArena();
   gSyncNotes = 1;
   note("level 8: the data path's rings %s %s (%u bytes of the window; %u of %u used); programming blocks 0-%u, each line "
        "printed at once and %u ms before the block's first access",
@@ -2868,6 +2913,7 @@ void level8Program(const char *where)
         note("level 8: block %u: %s: registers %#x-%#x", block, dpBlockName(block), g.first, g.last);
       if (gArgs.l8tracems) IOSleep(gArgs.l8tracems);
     });
+    if (gArgs.awdl && gDp.programmed) awdlProgramSw2wbmInChip();
     note("level 8: %u of %u block(s) done, %u register writes%s; the reads of block 0: REO1_GEN_ENABLE %#x, the idle link "
          "ring's misc %#x",
          gDp.blocksDone, kDpBlocks, gDp.writes, gDp.programmed ? "" : " (piano-wifi-l8blocks stops before the end: level 8 "
@@ -2893,6 +2939,60 @@ void linkTeardown()
        !gLink.scanStarted ? "was not running" : gLink.scanTimedOut ? "was stopped by this driver" : "ended by itself",
        gLink.deleted ? "deleted" : "was not created",
        idle ? "" : " (the chip had not taken everything: the rings were disabled anyway)");
+}
+
+// ---- the country ----
+// The front end's view of it: the country of the domain the firmware last set (15:0, two characters) and a generation (31:16)
+// that moves with every change of it. Only the radio's thread writes it; PianoWifi80211 reads it (piano_wifi_country).
+volatile uint32_t gCountryNow;
+uint32_t gRegPublished;   // the accepted regulatory events (Link::regAccepted) the published domain covers
+// A change of the front end's (SET 51): its serial (31:16) and country (15:0), posted by piano_wifi_set_country; the answer: the
+// serial (31:16) and the result (15:0, 0 or an errno). The radio's thread takes a request (gCountryTaken) and runs it on the
+// link (gCountryServing, 0 when none).
+volatile uint32_t gCountryAsk, gCountryAnswer;
+uint32_t gCountryTaken, gCountryServing;
+constexpr uint32_t kCountryAskWaitMs = kCountryWaitMsDefault + 2000;   // the link's own wait, and the turns around it
+
+void countryAnswer(uint32_t serial, int error)
+{
+  __atomic_store_n(&gCountryAnswer, (serial & 0xffffu) << 16 | (uint32_t(error) & 0xffffu), __ATOMIC_RELEASE);
+}
+
+// The domain the firmware set (Link::reg) logged and published: the registry property, the front end's word.
+void publishRegDomain(IOService *owner, unsigned level)
+{
+  const RegDomain &reg = gLink.reg;
+  gRegPublished = gLink.regAccepted;
+  note("level %u: the regulatory domain: country \"%s\" (%#x), country number %u, domain %#x, radar region %u, status %u, "
+       "radio %u of %u, bandwidths 2.4 GHz %u-%u MHz 5 GHz %u-%u MHz, %u rule(s) (%u of the 2.4 GHz band, %u of the 5 GHz band; "
+       "%u read, %u not read)%s",
+       level, reg.alpha2, reg.country, reg.countryId, reg.domainCode, reg.dfsRegion, reg.status, reg.pdevId, reg.numPhy,
+       reg.minBw24, reg.maxBw24, reg.minBw5, reg.maxBw5, reg.rules24 + reg.rules5, reg.rules24, reg.rules5, reg.ruleCount,
+       reg.rulesDropped, reg.extended ? " (the extended event)" : "");
+  for (uint32_t i = 0; i < reg.ruleCount && i < 8; ++i)
+    note("level %u: regulatory rule %u: %u-%u MHz, up to %u MHz wide, %d dBm, flags %#x%s%s%s", level, i, reg.rule[i].startKhz,
+         reg.rule[i].endKhz, reg.rule[i].maxBwMhz, int(reg.rule[i].powerDbm), reg.rule[i].flags,
+         (reg.rule[i].flags & kRegRuleFlagDisabled) ? " disabled" : "", (reg.rule[i].flags & kRegRuleFlagNoIr) ? " passive" : "",
+         (reg.rule[i].flags & kRegRuleFlagRadar) ? " radar" : "");
+  owner->setProperty("piano-wifi-regulatory-country", reg.alpha2);
+  const uint32_t chars = uint32_t(uint8_t(reg.alpha2[0])) << 8 | uint8_t(reg.alpha2[1]);
+  const uint32_t was = __atomic_load_n(&gCountryNow, __ATOMIC_ACQUIRE);
+  if ((was & 0xffffu) != chars) __atomic_store_n(&gCountryNow, ((((was >> 16) + 1) & 0xffffu) << 16) | chars, __ATOMIC_RELEASE);
+}
+
+// The station's address in en0 mode: /chosen/mac-address-wifi0, six bytes of a unicast address, which the loader writes
+// per tablet; PianoNullEthernet's built-in address when the property is missing or not one.
+enum BoardMac { kBoardMacOwn, kBoardMacPlaceholder, kBoardMacBuiltIn };
+constexpr uint8_t kEn0BuiltInMac[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x01};
+BoardMac boardMac(uint8_t *mac)
+{
+  IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+  OSData *d = chosen ? OSDynamicCast(OSData, chosen->getProperty("mac-address-wifi0")) : nullptr;
+  const bool usable = d && d->getLength() == 6 && wmiMacUsable(static_cast<const uint8_t *>(d->getBytesNoCopy()));
+  if (usable) memcpy(mac, d->getBytesNoCopy(), 6);
+  OSSafeReleaseNULL(chosen);
+  if (!usable) memcpy(mac, kEn0BuiltInMac, 6);
+  return !usable ? kBoardMacBuiltIn : memcmp(mac, kEn0BuiltInMac, 6) ? kBoardMacOwn : kBoardMacPlaceholder;
 }
 
 int level6(IOService *owner, PowerState &power, const Options &opt)
@@ -2933,6 +3033,7 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
   options.with5GHz = gArgs.band != 0;
   options.passive = true;
   options.pre = gArgs.l6pre;
+  options.clearAsyncSbs = (gArgs.noAsyncSbs == 0);
   options.regWaitMs = gArgs.l6regwait;
   options.paceMs = gArgs.l6pace;
   options.holdMs = gArgs.l6hold;
@@ -2944,12 +3045,20 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
   if (options.noScan)
     note("level 6: a fast restart: no scan (the last network is joined directly; piano-wifi-fastrestart=0 scans as the boot)");
   if (gArgs.level >= 7) options.ownMacSet = profileOwnMac(options.ownMac);
-  // piano-wifi-en0=1: the station takes PianoNullEthernet's address, as PianoWifiEthernet then takes over its en0.
+  // piano-wifi-en0=1: the station takes en0's address, as PianoWifiEthernet then takes over en0 from PianoNullEthernet: the
+  // tablet's own /chosen/mac-address-wifi0 (the loader fills it per tablet), PianoNullEthernet's built-in one without it.
   if (!options.ownMacSet && gArgs.en0) {
-    const uint8_t en0[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x01};
-    for (unsigned i = 0; i < 6; ++i) options.ownMac[i] = en0[i];
+    const BoardMac board = boardMac(options.ownMac);
     options.ownMacSet = true;
+    options.ownMacFrom =
+        board == kBoardMacOwn           ? "/chosen/mac-address-wifi0 (en0's)"
+        : board == kBoardMacPlaceholder ? "/chosen/mac-address-wifi0 (en0's; the build's placeholder, no tablet's own)"
+                                        : "en0's built-in address (no usable /chosen/mac-address-wifi0)";
   }
+  // The radio's country before its channel list (none: the firmware's own domain stays)
+  for (unsigned i = 0; i < 3; ++i) options.country[i] = gCountryWanted[i];
+  if (!countryValid(options.country))
+    note("level 6: the country: no piano-wifi-country: the firmware's own regulatory domain stays");
   note("level 6: before the virtual device (piano-wifi-l6pre=%#x): hardware mode %u, the radio's parameters %u, the channel "
        "list %u (the regulatory event waited for %u, up to %u ms), a usable device address %u, paced %u ms, no scan %u",
        gArgs.l6pre, (gArgs.l6pre & kPreHwMode) ? 1u : 0u, (gArgs.l6pre & kPrePdevParams) ? 1u : 0u,
@@ -2958,13 +3067,14 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        (gArgs.l6pre & kPreNoScan) ? 1u : 0u);
   gLink.note = linkNote;
   gLink.noteCtx = nullptr;
+  awdlProbeBeginLevel6();
   const uint64_t started = nowMs();
   linkBegin(gLink, gCe, gChipIo, options, started);
   gLinkTornDown = false;
   gLinkRunning = true;
   // Six message steps, the four of the radio's set-up (P22) and the scan — or the hold instead of it.
   // P23 adds the data interface's connection, two statistics waits, its version, the rings and a second scan.
-  const uint64_t overall = started + uint64_t(gArgs.wmiTimeoutMs) * 12 + gArgs.l6regwait +
+  const uint64_t overall = started + uint64_t(gArgs.wmiTimeoutMs) * 12 + gArgs.l6regwait + options.countryWaitMs +
                            ((gArgs.l6pre & kPreNoScan) ? gArgs.l6hold : gArgs.scanWaitMs) +
                            ((gArgs.l6pre & kPreRxRings) ? gArgs.scanWaitMs + 4000u : 0u) +
                            ((gArgs.l6pre & kPreDiag) ? 2000u : 0u);
@@ -3005,6 +3115,7 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        "%u scan channel(s), %u radio(s), chain mask %#x, %u memory request(s)",
        gLink.caps.rfChains, gLink.caps.boardId, gLink.caps.htCaps, gLink.caps.vhtCaps, gLink.caps.sysCaps,
        gLink.caps.scanChannels, gLink.caps.supportedMacs, gLink.caps.chainMask, gLink.caps.memRequests);
+  awdlProbeReportLevel6();
   if (gLink.ready.seen) {
     char mac[24] = {};
     ScanEntry asAddress;
@@ -3043,31 +3154,30 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
                                                                                                      "own list")
                           : "not sent",
        gLink.vdevMacFrom, gLink.lastCommandStep);
+  note("level 6: BT coex MAC config: extConfigSeen %u, defaultConcScanBits %#x, defaultFwConfigBits %#x, macConfigSent %u",
+       gLink.extConfigSeen ? 1u : 0u, gLink.defaultConcScanBits, gLink.defaultFwConfigBits,
+       gLink.macConfigSent ? 1u : 0u);
   if (gLink.chanListSent)
     note("level 6: the channel list: %u channel(s) (%u passive, %u radar), %u left out of the 2.4 GHz band and %u of the "
          "5 GHz band",
          gLink.chanList.count, gLink.chanList.passive, gLink.chanList.radar, gLink.chanList.left24, gLink.chanList.left5);
-  if (gLink.reg.seen)
-    note("level 6: the regulatory domain: country \"%s\" (%#x), country number %u, domain %#x, radar region %u, status %u, "
-         "radios %u, bandwidths 2.4 GHz %u-%u MHz 5 GHz %u-%u MHz, %u rule(s) (%u of the 2.4 GHz band, %u of the 5 GHz band; "
-         "%u read, %u not read)%s",
-         gLink.reg.alpha2, gLink.reg.country, gLink.reg.countryId, gLink.reg.domainCode, gLink.reg.dfsRegion,
-         gLink.reg.status, gLink.reg.numPhy, gLink.reg.minBw24, gLink.reg.maxBw24, gLink.reg.minBw5, gLink.reg.maxBw5,
-         gLink.reg.rules24 + gLink.reg.rules5, gLink.reg.rules24, gLink.reg.rules5, gLink.reg.ruleCount,
-         gLink.reg.rulesDropped, gLink.reg.extended ? " (the extended event)" : "");
   if (gLink.reg.seen) {
-    owner->setProperty("piano-wifi-regulatory-country", gLink.reg.alpha2);
+    publishRegDomain(owner, 6);
   } else {
     owner->removeProperty("piano-wifi-regulatory-country");
     note("level 6: the regulatory domain: the firmware sent no regulatory event%s",
          (gArgs.l6pre & kPreChanList) ? " (the channel list is this driver's own)" : "");
   }
-  for (uint32_t i = 0; i < gLink.reg.ruleCount && i < 8; ++i)
-    note("level 6: regulatory rule %u: %u-%u MHz, up to %u MHz wide, %d dBm, flags %#x%s%s%s", i, gLink.reg.rule[i].startKhz,
-         gLink.reg.rule[i].endKhz, gLink.reg.rule[i].maxBwMhz, int(gLink.reg.rule[i].powerDbm), gLink.reg.rule[i].flags,
-         (gLink.reg.rule[i].flags & kRegRuleFlagDisabled) ? " disabled" : "",
-         (gLink.reg.rule[i].flags & kRegRuleFlagNoIr) ? " passive" : "",
-         (gLink.reg.rule[i].flags & kRegRuleFlagRadar) ? " radar" : "");
+  if (countryValid(gLink.countryAsked)) {
+    const uint64_t took =
+        gLink.countrySentAt && gLink.countryDoneAt > gLink.countrySentAt ? gLink.countryDoneAt - gLink.countrySentAt : 0;
+    const bool kept = gLink.countryResult == kCountryRefused || gLink.countryResult == kCountryTimeout;
+    note("level 6: the country: %s asked (piano-wifi-country): %s%s (%llu ms, status %u; %u regulatory event(s), %u refusing); "
+         "the radio's domain is %s",
+         gLink.countryAsked, linkCountryResultName(gLink.countryResult), kept ? ": the firmware keeps its domain" : "",
+         (unsigned long long)took, gLink.countryStatus, gLink.regEvents, gLink.regRefused,
+         gLink.reg.seen ? gLink.reg.alpha2 : "none");
+  }
   if (gLink.unknownEvents) {
     char ids[120] = {};
     uint32_t at = 0;
@@ -3144,8 +3254,11 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        linkStepName(done ? gLink.step : gLink.failedStep), done ? "" : ", ", done ? "" : linkErrorName(gLink.error));
   // Level 7 keeps the device and the rings: its own teardown comes after the join (level7()).
   if (!handOff) {
+    awdlProbeEndLevel6(false);
     linkTeardown();
     gLinkRunning = false;
+  } else {
+    awdlProbeEndLevel6(true);
   }
   char state[200];
   snprintf(state, sizeof state, "step %d %s%s%s; %u network(s), endpoint %d, %u credits", done ? gLink.step : gLink.failedStep,
@@ -3175,6 +3288,7 @@ void profileClear();
 void stopRadio(const char *why)
 {
   if (gRadioStopped || gArgs.level < 2) return;
+  if (gArgs.awdl) awdlEngineQuiesce();
   gRadioStopped = true;
   profileClear();   // the join profile does not outlive the radio
   gStopWhy = why;
@@ -3193,12 +3307,13 @@ void stopRadio(const char *why)
   if (gPowerState && gWin[kWinTlmm].va) {
     safeOff(gHw, *gPowerState, gPowerOptions);
     nocVote(false);   // PERST# is asserted: nothing crosses the PCIe NoC any more
+    const PcieSleepState pcieDown = pcieDownNow();
     // The chip is given up for good, so the rails are given back: Bluetooth keeps them up if it is running, and with
     // piano-wifi-release=1 the last owner withdraws the enables this driver added.
     const unsigned left = wcnPutOwners();
-    note("%s: WLAN_EN is low and PERST# asserted; the rails are given back (owners left %#x) and the Wi-Fi path stays off "
-         "until the next boot",
-         why, left);
+    note("%s: WLAN_EN is low and PERST# asserted; PCIe0 down %u (gdsc %08x/%08x clkref %08x); the rails are given back "
+         "(owners left %#x) and the Wi-Fi path stays off until the next boot",
+         why, pcieDown.ok(), pcieDown.gdscAfter, pcieDown.phyGdscAfter, pcieDown.clkrefAfter, left);
   }
 }
 
@@ -3323,7 +3438,8 @@ int sysctlJoin(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 // Filled in at run time rather than by SYSCTL_OID's static initializer: its parent and handler are signed pointers on arm64e
 // (the same pattern as PianoPolicy's).
 struct sysctl_oid gOidJoin;
-struct sysctl_oid gOidCurrentJoin;
+struct sysctl_oid gOidCurrentJoin, gOidDatapath;
+int sysctlDatapath(struct sysctl_oid *, void *, int, struct sysctl_req *);
 int sysctlCurrentJoin(struct sysctl_oid *, void *, int, struct sysctl_req *);
 
 extern volatile uint32_t gPsWanted;   // (level 8's, below)
@@ -3404,7 +3520,7 @@ int sysctlPhy(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   if (req->newlen != sizeof incoming) return EINVAL;
   err = SYSCTL_IN(req, &incoming, sizeof incoming);
   if (err) return err;
-  if (incoming < 0 || incoming > 2) return EINVAL;
+  if (incoming < 0 || incoming > int(kPhyHe)) return EINVAL;
   const uint32_t before = __atomic_exchange_n(&gPhyWanted, uint32_t(incoming), __ATOMIC_ACQ_REL);
   if (before != uint32_t(incoming)) __atomic_store_n(&gPhyRejoinAsked, 1u, __ATOMIC_RELEASE);
   IOLog("PianoWifi: machdep.piano_wifi_phy=%d (%s)%s\n", incoming, phyKindName(uint32_t(incoming)),
@@ -3449,6 +3565,8 @@ int sysctlNativeBoot(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   return SYSCTL_OUT(req, &value, sizeof value);
 }
 struct sysctl_oid gOidNativeBoot;
+int sysctlAwdlHw(struct sysctl_oid *, void *, int, struct sysctl_req *);
+struct sysctl_oid gOidAwdlHw;
 
 }  // namespace
 
@@ -3562,6 +3680,15 @@ void registerPhySysctls()
   gOidNativeBoot.oid_descr = "airportd owns boot association and the native saved profile";
   gOidNativeBoot.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gOidNativeBoot);
+  gOidAwdlHw.oid_parent = &sysctl__machdep_children;
+  gOidAwdlHw.oid_number = OID_AUTO;
+  gOidAwdlHw.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
+  gOidAwdlHw.oid_name = "piano_wifi_awdl_hw";
+  gOidAwdlHw.oid_handler = sysctlAwdlHw;
+  gOidAwdlHw.oid_fmt = "A";
+  gOidAwdlHw.oid_descr = "PianoWifi AWDL P2P/Monitor/SW2WBM/BA/Coex hardware engine state";
+  gOidAwdlHw.oid_version = SYSCTL_OID_VERSION;
+  sysctl_register_oid(&gOidAwdlHw);
   note("PianoWifiNativeBootV1 airportd_owner=%u profile_file=%u",
        gArgs.nativeBoot ? 1u : 0u, gArgs.l7file ? 1u : 0u);
 }
@@ -3589,6 +3716,14 @@ void registerPsSysctl()
   note("PianoWifiBootPowerGuardV1 piano-wifi-boot-on=%u: unarmed OFF %s; only explicit root arm enables physical OFF",
        gBootPower.enabled ? 1u : 0u, gBootPower.enabled ? "refused" : "unrestricted");
   __atomic_store_n(&gPsWanted, gArgs.ps, __ATOMIC_RELEASE);
+  gOidDatapath.oid_parent = &sysctl__machdep_children;
+  gOidDatapath.oid_number = OID_AUTO;
+  gOidDatapath.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
+  gOidDatapath.oid_name = "piano_wifi_datapath";
+  gOidDatapath.oid_handler = sysctlDatapath;
+  gOidDatapath.oid_fmt = "A";
+  gOidDatapath.oid_version = SYSCTL_OID_VERSION;
+  sysctl_register_oid(&gOidDatapath);
   gOidPs.oid_parent = &sysctl__machdep_children;
   gOidPs.oid_number = OID_AUTO;
   gOidPs.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
@@ -3677,7 +3812,7 @@ bool profileToSta(Sta &s, uint32_t &generationSeen, uint64_t now)
     generationSeen = gProfileGeneration;
     if (handed) {
       gStaProfileGeneration = gProfileGeneration;
-      gJoinRequest.consume();
+      gJoinRequest.consume(now);
     }
   }
   IOLockUnlock(gProfileLock);
@@ -3882,7 +4017,7 @@ bool baEvent(uint32_t id, const uint8_t *payload, uint32_t length)
   if (what == kBaAddbaRequest) {
     ++gBa.requests;
     const uint32_t mode = __atomic_load_n(&gRxbaWanted, __ATOMIC_ACQUIRE);
-    const BaAnswer a = baDecide(r, mode);
+    const BaAnswer a = baDecide(r, mode, gSta.phy.kind == kPhyHe);
     if (gBa.noted < 8) {
       ++gBa.noted;
       note("level 8: the access point asks for a block-ack agreement (request %u of this association): TID %u, window %u, "
@@ -3916,12 +4051,87 @@ bool baEvent(uint32_t id, const uint8_t *payload, uint32_t length)
   return true;
 }
 
+awdlp2a::WmiServiceCaps gAwdlCaps;
+awdlp2a::AwdlRxStats gAwdlRx;
+bool gAwdlCapsPrinted = false;
+bool gAwdlLevel6Only = false;
+
+__attribute__((noinline)) void awdlProbeLogRx()
+{
+  char sa[24] = {};
+  if (gArgs.bssid)
+    snprintf(sa, sizeof sa, "%02x:%02x:%02x:%02x:%02x:%02x", gAwdlRx.lastSa[0], gAwdlRx.lastSa[1], gAwdlRx.lastSa[2],
+             gAwdlRx.lastSa[3], gAwdlRx.lastSa[4], gAwdlRx.lastSa[5]);
+  else
+    snprintf(sa, sizeof sa, "%02x:%02x:%02x:**:**:**", gAwdlRx.lastSa[0], gAwdlRx.lastSa[1], gAwdlRx.lastSa[2]);
+  note("awdl-p2a rx: psf=%llu mif=%llu mal=%llu sub=%#x ch=%u(%u MHz) rssi=%d tlvs=%u sa=%s social(6/44/149/oth)=%u/%u/%u/%u",
+       (unsigned long long)gAwdlRx.psfCount, (unsigned long long)gAwdlRx.mifCount,
+       (unsigned long long)gAwdlRx.malformedCount, unsigned(gAwdlRx.lastSubtype), gAwdlRx.lastChannel, gAwdlRx.lastFreq,
+       int(gAwdlRx.lastSignalDbm), unsigned(gAwdlRx.lastTlvCount), sa, gAwdlRx.ch6Count, gAwdlRx.ch44Count,
+       gAwdlRx.ch149Count, gAwdlRx.chOtherCount);
+}
+
+__attribute__((noinline)) void awdlProbeEvent(uint32_t id, const uint8_t *payload, uint32_t length, uint64_t now)
+{
+  if (id == uint32_t(kWmiEvtServiceReady)) {
+    (void)awdlp2a::parseServiceReady(gAwdlCaps, payload, length);
+    return;
+  }
+  if (id == uint32_t(kWmiEvtServiceAvailable)) {
+    (void)awdlp2a::parseServiceAvailable(gAwdlCaps, payload, length);
+    return;
+  }
+  if (id != uint32_t(kWmiEvtMgmtRx)) return;
+  WmiMgmtRx rx;
+  if (!wmiParseMgmtRx(rx, payload, length)) return;
+  if (awdlp2a::observeMgmtRx(gAwdlRx, rx, now)) awdlProbeLogRx();
+}
+
+__attribute__((noinline)) void awdlProbeReportLevel6()
+{
+  if (!gAwdlCapsPrinted && (gAwdlCaps.readySeen || gAwdlCaps.availSeen)) {
+    gAwdlCapsPrinted = true;
+    const awdlp2a::WmiP2pCaps c = awdlp2a::decodeP2pCaps(gAwdlCaps);
+    note("awdl-p2a wmi-caps: rdy=%u(w=%u) avail=%u(off=%u,ext2=%u) bm=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+         "ext=%08x,%08x nan=%u dbs=%u mgmt_tx=%u p2p_lo=%u offchan_tx=%u offchan_tid=%u promisc=%u spoof_mac=%u mcc=%u",
+         gAwdlCaps.readySeen ? 1u : 0u, gAwdlCaps.readyBitmapWords, gAwdlCaps.availSeen ? 1u : 0u,
+         gAwdlCaps.availSegOffset, gAwdlCaps.availExt2Words, gAwdlCaps.bits[0], gAwdlCaps.bits[1], gAwdlCaps.bits[2],
+         gAwdlCaps.bits[3], gAwdlCaps.bits[4], gAwdlCaps.bits[5], gAwdlCaps.bits[6], gAwdlCaps.bits[7],
+         gAwdlCaps.bits[8], gAwdlCaps.bits[9], c.nan ? 1u : 0u, c.dbs ? 1u : 0u, c.mgmtTxWmi ? 1u : 0u,
+         c.p2pListenOffload ? 1u : 0u, c.offchanTxWmi ? 1u : 0u, c.offchanDataTid ? 1u : 0u,
+         c.rxPromiscEnable ? 1u : 0u, c.spoofMac ? 1u : 0u, c.mcc ? 1u : 0u);
+  }
+  note("awdl-p2a l6-rx: mgmt=%llu bad=%llu psf=%llu mif=%llu mal=%llu social(6/44/149/oth)=%u/%u/%u/%u",
+       (unsigned long long)gAwdlRx.mgmtRxTotal, (unsigned long long)gAwdlRx.mgmtRxBad,
+       (unsigned long long)gAwdlRx.psfCount, (unsigned long long)gAwdlRx.mifCount,
+       (unsigned long long)gAwdlRx.malformedCount, gAwdlRx.ch6Count, gAwdlRx.ch44Count, gAwdlRx.ch149Count,
+       gAwdlRx.chOtherCount);
+}
+
 bool staHook(void *, uint32_t id, const uint8_t *payload, uint32_t length, uint64_t now)
 {
+  awdlProbeEvent(id, payload, length, now);
+  if (gAwdlLevel6Only) return false;
   if (level8Event(id, payload, length)) return true;
+  if (gArgs.awdl && awdlEngineEvent(id, payload, length, now)) return true;
   if (baEvent(id, payload, length)) return true;
   if (bgScanEvent(id, payload, length)) return true;
   return staOnEvent(gSta, id, payload, length, now);
+}
+
+void awdlProbeBeginLevel6()
+{
+  gAwdlCaps.reset();
+  gAwdlRx.reset();
+  gAwdlLevel6Only = true;
+  gLink.hook = staHook;
+  gLink.hookCtx = nullptr;
+}
+
+void awdlProbeEndLevel6(bool handOff)
+{
+  if (!handOff) gLink.hook = nullptr;
+  gAwdlLevel6Only = false;
 }
 
 void staNote(void *, int step, const char *what)
@@ -3937,8 +4147,9 @@ void staReport(void *, uint32_t what, uint32_t a, uint32_t b)
   case kStaRepChosen: {
     const StaChoice &c = gSta.choice;
     note("level 7: the network: entry %u of the scan list (%u access point(s) carry the profile's name, %u tried in turn, %u "
-         "on a radar channel left out, %u nameless entries in the list): %u MHz, channel %u (%s GHz%s%s), signal %d dBm",
-         a, b, gSta.candCount, c.excludedRadar, gSta.hiddenSeen, c.freq, c.channel, c.band5 ? "5" : "2.4",
+         "on a radar channel and %u on a channel outside the regulatory domain left out, %u nameless entries in the list): %u "
+         "MHz, channel %u (%s GHz%s%s), signal %d dBm",
+         a, b, gSta.candCount, c.excludedRadar, c.excludedDomain, gSta.hiddenSeen, c.freq, c.channel, c.band5 ? "5" : "2.4",
          c.passive ? ", passive" : "", c.radar ? ", radar" : "", int(c.rssi));
     if (c.net.offChannel)
       note("level 7: its frames were heard while the radio was on %u MHz: the channel the network names (%u) is the one joined",
@@ -4039,9 +4250,69 @@ IOLock *gNetCallLock;    // held while a callback of en0's client runs: a detach
 IOLock *gTxLock;         // the frame queue
 IOLock *gPortLock;       // the 802.1X port: its client's unit, its requests, the keys
 piano_wifi_net_client gNetClient;
+piano_wifi_queue_handler gQueueHandler;
+bool gTxWaiting;              // under gTxLock
+uint32_t gTxBudget, gNoBuffer, gRingFull, gTxStalls, gTxResumes;
 bool gNetAttached, gNetToldUp, gNetToldAny;
-NetQueue gTxQueue;       // frames of en0 and EAPOL frames of the port, for the ladder's thread to send
+NetQueue *gTxQueue;      // frames of en0 and EAPOL frames of the port, allocated at netRegister()
 uint32_t gNetSendDown, gNetSendFull, gNetSendSize, gNetSendOk;   // piano_wifi_net_send's answers (atomics)
+
+uint32_t netQueueAction(piano_wifi_queue_action action)
+{
+  if (!gNetCallLock) return 0;
+  IOLockLock(gNetCallLock);
+  const uint32_t result = gNetAttached && gQueueHandler ? gQueueHandler(gNetClient.ctx, action) : 0;
+  IOLockUnlock(gNetCallLock);
+  return result;
+}
+
+int sysctlDatapath(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  if (!gTxLock || !gTxQueue || !gNetCallLock) return ENODEV;
+  const uint32_t familyDrops = netQueueAction(PIANO_WIFI_TX_DROP_COUNT);
+  IOLockLock(gTxLock);
+  const uint32_t depth = netQueueCount(*gTxQueue), high = gTxQueue->highWater, stalls = gTxStalls, resumes = gTxResumes;
+  const uint32_t budget = gTxBudget, buffers = gNoBuffer, ring = gRingFull;
+  IOLockUnlock(gTxLock);
+  char line[256];
+  snprintf(line, sizeof line, "depth=%u high_water=%u budget=%u no_buffer=%u ring_full=%u enobufs=%u "
+           "stalls=%u resumes=%u family_drops=%u", depth, high, budget, buffers, ring,
+           __atomic_load_n(&gNetSendFull, __ATOMIC_RELAXED), stalls, resumes, familyDrops);
+  return SYSCTL_OUT(req, line, strlen(line) + 1);
+}
+
+// Called under gTxLock, after a successful enqueue.
+void wakeTx()
+{
+  if (gTxQueue && netQueueWake(*gTxQueue, gTxWaiting)) IOLockWakeup(gTxLock, gTxQueue, true);
+}
+
+// The two large lists live in allocations of their own, made once at the start and kept for the kext's life: the scan list's
+// entries (WifiWmi.h ScanList) and the transmit queue's slots (WifiNet.h NetQueue). A refused allocation is tried again at half
+// the size; the sizes taken are logged.
+template <class T>
+T *allocateHalving(uint32_t want, uint32_t minimum, uint32_t &got)
+{
+  for (got = want; got >= minimum; got /= 2) {
+    T *items = static_cast<T *>(IOMallocZeroData(sizeof(T) * size_t(got)));
+    if (!items) continue;
+    for (uint32_t i = 0; i < got; ++i) ::new (static_cast<void *>(items + i)) T();
+    return items;
+  }
+  got = 0;
+  return nullptr;
+}
+
+void allocateLists()
+{
+  if (!gLink.scan.entries) gLink.scan.entries = allocateHalving<ScanEntry>(kScanEntriesMax, 1, gLink.scan.capacity);
+  // A ring needs at least two slots (one frame and its empty sentinel).
+  if (gTxQueue && !gTxQueue->slot) gTxQueue->slot = allocateHalving<NetFrame>(kNetQueueSlots, 2, gTxQueue->slots);
+  note("start: the scan list keeps up to %u network(s) (of %u), the transmit queue %u frame(s) (of %u)%s",
+       gLink.scan.capacity, kScanEntriesMax, gTxQueue ? gTxQueue->slots : 0u, kNetQueueSlots,
+       gLink.scan.capacity < kScanEntriesMax || !gTxQueue || gTxQueue->slots < kNetQueueSlots
+           ? ": an allocation was refused" : "");
+}
 // The association as the other threads may read it (under gNetLock): what EAPOL_TX's frame needs and what a request must name.
 struct NetLink {
   uint32_t state = PIANO_WIFI_8021X_STATE_IDLE, generation = 0;
@@ -4071,7 +4342,7 @@ struct Level8 {
   bool on = false, selectionSent = false, live = false, txUp = false, linkUpTold = false;
   uint32_t selectionTries = 0, selections = 0;
   uint64_t associatedAt = 0, authorizedAt = 0, disconnectGraceUntil = 0, firstRxAt = 0, firstEapolAt = 0, lastStatus = 0,
-           nextPointers = 0;
+           nextPointers = 0, nextCounters = 0;
   bool disconnectGraceLogged = false;
   uint32_t eapolLogged = 0, eapolToPort = 0, eapolDropped = 0, eapolNotFromAp = 0, eapolMsg[7] = {};
   uint32_t toEn0 = 0, en0Dropped = 0, keyCommands = 0, keyComplete = 0, keyTimeouts = 0;
@@ -4080,6 +4351,7 @@ struct Level8 {
   uint16_t lastReason = 0;
   KeyComplete key;
   bool keyAnswered = false;
+  int32_t rssiDbm = 0;   // this association's beacon signal from the device counters; the snapshot reads it
 };
 Level8 gL8;
 uint8_t gL8Out[kStaOutBytes + 64];   // a command of level 8's own (a key is 25 words and its bytes)
@@ -4158,14 +4430,58 @@ extern "C" int piano_wifi_assoc_snapshot_v3(struct piano_wifi_assoc_snapshot *ou
   for (unsigned i = 0; i < 6; ++i) out->bssid[i] = gSta.bssid[i];
   out->channel = uint16_t(gSta.choice.channel ? gSta.choice.channel : net.channel);
   out->frequency_mhz = gSta.choice.freq ? gSta.choice.freq : net.freq;
-  out->rssi_dbm = gSta.choice.rssi ? gSta.choice.rssi : net.rssi;
-  out->rate_mbps = net.rateCount ? uint32_t(net.rates[net.rateCount - 1] & 0x7f) / 2u : 6u;
+  const int32_t beacons = __atomic_load_n(&gL8.rssiDbm, __ATOMIC_RELAXED);
+  out->rssi_dbm = beacons ? beacons : gSta.choice.rssi ? gSta.choice.rssi : net.rssi;
+  const PhyMetrics metrics = phyMetrics(gSta.phy, net);
+  out->rate_mbps = metrics.rateMbps;
+  out->phy_kind = uint8_t(gSta.phy.kind);
+  out->bandwidth_mhz = metrics.bandwidthMhz;
+  out->ht40_above = gSta.phy.ht40Above ? 1 : 0;
+  out->nss = metrics.nss;
+  out->mcs = metrics.mcs;
+  out->guard_interval_ns = metrics.guardIntervalNs;
   out->auth_type = gSta.rsn ? 2 : 1;
   out->cipher = gSta.rsn ? (gSta.pairwise ? uint8_t(gSta.pairwise) : 4) : 0;
   out->capability = net.capability;
   out->rsn_length = net.rsnElementLength <= sizeof out->rsn ? net.rsnElementLength : 0;
   for (uint32_t i = 0; i < out->rsn_length; ++i) out->rsn[i] = net.rsnElement[i];
   return 0;
+}
+// The country of the domain the firmware set, and the generation of that country (it moves with every change of it).
+extern "C" int piano_wifi_country(char *alpha2, uint32_t *generation)
+{
+  const uint32_t now = __atomic_load_n(&gCountryNow, __ATOMIC_ACQUIRE);
+  if (!alpha2 || !(now & 0xffffu)) return ENOENT;   // no regulatory event yet
+  alpha2[0] = char(now >> 8);
+  alpha2[1] = char(now);
+  alpha2[2] = 0;
+  if (generation) *generation = now >> 16;
+  return 0;
+}
+
+// A SET 51 of the front end's, in its own thread. The radio's thread asks the firmware for the country and answers once
+// its regulatory event confirmed the domain and that domain's channel list went out (0), or the firmware refused (EINVAL), or
+// did not answer in time (ETIMEDOUT); ENXIO when the radio is not up, EBUSY while another change runs.
+extern "C" int piano_wifi_set_country(const char *alpha2)
+{
+  if (!countryValid(alpha2) || alpha2[2]) return EINVAL;
+  if (!piano_wifi_assoc_radio_usable()) return ENXIO;
+  uint32_t old = __atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE), next = 0;
+  do {
+    uint32_t serial = ((old >> 16) + 1) & 0xffffu;
+    if (!serial) serial = 1;
+    next = serial << 16 | uint32_t(uint8_t(alpha2[0])) << 8 | uint32_t(uint8_t(alpha2[1]));
+  } while (!__atomic_compare_exchange_n(&gCountryAsk, &old, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+  const uint32_t serial = next >> 16;
+  for (uint32_t waited = 0; waited < kCountryAskWaitMs; waited += 20) {
+    IOSleep(20);
+    const uint32_t answer = __atomic_load_n(&gCountryAnswer, __ATOMIC_ACQUIRE);
+    if ((answer >> 16) == serial) return int(answer & 0xffffu);
+    if ((__atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE) >> 16) != serial) return ECANCELED;   // a newer request replaced it
+  }
+  uint32_t mine = next;
+  (void)__atomic_compare_exchange_n(&gCountryAsk, &mine, serial << 16, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  return ETIMEDOUT;
 }
 // Boot 10q: the station's power save (wanted: the boot argument, then the sysctl; applied: what the firmware was told for the
 // association of `generation`), the firmware's device counters (the last answer) and the rates over a status interval.
@@ -4182,6 +4498,9 @@ struct VdevCounters {
   int32_t beaconRssi = 0;
 };
 VdevCounters gVdevCounters;
+// How often the firmware's device counters are asked for while associated: the station's signal comes from them, as in
+// ath12k_mac_op_sta_statistics.
+constexpr uint64_t kCountersMs = 5000;
 struct RateWindow {
   uint64_t at = 0;
   uint32_t rxBytes = 0, txBytes = 0, rxFrames = 0, txFrames = 0, txAcked = 0, txNotAcked = 0;
@@ -4270,7 +4589,8 @@ errno_t portSend(kern_ctl_ref, u_int32_t unit, void *, mbuf_t m, int)
       static uint8_t frame[14 + PIANO_WIFI_8021X_EAPOL_MAX];   // under gPortLock, as the message buffer
       const uint32_t length = netEapolFrame(frame, sizeof frame, link.own, link.bssid, r.pdu, r.pduLength);
       IOLockLock(gTxLock);
-      const bool queued = length && netQueuePut(gTxQueue, frame, length, true);
+      const bool queued = length && gTxQueue && netQueuePut(*gTxQueue, frame, length, true);
+      if (queued) wakeTx();
       IOLockUnlock(gTxLock);
       status = queued ? 0 : ENOBUFS;
     }
@@ -4368,10 +4688,10 @@ void netTellLink(bool up)
 
 }  // namespace
 
-extern "C" int piano_wifi_net_attach(const struct piano_wifi_net_client *client)
+extern "C" int piano_wifi_net_attach_queue(const struct piano_wifi_net_client *client, piano_wifi_queue_handler handler)
 {
   if (!client || client->version != PIANO_WIFI_NET_VERSION || !client->input || !client->link) return EINVAL;
-  if (!gNetLock || !gNetCallLock) return ENODEV;
+  if (!gTxLock || !gNetLock || !gNetCallLock) return ENODEV;
   IOLockLock(gNetCallLock);
   IOLockLock(gNetLock);
   if (gNetAttached) {
@@ -4379,6 +4699,7 @@ extern "C" int piano_wifi_net_attach(const struct piano_wifi_net_client *client)
     IOLockUnlock(gNetCallLock);
     return EBUSY;
   }
+  gQueueHandler = handler;
   gNetClient = *client;
   gNetAttached = true;
   const bool up = gNetLink.txData;
@@ -4390,12 +4711,18 @@ extern "C" int piano_wifi_net_attach(const struct piano_wifi_net_client *client)
   return 0;
 }
 
+extern "C" int piano_wifi_net_attach(const struct piano_wifi_net_client *client)
+{
+  return piano_wifi_net_attach_queue(client, nullptr);
+}
+
 extern "C" void piano_wifi_net_detach(void *ctx)
 {
   if (!gNetLock || !gNetCallLock) return;
   IOLockLock(gNetCallLock);   // no callback runs once this is held
   IOLockLock(gNetLock);
   if (gNetAttached && gNetClient.ctx == ctx) {
+    gQueueHandler = nullptr;
     gNetAttached = false;
     gNetClient = piano_wifi_net_client{};
   }
@@ -4403,35 +4730,395 @@ extern "C" void piano_wifi_net_detach(void *ctx)
   IOLockUnlock(gNetCallLock);
 }
 
-extern "C" int piano_wifi_net_send(const uint8_t *frame, uint32_t length)
+template <class Copy>
+static int offerFrame(void *ctx, uint32_t length, bool retry, Copy copy)
 {
-  if (!frame || length < 14 || length > PIANO_WIFI_NET_FRAME_MAX) {
+  if (length < 14 || length > PIANO_WIFI_NET_FRAME_MAX) {
     __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED);
     return EMSGSIZE;
   }
-  if (!gUserControl.allowed(gUserControl.read()) || !gNetLock || !gTxLock) return ENETDOWN;
-  IOLockLock(gNetLock);
-  const bool open = gNetLink.txData;
-  IOLockUnlock(gNetLock);
-  if (!open) {
-    __atomic_add_fetch(&gNetSendDown, 1u, __ATOMIC_RELAXED);
-    return ENETDOWN;
-  }
+  if (!gNetLock || !gTxLock || !gTxQueue) return ENETDOWN;
   IOLockLock(gTxLock);
-  const bool queued = netQueuePut(gTxQueue, frame, length, frame[12] == 0x88 && frame[13] == 0x8e);
+  IOLockLock(gNetLock);
+  const bool open = gNetLink.txData && gUserControl.allowed(gUserControl.read()) &&
+                    (!ctx || (gNetAttached && gNetClient.ctx == ctx));
+  IOLockUnlock(gNetLock);
+  const NetOffer result = netOffer(*gTxQueue, open, false, retry, length, copy);
+  if (result == NetOffer::queued) wakeTx();
+  if (result == NetOffer::retry) ++gTxStalls;
   IOLockUnlock(gTxLock);
-  __atomic_add_fetch(queued ? &gNetSendOk : &gNetSendFull, 1u, __ATOMIC_RELAXED);
-  return queued ? 0 : ENOBUFS;
+  switch (result) {
+  case NetOffer::queued: __atomic_add_fetch(&gNetSendOk, 1u, __ATOMIC_RELAXED); return 0;
+  case NetOffer::down: __atomic_add_fetch(&gNetSendDown, 1u, __ATOMIC_RELAXED); return ENETDOWN;
+  case NetOffer::full: __atomic_add_fetch(&gNetSendFull, 1u, __ATOMIC_RELAXED); return ENOBUFS;
+  case NetOffer::retry: return EAGAIN;
+  case NetOffer::badFrame: __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED); return EMSGSIZE;
+  }
+  return EINVAL;
+}
+
+extern "C" int piano_wifi_net_send(const uint8_t *frame, uint32_t length)
+{
+  if (!frame) return EMSGSIZE;
+  return offerFrame(nullptr, length, false, [&](NetFrame &f) {
+    netdetail::copy(f.bytes, frame, length);
+    return true;
+  });
+}
+
+extern "C" int piano_wifi_net_send_mbuf(void *ctx, mbuf_t packet, uint32_t length, int can_retry)
+{
+  if (!ctx || !packet) return EINVAL;
+  return offerFrame(ctx, length, can_retry != 0, [&](NetFrame &f) {
+    return mbuf_copydata(packet, 0, length, f.bytes) == 0;
+  });
 }
 
 namespace {
+
+constexpr uint32_t kAwdlBaDescBase = 0x0bd00000u;
+
+struct AwdlLadderScratch {
+  struct RawActionSlot {
+    piano_awdl_action_meta meta;
+    uint32_t len;
+    uint8_t body[awdl::kAwdlFrameMax];
+  };
+  piano_awdl_status statusSnap;
+  awdl::AwdlEthSlot rxBatch[16];
+  RawActionSlot rawActionBatch[4];
+  uint8_t actionBuf[awdl::kAwdlFrameMax];
+  uint32_t baDescSeq = 0;
+  uint64_t lastStateNotifyMs = 0;
+  uint32_t lastMasterCounter = 0;
+  uint32_t lastPeerCount = 0;
+  uint8_t lastEnabled = 0;
+  bool ch6Notified = false;
+  bool lastCh6 = false;
+  bool sw2wbmLogged = false;
+};
+
+IOLock *gAwdlLock = nullptr;
+IOLock *gAwdlCallLock = nullptr;
+awdl::AwdlHwRuntime *gAwdlRt = nullptr;
+AwdlLadderScratch *gAwdlLadder = nullptr;
+piano_wifi_net_awdl_client gAwdlClient = {};
+bool gAwdlClientAttached = false;
+StaDma gAwdlTxDma = {};
+uint8_t gAwdlWmiOut[awdl::kWmiOutCap + 256u] = {};
 
 void netRegister()
 {
   gNetLock = IOLockAlloc();
   gNetCallLock = IOLockAlloc();
   gTxLock = IOLockAlloc();
+  gTxQueue = static_cast<NetQueue *>(IOMallocData(sizeof(NetQueue)));
+  if (gTxQueue) bzero(gTxQueue, sizeof(NetQueue));
+  gAwdlLock = IOLockAlloc();
+  gAwdlCallLock = IOLockAlloc();
+  if (gArgs.awdl) {
+    gAwdlRt = static_cast<awdl::AwdlHwRuntime *>(IOMallocZeroData(sizeof(awdl::AwdlHwRuntime)));
+    if (gAwdlRt) gAwdlRt->resetAll(nullptr);
+    gAwdlLadder = static_cast<AwdlLadderScratch *>(IOMallocZeroData(sizeof(AwdlLadderScratch)));
+    note("awdl: native engine allocated (piano-wifi-awdl=%u, rt=%s)", gArgs.awdl, gAwdlRt ? "ok" : "ENOMEM");
+  }
 }
+
+int sysctlAwdlHw(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  char line[320];
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) {
+    snprintf(line, sizeof line, "awdl=0 (disabled; pass piano-wifi-awdl=1)");
+    return SYSCTL_OUT(req, line, strlen(line) + 1);
+  }
+  IOLockLock(gAwdlLock);
+  const unsigned en = gAwdlRt->configuredEnabled ? 1u : 0u;
+  const unsigned mode = unsigned(gAwdlRt->operMode);
+  const unsigned dp = unsigned(gAwdlRt->dpMode);
+  const unsigned macOk = gAwdlRt->macValid ? 1u : 0u;
+  const unsigned freq = unsigned(gAwdlRt->effectiveStatusFreqMhz(nowMs()));
+  const unsigned peers = unsigned(gAwdlRt->activePeerCount());
+  const unsigned master = unsigned(gAwdlRt->isMaster);
+  const unsigned baPeers = unsigned(gAwdlRt->ba.activePeerCount());
+  const unsigned monSt = unsigned(gAwdlRt->mon.state);
+  const unsigned rocSt = unsigned(gAwdlRt->roc.state);
+  const unsigned errEnt = unsigned(gAwdlRt->mon.errEntries);
+  const unsigned reinj = unsigned(gAwdlRt->mon.reinjectOk);
+  const unsigned raw = unsigned(gAwdlRt->mon.rawToAwdl);
+  const unsigned sw2 = unsigned(gAwdlRt->mon.sw2wbmReturned);
+  const unsigned baRx = unsigned(gAwdlRt->ba.reqRx);
+  const unsigned baTx = unsigned(gAwdlRt->ba.reqTx);
+  const unsigned txP = unsigned(gAwdlRt->txPsf);
+  const unsigned rxP = unsigned(gAwdlRt->rxPsf);
+  const unsigned txM = unsigned(gAwdlRt->txMif);
+  const unsigned rxM = unsigned(gAwdlRt->rxMif);
+  const unsigned txD = unsigned(gAwdlRt->txData);
+  const unsigned rxD = unsigned(gAwdlRt->rxData);
+  const unsigned coex = unsigned(gAwdlRt->coexHolds);
+  const unsigned icmpIgn = unsigned(gAwdlRt->icmpv6Ignored);
+  const unsigned txUc = unsigned(gAwdlRt->txUcCount);
+  const unsigned txUcOn = unsigned(gAwdlRt->txUcPeerOnCount);
+  const unsigned tcpDedup = unsigned(gAwdlRt->txTcpDedupDrops);
+  const unsigned rxEcho = unsigned(gAwdlRt->rxSelfEchoDrops);
+  const unsigned rx3p = unsigned(gAwdlRt->rxThirdPartyDrops);
+  const unsigned baTxOk = unsigned(gAwdlRt->ba.baTxOkCount());
+  const unsigned baRxOk = unsigned(gAwdlRt->ba.baRxOkCount());
+  IOLockUnlock(gAwdlLock);
+  snprintf(line, sizeof line,
+           "awdl=1 en=%u mode=%u dp=%u mac=%u freq=%u peers=%u master=%u ba_peers=%u mon=%u roc=%u err=%u reinj=%u "
+           "raw=%u sw2wbm=%u ba=%u/%u ba_ok=%u/%u psf=%u/%u mif=%u/%u data=%u/%u uc=%u/%u dedup=%u rxf=%u/%u coex=%u icmp_ign=%u",
+           en, mode, dp, macOk, freq, peers, master, baPeers, monSt, rocSt, errEnt, reinj, raw, sw2, baRx, baTx,
+           baTxOk, baRxOk, txP, rxP, txM, rxM, txD, rxD, txUc, txUcOn, tcpDedup, rxEcho, rx3p, coex, icmpIgn);
+  return SYSCTL_OUT(req, line, strlen(line) + 1);
+}
+
+void awdlPlanSw2wbmInArena()
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  IOLockLock(gAwdlLock);
+  const bool ok = awdl::sw2wbmPlan(gAwdlRt->sw2wbm, gArena);
+  IOLockUnlock(gAwdlLock);
+  note("awdl: SW2WBM link-return ring %s (entries=%u)", ok ? "planned" : "NOT planned", awdl::kSw2WbmEntries);
+}
+
+void awdlProgramSw2wbmInChip()
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  CeRing copy;
+  IOLockLock(gAwdlLock);
+  copy = gAwdlRt->sw2wbm;
+  IOLockUnlock(gAwdlLock);
+  if (copy.va) {
+    awdl::sw2wbmProgram(gDp, gChipIo, copy);
+    IOLockLock(gAwdlLock);
+    gAwdlRt->sw2wbm = copy;
+    IOLockUnlock(gAwdlLock);
+    if (gAwdlLadder && !gAwdlLadder->sw2wbmLogged) {
+      gAwdlLadder->sw2wbmLogged = true;
+      note("awdl: SW2WBM programmed (r0=%#x r2=%#x entries=%u)", awdl::kSw2WbmR0, awdl::kSw2WbmR2, copy.entries);
+    }
+  }
+}
+
+void awdlEngineQuiesce()
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->quiescing = true;
+  gAwdlRt->configuredEnabled = false;
+  IOLockUnlock(gAwdlLock);
+}
+
+}  // namespace
+
+extern "C" int piano_wifi_net_awdl_attach(const struct piano_wifi_net_awdl_client *client)
+{
+  if (!client || client->version != PIANO_WIFI_NET_AWDL_VERSION) return EINVAL;
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock || !gAwdlCallLock) return ENODEV;
+  IOLockLock(gAwdlCallLock);
+  IOLockLock(gAwdlLock);
+  if (gAwdlClientAttached) {
+    IOLockUnlock(gAwdlLock);
+    IOLockUnlock(gAwdlCallLock);
+    return EBUSY;
+  }
+  gAwdlClient = *client;
+  gAwdlClientAttached = true;
+  IOLockUnlock(gAwdlLock);
+  IOLockUnlock(gAwdlCallLock);
+  return 0;
+}
+
+extern "C" void piano_wifi_net_awdl_detach(void *ctx)
+{
+  if (!gAwdlLock || !gAwdlCallLock) return;
+  IOLockLock(gAwdlCallLock);
+  IOLockLock(gAwdlLock);
+  if (gAwdlClientAttached && (!ctx || gAwdlClient.ctx == ctx)) {
+    gAwdlClientAttached = false;
+    gAwdlClient = piano_wifi_net_awdl_client{};
+    if (gAwdlRt) {
+      gAwdlRt->configuredEnabled = false;
+      gAwdlRt->operMode = awdl::kModeOff;
+    }
+  }
+  IOLockUnlock(gAwdlLock);
+  IOLockUnlock(gAwdlCallLock);
+}
+
+extern "C" int piano_wifi_net_awdl_configure(int enable, uint32_t oper_mode, const uint8_t mac[6])
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  IOLockLock(gAwdlLock);
+  if (mac && wmiMacUsable(mac)) {
+    piano_awdl_memcpy(gAwdlRt->selfMac, mac, 6u);
+    if (!gAwdlRt->macValid) piano_awdl_memcpy(gAwdlRt->masterMac, mac, 6u);
+    gAwdlRt->macValid = true;
+    gAwdlRt->roc.setDirectMac(gAwdlRt->selfMac);
+    if (!gAwdlRt->mon.macReady && wmiMacUsable(gLink.vdevMac)) gAwdlRt->mon.configure(gLink.vdevMac);
+  } else if (!gAwdlRt->macValid && wmiMacUsable(gLink.vdevMac)) {
+    piano_awdl_derive_mac(gLink.vdevMac, gAwdlRt->selfMac);
+    piano_awdl_memcpy(gAwdlRt->masterMac, gAwdlRt->selfMac, 6u);
+    gAwdlRt->macValid = true;
+    gAwdlRt->mon.configure(gLink.vdevMac);
+    gAwdlRt->roc.setDirectMac(gAwdlRt->selfMac);
+  }
+  gAwdlRt->quiescing = false;
+  gAwdlRt->configuredEnabled = (enable != 0);
+  gAwdlRt->operMode = enable ? (oper_mode ? oper_mode : awdl::kModeUserBridge) : awdl::kModeOff;
+  const uint64_t now = nowMs();
+  gAwdlRt->configureProto(enable != 0, gAwdlRt->operMode, now);
+  if (gLink.reg.alpha2[0] >= 'A' && gLink.reg.alpha2[0] <= 'Z' &&
+      gLink.reg.alpha2[1] >= 'A' && gLink.reg.alpha2[1] <= 'Z') {
+    gAwdlRt->setCountryHint(gLink.reg.alpha2);
+  }
+  IOLockUnlock(gAwdlLock);
+  return 0;
+}
+
+extern "C" int piano_wifi_net_awdl_set_chanseq(const uint16_t *freqs_mhz, uint32_t count)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  if (!freqs_mhz && count > 0u) return EINVAL;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->setChanseqFreqs(freqs_mhz, count);
+  IOLockUnlock(gAwdlLock);
+  return 0;
+}
+
+extern "C" void piano_wifi_net_awdl_status_get(struct piano_awdl_status *out)
+{
+  if (!out) return;
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) {
+    bzero(out, sizeof(*out));
+    return;
+  }
+  IOLockLock(gAwdlLock);
+  gAwdlRt->fillStatus(*out, nowMs());
+  IOLockUnlock(gAwdlLock);
+}
+
+extern "C" int piano_wifi_net_awdl_tx_mbuf(void *ctx, mbuf_t packet, uint32_t length)
+{
+  if (!packet) return EINVAL;
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  if (length < 14u || length > awdl::kAwdlEthMax) return EMSGSIZE;
+  IOLockLock(gAwdlLock);
+  if (ctx && (!gAwdlClientAttached || gAwdlClient.ctx != ctx)) {
+    IOLockUnlock(gAwdlLock);
+    return EINVAL;
+  }
+  if (!gAwdlRt->configuredEnabled || gAwdlRt->quiescing) {
+    IOLockUnlock(gAwdlLock);
+    return ENETDOWN;
+  }
+  if (gAwdlRt->txCount >= awdl::kAwdlTxRingSlots) {
+    IOLockUnlock(gAwdlLock);
+    return ENOBUFS;
+  }
+  if (mbuf_copydata(packet, 0, length, gAwdlRt->ethDecapScratch) != 0) {
+    IOLockUnlock(gAwdlLock);
+    return EFAULT;
+  }
+  const bool ok = gAwdlRt->enqueueTxEth(gAwdlRt->ethDecapScratch, length, nowMs());
+  IOLockUnlock(gAwdlLock);
+  return ok ? 0 : ENOBUFS;
+}
+
+extern "C" int piano_wifi_net_awdl_tx(const uint8_t *frame, uint32_t length)
+{
+  if (!frame) return EINVAL;
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  if (length < 14u || length > awdl::kAwdlEthMax) return EMSGSIZE;
+  IOLockLock(gAwdlLock);
+  if (!gAwdlRt->configuredEnabled || gAwdlRt->quiescing) {
+    IOLockUnlock(gAwdlLock);
+    return ENETDOWN;
+  }
+  const bool ok = gAwdlRt->enqueueTxEth(frame, length, nowMs());
+  IOLockUnlock(gAwdlLock);
+  return ok ? 0 : ENOBUFS;
+}
+
+extern "C" int piano_wifi_net_awdl_tx_action(const uint8_t dst_mac[6], uint32_t freq_mhz,
+                                             const uint8_t *action_body, uint32_t length)
+{
+  if (!dst_mac || !action_body) return EINVAL;
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  if (length < 16u || length > PIANO_WIFI_AWDL_SERVICE_TLVS_MAX) return EMSGSIZE;
+  IOLockLock(gAwdlLock);
+  if (!gAwdlRt->configuredEnabled || gAwdlRt->quiescing) {
+    IOLockUnlock(gAwdlLock);
+    return ENETDOWN;
+  }
+  const bool ok = gAwdlRt->enqueueAfTx(dst_mac, freq_mhz, action_body, length, nowMs());
+  IOLockUnlock(gAwdlLock);
+  return ok ? 0 : ENOBUFS;
+}
+
+extern "C" int piano_wifi_net_awdl_set_service_tlvs(const uint8_t *tlvs, uint32_t length)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return ENODEV;
+  if (length > PIANO_WIFI_AWDL_SERVICE_TLVS_MAX) return EMSGSIZE;
+  if (length > 0u && !tlvs) return EINVAL;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->setServiceTlvs(tlvs, length, nowMs());
+  IOLockUnlock(gAwdlLock);
+  return 0;
+}
+
+extern "C" void piano_wifi_net_awdl_sleep_quiesce(void)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->quiescing = true;
+  gAwdlRt->configuredEnabled = false;
+  gAwdlRt->configureProto(false, awdl::kModeOff, nowMs());
+  IOLockUnlock(gAwdlLock);
+  const uint64_t deadline = nowMs() + awdl::kQuiesceBudgetMs;
+  while (nowMs() < deadline) {
+    IOLockLock(gAwdlLock);
+    const bool busy = gAwdlRt->mon.isActive() || gAwdlRt->roc.isActive();
+    IOLockUnlock(gAwdlLock);
+    if (!busy) return;
+    IOSleep(2);
+  }
+  IOLockLock(gAwdlLock);
+  if (gAwdlRt->mon.isActive()) gAwdlRt->mon.forceOff();
+  if (gAwdlRt->roc.isActive()) {
+    ++gAwdlRt->roc.quiesceTimeouts;
+    gAwdlRt->roc.forceDisabled();
+  }
+  gHtt.errDstOwned = false;
+  IOLockUnlock(gAwdlLock);
+}
+
+extern "C" void piano_wifi_net_awdl_set_dp_mode(uint32_t mode)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->dpMode = mode;
+  IOLockUnlock(gAwdlLock);
+}
+
+extern "C" uint32_t piano_wifi_net_awdl_get_dp_mode(void)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return 0u;
+  IOLockLock(gAwdlLock);
+  const uint32_t mode = gAwdlRt->dpMode;
+  IOLockUnlock(gAwdlLock);
+  return mode;
+}
+
+extern "C" void piano_wifi_net_awdl_wake(void)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock) return;
+  IOLockLock(gAwdlLock);
+  gAwdlRt->quiescing = false;
+  IOLockUnlock(gAwdlLock);
+}
+
+namespace {
 
 // ---- the ladder's side ----
 // The LINK message of the moment.
@@ -4602,6 +5289,8 @@ bool level8Counters(uint32_t id, const uint8_t *payload, uint32_t length)
     if (wmiGet(r, 0) != gLink.options.vdevId) continue;
     v.seen = true;
     v.beaconSnr = wmiGet(r, 1);
+    if (const int32_t snr = int32_t(v.beaconSnr))
+      __atomic_store_n(&gL8.rssiDbm, gLink.caps.db2dbm ? snr : snr + kNoiseFloorDbm, __ATOMIC_RELAXED);
     v.dataSnr = wmiGet(r, 2);
     v.txFrames = wmiGet(r, 3) + wmiGet(r, 4) + wmiGet(r, 5) + wmiGet(r, 6);
     v.rxFrames = wmiGet(r, 7);
@@ -4661,10 +5350,12 @@ void level8Status(uint64_t now, const char *why)
   const DpStats &st = gDp.st;
   uint32_t queued = 0, full = 0, sent = 0, dropped = 0;
   IOLockLock(gTxLock);
-  queued = netQueueCount(gTxQueue);
-  full = gTxQueue.full;
-  sent = gTxQueue.sent;
-  dropped = gTxQueue.dropped;
+  if (gTxQueue) {
+    queued = netQueueCount(*gTxQueue);
+    full = gTxQueue->full;
+    sent = gTxQueue->sent;
+    dropped = gTxQueue->dropped;
+  }
   IOLockUnlock(gTxLock);
   IOLockLock(gPortLock);
   const uint32_t unit = gCtlUnit, connects = gCtlConnects, bad = gCtlBadMessages;
@@ -4907,21 +5598,27 @@ void level8Follow(uint64_t now)
       dpTxStop(gDp);
       gL8.txUp = false;
       IOLockLock(gTxLock);
-      netQueueClear(gTxQueue);
+      const bool resume = gTxQueue && gTxQueue->stalled;
+      if (gTxQueue) netQueueClear(*gTxQueue);
       IOLockUnlock(gTxLock);
+      if (resume) netQueueAction(PIANO_WIFI_TX_RESUME);
       return;
     }
     if (gUserControl.allowed(gUserControl.read()) && gL8.disconnectGraceUntil && now < gL8.disconnectGraceUntil) return;
     gL8.live = false;
     gL8.txUp = false;
     gL8.linkUpTold = false;
+    gL8.nextCounters = 0;
+    __atomic_store_n(&gL8.rssiDbm, 0, __ATOMIC_RELAXED);
     gL8.lastReason = uint16_t(gSta.disconnectReason);
     dpTxStop(gDp);
     netLinkSnapshot(PIANO_WIFI_8021X_STATE_IDLE, false, false);
     if (gNetToldUp) netTellLink(false);
     IOLockLock(gTxLock);
-    netQueueClear(gTxQueue);
+    const bool resume = gTxQueue && gTxQueue->stalled;
+    if (gTxQueue) netQueueClear(*gTxQueue);
     IOLockUnlock(gTxLock);
+    if (resume) netQueueAction(PIANO_WIFI_TX_RESUME);
     IOLockLock(gPortLock);
     netKeysReset(gKeys);
     gPortAuthorizeWanted = gPortLeaveWanted = false;
@@ -5055,42 +5752,71 @@ void level8Requests(uint64_t now)
 }
 
 // The frames waiting to go out: EAPOL ones once associated, the rest once the port is open.
-void level8Transmit()
+bool level8Transmit()
 {
-  for (unsigned budget = 0; budget < 16; ++budget) {
+  if (!gTxLock || !gTxQueue) return false;
+  // One slice can fill the hardware TX buffer pool (WifiDp.h kDpTxBuffers). Re-enter the
+  // worker loop between slices so WBM completions, RX and WMI control get a turn.
+  const TxSlice slice = netDrain(kDpTxBuffers, [] {
     IOLockLock(gTxLock);
-    const NetFrame *f = netQueuePeek(gTxQueue);
-    if (!f) {
-      IOLockUnlock(gTxLock);
-      return;
+    const NetFrame *f = gTxQueue ? netQueuePeek(*gTxQueue) : nullptr;
+    TxStep step = TxStep::empty;
+    if (f) {
+      step = TxStep::advanced;
+      if (f->eapol && !gDp.txReady && gL8.live && (gArgs.l8 & kL8Tx)) step = TxStep::blocked;
+      else if (!gDp.txReady || (!f->eapol && !gSta.authorized)) netQueuePop(*gTxQueue, false);
+      else {
+        const uint32_t noBuffer = gDp.st.txNoBuffer, ringFull = gDp.st.txRingFull;
+        if (dpSend(gDp, gChipIo, f->bytes, f->length)) netQueuePop(*gTxQueue, true);
+        else {
+          gNoBuffer += gDp.st.txNoBuffer - noBuffer;
+          gRingFull += gDp.st.txRingFull - ringFull;
+          step = TxStep::blocked;
+        }
+      }
     }
-    if (f->eapol && !gDp.txReady && gL8.live && (gArgs.l8 & kL8Tx)) {
-      IOLockUnlock(gTxLock);   // the station is not up yet: the frame waits for it
-      return;
-    }
-    if (!gDp.txReady || (!f->eapol && !gSta.authorized)) {
-      netQueuePop(gTxQueue, false);
-      IOLockUnlock(gTxLock);
-      continue;
-    }
-    const bool sent = dpSend(gDp, gChipIo, f->bytes, f->length);
-    if (sent) netQueuePop(gTxQueue, true);
     IOLockUnlock(gTxLock);
-    if (!sent) return;   // no buffer or no ring entry: the completions of the next turn free them
-  }
+    return step;
+  });
+  IOLockLock(gTxLock);
+  if (slice == TxSlice::budget && netQueueCount(*gTxQueue)) ++gTxBudget;
+  const bool resume = netQueueResume(*gTxQueue);
+  if (resume) ++gTxResumes;
+  IOLockUnlock(gTxLock);
+  if (resume) netQueueAction(PIANO_WIFI_TX_RESUME);
+  return slice == TxSlice::blocked;
 }
 
-// One turn of level 8 on the ladder's thread.
-void level8Turn(uint64_t now)
+void waitForTx(bool blocked)
 {
-  if (!gL8.on) return;
+  if (!gTxLock || !gTxQueue) { IOSleep(2); return; }
+  IOLockLock(gTxLock);
+  if (netShouldWait(*gTxQueue, blocked)) {
+    if (dpTrafficPending(gDp)) {
+      IOLockUnlock(gTxLock);
+      return;
+    }
+    uint64_t deadline;
+    // WBM/RX still use the 2 ms hardware poll.
+    clock_interval_to_deadline(2, kMillisecondScale, &deadline);
+    gTxWaiting = !blocked;
+    IOLockSleepDeadline(gTxLock, gTxQueue, deadline, THREAD_UNINT);
+    gTxWaiting = false;
+  }
+  IOLockUnlock(gTxLock);
+}
+
+// One turn of level 8 on the ladder's thread. Returns true when TX hardware blocked.
+bool level8Turn(uint64_t now)
+{
+  if (!gL8.on) return false;
   stackMark();
   level8Selection();
   level8Follow(now);   // the association's answer of this turn first: message 1 may be in the same turn's frames
   dpPoll(gDp, gChipIo, [&](uint32_t kind, const uint8_t *frame, uint32_t length) { level8Deliver(kind, frame, length, now); });
   level8Follow(now);
   level8Requests(now);
-  level8Transmit();
+  const bool blocked = level8Transmit();
   if (gL8.live && gL8.nextPointers && now >= gL8.nextPointers) {
     level8Pointers(now, "after the association");
     gL8.nextPointers = now - gL8.associatedAt < 1000 ? now + 50 : now - gL8.associatedAt < 10000 ? now + 1000 : 0;
@@ -5100,8 +5826,12 @@ void level8Turn(uint64_t now)
   if (gArgs.l8status && gL8.live && now >= gL8.lastStatus + gArgs.l8status) {
     gL8.lastStatus = now;
     level8Status(now, "while associated");
-    if (gArgs.l8stats) level8AskCounters();   // printed with the next status
   }
+  if (gL8.live && now >= gL8.nextCounters) {
+    gL8.nextCounters = now + kCountersMs;
+    level8AskCounters();
+  }
+  return blocked;
 }
 
 void level8End(IOService *owner, uint64_t now)
@@ -5111,6 +5841,8 @@ void level8End(IOService *owner, uint64_t now)
   if (gL8.live) {
     gL8.live = false;
     gL8.txUp = false;
+    gL8.nextCounters = 0;
+    __atomic_store_n(&gL8.rssiDbm, 0, __ATOMIC_RELAXED);
     dpTxStop(gDp);
     netLinkSnapshot(PIANO_WIFI_8021X_STATE_IDLE, false, false);
     if (gNetToldUp) netTellLink(false);
@@ -5118,7 +5850,7 @@ void level8End(IOService *owner, uint64_t now)
     portSendLink(PIANO_WIFI_8021X_STATE_IDLE);
   }
   IOLockLock(gTxLock);
-  netQueueClear(gTxQueue);
+  if (gTxQueue) netQueueClear(*gTxQueue);
   IOLockUnlock(gTxLock);
   IOLockLock(gPortLock);
   netKeysReset(gKeys);
@@ -5310,19 +6042,34 @@ __attribute__((noinline)) void bgScanTurn(IOService *owner, uint64_t now, uint64
 // Boot 10r: the join's HT/VHT choice logged once its device is started, and a change of machdep.piano_wifi_phy turned into a
 // leave (our deauthentication) that the rejoin follows with the new wish.
 uint64_t gPhyNotedJoin;   // the join (its machine's start time) whose choice was logged
-__attribute__((noinline)) void phyTurn(uint64_t now, bool stopping)
+__attribute__((noinline)) void phyTurn(IOService *owner, uint64_t now, bool stopping)
 {
   if (gSta.vdevStartSent && gPhyNotedJoin != gSta.began) {
     gPhyNotedJoin = gSta.began;
     const PhyChoice &c = gSta.phy;
+    const ScanEntry &net = gSta.choice.net;
+    const uint32_t freq = gSta.choice.freq ? gSta.choice.freq : net.freq;
+    const uint32_t legacyMbps = pianowifi::a80211::legacyMaxRateMbps(net.rates, net.rateCount);
+    const uint32_t activeMode = pianowifi::a80211::phyModeForChoice(c.kind, freq >= 4900, legacyMbps);
+    const uint16_t widthMhz = c.bw160 ? 160u : c.bw80 ? 80u : c.bw40 ? 40u : 20u;
+    if (owner)
+      owner->setProperty("piano-wifi-phy-info",
+                         uint64_t(pianowifi::a80211::packPhyInfo(activeMode, widthMhz)), 32);
     note("level 7: the PHY: %s (wanted %s%s%s), mode %u, %s (centre %u MHz), %u stream(s), %u HT rate(s), peer flags %#x, rate "
          "caps %#x",
          phyKindName(c.kind), phyKindName(gSta.options.phy), c.why[0] ? ": " : "", c.why, c.phyMode,
-         c.bw80 ? "80 MHz" : c.bw40 ? (c.ht40Above ? "40 MHz above" : "40 MHz below") : "20 MHz",
-         c.centerFreq ? c.centerFreq : gSta.choice.freq, c.nss, c.htRateCount, c.peerFlags, c.rateCaps);
+         c.bw160 ? "160 MHz" : c.bw80 ? "80 MHz" : c.bw40 ? (c.ht40Above ? "40 MHz above" : "40 MHz below") : "20 MHz",
+         c.bw160 && c.centerFreq2 ? c.centerFreq2 : (c.centerFreq ? c.centerFreq : gSta.choice.freq),
+         c.nss, c.htRateCount, c.peerFlags, c.rateCaps);
     if (c.kind != kPhyLegacy)
       note("level 7: the PHY's peer: HT caps %#x, VHT caps %#x, A-MPDU up to %u bytes, spacing %u us, VHT maps rx %#x tx %#x",
            c.htCaps, c.vhtCaps, c.maxMpdu, c.mpduDensity, c.vhtRxMcs, c.vhtTxMcs);
+    if (c.kind == kPhyHe)
+      note("level 7: the PHY's HE: ops %#x, mu_mode %#x, bw_nss_ovr %#x, mcs_cnt %u (rx0 %#x tx0 %#x)",
+           c.heOpParams, c.heMuMode, c.heBwRxNssOverride, c.peerHeMcsCount, c.peerHe.rx[0], c.peerHe.tx[0]);
+    const PhyMetrics m = phyMetrics(c, gSta.choice.net);
+    note("level 7: the PHY link: %u Mbit/s, MCS %u, %u MHz, %u stream(s), GI %u ns",
+         m.rateMbps, m.mcs, m.bandwidthMhz, m.nss, m.guardIntervalNs);
   }
   if (__atomic_load_n(&gRxbaRejoinAsked, __ATOMIC_ACQUIRE) && !stopping && gSta.step == kStaAssociated) {
     __atomic_store_n(&gRxbaRejoinAsked, 0u, __ATOMIC_RELEASE);
@@ -5464,6 +6211,518 @@ __attribute__((noinline)) void baTurn(uint64_t now, bool stopping)
   }
 }
 
+uint32_t awdlChannelFreqMhz(uint32_t freqMhz, uint32_t channel)
+{
+  if (freqMhz) return freqMhz;
+  if (channel == 6u) return 2437u;
+  if (channel == 44u) return 5220u;
+  if (channel == 149u) return 5745u;
+  if (channel >= 1u && channel <= 13u) return 2407u + channel * 5u;
+  if (channel >= 36u && channel <= 177u) return 5000u + channel * 5u;
+  return 0u;
+}
+
+uint8_t awdlMaskFromChanseq(const uint8_t chanseq[16])
+{
+  uint8_t mask = 0u;
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    const uint8_t idx = awdl::socialIndexOfChannel(chanseq[i]);
+    if (idx < 3u) mask |= uint8_t(1u << idx);
+  }
+  return mask ? mask : awdl::kAllSocialMask;
+}
+
+__attribute__((noinline)) bool awdlEngineEvent(uint32_t id, const uint8_t *payload, uint32_t length, uint64_t now)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock || !gAwdlCallLock) return false;
+  if (id == uint32_t(kWmiEvtScan)) {
+    WmiScanEvent ev;
+    if (!wmiParseScanEvent(ev, payload, length)) return false;
+    IOLockLock(gAwdlLock);
+    const bool mine = gAwdlRt->roc.onScanEvent(ev, now);
+    IOLockUnlock(gAwdlLock);
+    return mine;
+  }
+  if (id == uint32_t(kWmiEvtVdevStartResp)) {
+    VdevStartResp resp;
+    if (!assocParseVdevStartResp(resp, payload, length)) return false;
+    IOLockLock(gAwdlLock);
+    const bool mine = gAwdlRt->mon.onVdevStartResp(resp.vdevId, resp.status, now);
+    IOLockUnlock(gAwdlLock);
+    return mine;
+  }
+  if (id == uint32_t(kWmiEvtVdevStopped)) {
+    uint32_t vdevId = 0;
+    if (!assocParseVdevStopped(vdevId, payload, length)) return false;
+    IOLockLock(gAwdlLock);
+    const bool mine = gAwdlRt->mon.onVdevStopped(vdevId);
+    IOLockUnlock(gAwdlLock);
+    return mine;
+  }
+  if (id == uint32_t(kWmiEvtVdevDeleteResp)) {
+    uint32_t vdevId = 0;
+    if (!awdl::parseVdevDeleteResp(vdevId, payload, length)) return false;
+    IOLockLock(gAwdlLock);
+    const bool mineMon = gAwdlRt->mon.onVdevDeleteResp(vdevId);
+    const bool mineRoc = gAwdlRt->roc.onVdevDeleteResp(vdevId);
+    gHtt.errDstOwned = gAwdlRt->mon.ownsErrDst();
+    IOLockUnlock(gAwdlLock);
+    return mineMon || mineRoc;
+  }
+  if (id == uint32_t(kWmiEvtMgmtTxCompletion)) {
+    MgmtTxComplete c;
+    if (!assocParseMgmtTxComplete(c, payload, length)) return false;
+    if ((c.descId & 0xfff00000u) == kAwdlBaDescBase) {
+      return true;
+    }
+    IOLockLock(gAwdlLock);
+    const bool mine = gAwdlRt->roc.onMgmtTxComplete(c);
+    IOLockUnlock(gAwdlLock);
+    return mine;
+  }
+  if (id != uint32_t(kWmiEvtMgmtRx)) return false;
+  WmiMgmtRx rx;
+  if (!wmiParseMgmtRx(rx, payload, length) || !rx.frame) return false;
+  bool consume = false;
+  bool sendActionCb = false;
+  piano_awdl_action_meta meta = {};
+  uint32_t actionBodyLen = 0;
+  IOLockLock(gAwdlLock);
+  if (gAwdlRt->ba.enqueueRxFrame(rx.frame, rx.bytes, now, gAwdlRt->hwdpCoexHoldUntilMs)) {
+    consume = true;
+  } else {
+    const uint32_t freqMhz = awdlChannelFreqMhz(rx.freq, rx.channel);
+    const int8_t rssi = int8_t(rx.signalDbm < -127 ? -127 : (rx.signalDbm > 0 ? 0 : rx.signalDbm));
+    if (gAwdlLadder &&
+        gAwdlRt->ingestActionFrame(rx.frame, rx.bytes, freqMhz, rssi, now, false, meta,
+                                   gAwdlLadder->actionBuf, sizeof(gAwdlLadder->actionBuf), actionBodyLen)) {
+      sendActionCb = (actionBodyLen > 0u);
+    }
+  }
+  IOLockUnlock(gAwdlLock);
+  if (sendActionCb) {
+    IOLockLock(gAwdlCallLock);
+    if (gAwdlClientAttached && gAwdlClient.action_rx && gAwdlLadder) {
+      gAwdlClient.action_rx(gAwdlClient.ctx, &meta, gAwdlLadder->actionBuf, actionBodyLen);
+    }
+    IOLockUnlock(gAwdlCallLock);
+  }
+  return consume;
+}
+
+__attribute__((noinline)) void awdlEngineTurn(uint64_t now, bool stopping)
+{
+  if (!gArgs.awdl || !gAwdlRt || !gAwdlLock || !gAwdlCallLock || !gAwdlLadder) return;
+  if (gLink.endpoint <= 0 || gLink.step == kLinkStopped) return;
+
+  IOLockLock(gAwdlLock);
+  if (!gAwdlRt->macValid && wmiMacUsable(gLink.vdevMac)) {
+    piano_awdl_derive_mac(gLink.vdevMac, gAwdlRt->selfMac);
+    piano_awdl_memcpy(gAwdlRt->masterMac, gAwdlRt->selfMac, 6u);
+    gAwdlRt->macValid = wmiMacUsable(gAwdlRt->selfMac);
+    gAwdlRt->mon.configure(gLink.vdevMac);
+    gAwdlRt->roc.setDirectMac(gAwdlRt->selfMac);
+  }
+  gAwdlRt->ensureProtoInit(now);
+  if (gLink.reg.alpha2[0] >= 'A' && gLink.reg.alpha2[0] <= 'Z' &&
+      gLink.reg.alpha2[1] >= 'A' && gLink.reg.alpha2[1] <= 'Z') {
+    gAwdlRt->setCountryHint(gLink.reg.alpha2);
+  }
+  const bool stopReq = stopping || gAwdlRt->quiescing || __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0 ||
+                       gUserControl.radioStop();
+  const bool awdlWantOn = gAwdlRt->configuredEnabled && !gAwdlRt->quiescing && !stopReq &&
+                          (gAwdlRt->operMode != awdl::kModeOff);
+  const bool staAssoc = (gSta.step == kStaAssociated && gSta.vdevUp && !gSta.disconnect);
+  const uint32_t staFreqMhz = staAssoc ? gSta.choice.freq : 0u;
+  const uint32_t chains = linkdetail::chainCountOf(gLink.caps.rfChains);
+  const bool monWantEnable = awdlWantOn && gL8.on && gHtt.announced && (gLink.httEndpoint > 0);
+  const uint32_t monPrefFreq = staFreqMhz ? staFreqMhz : awdl::kSocialFreqs[2];
+  const awdl::MonitorVdevEngine::Action monAct =
+      gAwdlRt->mon.step(monWantEnable, stopReq, monPrefFreq, now);
+  gHtt.errDstOwned = gAwdlRt->mon.ownsErrDst();
+  uint8_t monMacCopy[6] = {};
+  piano_awdl_memcpy(monMacCopy, gAwdlRt->mon.monMac, 6u);
+  IOLockUnlock(gAwdlLock);
+
+  // 1. Step Monitor VDEV (vdev 2) + HTT 0x0c selection outside gAwdlLock.
+  if (monAct.kind != awdl::MonitorVdevEngine::Action::Kind::kNone) {
+    uint32_t wn = 0u;
+    bool isHtt = false;
+    WmiWriter w;
+    switch (monAct.kind) {
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevCreate:
+      wn = awdl::buildMonVdevCreate(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId, monMacCopy, kWmiPdevIdSoc,
+                                    chains);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevStart:
+      wn = awdl::buildMonVdevStart(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId, monAct.freqMhz, chains);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevUp:
+      wn = assocBuildVdevUp(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId, 0u, monMacCopy);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendHttCfg:
+      isHtt = true;
+      wn = monAct.isMonStatus
+               ? awdl::buildAwdlRxSelectionMonStatus(gAwdlWmiOut, sizeof(gAwdlWmiOut), monAct.radio, monAct.enableAwdl)
+               : awdl::buildAwdlRxSelectionHostBuf(gAwdlWmiOut, sizeof(gAwdlWmiOut), monAct.radio, monAct.enableAwdl);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevStop:
+      wn = assocBuildVdevStop(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevDown:
+      wn = assocBuildVdevDown(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kSendVdevDelete:
+      wn = wmiBuildVdevDelete(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kMonVdevId);
+      break;
+    case awdl::MonitorVdevEngine::Action::Kind::kNone:
+    default:
+      break;
+    }
+    const int rc = wn ? (isHtt ? linkSendHtt(gLink, gAwdlWmiOut, wn) : linkSendWmi(gLink, gAwdlWmiOut, wn)) : -1;
+    IOLockLock(gAwdlLock);
+    if (rc == 1) gAwdlRt->mon.onCommandSent(monAct, now);
+    else if (rc < 0) gAwdlRt->mon.onCommandFailed(monAct, now);
+    gHtt.errDstOwned = gAwdlRt->mon.ownsErrDst();
+    IOLockUnlock(gAwdlLock);
+  }
+
+  // 2. Drain HTT RXDMA Error Ring (STA reinjection + Raw/NativeWifi AWDL Data & Action frames -> sw2wbm return).
+  uint32_t drainedErr = 0u;
+  uint32_t rawActBatchCount = 0u;
+  if (gL8.on && gHtt.errDstOwned) {
+    drainedErr = awdl::drainMonitorErrDst(
+        gDp, gHtt, gChipIo, gAwdlRt->sw2wbm, gAwdlRt->mon, gAwdlRt->dedup, now,
+        [&](uint32_t /*kind*/, const uint8_t *frame, uint32_t length) {
+          const uint32_t k =
+              (length >= 14u && frame[12] == 0x88u && frame[13] == 0x8eu) ? kDpRxEapol : kDpRxEthernet;
+          level8Deliver(k, frame, length, now);
+        },
+        [&](const uint8_t *dot11, uint32_t len) {
+          if (awdl::isAwdlDataFrame(dot11, len)) {
+            IOLockLock(gAwdlLock);
+            const uint32_t ethLen =
+                awdl::decapDot11DataToEth(dot11, len, gAwdlRt->ethDecapScratch, sizeof(gAwdlRt->ethDecapScratch));
+            if (ethLen >= 14u && gAwdlRt->isRxDataAddressedToUs(gAwdlRt->ethDecapScratch, ethLen)) {
+              if (gAwdlRt->enqueueRxEth(gAwdlRt->ethDecapScratch, ethLen, now)) ++gAwdlRt->rxData;
+            }
+            IOLockUnlock(gAwdlLock);
+            return;
+          }
+          if (awdl::AwdlBaManager::isBaActionFrame(dot11, len)) {
+            IOLockLock(gAwdlLock);
+            (void)gAwdlRt->ba.enqueueRxFrame(dot11, len, now, gAwdlRt->hwdpCoexHoldUntilMs);
+            IOLockUnlock(gAwdlLock);
+            return;
+          }
+          if (!nw_awdl_is_action_frame(dot11, len)) return;
+          IOLockLock(gAwdlLock);
+          const uint32_t rxFreq = gAwdlRt->roc.activeFreqMhz
+                                      ? gAwdlRt->roc.activeFreqMhz
+                                      : (gAwdlRt->mon.activeFreqMhz ? gAwdlRt->mon.activeFreqMhz : awdl::kSocialFreqs[2]);
+          if (rawActBatchCount < 4u) {
+            AwdlLadderScratch::RawActionSlot &slot = gAwdlLadder->rawActionBatch[rawActBatchCount];
+            if (gAwdlRt->ingestActionFrame(dot11, len, rxFreq, -50, now, true, slot.meta, slot.body,
+                                           sizeof(slot.body), slot.len) &&
+                slot.len > 0u) {
+              ++rawActBatchCount;
+            }
+          } else {
+            piano_awdl_action_meta dropMeta = {};
+            uint32_t dropLen = 0u;
+            (void)gAwdlRt->ingestActionFrame(dot11, len, rxFreq, -50, now, true, dropMeta, nullptr, 0u, dropLen);
+          }
+          IOLockUnlock(gAwdlLock);
+        });
+  }
+
+  // 3. Drive AWDL Block-Ack state machine (REO-before-Resp + initiator ADDBA) while P2P VDEV is on-channel.
+  IOLockLock(gAwdlLock);
+  const bool baChanOk = (gAwdlRt->roc.state == awdl::RocState::kRocOnChannel);
+  const uint32_t baFreqMhz =
+      baChanOk ? gAwdlRt->roc.activeFreqMhz
+               : (gAwdlRt->mon.activeFreqMhz ? gAwdlRt->mon.activeFreqMhz
+                                             : (staFreqMhz ? staFreqMhz : awdl::kSocialFreqs[2]));
+  auto baTxSend = [&](const uint8_t *frame, uint32_t len) -> bool {
+    if (!gAwdlTxDma.va || gAwdlTxDma.bytes < 4096u || !frame || len < 30u || len > 2048u) return false;
+    uint8_t *dmaVa = gAwdlTxDma.va + 2048u;
+    const uint64_t dmaBus = gAwdlTxDma.bus + 2048u;
+    piano_awdl_memcpy(dmaVa, frame, len);
+    WmiWriter w;
+    const uint32_t did = kAwdlBaDescBase | ((gAwdlLadder->baDescSeq++) & 0xfffffu);
+    const uint32_t wn = awdl::buildAwdlMgmtTx(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId, did,
+                                              baFreqMhz, dmaBus, dmaVa, len);
+    IOLockUnlock(gAwdlLock);
+    const int rc = wn ? linkSendWmi(gLink, gAwdlWmiOut, wn) : -1;
+    IOLockLock(gAwdlLock);
+    return rc == 1;
+  };
+  gAwdlRt->ba.drainRxEvents(
+      now, awdlWantOn, gAwdlRt->actionSeq, gAwdlRt->selfMac,
+      [&](const uint8_t *sa) -> int { return gAwdlRt->ba.ensurePeer(sa, false, 1u); },
+      [&](const uint8_t *sa, uint8_t tid, uint16_t win, uint16_t ssn) -> bool {
+        if (!gReoPool.va) return false;
+        uint8_t *qva = nullptr;
+        uint64_t qbus = 0u;
+        bool wrapped = false;
+        if (!reoPoolTake(gReoPool, kReoQueueQosBytes, &qva, &qbus, &wrapped)) return false;
+        reoQueueInit(qva, tid, win, ssn);
+        WmiWriter w;
+        const uint32_t wn =
+            assocBuildReorderQueueSetup(w, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId, sa, tid, qbus, win);
+        IOLockUnlock(gAwdlLock);
+        const int rc = wn ? linkSendWmi(gLink, gAwdlWmiOut, wn) : -1;
+        IOLockLock(gAwdlLock);
+        return rc == 1;
+      },
+      baTxSend);
+
+  const uint64_t nowUs = now * 1000ULL;
+  gAwdlRt->dropStaleTx(baChanOk ? gAwdlRt->roc.activeFreqMhz : 0u, now, nowUs);
+  if (awdlWantOn && gAwdlRt->afCount == 0u && gAwdlRt->txCount > 0u) {
+    (void)gAwdlRt->pollUnicastBaInitiator(now, baChanOk, staAssoc, staFreqMhz, baFreqMhz, gAwdlRt->roc.txInFlight,
+                                          baTxSend);
+  }
+  (void)gAwdlRt->stepBlindChannelBreath(staAssoc, staFreqMhz, gAwdlRt->rxCount, now);
+
+  // 4. Step P2P Device VDEV (vdev 1) Time-Sliced ROC + PSF / Action / Data TX.
+  // NOTE: WMI_MGMT_TX sends unaggregated individual 802.11 Data frames (non-QoS 0x0008,
+  // matching UniXNU-Ath12kWifi nw_awdl_data_encap); do NOT gate unicast TX behind initiator
+  // ADDBA (which caused ba=0/41 + head-of-line deadlock on AirDrop TCP 8770 /Discover).
+  // Responder-side drainRxEvents() above continues to answer peer ADDBA Requests cleanly.
+  const uint32_t staTxDepth = (gL8.on && gTxQueue) ? netQueueCount(*gTxQueue) : 0u;
+  const bool escalatedNow = gAwdlRt->protoInited && nw_awdl_proto_is_escalated(&gAwdlRt->proto, now);
+  const bool awdlUrgent = escalatedNow || gAwdlRt->afCount > 0u || gAwdlRt->txCount > 0u;
+  awdl::PreemptReason preempt = awdl::PreemptReason::kNone;
+  const bool staJoining = !staFinished(gSta) && gSta.step >= kStaChoose && gSta.step < kStaAssociated && !gSta.disconnect;
+  const bool staScanning = (gBgScan == kBgScanSent) || (gSta.scanAsked && !gSta.scanDone);
+  const bool staHeavyData = !awdlUrgent && (staTxDepth >= 8u);
+  if (stopReq) preempt = awdl::PreemptReason::kSleepOrStop;
+  else if (staJoining) preempt = awdl::PreemptReason::kStaJoin;
+  else if (staScanning) preempt = awdl::PreemptReason::kStaScan;
+  else if (staHeavyData) preempt = awdl::PreemptReason::kStaData;
+
+  awdl::P2pRocEngine::TickContext rctx;
+  rctx.wantedMode = awdlWantOn ? gAwdlRt->operMode : awdl::kModeOff;
+  rctx.staAssociated = staAssoc;
+  rctx.hasTxBuf = (gAwdlTxDma.va != nullptr && gAwdlTxDma.bytes >= 4096u);
+  rctx.discoveryBoost = (now < gAwdlRt->discoveryBoostUntilMs) || (now < gAwdlRt->ba.baListenUntilMs);
+  rctx.hasActivePeers = (gAwdlRt->activePeerCount() > 0u);
+  rctx.escalated = escalatedNow;
+  rctx.staHighThroughput = staAssoc && (staTxDepth >= 8u);
+  rctx.staBulkTransfer = staAssoc && (staTxDepth >= 24u);
+  rctx.rxSocialMask = awdlMaskFromChanseq(gAwdlRt->chanseq);
+  rctx.txSocialMask = rctx.rxSocialMask;
+  rctx.staSocialIdx = awdl::socialIndexOfFreq(staFreqMhz);
+  rctx.protoSlotFreqMhz = gAwdlRt->protoInited ? nw_awdl_proto_current_freq_mhz(&gAwdlRt->proto, now) : 0u;
+  rctx.slotDwellMs = gAwdlRt->protoInited ? nw_awdl_proto_consecutive_slot_dwell_ms(&gAwdlRt->proto, now) : 0u;
+  rctx.syncDueKind = gAwdlRt->protoInited ? uint8_t(nw_awdl_proto_sync_due(&gAwdlRt->proto, now))
+                                          : uint8_t(NW_AWDL_SYNC_NONE);
+  rctx.preempt = preempt;
+  rctx.nowMs = now;
+  if (awdlWantOn && gAwdlRt->operMode == awdl::kModeUserBridge) {
+    if (gAwdlRt->afCount > 0u) {
+      const awdl::AwdlAfTxSlot &af = gAwdlRt->afTxRing[gAwdlRt->afHead];
+      rctx.hasUserTx = true;
+      rctx.userTxFreq = awdl::isSocialFreq(af.freqMhz)
+                            ? af.freqMhz
+                            : (gAwdlRt->roc.activeFreqMhz ? gAwdlRt->roc.activeFreqMhz : awdl::kSocialFreqs[2]);
+      rctx.userTxSeq = gAwdlRt->roc.txSeq + 1u;
+    } else if (gAwdlRt->txCount > 0u) {
+      const bool onChan =
+          (gAwdlRt->roc.state == awdl::RocState::kRocOnChannel) &&
+          awdl::isSocialFreq(gAwdlRt->roc.activeFreqMhz);
+      const bool onChanReady =
+          onChan && (gAwdlRt->pickReadyTxIndex(gAwdlRt->roc.activeFreqMhz, nowUs) < gAwdlRt->txCount);
+      if (onChanReady) {
+        rctx.hasUserTx = true;
+        rctx.userTxFreq = gAwdlRt->roc.activeFreqMhz;
+        rctx.userTxSeq = gAwdlRt->roc.txSeq + 1u;
+      } else if (!onChan) {
+        rctx.hasUserTx = true;
+        rctx.userTxFreq = gAwdlRt->preferredTxFreqForHead(nowUs, rctx.staSocialIdx);
+        rctx.userTxSeq = gAwdlRt->roc.txSeq + 1u;
+      }
+    }
+  }
+
+  const awdl::P2pRocEngine::Action rocAct = gAwdlRt->roc.step(rctx);
+  uint32_t rocWmiLen = 0u;
+  bool userTxWasData = false;
+  bool userTxPopped = false;
+  WmiWriter rocW;
+  switch (rocAct.kind) {
+  case awdl::P2pRocEngine::Action::Kind::kSendVdevCreate:
+    rocWmiLen = awdl::buildP2pVdevCreate(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId,
+                                        gAwdlRt->roc.p2pMac, kWmiPdevIdSoc, chains);
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kSendRocStart:
+    rocWmiLen = awdl::buildRocStartScan(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), rocAct.scanId, awdl::kAwdlVdevId,
+                                        rocAct.freqMhz, rocAct.dwellMs, rocAct.flagProfile);
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kSendRocStop:
+    rocWmiLen = awdl::buildRocStopScan(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), rocAct.scanId);
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kSendPsfTx:
+  case awdl::P2pRocEngine::Action::Kind::kSendMifTx:
+    if (gAwdlTxDma.va && gAwdlTxDma.bytes >= 2048u) {
+      const bool isMif = (rocAct.kind == awdl::P2pRocEngine::Action::Kind::kSendMifTx);
+      const uint32_t flen = gAwdlRt->buildSyncActionFrame(isMif, now, gAwdlTxDma.va, 2048u);
+      if (flen) {
+        rocWmiLen = awdl::buildAwdlMgmtTx(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId, rocAct.descId,
+                                          rocAct.freqMhz, gAwdlTxDma.bus, gAwdlTxDma.va, flen);
+      }
+    }
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kSendUserTx:
+    if (gAwdlTxDma.va && gAwdlTxDma.bytes >= 2048u) {
+      uint32_t flen = 0u;
+      if (gAwdlRt->afCount > 0u) {
+        const awdl::AwdlAfTxSlot &af = gAwdlRt->afTxRing[gAwdlRt->afHead];
+        if (24u + af.len <= 2048u) {
+          piano_awdl_memset(gAwdlTxDma.va, 0, 24u);
+          gAwdlTxDma.va[0] = awdlp2a::kDot11FcTypeMgmtAction;
+          piano_awdl_memcpy(gAwdlTxDma.va + 4u, af.dstMac, 6u);
+          piano_awdl_memcpy(gAwdlTxDma.va + 10u, gAwdlRt->selfMac, 6u);
+          piano_awdl_memcpy(gAwdlTxDma.va + 16u, kPianoAwdlBssid, 6u);
+          const uint16_t seq12 = gAwdlRt->roc.dot11Seq++;
+          awdl::putLe16(gAwdlTxDma.va + 22u, uint16_t((seq12 & 0x0fffu) << 4u));
+          piano_awdl_memcpy(gAwdlTxDma.va + 24u, af.body, af.len);
+          flen = 24u + af.len;
+          gAwdlRt->afHead = (gAwdlRt->afHead + 1u) % awdl::kAwdlAfTxSlots;
+          --gAwdlRt->afCount;
+          userTxPopped = true;
+          if (af.len >= 7u && af.body[6] == awdlp2a::kAwdlSubtypePsf) ++gAwdlRt->txPsf;
+          else ++gAwdlRt->txMif;
+        }
+      } else if (gAwdlRt->txCount > 0u) {
+        const uint32_t pick = gAwdlRt->pickReadyTxIndex(rocAct.freqMhz, nowUs);
+        if (pick < gAwdlRt->txCount) {
+          const uint32_t slotIdx = (gAwdlRt->txHead + pick) % awdl::kAwdlTxRingSlots;
+          const awdl::AwdlEthSlot &slot = gAwdlRt->txRing[slotIdx];
+          const bool isUc = (slot.frame[0] & 0x01u) == 0u;
+          const bool peerOn =
+              isUc && gAwdlRt->protoInited &&
+              nw_awdl_proto_peer_chan_at(&gAwdlRt->proto, slot.frame, nowUs) == nw_awdl_freq_to_chan(rocAct.freqMhz);
+          const uint16_t seq12 = gAwdlRt->roc.dot11Seq++;
+          // Non-QoS 802.11 Data (0x0008, 24B header) matches UniXNU-Ath12kWifi nw_awdl_data_encap
+          // over WMI_MGMT_TX (no hardware AMPDU/BA dependency).
+          flen = awdl::encapEthToDot11Data(slot.frame, slot.len, gAwdlRt->selfMac, seq12, gAwdlTxDma.va, 2048u, false);
+          gAwdlRt->removeTxAt(pick);
+          if (isUc) {
+            ++gAwdlRt->txUcCount;
+            if (peerOn) ++gAwdlRt->txUcPeerOnCount;
+          } else {
+            ++gAwdlRt->txGroupCount;
+          }
+          userTxPopped = true;
+          userTxWasData = true;
+        }
+      }
+      if (flen) {
+        rocWmiLen = awdl::buildAwdlMgmtTx(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId, rocAct.descId,
+                                          rocAct.freqMhz, gAwdlTxDma.bus, gAwdlTxDma.va, flen);
+      }
+    }
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kSendVdevDelete:
+    rocWmiLen = awdl::buildP2pVdevDelete(rocW, gAwdlWmiOut, sizeof(gAwdlWmiOut), awdl::kAwdlVdevId);
+    break;
+  case awdl::P2pRocEngine::Action::Kind::kNone:
+  default:
+    break;
+  }
+  IOLockUnlock(gAwdlLock);
+
+  if (rocAct.kind != awdl::P2pRocEngine::Action::Kind::kNone) {
+    const int rc = rocWmiLen ? linkSendWmi(gLink, gAwdlWmiOut, rocWmiLen) : -1;
+    IOLockLock(gAwdlLock);
+    if (rc == 1) {
+      gAwdlRt->roc.onCommandSent(rocAct, now);
+      if (rocAct.kind == awdl::P2pRocEngine::Action::Kind::kSendPsfTx) ++gAwdlRt->txPsf;
+      else if (rocAct.kind == awdl::P2pRocEngine::Action::Kind::kSendMifTx) ++gAwdlRt->txMif;
+      if (userTxWasData) {
+        ++gAwdlRt->txData;
+        ++gAwdlRt->tclTxOk;
+        ++gAwdlRt->tclComplOk;
+      }
+    } else if (rc < 0) {
+      gAwdlRt->roc.onCommandFailed(rocAct, now);
+      if (userTxWasData) {
+        ++gAwdlRt->tclTxErr;
+        ++gAwdlRt->tclComplFail;
+      }
+    } else if (userTxPopped) {
+      // Transport temporarily had no CE buffer/credit: onCommandSent was skipped so frame is counted under drop or retried next
+      if (userTxWasData) ++gAwdlRt->tclTxErr;
+    }
+    IOLockUnlock(gAwdlLock);
+  }
+
+  // 5. Election, blind-channel 4.5s/250ms breath-sync, and host/IOUC notification outside gAwdlLock.
+  uint32_t batchCount = 0u;
+  bool notifyState = false;
+  bool notifyCh6 = false;
+  int ch6ActiveVal = 0;
+
+  IOLockLock(gAwdlLock);
+  gAwdlRt->hwdpActive = gAwdlRt->roc.isRocActive();
+  if (gAwdlRt->hwdpActive) {
+    gAwdlRt->hwdpFreqMhz = gAwdlRt->roc.activeFreqMhz;
+    gAwdlRt->hwdpBwMhz = 20u;
+  }
+  gAwdlRt->pruneAndElect(now);
+  if (gAwdlRt->stepBlindChannelBreath(staAssoc, staFreqMhz, drainedErr, now)) {
+    note("awdl: blind-channel breath pause (250 ms) after >4.5 s on ch %u", dot11ChannelOfFreq(staFreqMhz));
+  }
+  while (gAwdlRt->rxCount > 0u && batchCount < 16u) {
+    gAwdlLadder->rxBatch[batchCount++] = gAwdlRt->rxRing[gAwdlRt->rxHead];
+    gAwdlRt->rxHead = (gAwdlRt->rxHead + 1u) % awdl::kAwdlRxRingSlots;
+    --gAwdlRt->rxCount;
+  }
+  gAwdlRt->fillStatus(gAwdlLadder->statusSnap, now);
+  const bool ch6Now = gAwdlLadder->statusSnap.ch6_active != 0u;
+  if (!gAwdlLadder->ch6Notified || ch6Now != gAwdlLadder->lastCh6) {
+    gAwdlLadder->ch6Notified = true;
+    gAwdlLadder->lastCh6 = ch6Now;
+    notifyCh6 = true;
+    ch6ActiveVal = ch6Now ? 1 : 0;
+  }
+  if (gAwdlLadder->statusSnap.enabled != gAwdlLadder->lastEnabled ||
+      gAwdlLadder->statusSnap.peer_count != gAwdlLadder->lastPeerCount ||
+      gAwdlLadder->statusSnap.master_counter != gAwdlLadder->lastMasterCounter ||
+      (gAwdlLadder->statusSnap.enabled && now >= gAwdlLadder->lastStateNotifyMs + 2000u)) {
+    gAwdlLadder->lastEnabled = gAwdlLadder->statusSnap.enabled;
+    gAwdlLadder->lastPeerCount = gAwdlLadder->statusSnap.peer_count;
+    gAwdlLadder->lastMasterCounter = gAwdlLadder->statusSnap.master_counter;
+    gAwdlLadder->lastStateNotifyMs = now;
+    notifyState = true;
+  }
+  IOLockUnlock(gAwdlLock);
+
+  if (batchCount || rawActBatchCount || notifyState || notifyCh6) {
+    IOLockLock(gAwdlCallLock);
+    if (gAwdlClientAttached) {
+      for (uint32_t i = 0u; i < rawActBatchCount; ++i) {
+        if (gAwdlClient.action_rx) {
+          gAwdlClient.action_rx(gAwdlClient.ctx, &gAwdlLadder->rawActionBatch[i].meta,
+                                gAwdlLadder->rawActionBatch[i].body, gAwdlLadder->rawActionBatch[i].len);
+        }
+      }
+      for (uint32_t i = 0u; i < batchCount; ++i) {
+        if (gAwdlClient.rx_eth) {
+          gAwdlClient.rx_eth(gAwdlClient.ctx, gAwdlLadder->rxBatch[i].frame, gAwdlLadder->rxBatch[i].len);
+        }
+      }
+      if (notifyCh6 && gAwdlClient.bt_coex) gAwdlClient.bt_coex(gAwdlClient.ctx, ch6ActiveVal);
+      if (notifyState && gAwdlClient.state_changed) {
+        gAwdlClient.state_changed(gAwdlClient.ctx, &gAwdlLadder->statusSnap);
+      }
+    }
+    IOLockUnlock(gAwdlCallLock);
+  }
+}
+
 // The radio powered down between two passes (level 8's restart): WLAN_EN low and PERST# asserted, the PCIe NoC's vote and the
 // rails' owner bit given back while this driver holds them, and the link's state renewed (stopRadio's teardown looks at it:
 // nothing may reach the endpoint's registers any more).
@@ -5472,11 +6731,14 @@ void chipDown(PowerState &power, const Options &opt)
   __atomic_store_n(&gRadioUsable, 0u, __ATOMIC_SEQ_CST);
   if (gWin[kWinTlmm].va) safeOff(gHw, power, opt);
   const bool held = gChipHeld;
-  if (held) chipPut();
-  renew(gLink);
+  const PcieSleepState pcieDown = held ? chipRelease() : pcieDownNow();
+  linkReset(gLink);
   gLinkRunning = false;
-  note("restart: the radio is powered down (WLAN_EN low, PERST# asserted%s)",
-       held ? "; the PCIe NoC's vote and the rails' owner bit given back" : "");
+  IOLog("PianoWifi: pcie0 sleep: down %u gdsc %08x/%08x clkref %08x\n",
+        pcieDown.ok(), pcieDown.gdscAfter, pcieDown.phyGdscAfter, pcieDown.clkrefAfter);
+  note("restart: the radio is powered down (WLAN_EN low, PERST# asserted%s; PCIe0 down %u gdsc %08x/%08x clkref %08x)",
+       held ? "; the PCIe NoC's vote and the rails' owner bit given back" : "",
+       pcieDown.ok(), pcieDown.gdscAfter, pcieDown.phyGdscAfter, pcieDown.clkrefAfter);
 }
 
 // Every level's state as at the boot, before a restart's pass (the chip is powered down: nothing of the window is in use any
@@ -5511,10 +6773,27 @@ __attribute__((noinline)) void ladderReset()
   gHttPlanned = false;
   renew(gDp);
   gDpPlanned = false;
-  renew(gLink);
+  linkReset(gLink);
   gLinkRunning = false;
   renew(gSta);
   for (StaDma &f : gStaFrames) renew(f);
+  renew(gAwdlTxDma);
+  gHtt.errDstOwned = false;
+  if (gArgs.awdl && gAwdlRt && gAwdlLock) {
+    IOLockLock(gAwdlLock);
+    gAwdlRt->mon.forceOff();
+    gAwdlRt->roc.forceDisabled();
+    gAwdlRt->ba.reset();
+    gAwdlRt->dedup.reset();
+    gAwdlRt->sw2wbm = {};
+    gAwdlRt->hwdpActive = false;
+    gAwdlRt->hwdpFreqMhz = 0u;
+    gAwdlRt->hwdpBwMhz = 0u;
+    gAwdlRt->txHead = gAwdlRt->txTail = gAwdlRt->txCount = 0u;
+    gAwdlRt->rxHead = gAwdlRt->rxTail = gAwdlRt->rxCount = 0u;
+    gAwdlRt->afHead = gAwdlRt->afTail = gAwdlRt->afCount = 0u;
+    IOLockUnlock(gAwdlLock);
+  }
   renew(gStaReoq);
   renew(gStaReoq2);
   renew(gReoPoolMem);
@@ -5537,7 +6816,9 @@ __attribute__((noinline)) void ladderReset()
 
 // The rejoin's back-off: the transport and the data path kept running (their turns) until it ends, a stop is asked for, the
 // link stops or the chip dies. Not inlined into level7, whose frame stays small (the ladder's 16 KiB stack).
-__attribute__((noinline)) const char *rejoinWait(uint32_t waitMs, bool &stoppedOnRequest)
+void countryTurn(IOService *owner, uint64_t now, bool joining);
+
+__attribute__((noinline)) const char *rejoinWait(IOService *owner, uint32_t waitMs, bool &stoppedOnRequest)
 {
   const uint64_t until = nowMs() + waitMs;
   while (nowMs() < until) {
@@ -5549,6 +6830,7 @@ __attribute__((noinline)) const char *rejoinWait(uint32_t waitMs, bool &stoppedO
     if (!gUserControl.allowed(gUserControl.read())) return nullptr;
     linkRun(gLink, now);
     if (gLink.step == kLinkStopped) return linkErrorName(gLink.error);
+    countryTurn(owner, now, false);
     if (gArgs.level >= 8) level8Turn(now);
     if (mhiHealth(gMhiIo, gBoot.bhi).dead()) {
       gChipDead = true;
@@ -5561,8 +6843,9 @@ __attribute__((noinline)) const char *rejoinWait(uint32_t waitMs, bool &stoppedO
 
 __attribute__((noinline)) void userStopScans()
 {
-  const uint32_t ids[2] = {gBgScan == kBgScanSent ? gBgScanIdNow : 0u,
-                           gSta.scanAsked && !gSta.scanDone ? gSta.scanId : 0u};
+  const bool stopBg = gBgScan == kBgScanSent && gBgScanIdNow != 0;
+  const bool stopSta = gSta.scanAsked && !gSta.scanDone && gSta.scanId != 0;
+  const uint32_t ids[2] = {stopBg ? gBgScanIdNow : 0u, stopSta ? gSta.scanId : 0u};
   for (uint32_t id : ids) {
     if (!id) continue;
     WmiScanRequest request;
@@ -5580,11 +6863,68 @@ __attribute__((noinline)) void userStopScans()
     } while (nowMs() < until);
     note("PianoWifiPowerLifecycleV1 stop scan: %s", rc == 1 ? "sent" : "transport refused or timed out");
   }
+  if (stopBg || stopSta) {
+    const uint64_t waitUntil = nowMs() + 400;
+    while (((stopBg && !gBgScanDone) || (stopSta && !gSta.scanDone)) &&
+           gLink.step != kLinkStopped && !mhiHealth(gMhiIo, gBoot.bhi).dead() &&
+           nowMs() < waitUntil) {
+      linkRun(gLink, nowMs());
+      IOSleep(5);
+    }
+    if ((stopBg && !gBgScanDone) || (stopSta && !gSta.scanDone))
+      note("PianoWifiPowerLifecycleV1 stop scan completion timed out (bg=%u sta=%u)",
+           stopBg && !gBgScanDone ? 1u : 0u, stopSta && !gSta.scanDone ? 1u : 0u);
+  }
   // an idle round cut short counts for nothing (PianoWifiScanExpireV1)
   if (gBgScanIdle && gBgScan == kBgScanSent) scanRoundCancel(gLink.scan);
   gBgScanIdle = false;
   gBgScan = kBgScanNone;
   gBgScanNext = 0;
+}
+
+// Each turn of level 7 after the link's (its hand-off turn sends a country asked and a new domain's channel list): a
+// domain whose list went out is published (the front end's word moves), and a station on a channel that domain does not allow
+// leaves it (our deauthentication; the rejoin chooses among the channels it allows); then a SET 51 of the front end's is taken
+// and, once the link has its result, answered. `joining`: the join loop, where a station may be up.
+__attribute__((noinline)) void countryTurn(IOService *owner, uint64_t now, bool joining)
+{
+  if (gLink.reg.seen && gLink.regApplied == gLink.regAccepted && gLink.regAccepted != gRegPublished) {
+    publishRegDomain(owner, 7);
+    note("level 7: the channel list of that domain went out: %u channel(s) (%u passive, %u radar); the scans visit them",
+         gLink.chanList.count, gLink.chanList.passive, gLink.chanList.radar);
+    RegChannel on;
+    if (joining && gSta.vdevUp && !gSta.disconnect && gSta.choice.freq &&
+        (!regChannel(gLink.reg, gSta.choice.freq, on) || !on.allowed)) {
+      note("level 7: the station's channel (%u MHz) is outside the domain of %s: it leaves (our deauthentication), the rejoin "
+           "chooses among the domain's channels", gSta.choice.freq, gLink.reg.alpha2);
+      staStop(gSta, now);
+    }
+  }
+  const uint32_t ask = __atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE), serial = ask >> 16;
+  if (serial && serial != gCountryTaken && !gCountryServing) {
+    gCountryTaken = serial;
+    const char want[3] = {char(ask >> 8), char(ask), 0};
+    if (!countryValid(want)) return;   // withdrawn: its requester gave up before it was taken
+    if (!linkSetCountry(gLink, want, now)) {
+      countryAnswer(serial, EBUSY);
+      return;
+    }
+    gCountryServing = serial;
+    note("level 7: the country: %s asked (SET 51); the firmware's domain is %s", want,
+         gLink.reg.seen ? gLink.reg.alpha2 : "unknown");
+  }
+  if (!gCountryServing || gLink.countryState != kCountryIdle || gLink.countryResult == kCountryNone) return;
+  const int result = gLink.countryResult;
+  if (result == kCountrySet || result == kCountryAlready)
+    for (unsigned i = 0; i < 3; ++i) gCountryWanted[i] = gLink.countryAsked[i];   // a restart's pass asks for it again
+  const int error = result == kCountrySet || result == kCountryAlready ? 0 : result == kCountryRefused ? EINVAL : ETIMEDOUT;
+  const uint64_t took =
+      gLink.countrySentAt && gLink.countryDoneAt > gLink.countrySentAt ? gLink.countryDoneAt - gLink.countrySentAt : 0;
+  note("level 7: the country %s: %s%s (%llu ms, status %u); the radio's domain is %s -> %d", gLink.countryAsked,
+       linkCountryResultName(result), error ? ": the firmware keeps its domain" : "", (unsigned long long)took,
+       gLink.countryStatus, gLink.reg.seen ? gLink.reg.alpha2 : "unknown", error);
+  countryAnswer(gCountryServing, error);
+  gCountryServing = 0;
 }
 
 int level7(IOService *owner)
@@ -5603,6 +6943,11 @@ int level7(IOService *owner)
       gStaReoq.va = arenaAlloc(gArena, kStaReoqBytes, &gStaReoq.bus);
       gStaReoq.bytes = kStaReoqBytes;
       ok = gStaReoq.va != nullptr;
+    }
+    if (ok && gArgs.awdl && !gAwdlTxDma.va) {
+      gAwdlTxDma.va = arenaAlloc(gArena, 4096u, &gAwdlTxDma.bus);
+      gAwdlTxDma.bytes = gAwdlTxDma.va ? 4096u : 0u;
+      ok = gAwdlTxDma.va != nullptr;
     }
     if (ok && gArgs.reoPool && !gReoPoolMem.va) {
       gReoPoolMem.va = arenaAlloc(gArena, kReoPoolBytes, &gReoPoolMem.bus);
@@ -5634,6 +6979,8 @@ int level7(IOService *owner)
   env.ownMac = gLink.vdevMac;
   env.scan = &gLink.scan;
   env.reg = &gLink.reg;
+  env.heRadio = &gLink.caps.heRadio;
+  env.svc11ax = gLink.caps.he;
   env.chanList = &gLink.chanList;
   env.htt = (gHttPlanned && gLink.httEndpoint > 0) ? &gHtt : nullptr;
   for (unsigned i = 0; i < kAssocFrameBuffers; ++i) env.frame[i] = gStaFrames[i];
@@ -5656,6 +7003,10 @@ int level7(IOService *owner)
   gSta.note = staNote;
   gSta.report = staReport;
   gSta.ctx = nullptr;
+  if (gCountryServing) {   // a SET 51 the last pass's link ended under: that link is gone
+    countryAnswer(gCountryServing, ECANCELED);
+    gCountryServing = 0;
+  }
   const uint64_t started = nowMs();
   if (gArgs.level >= 8) level8Begin(started);
   // The rejoin (level 8, piano-wifi-rejoin): one join per pass of this loop; after an association ends, the next pass waits
@@ -5665,18 +7016,25 @@ int level7(IOService *owner)
   // the night costs a join every 5 minutes and is joined again when it is back)
   static const uint32_t kRejoinBackoffMs[] = {2000, 5000, 10000, 20000, 30000, 60000, 60000, 120000, 300000};
   // (a restart's pass begins after the wake that began it: that wake is not one this pass slept through)
-  uint32_t joins = 0, rejoinStep = 0, wakesSeen = gWakes, sleepsSeen = gSleeps;
+  uint32_t joins = 0, rejoinStep = 0, wakesSeen = gWakes, sleepsSeen = gSleeps, deafJoins = 0;
   bool stoppedOnRequest = false;
   uint64_t firstOpenAt = 0;
   const char *why = nullptr;
   uint32_t sendWaits = 0;
-  // a fast pass scans beside its association (bgScanTurn); with the menu binding on, every pass does, and again periodically
-  gBgScan = gPass.fast || gArgs.bgScanS ? kBgScanArmed : kBgScanNone;
-  gBgScanNext = 0;
+  // Level 6 already scanned all channels when !fastSeeded; start the periodic
+  // refresh timer from now instead of burning 2 s on an immediate idle scan.
+  if (!gPass.level7At) gPass.level7At = nowMs();
+  const bool fastSeeded = gPass.fast && gLastNetValid;
+  if (gArgs.bgScanS && !pianowifi::a80211::bgScanImmediateOnIdle(fastSeeded, gLink.scan.count)) {
+    gBgScan = kBgScanOver;
+    gBgScanNext = gPass.level7At + uint64_t(gArgs.bgScanS) * 1000;
+  } else {
+    gBgScan = gPass.fast || gArgs.bgScanS ? kBgScanArmed : kBgScanNone;
+    gBgScanNext = 0;
+  }
   gBgScanIdle = gBgSuspectSet = false;
   gBgScanQuickUntil = 0;
-  if (!gPass.level7At) gPass.level7At = nowMs();
-  if (gPass.fast && gLastNetValid) {
+  if (gPass.fast && gLastNetValid && gLink.scan.capacity) {
     // the fast restart: the last network as the only entry of the list (level 6 did not scan)
     gLink.scan.entries[0] = gLastNet;
     gLink.scan.entries[0].heardRound = gLink.scan.round;
@@ -5703,9 +7061,18 @@ int level7(IOService *owner)
     if (request.nativeOwner && !request.terminal && request.result(now) == 9)
       recordAppleJoin(request.generation, 9, now);
     linkRun(gLink, now);
+    countryTurn(owner, now, false);
     if (gArgs.level >= 8) level8Turn(now);
+    if (gArgs.awdl) awdlEngineTurn(now, __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0);
     if (request.nativeOwner && gArgs.bgScanS) {
-      if (gBgScan == kBgScanNone) gBgScan = kBgScanArmed;
+      if (gBgScan == kBgScanNone) {
+        if (!pianowifi::a80211::bgScanImmediateOnIdle(gPass.fast && gLastNetValid, gLink.scan.count)) {
+          gBgScan = kBgScanOver;
+          gBgScanNext = now + uint64_t(gArgs.bgScanS) * 1000;
+        } else {
+          gBgScan = kBgScanArmed;
+        }
+      }
       bgScanTurn(owner, now, 0, false, true);
     }
     if (gLink.step == kLinkStopped || mhiHealth(gMhiIo, gBoot.bhi).dead()) { why = "the idle firmware stopped"; break; }
@@ -5743,6 +7110,7 @@ int level7(IOService *owner)
   if (o.scanFirst)
     note("level 7: PianoWifiRejoinScanV1 join %u: the last association ended by %s (not ours): one scan of our own before the "
          "choice", joins, staDisconnectName(gRejoinScanCause));
+  const uint32_t rxBeforeJoin = gDp.st.rxFrames;
   staBeginOnce(o, env, nowMs());
   gLink.hook = staHook;
   uint32_t generation = 0;
@@ -5791,8 +7159,9 @@ int level7(IOService *owner)
         stopAt = now;
       }
     }
-    phyTurn(now, stopping);
+    phyTurn(owner, now, stopping);
     baTurn(now, stopping);
+    if (gArgs.awdl) awdlEngineTurn(now, stopping || __atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE) != 0);
     const bool timedDrop = gArgs.dropTest && !gDropDone && firstOpenAt &&
                            now >= firstOpenAt + uint64_t(gArgs.dropTest) * 1000;
     if (!stopping && gSta.step == kStaAssociated && gSta.authorized &&
@@ -5841,9 +7210,10 @@ int level7(IOService *owner)
       why = linkErrorName(gLink.error);
       break;
     }
+    countryTurn(owner, now, !stopping);
     if (generation == request.generation && !stopping)
       recordAppleJoin(generation, staAppleAssociateResult(gSta), nowMs());
-    if (gArgs.level >= 8) level8Turn(now);
+    const bool txBlocked = gArgs.level >= 8 && level8Turn(now);
     // The root-only profile file, read by the kext itself while the join waits (a RAM probe's Data may have no helper): when
     // there is one, it is the profile's source (§13.2); the sysctl is the way in without one.
     if (!gSta.profileSet && gArgs.l7file && gSta.step == kStaProfileWait && now >= nextFileTry && gProfileLock) {
@@ -5883,8 +7253,10 @@ int level7(IOService *owner)
       why = "the chip died";
       break;
     }
-    IOSleep(gSta.step == kStaProfileWait ? 20 : 2);
+    if (gL8.on && gSta.step != kStaProfileWait) waitForTx(txBlocked);
+    else IOSleep(gSta.step == kStaProfileWait ? 20 : 2);
   }
+  if (owner) owner->setProperty("piano-wifi-phy-info", uint64_t(0), 32);
   const uint64_t finishedAt = nowMs();
   recordAppleJoin(generation, 2, finishedAt);
   // an end that was not ours (the firmware's beacon miss, the access point's deauthentication or disassociation, a kickout with
@@ -5909,6 +7281,7 @@ int level7(IOService *owner)
   }
   if (gArgs.level >= 8) level8Follow(nowMs());
   if (userStopped) {
+    deafJoins = 0;
     if (gUserControl.radioStop()) stoppedOnRequest = true;
     // A power cycle is acknowledged only after physical power down. A
     // station leave completes here, before any new profile is allowed to run.
@@ -5922,9 +7295,33 @@ int level7(IOService *owner)
     }
   }
   gLink.hook = nullptr;
+  if (stoppedOnRequest || gSta.authorized || gDp.st.rxFrames > rxBeforeJoin) {
+    deafJoins = 0;
+  } else if (!why && gSta.vdevUp && !gSta.authorized && gSta.disconnect == kStaDiscBeaconMiss &&
+             gDp.st.rxFrames == rxBeforeJoin) {
+    ++deafJoins;
+    note("level 7: deaf beacon miss join %u (consecutive %u, rx %u)", joins, deafJoins, gDp.st.rxFrames);
+    if (deafJoins >= 2 && gArgs.level >= 8 && gArgs.restart) {
+      note("level 7: %u consecutive deaf rejoins with 0 RX frames: resetting radio", deafJoins);
+      why = "deaf rejoin: resetting radio";
+      break;
+    }
+  }
   if (!why && !stoppedOnRequest && joinRequest().nativeOwner) {
-    note("PianoWifiAppleJoinV1 station idle: waiting for another SET20");
-    continue;
+    bool rearmed = false;
+    if (notOurs && gArgs.level >= 8 && gArgs.rejoin && rejoinStep < 3 && gProfileLock) {
+      IOLockLock(gProfileLock);
+      const uint64_t at = nowMs();
+      if (gProfileSet && gProfileFromMenu && gUserControl.allowed(gUserControl.read()) && !gJoinRequest.canStart(at)) {
+        gJoinRequest.rearm(at, __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE));
+        rearmed = true;
+      }
+      IOLockUnlock(gProfileLock);
+    }
+    if (!rearmed) {
+      note("PianoWifiAppleJoinV1 station idle: waiting for another SET20");
+      continue;
+    }
   }
   // ---- the rejoin's decision: only an association that ended or a join that failed, never a stop, a dead chip, a dead link
   // or a missing profile
@@ -5946,7 +7343,7 @@ int level7(IOService *owner)
                                                     : wasUp ? "the station left (a stop or the 802.1X client's LEAVE)"
                                                             : staErrorName(gSta.error),
          waitMs / 1000);
-    why = rejoinWait(waitMs, stoppedOnRequest);
+    why = rejoinWait(owner, waitMs, stoppedOnRequest);
     if (!why && !stoppedOnRequest) continue;
   }
   break;
@@ -6104,6 +7501,11 @@ IOService *PianoWifi::probe(IOService *provider, SInt32 *score)
 bool PianoWifi::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
+  if (!gHttPtr) {
+    gHttPtr = static_cast<HttRx *>(IOMallocZero(sizeof(HttRx)));
+    if (!gHttPtr) return false;
+    renew(*gHttPtr);
+  }
   note("start: piano-wifi=%u spmi=%u smmu=%u cmddb=%u hwcg=%u delay=%u repeat=%u samples=%u (WCN7860 %04x:%04x on PCIe0 %#llx)",
        gArgs.level, gArgs.spmi, gArgs.smmu, gArgs.cmddb, gArgs.hwcg, gArgs.delay, gArgs.repeat, gArgs.samples, kEndpointVendor,
        kEndpointDevice, (unsigned long long)kParf);
@@ -6136,7 +7538,10 @@ bool PianoWifi::start(IOService *provider)
   // Level 7's join profile has a way in from level 6 on (the scan's list is what a join picks from); nothing reads it below.
   if (gArgs.level >= 6) registerJoinSysctl();
   // en0's way in (PianoWifiNet.h) exists whenever PianoWifiEthernet may attach; the 802.1X port only with level 8.
-  if (gArgs.level >= 6) netRegister();
+  if (gArgs.level >= 6) {
+    netRegister();
+    allocateLists();
+  }
   if (gArgs.level >= 8) portRegister();
   if (gArgs.level >= 8) registerPsSysctl();
   if (gArgs.level >= 6) registerPhySysctls();
@@ -6174,6 +7579,7 @@ void PianoWifi::thread(void *self, wait_result_t)
 // (docs/power.md §4), and the waiting happens on a thread of its own.
 IOReturn PianoWifi::setPowerState(unsigned long state, IOService *)
 {
+  if (gArgs.awdl && state == pianopower::kOff) awdlEngineQuiesce();
   // piano-wifi-sleepoff=0 (boot 10k's way; its firmware died during a 60 s sleep): the radio stays on. Nothing is
   // stopped; the ladder's thread is frozen with every other while the system is suspended, and at the wake it finds the
   // association as the firmware kept it, or ended (then the rejoin takes it up again).
@@ -6555,7 +7961,7 @@ int PianoWifi::runPass(uint32_t pass, PowerState &power, const Options &opt)
   }
   // level 6's own overall bound (six message steps and the scan) is inside its hard deadline
   {
-    const uint32_t own = gArgs.wmiTimeoutMs * 12 + gArgs.l6regwait +
+    const uint32_t own = gArgs.wmiTimeoutMs * 12 + gArgs.l6regwait + kCountryWaitMsDefault +
                          ((gArgs.l6pre & kPreNoScan) ? gArgs.l6hold : gArgs.scanWaitMs) +
                          ((gArgs.l6pre & kPreRxRings) ? gArgs.scanWaitMs + 4000u : 0u) +
                          ((gArgs.l6pre & kPreDiag) ? 2000u : 0u) + 5000;
@@ -6706,6 +8112,10 @@ bool PianoWifi::restartWait(uint32_t pass, PowerState &power, const Options &opt
         if (chipOn) {
           chipDown(power, opt);
           chipOn = false;
+        } else {
+          const PcieSleepState pcieDown = pcieDownNow();
+          IOLog("PianoWifi: pcie0 sleep: down %u gdsc %08x/%08x clkref %08x\n",
+                pcieDown.ok(), pcieDown.gdscAfter, pcieDown.phyGdscAfter, pcieDown.clkrefAfter);
         }
         parked = true;
         note("restart: the radio is parked for system sleep %u: WLAN_EN low and PERST# asserted, the rails given back; the "
@@ -6749,6 +8159,13 @@ bool PianoWifi::restartWait(uint32_t pass, PowerState &power, const Options &opt
     ++gRestartsWake;
     gRestartRun = 0;   // a wake is a fresh start: the cap counts again from here
     gRestartWhy = userRestart ? "Wi-Fi user power on" : "the wake from a system sleep";
+    if (woke && gProfileLock) {
+      IOLockLock(gProfileLock);
+      const uint64_t at = nowMs();
+      if (gProfileSet && gProfileFromMenu && gUserControl.allowed(gUserControl.read()) && !gJoinRequest.canStart(at))
+        gJoinRequest.rearm(at, __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE));
+      IOLockUnlock(gProfileLock);
+    }
     if (userRestart) {
       setProperty("piano-wifi-user-radio", "on: firmware restarting");
       note("PianoWifiPowerLifecycleV1 radio on: clean firmware restart");

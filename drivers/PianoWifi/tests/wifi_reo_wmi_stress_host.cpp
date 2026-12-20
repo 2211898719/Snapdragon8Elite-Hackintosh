@@ -39,7 +39,7 @@ void testRingExhaustion()
   constexpr uint32_t linksPerBurst = 2, buffersPerLink = 3, poolSize = kRxRefillEntries - 1;
   constexpr uint32_t firstExceptions = excBurst + linksPerBurst * (buffersPerLink - 1);
   constexpr uint32_t heldCount = poolSize - rxBurst - firstExceptions;
-  static_assert(heldCount > 0 && heldCount + 1 <= excBurst && buffersPerLink <= kDpMsdusPerLink);
+  static_assert(heldCount > 0 && excBurst >= 2 && buffersPerLink <= kDpMsdusPerLink);
   static_assert(rounds * rxBurst > 10000 && rounds * (poolSize - rxBurst) > 10000);
 
   ReceiveRings rings;
@@ -94,7 +94,9 @@ void testRingExhaustion()
       expectedSeq = (expectedSeq + 1) & kReoQueueSsnMask;
       ++packetsDelivered;
     };
-    CHECK(dpPoll(dp, rings.io, deliver) == rxBurst + excBurst);
+    uint32_t polled = 0;
+    while (uint32_t n = dpPoll(dp, rings.io, deliver)) polled += n;
+    CHECK(polled == rxBurst + excBurst);
     CHECK(expectedSeq == sequence.next && packetsDelivered == (round + 1) * rxBurst);
     CHECK(dp.st.excBufRecycled == old.excBufRecycled + firstExceptions);
     CHECK(dp.st.excBufOther == old.excBufOther && httRefillFree(rx) == heldCount);
@@ -102,15 +104,24 @@ void testRingExhaustion()
 
     // The first held buffer completes twice. Space remains on the refill
     // ring after its first completion, so the duplicate check must reject it.
-    for (uint32_t i = 0; i < held.size(); ++i) {
-      const auto cookie = held[i];
-      const uint32_t status = sequence.dropStatus(i % 2 == 0 ? duplicate : outside);
-      rings.post(dp.reoExc, rx.refillBus[cookie], rx.rbm, cookie, status);
-      if (i == 0) rings.post(dp.reoExc, rx.refillBus[cookie], rx.rbm, cookie, status);
-    }
     const auto noDelivery = [](uint32_t, const uint8_t *, uint32_t) { CHECK(false); };
-    CHECK(dpPoll(dp, rings.io, noDelivery) == heldCount + 1);
-    CHECK(dpPoll(dp, rings.io, noDelivery) == 0);
+    for (uint32_t pos = 0; pos < held.size();) {
+      const uint32_t dup = pos == 0 ? 1u : 0u;
+      const uint32_t rem = uint32_t(held.size()) - pos;
+      const uint32_t cap = excBurst - dup;
+      const uint32_t batch = rem < cap ? rem : cap;
+      for (uint32_t j = 0; j < batch; ++j) {
+        const uint32_t i = pos + j;
+        const auto cookie = held[i];
+        const uint32_t status = sequence.dropStatus(i % 2 == 0 ? duplicate : outside);
+        rings.post(dp.reoExc, rx.refillBus[cookie], rx.rbm, cookie, status);
+        if (i == 0) rings.post(dp.reoExc, rx.refillBus[cookie], rx.rbm, cookie, status);
+      }
+      uint32_t batchPolled = 0;
+      while (uint32_t n = dpPoll(dp, rings.io, noDelivery)) batchPolled += n;
+      CHECK(batchPolled == batch + dup);
+      pos += batch;
+    }
     CHECK(dp.st.excLinks == old.excLinks + linksPerBurst && !dp.st.excLinkForeign);
     CHECK(dp.st.excEntries == old.excEntries + excBurst + heldCount + 1);
     CHECK(dp.st.excBufRecycled == old.excBufRecycled + poolSize - rxBurst);
@@ -226,6 +237,9 @@ void testRejoin()
   std::memcpy(profile.ssid, kSsid, sizeof kSsid);
   NetKeys keys;
   NetQueue tx;
+  std::vector<NetFrame> txSlots(kNetQueueSlots);
+  tx.slot = txSlots.data();
+  tx.slots = kNetQueueSlots;
   std::vector<uint8_t> queueMemory((losses + 1) * kReoPoolStep, 0xff);
   ReoPool reo;
   reoPoolInit(reo, queueMemory.data(), 0x24000000, uint32_t(queueMemory.size()));

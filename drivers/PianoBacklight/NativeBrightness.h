@@ -117,12 +117,12 @@ class NativeIntent {
   bool armed_ = false;
 };
 
-// Stream changes classified as user moves adjust the curve when the daemon has no lease.
+// While automatic mode owns the panel, unleased WindowServer stream changes (such as boot EDR ramps) only follow.
 enum class StreamChoice { follow, manualLevel, automaticTrim };
 inline StreamChoice streamChoice(NativeIntent::Kind intent, bool owns, bool managed)
 {
   if (!owns) return StreamChoice::manualLevel;
-  if (intent == NativeIntent::kUserMove && !managed) return StreamChoice::automaticTrim;
+  if (intent == NativeIntent::kUserMove && !managed) return StreamChoice::follow;
   return StreamChoice::follow;
 }
 
@@ -141,14 +141,16 @@ inline int32_t nitsFixedFromDouble(uint64_t bits)
 // Nominal SDR slider scale. The endpoints model the safe code range, not a panel luminance measurement.
 class NativeBrightness {
  public:
-  explicit NativeBrightness(uint16_t floor, uint16_t max = kFullScale, bool reference = false)
-    : floor_(floor), max_(max), reference_(reference) {}
+  explicit NativeBrightness(uint16_t floor, uint16_t max = kFullScale, bool reference = false, bool boundedModel = false)
+    : floor_(floor), max_(max), reference_(reference), boundedModel_(boundedModel || max == PA_SDR_MAX_CODE) {}
 
-  bool bounded() const { return max_ == PA_SDR_MAX_CODE; }
+  bool bounded() const { return boundedModel_; }
+  bool fullRange() const { return max_ == PA_HBM_MAX_CODE; }
   uint32_t initialRevision() const { return bounded() ? 1 : 0; }
   uint32_t minFixed() const
   {
-    return bounded() ? pa_sdr_floor_fixed(floor_) : ((500u * floor_ + kFullScale / 2) / kFullScale) << 16;
+    if (!bounded()) return ((500u * floor_ + kFullScale / 2) / kFullScale) << 16;
+    return fullRange() ? pa_full_floor_fixed(floor_) : pa_sdr_floor_fixed(floor_);
   }
   uint32_t maxFixed() const { return (bounded() ? 600u : 500u) << 16; }
   uint32_t midFixed() const { return bounded() ? (minFixed() + maxFixed()) / 2 : ((minNits() + 500u) / 2) << 16; }
@@ -162,8 +164,8 @@ class NativeBrightness {
     if (!accepts(fixed)) return false;  // includes negative signed 16.16 values
     if (dbv) *dbv = bounded() ? pa_sdr_dbv(uint32_t(fixed)) : 0;
     if (reference_) {
-      const uint16_t target = pa_sdr_code(uint32_t(fixed));
-      code = fixed == minFixed() || target < floor_ ? floor_ : target;
+      const uint16_t target = fullRange() ? pa_full_code(uint32_t(fixed)) : pa_sdr_code(uint32_t(fixed));
+      code = fixed == minFixed() || target < floor_ ? floor_ : (target > max_ ? max_ : target);
     } else {
       const uint32_t lo = minFixed(), span = maxFixed() - lo;
       code = uint16_t(floor_ + ((fixed - lo) * (max_ - floor_) + span / 2) / span);
@@ -176,8 +178,8 @@ class NativeBrightness {
     if (bounded()) {
       if (code <= floor_) return pa_sdr_millinits(minFixed());
       if (code >= max_) return 600000;
-      if (reference_) return pa_sdr_millinits(pa_sdr_fixed_for_code(code));
-      return pa_sdr_millinits(pa_sdr_linear_fixed(floor_, code));
+      if (reference_) return pa_sdr_millinits(fullRange() ? pa_full_fixed_for_code(code) : pa_sdr_fixed_for_code(code));
+      return pa_sdr_millinits(fullRange() ? pa_full_linear_fixed(floor_, code) : pa_sdr_linear_fixed(floor_, code));
     }
     const uint32_t span = max_ - floor_;
     const uint32_t delta = code > floor_ ? code - floor_ : 0;
@@ -214,6 +216,7 @@ class NativeBrightness {
  private:
   uint16_t floor_, max_;
   bool reference_;
+  bool boundedModel_;
 };
 
 // The ALS consumer takes these fields together when selecting a curve and starting a fresh session.

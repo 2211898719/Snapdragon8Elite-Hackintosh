@@ -122,7 +122,7 @@ enum {
  * McaWritten); the request in flight, if any, is still awaited. McaIgnored on a 0x800a answer that matches nothing: ignored_* say
  * what it was. */
 enum {McaIgnored = 0, McaAnswer = 1, McaCycleDone = 2, McaNotified = 3, McaWritten = 4, McaPanNotified = 5, McaPanDone = 6,
-      McaUcsiDone = 7, McaUcsiNotified = 8, McaLateWritten = 9, McaAuxDone = 10};
+      McaUcsiDone = 7, McaUcsiNotified = 8, McaLateWritten = 9, McaAuxDone = 10, McaScanDone = 11};
 /* events for the owner's log (piano_mca_take_events) */
 enum {
     McaEvAttach = 1u << 0, McaEvDetach = 1u << 1, McaEvWrite = 1u << 2, McaEvHvOn = 1u << 3, McaEvHvBlocked = 1u << 4,
@@ -152,8 +152,7 @@ typedef struct {
     uint32_t icl_max;                /* external: the input limit admitted up to this (the stepped Rp limit, <= 3000; 0: 1600) */
     /* the last write the owner's timer gave up on: its answer may still come (the firmware answered limit writes after the window
      * on 2026-11-12 and applied them; McaLateWritten) */
-    uint8_t late_pending;
-    uint32_t late_seq, late_property, late_value, late_answers;
+    uint32_t late_seq, late_property, late_value, late_answers, late_wire_property;
     /* the last 0x800a answer that matched nothing (McaIgnored): opcode, property, sequence, and the sequence then in flight */
     uint32_t ignored_answers, ignored_opcode, ignored_property, ignored_seq, ignored_retcode, ignored_in_flight;
     uint8_t unsuspend_allowed, unsuspend_tries;
@@ -162,7 +161,7 @@ typedef struct {
     uint8_t icl_tries, fcc_tries, enable_tries;
     /* external, charge/pd1: fcc_fast admits the charge current up to 3500 mA (piano-power-hv-caps: the stock 9 V rows), fv_hot the
      * float voltage 0x2007 = 4400 or 4060 mV (piano-power-fv-hot: the warm row); both 0 by default */
-    uint8_t fcc_fast, fv_hot;
+    uint8_t fcc_fast, fv_hot, late_pending, hv_fault_latched;
     uint32_t icl_want, fcc_want;     /* what the last cycle wanted (tries restart when it changes) */
     uint32_t icl_set, fcc_set;       /* what the firmware took since its start (0: nothing yet) */
     int32_t ext_tbat_c;              /* the gauges' temperature, from the owner */
@@ -177,12 +176,17 @@ typedef struct {
     uint32_t cycles, answers, errors, timeouts, ignored, notifications, writes_ok, writes_failed, refused, pan_notifies, pan_acks;
     uint32_t links;
     uint8_t settled;                 /* the last cycle of this link ended with nothing left to write (piano_mca_configured) */
+    /* Stage 1b HyperOS 3/4 ABI guard & PDO format (PianoMcaScan_v2.h): bare piano_mca_init defaults to
+     * OS3 with abi_guarded=0 for legacy compatibility; attaching a scanner or calling piano_mca_set_abi arms
+     * abi_guarded=1 and fails closed on >= 0x2100b writes until OS3 or OS4 is verified. */
+    uint8_t abi, pdo_fmt, abi_guarded;
     int32_t last_result;
     uint32_t last_property, last_value;
     uint32_t events;
     /* MiPPS (ChargeMipps.h): the auxiliary request channel, owned by the caller (piano_mca_allow_mipps); NULL: none. One request at
      * a time, sent before the cycle's next read, only to the properties piano_mca_aux_allowed names. A pointer: PianoPower's size cap. */
     struct PianoMcaAux *aux;
+    struct PianoMcaScan *scan;
 } PianoMca;
 
 void piano_mca_init(PianoMca *m, unsigned policy, int hv_allowed);
@@ -262,6 +266,11 @@ typedef struct PianoMcaAux {
  * piano_mca_aux_request queues one request (0) or refuses it (-1: not allowed, busy, or not on the list); piano_mca_aux_take gives
  * its result once (1): retcode 0 = done, else the firmware's code or -60 on the owner's timeout; data/len for a read. */
 void piano_mca_allow_mipps(PianoMca *m, PianoMcaAux *aux);   /* aux NULL: withdrawn */
+struct PianoMcaScan;
+void piano_mca_allow_scan(PianoMca *m, struct PianoMcaScan *scan);   /* scan NULL: withdrawn */
+int piano_mca_scan_start(PianoMca *m);
+void piano_mca_set_abi(PianoMca *m, uint8_t abi, uint8_t pdo_fmt);
+void piano_mca_set_hv_fault(PianoMca *m, int faulted);
 int piano_mca_aux_allowed(int write, uint32_t property, const uint8_t *data, uint32_t len);
 int piano_mca_aux_request(PianoMca *m, int write, uint32_t property, const uint8_t *data, uint32_t len);
 int piano_mca_aux_take(PianoMca *m, int32_t *retcode, uint8_t *data, uint32_t *len);

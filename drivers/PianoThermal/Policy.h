@@ -47,17 +47,53 @@ struct PolicyEvent {
   // the sensor that decided (the hottest relative to the threshold of the resulting state, or the hottest overall)
   unsigned controller, sensor;
   int32_t deci;
+  // Decoupled GPU fault-tolerant signals (gpuss0..7 health + PT_CPU105 CPU passive isolation).
+  bool gpuPassive = false;
+  bool gpuSensorFailSafe = false;
+  bool gpuSoftCap = false;
+  bool hwCritical = false;
+  uint8_t gpuFreshCount = 0;
+  uint8_t gpuHeldCount = 0;
+  uint8_t gpuValidCount = 0;
+  uint8_t gpuRetiredCount = 0;
+  int32_t gpuMaxDeci = 0;
+  int32_t gpuMinDeci = 0;
+  int32_t gpuSpreadDeci = 0;
+  unsigned gpuSensor = 0;
+
   bool changed() const { return before != after || unknownBefore != unknownAfter; }
   bool gpuLimited() const { return incomplete || after >= State::passive; }
+  bool gpuParkRequired() const
+  {
+    return gpuSensorFailSafe || gpuPassive || hwCritical || unknownAfter || after >= State::critical;
+  }
+  bool gpuSoftCapRequired() const { return gpuSoftCap && !gpuParkRequired(); }
 };
 
 class Policy {
  public:
   explicit Policy(const PolicyConfig &config = PolicyConfig()) : config_(config) {}
 
-  PolicyEvent update(const Monitor &m, uint64_t nowMs)
+  PolicyEvent update(const Monitor &m, uint64_t nowMs, bool gpuActive = false)
   {
-    PolicyEvent e{state_, state_, unknown_, unknown_, false, !m.allFresh(), 0, 0, 0};
+    PolicyEvent e{};
+    e.before = state_;
+    e.after = state_;
+    e.unknownBefore = unknown_;
+    e.unknownAfter = unknown_;
+    e.incomplete = !m.allFresh();
+
+    const GpuHealth gh = gpuTracker_.update(m, nowMs);
+    lastGpuHealth_ = gh;
+    e.gpuFreshCount = gh.freshCount;
+    e.gpuHeldCount = gh.heldCount;
+    e.gpuValidCount = gh.validCount;
+    e.gpuRetiredCount = gh.retiredCount;
+    e.gpuMaxDeci = gh.maxDeci;
+    e.gpuMinDeci = gh.minDeci;
+    e.gpuSpreadDeci = gh.spreadDeci;
+    e.gpuSensor = gh.maxSensor;
+
     if (!m.anyUsable()) {
       if (!noReading_) noReadingSinceMs_ = nowMs;
       if (noReading_ < 0xffffffffu) ++noReading_;
@@ -65,16 +101,55 @@ class Policy {
       criticalStreak_ = 0;
       e.after = state_;
       e.unknownAfter = unknown_;
+      e.gpuSensorFailSafe = true;
       return e;
     }
     noReading_ = 0;
     unknown_ = false;
     unsigned hc = 0, hs = 0;
     int32_t hd = 0;
-    m.hottestAll(hd, hc, hs);
-    e.controller = hc;
-    e.sensor = hs;
-    e.deci = hd;
+    if (m.hottestAll(hd, hc, hs)) {
+      if (hc == kGpuController && hs >= kGpuSensorFirst && hs <= kGpuSensorLast) {
+        int32_t gd = 0;
+        if (!isValidGpuSample(m.raw(hc, hs), gd)) {
+          bool foundAlt = false;
+          for (unsigned c = 0; c < kControllers; ++c) {
+            for (unsigned s = 0; s < kMap[c].count; ++s) {
+              if (!m.usable(c, s)) continue;
+              if (c == kGpuController && s >= kGpuSensorFirst && s <= kGpuSensorLast &&
+                  !isValidGpuSample(m.raw(c, s), gd))
+                continue;
+              const int32_t d = m.deci(c, s);
+              if (!foundAlt || d > hd) {
+                hd = d;
+                hc = c;
+                hs = s;
+                foundAlt = true;
+              }
+            }
+          }
+        }
+      }
+      e.controller = hc;
+      e.sensor = hs;
+      e.deci = hd;
+    }
+
+    // Track GPU passive hysteresis over fresh + held-valid gpuss0..7 readings (without triggering on CPU-only passive).
+    {
+      const Sensor &gsn = kTsens2[kGpuSensorFirst];
+      const int32_t gcrit = gsn.criticalDeci - config_.criticalMarginDeci;
+      const int32_t gpass = passiveOf(gsn) < gcrit - 50 ? passiveOf(gsn) : gcrit - 50;
+      const int32_t ghyst = passiveHystOf(gsn);
+      if (gh.validCount > 0) {
+        if (gh.maxDeci >= gsn.criticalDeci) e.hwCritical = true;
+        if (gh.maxDeci >= gpass) gpuPassiveState_ = true;
+        else if (gpuPassiveState_ && gh.maxDeci < gpass - ghyst && !gh.insufficientSensors()) gpuPassiveState_ = false;
+      } else {
+        gpuPassiveState_ = false;
+      }
+      e.gpuPassive = gpuPassiveState_;
+    }
 
     // Which levels are entered and which are held.
     bool enter[4] = {true, false, false, false}, hold[4] = {true, false, false, false};
@@ -82,8 +157,13 @@ class Policy {
     for (unsigned c = 0; c < kControllers; ++c)
       for (unsigned s = 0; s < kMap[c].count; ++s) {
         if (!m.fresh(c, s)) continue;
+        if (c == kGpuController && s >= kGpuSensorFirst && s <= kGpuSensorLast) {
+          int32_t gd = 0;
+          if (!isValidGpuSample(m.raw(c, s), gd)) continue;
+        }
         const int32_t t = m.deci(c, s);
         const Sensor &sn = kMap[c].sensors[s];
+        if (t >= sn.criticalDeci) e.hwCritical = true;
         const int32_t critical = sn.criticalDeci - config_.criticalMarginDeci;
         // passive at most 5 C under the critical threshold: the 118 C zones' passive would otherwise come after it
         const int32_t passive = passiveOf(sn) < critical - 50 ? passiveOf(sn) : critical - 50;
@@ -129,6 +209,8 @@ class Policy {
     }
     e.after = state_;
     e.unknownAfter = unknown_;
+    e.gpuSensorFailSafe = unknown_ || gh.insufficientSensors();
+    e.gpuSoftCap = gh.blindSpot(gpuActive);
     if (e.after > peak_) peak_ = e.after;
     return e;
   }
@@ -137,7 +219,14 @@ class Policy {
   bool unknown() const { return unknown_; }
   State peak() const { return peak_; }
   const PolicyConfig &config() const { return config_; }
+  const GpuHealth &lastGpuHealth() const { return lastGpuHealth_; }
   void resetCriticalStreak() { criticalStreak_ = 0; }
+  void resetGpuTracker()
+  {
+    gpuTracker_.reset();
+    gpuPassiveState_ = false;
+    lastGpuHealth_ = {};
+  }
 
  private:
   PolicyConfig config_;
@@ -145,6 +234,9 @@ class Policy {
   bool unknown_ = false;
   uint32_t noReading_ = 0, criticalStreak_ = 0;
   uint64_t noReadingSinceMs_ = 0, criticalSinceMs_ = 0;
+  GpuTracker gpuTracker_{};
+  GpuHealth lastGpuHealth_{};
+  bool gpuPassiveState_ = false;
 };
 
 }  // namespace pianothermal

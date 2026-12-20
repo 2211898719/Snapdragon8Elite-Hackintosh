@@ -72,6 +72,7 @@
 #include "BitI2c.h"
 #include "Ktz8866.h"
 #include "NativeBrightness.h"
+#include "../include/PianoBoardTemps.h"
 #include <IOKit/IOMessage.h>
 #include "PianoBacklightClient.h"
 #include <PianoPowerContract.h>
@@ -87,7 +88,7 @@ namespace {
 
 struct Args {
   uint32_t level, percent, percentGiven, floor, lid, keys, flags, halfUs, swap, autoAllowed;
-  bool native, android;
+  bool native, android, fullRange;
 };
 Args gArgs;
 
@@ -114,7 +115,8 @@ void readArgs()
   gArgs.swap = bootArg("piano-backlight-swap", 0);
   gArgs.autoAllowed = bootArg("piano-backlight-auto", 0) == 1;
   gArgs.native = gArgs.level >= 2 && gArgs.keys == 0 && bootArg("piano-backlight-native", 0) == 1;
-  gArgs.android = gArgs.native && bootArg("piano-backlight-android", 0) == 1;
+  gArgs.android = gArgs.native && bootArg("piano-backlight-android", 1) == 1;
+  gArgs.fullRange = bootArg("piano-backlight-full-range", 1) != 0;
 }
 
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -365,9 +367,10 @@ class PianoBacklight : public IOService {
 
   KextIcs fIcs;
   Controller fCtl{fIcs};
-  IOService *fDisplay = nullptr, *fKeyboard = nullptr, *fSensors = nullptr;   // fSensors: piano-backlight-auto=1 only
+  IOService *fDisplay = nullptr, *fKeyboard = nullptr, *fSensors = nullptr, *fThermal = nullptr;
   uint64_t fSensorsSeq = 0;   // the newest sequence applied in the current bounded-SDR revision
-  uint64_t fPublished[25] = {};
+  uint64_t fPublished[27] = {};
+  bool fThermalCap = false;
   bool fHavePublished = false;
   uint64_t fNextLookupMs = 0;
   uint64_t fNextNativeMs = 0;
@@ -451,6 +454,7 @@ bool PianoBacklight::start(IOService *provider)
   c.readFlags = gArgs.flags == 1;
   c.autoAllowed = gArgs.level >= 2 && gArgs.autoAllowed;
   c.android = gArgs.android;
+  c.fullRange = gArgs.fullRange;
   fCtl.configure(c);
   gLock = IOLockAlloc();
   thread_t thread = nullptr;
@@ -541,12 +545,12 @@ void PianoBacklight::run()
 // cover's hall sensor (PianoKeyboard's property): looked up every 2 s until found, read on each poll.
 void PianoBacklight::poll(uint64_t now, bool lidOnly)
 {
-  if ((!fDisplay || !fKeyboard || (gArgs.autoAllowed && !fSensors)) && now >= fNextLookupMs) {
+  if ((!fDisplay || !fKeyboard || !fThermal || (gArgs.autoAllowed && !fSensors)) && now >= fNextLookupMs) {
     fNextLookupMs = now + 2000;
     const struct {
       IOService **slot;
       const char *name;
-    } wanted[3] = {{&fDisplay, "NativeGopDisplay"}, {&fKeyboard, "PianoKeyboard"}, {&fSensors, "PianoSensors"}};
+    } wanted[4] = {{&fDisplay, "NativeGopDisplay"}, {&fKeyboard, "PianoKeyboard"}, {&fSensors, "PianoSensors"}, {&fThermal, "PianoThermal"}};
     for (const auto &w : wanted) {
       IOService **slot = w.slot;
       const char *name = w.name;
@@ -557,6 +561,7 @@ void PianoBacklight::poll(uint64_t now, bool lidOnly)
       if (!*slot && slot == &fSensors) *slot = sibling(name);   // PianoSensors (levels 1-3) does not register itself
       if (*slot)
         note("found %s (%s)", name, slot == &fKeyboard ? "its hall sensor property is watched"
+             : slot == &fThermal ? "battery thermistor safety cap (>= 45 C -> 1952, < 42 C -> 2047)"
              : slot == &fSensors ? "its piano-sensors-light-target is taken when it publishes one" : "its display power property is watched");
     }
   }
@@ -609,6 +614,27 @@ void PianoBacklight::poll(uint64_t now, bool lidOnly)
     }
     OSSafeReleaseNULL(snapshot);
   }
+  if (!lidOnly && fThermal) {
+    piano_board_temps temps{};
+    temps.version = PIANO_BOARD_TEMPS_VERSION;
+    if (fThermal->callPlatformFunction("piano-thermal-board-temps", false, &temps, nullptr, nullptr, nullptr) == kIOReturnSuccess &&
+        temps.state == PIANO_BOARD_TEMPS_RUNNING && (temps.valid & (1u << PIANO_BOARD_TEMP_BATTERY))) {
+      const int32_t batt = temps.milli_c[PIANO_BOARD_TEMP_BATTERY];
+      const bool nextCap = fThermalCap ? (batt >= 42000) : (batt >= 45000);
+      if (nextCap != fThermalCap) {
+        fThermalCap = nextCap;
+        if (fCtl.setThermalCap(nextCap)) {
+          if (fRevision) publishAndroidModel();
+          if (gArgs.native && fLastNative >= 0 && !fCtl.ambientState().requested()) {
+            uint16_t code = 0;
+            const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fRevision && fReference, fCtl.sdrModel());
+            if (adapter.decode(uint32_t(fLastNative), code)) fCtl.manualCode(code, "thermalCap");
+          }
+          if (gArgs.native) publishNativeState();
+        }
+      }
+    }
+  }
 }
 
 // A service beside this one under IOPlatformExpertDevice, by class, registered or not (copyMatchingService finds registered ones
@@ -631,7 +657,7 @@ IOService *PianoBacklight::sibling(const char *className)
 
 void PianoBacklight::serve()
 {
-  const NativeBrightness schema(fCtl.floor(), fCtl.ceiling());
+  const NativeBrightness schema(fCtl.floor(), fCtl.ceiling(), fReference, fCtl.sdrModel());
   IOLockLock(gLock);
   gNativeMin = schema.minFixed();
   gNativeMax = schema.maxFixed();
@@ -787,7 +813,7 @@ void PianoBacklight::serve()
     if (p.native >= 0) {
       uint16_t code = 0;
       uint16_t dbv = 0;
-      if (NativeBrightness(fCtl.floor(), fCtl.ceiling(), fRevision && fReference).decode(uint32_t(p.native), code, &dbv)) {
+      if (NativeBrightness(fCtl.floor(), fCtl.ceiling(), fRevision && fReference, fCtl.sdrModel()).decode(uint32_t(p.native), code, &dbv)) {
         fNativeRequest = p.native;
         fNativeErrors = fCtl.errors();
         if (trimNative) fCtl.userLevel(code, kNativeRequest);
@@ -839,7 +865,7 @@ void PianoBacklight::serve()
 
 void PianoBacklight::publishNativeState()
 {
-  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fRevision && fReference);
+  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fRevision && fReference, fCtl.sdrModel());
   uint16_t code = 0;
   const bool applied = adapter.applied(fCtl, code);
   if (applied && (!fNativePublished || code != fNativeCode || fRevision != fNativePublishedRevision)) {
@@ -900,12 +926,13 @@ void PianoBacklight::publishNativeState()
 
 void PianoBacklight::publishAndroidModel()
 {
-  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fReference);
+  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fReference, fCtl.sdrModel());
   setProperty(kReferenceProperty, uint64_t(fReference), 32);
   setProperty("piano-backlight-map-crc", uint64_t(PA_SDR_MAP_CRC), 32);
   setProperty("piano-backlight-sdr-revision", uint64_t(fRevision), 32);
-  note("%s model=%s schema=600 min_millinits=%u max_millinits=600000 code_min=%u code_max=1952 map_crc=%08x revision=%u",
-       kAndroidMarker, fReference ? "reference" : "linear", adapter.milliNits(fCtl.floor()), fCtl.floor(), PA_SDR_MAP_CRC, fRevision);
+  note("%s model=%s schema=600 min_millinits=%u max_millinits=600000 code_min=%u code_max=%u map_crc=%08x revision=%u",
+       kAndroidMarker, fReference ? "reference" : "linear", adapter.milliNits(fCtl.floor()), fCtl.floor(), fCtl.ceiling(),
+       PA_SDR_MAP_CRC, fRevision);
 }
 
 void PianoBacklight::restartAmbient()
@@ -946,11 +973,13 @@ void PianoBacklight::applyAmbient(int32_t permille, uint32_t lux, const char *so
   const uint32_t errors = fCtl.errors();
   fCtl.ambient(permille, lux, source);
   if (!fCtl.ambientState().automatic()) return;
-  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fReference);
+  const NativeBrightness adapter(fCtl.floor(), fCtl.ceiling(), fReference, fCtl.sdrModel());
   const uint16_t raw = pianoauto::Ambient::codeForPermille(uint32_t(permille), fCtl.floor());
   const uint16_t requested = raw > fCtl.ceiling() ? fCtl.ceiling() : raw;
   const uint32_t milli = adapter.milliNits(requested);
-  const uint32_t fixed = fReference ? pa_sdr_fixed_for_code(requested) : pa_sdr_linear_fixed(fCtl.floor(), requested);
+  const uint32_t fixed = adapter.fullRange()
+      ? (fReference ? pa_full_fixed_for_code(requested) : pa_full_linear_fixed(fCtl.floor(), requested))
+      : (fReference ? pa_sdr_fixed_for_code(requested) : pa_sdr_linear_fixed(fCtl.floor(), requested));
   fAndroidApply = {"ambient", fRevision, milli, errors, pa_sdr_dbv(fixed), fCtl.code()};
 }
 
@@ -989,13 +1018,16 @@ void PianoBacklight::publishState()
   const uint64_t state[] = {fCtl.code(), fCtl.controlling(), fCtl.wantLit(), fCtl.autoActive(), fCtl.autoFault(),
       a.requested(), a.valid(), uint64_t(uint32_t(a.lastTarget())), a.lastLux(), uint64_t(uint32_t(a.offset())), a.targets(),
       p.code, q.code, p.lit, q.lit, p.codeReadbacks, q.codeReadbacks, p.enableReadbacks, q.enableReadbacks,
-      p.errors, q.errors, fCtl.errors(), fCtl.writes(), fRevision, uint64_t(uint32_t(a.trim()))};
+      p.errors, q.errors, fCtl.errors(), fCtl.writes(), fRevision, uint64_t(uint32_t(a.trim())),
+      fCtl.ceiling(), uint64_t(fCtl.thermalCap())};
   static_assert(sizeof(state) == sizeof(fPublished), "backlight publication fields");
   if (fHavePublished && !memcmp(state, fPublished, sizeof(state))) return;
   memcpy(fPublished, state, sizeof(state));
   fHavePublished = true;
   setProperty("piano-backlight-code", fCtl.code(), 32);
   setProperty("piano-backlight-floor", uint64_t(fCtl.floor()), 32);
+  setProperty("piano-backlight-ceiling", uint64_t(fCtl.ceiling()), 32);
+  setProperty("piano-backlight-thermal-cap", fCtl.thermalCap());
   setProperty("piano-backlight-exponential", fCtl.exponential());
   setProperty("piano-backlight-percent", percentOf(fCtl.code()), 32);
   setProperty("piano-backlight-lit", fCtl.bothLit());

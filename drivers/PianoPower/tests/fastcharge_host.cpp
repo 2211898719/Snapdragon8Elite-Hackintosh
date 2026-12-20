@@ -22,7 +22,7 @@ static uint32_t fixedRdo(unsigned object, unsigned ma) {return object << 28 | ma
 static uint32_t ppsRdo(unsigned object, unsigned mv, unsigned ma) {return object << 28 | (mv / 20) << 9 | ma / 50;}
 static uint64_t key(uint32_t property, uint32_t value) {return uint64_t(property) << 32 | value;}
 
-struct Options {unsigned hv = 1; bool order = false, caps = false, qc = false, fvHot = false;};
+struct Options {unsigned hv = 1; bool order = false, caps = false, qc = false, fvHot = false, health = true;};
 
 // One charger: its firmware list (what 0x21011 holds at SNK_Ready), whether it is a PD source, the firmware type it gets, and how
 // it answers voltage requests (the bus it then shows; 0: it ignores the request).
@@ -82,7 +82,7 @@ struct Bench {
     piano_contract_allow_firmware_pdos(&contract, true);
     piano_contract_link(&contract, 1);
     piano_mca_init(&m, 1, o.hv != 0); m.links = 1; m.board_allowed = 1; m.board_done = 7;
-    LinkOptions lo; lo.strictContract = true; lo.health = true; lo.hv = o.hv; lo.kick = false;
+    LinkOptions lo; lo.strictContract = true; lo.health = o.health; lo.hv = o.hv; lo.kick = false;
     lo.hvOrder = o.order; lo.hvCaps = o.caps; lo.qc = o.qc; lo.fvHot = o.fvHot;
     link.configure(m, lo);
     alerts.sampled(0x1e);
@@ -455,12 +455,36 @@ static void ppsLifecycle() {
   CHECK(out.resync && sleep.link.st.hv != PIANO_CHG_HV_ON && !sleep.link.st.pps_acked &&
         sleep.link.st.volt_want_prop != PIANO_CHG_PPS);
 
-  Bench noHealth(ppsBank(), ppsOptions());
-  noHealth.link.cfg.limit = 0; noHealth.link.syncPpsOption(noHealth.m);
-  CHECK(!noHealth.untilOn() && !noHealth.count(PIANO_CHG_PPS));
-  CHECK(!piano_mca_write_allowed_for(&noHealth.m, PIANO_MCA_PPS, word, 4));
-  noHealth.link.cfg.limit = 1; noHealth.link.cfg.resume_pct = 76; noHealth.link.syncPpsOption(noHealth.m);
-  CHECK(!noHealth.untilOn() && !noHealth.count(PIANO_CHG_PPS));
+  // Phase A: 9 V PPS works with health off (limit=0) and valid custom thresholds, while invalid thresholds stay blocked.
+  Options noHealthOpt = ppsOptions();
+  noHealthOpt.health = false;
+  Bench noHealth(xiaomi67(), noHealthOpt);
+  for (auto &g : noHealth.packs) g.socPct = 92;
+  CHECK(!noHealth.link.cfg.limit && noHealth.untilOn());
+  noHealth.ticks(2);
+  CHECK(noHealth.contract.protocol == PIANO_CONTRACT_PPS && noHealth.icl == 2500 && noHealth.fcc == 3500);
+  CHECK(piano_mca_write_allowed_for(&noHealth.m, PIANO_MCA_PPS, word, 4));
+  noHealth.board.milli_c[PIANO_BOARD_TEMP_CONNECTOR] = 51000;
+  noHealth.ticks(10);
+  CHECK(noHealth.bus == 9000 && noHealth.icl == 1600);
+
+  Bench customHealth(ppsBank(), ppsOptions());
+  CHECK(piano_charge_config_limit(&customHealth.link.cfg, 1, 90, 85) == 0);
+  customHealth.link.syncPpsOption(customHealth.m);
+  CHECK(customHealth.untilOn() && customHealth.icl == 2500);
+
+  Bench badLimit(ppsBank(), ppsOptions());
+  badLimit.link.cfg.limit = 1; badLimit.link.cfg.resume_pct = 80; badLimit.link.syncPpsOption(badLimit.m);
+  CHECK(!badLimit.untilOn() && !badLimit.count(PIANO_CHG_PPS));
+  CHECK(!piano_mca_write_allowed_for(&badLimit.m, PIANO_MCA_PPS, word, 4));
+
+  ChargeLink badCfgLink;
+  PianoMca badCfgMca{};
+  piano_mca_init(&badCfgMca, 1, 1);
+  LinkOptions badLo; badLo.strictContract = true; badLo.health = true; badLo.hv = 2; badLo.stopPct = 80; badLo.resumePct = 80;
+  badCfgLink.configure(badCfgMca, badLo);
+  CHECK(badCfgLink.healthRefused && !badCfgMca.pps_allowed &&
+        !piano_mca_write_allowed_for(&badCfgMca, PIANO_MCA_PPS, word, 4));
 
   const auto generation = sleep.contract.generation;
   piano_contract_timeout(&sleep.contract, sleep.now);

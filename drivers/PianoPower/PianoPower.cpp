@@ -85,10 +85,14 @@
 #include "RtcReadout.h"
 #include <PianoPowerContract.h>
 #include <PianoBoardTemps.h>
+#include <PianoDio4485Mux.h>
+#include "Dio4485Switch.h"
+#include "OtgPolicy.h"
 extern "C" {
 #include "PianoAdsp.h"
 #include "AdspHealth.h"
 #include "PianoMca.h"
+#include "PianoMcaScan_v2.h"
 #include "PortEvents.h"
 #include "UsbcObservation.h"
 #include "UsbcRelay.h"   // the USB-C owners for one client kext (package/include/PianoUsbcContract.h, PianoUsbcRelay.cpp)
@@ -118,8 +122,12 @@ struct Args {
   uint32_t ramp, rpMax, writeMs, kick, ownBus;
   uint32_t wdog, chgen, chgfix, chgwatch;
   uint32_t hvOrder, hvCaps, qc, fvHot;   // charge/pd1 (charging-policy.md §21), each 0 by default
+  uint32_t hvPdoIcl;                     // piano-power-hv-pdo-icl: guarded Fixed-9V Source-PDO stepping (default 1 when hvCaps=1)
   uint32_t cp;                           // piano-power-cp=1: the SC8541 driver probes and may be armed (ChargePump.h)
   uint32_t mipps;                        // piano-power-mipps (ChargeMipps.h), 0 by default
+  uint32_t mcaScan;                      // piano-power-mca-scan=1: Stage 1 read-only 0x21002 + 0x2100b..0x21028 scan (hv=0 locked)
+  bool dpMux;                            // piano-dp-mux=1: allow DIO4485 DP Alt-Mode / USB-C mux writes (default 0: inert)
+  uint32_t otgBoostMa;                   // piano-power-otg-ma (default 1250 mA; 0 disables OTG budget)
   bool hasRtcOffset;
   bool ponHistory;
   uint32_t rtcOffset;
@@ -147,6 +155,16 @@ uint32_t gMippsRuns = 0, gMippsResultSeen = 0, gMippsLastError = 0, gMippsLastVe
 uint64_t gMippsDoneMs = 0;
 uint32_t gLadderRefusedPps = 0;   // charge/mipps2: pump PPS words refused for naming no advertised APDO
 uint8_t gLadderLogged = 0xff, gLadderRefusedLogged = 0;   // the last ladder stage and refusal count logged   // charge/mipps2: the last logged 0x21011 list (logMcaEvents)
+uint64_t gLastChargeLogMs = 0, gLastChargeLogSig = 0;   // publishCharge() buck* log throttle (5000 ms or signature change)
+PianoMcaScan gMcaScan{};
+PianoMcaScanSched gMcaScanSched{};
+PianoMcaHvWatchdog gHvWatchdog{};
+uint32_t gMcaScanRuns = 0, gMcaScanLatchedGen = 0;
+uint8_t gMcaScanAbi = PIANO_MCA_ABI_UNKNOWN, gMcaScanFmt = PIANO_MCA_PDO_FMT_NONE;
+uint8_t gMcaScanLatchedAbi = PIANO_MCA_ABI_UNKNOWN, gMcaScanLatchedFmt = PIANO_MCA_PDO_FMT_NONE;
+PianoMcaAbi gMcaAbi = PIANO_MCA_ABI_UNKNOWN;
+bool gHvWatchdogTripLogged = false;
+char gChgenWhy[96] = "";
 
 uint32_t bootArg(const char *name, uint32_t fallback)
 {
@@ -179,10 +197,15 @@ void readArgs()
   // the other 9 V object when the mode's own is missing, the stock 9 V rows, QC2/QC3 9 V, and the 48 degC warm float with its hold
   gArgs.hvOrder = bootArg("piano-power-hv-order", 0) == 1;
   gArgs.hvCaps = bootArg("piano-power-hv-caps", 0) == 1;
+  gArgs.hvPdoIcl = bootArg("piano-power-hv-pdo-icl", gArgs.hvCaps ? 1u : 0u) == 1;
   gArgs.qc = bootArg("piano-power-qc", 0) == 1;
   gArgs.fvHot = bootArg("piano-power-fv-hot", 0) == 1;
   gArgs.cp = bootArg("piano-power-cp", 0) == 1;     // the SC8541 pump: off by default; writes also need machdep.piano_power_cp_arm=1
   gArgs.mipps = bootArg("piano-power-mipps", 0) == 1;   // MiPPS: load the private key file (the engine runs only with it)
+  gArgs.dpMux = bootArg("piano-dp-mux", 0) == 1;
+  gArgs.otgBoostMa = bootArg("piano-power-otg-ma", pianopower::OtgPolicy::kDefaultOtgBoostMa);
+  if (gArgs.otgBoostMa > pianopower::OtgPolicy::kDefaultOtgBoostMa)
+    gArgs.otgBoostMa = pianopower::OtgPolicy::kDefaultOtgBoostMa;
   gArgs.ps = bootArg("piano-power-ps", 0);            // the battery for macOS (PianoBattery.cpp)
   gArgs.psFields = gArgs.ps && bootArg("piano-power-ps-fields", 0) == 1;  // read-only cycle, health and time reporting
   gArgs.psHealth = gArgs.psFields && bootArg("piano-power-ps-health", 0) == 1; // 27.3 logical-pack health input
@@ -230,6 +253,7 @@ void readArgs()
   if (gArgs.chgwatch > 1800) gArgs.chgwatch = 1800;
   gArgs.rtcOffset = 0;
   gArgs.hasRtcOffset = PE_parse_boot_argn("piano-rtc-offset", &gArgs.rtcOffset, sizeof gArgs.rtcOffset);
+  gArgs.mcaScan = bootArg("piano-power-mca-scan", 0) != 0 ? 1u : 0u;
 }
 
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -242,6 +266,7 @@ void note(const char *fmt, ...)
   va_end(ap);
   IOLog("PianoPower: %s\n", line);
 }
+
 
 void stage(int32_t value, const char *what)
 {
@@ -404,6 +429,42 @@ struct CpSession {
 };
 CpSession *gCpSess = nullptr;
 
+// DIO4485 Type-C mux (0x42 on i2c@a8c000, gpio44/45) + OTG 1250 mA / SC8541 mutual exclusion.
+IOLock *volatile gMuxLock = nullptr;
+Pin gMuxSda = {44, {}, 0};
+Pin gMuxScl = {45, {}, 0};
+uint32_t gDpMuxBootInit = 0, gDpMuxBootEnabled = 0, gMuxReady = 0, gMuxSleepHeld = 0;
+uint32_t gDpMuxActive = 0, gCpSessionActive = 0, gOtgActive = 0;
+OtgPolicy gOtgPolicy(OtgPolicy::kDefaultOtgBoostMa);
+OtgPolicy::Decision gOtgDecision{};
+bool gOtgLoggedActive = false;
+
+IOLock *ensureMuxLock()
+{
+  IOLock *l = __atomic_load_n(&gMuxLock, __ATOMIC_ACQUIRE);
+  if (l) return l;
+  IOLock *fresh = IOLockAlloc();
+  if (!fresh) return nullptr;
+  IOLock *expected = nullptr;
+  if (__atomic_compare_exchange_n(&gMuxLock, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
+  IOLockFree(fresh);
+  return expected;
+}
+
+bool dpMuxEnabledNow()
+{
+  if (__atomic_load_n(&gDpMuxBootInit, __ATOMIC_ACQUIRE))
+    return __atomic_load_n(&gDpMuxBootEnabled, __ATOMIC_ACQUIRE) != 0;
+  uint32_t v = 0;
+  return PE_parse_boot_argn("piano-dp-mux", &v, sizeof v) && v == 1;
+}
+
+void muxSda(void *, bool release) { wr32(gMuxSda.page.va, gpioCfg(gMuxSda, !release)); }
+void muxScl(void *, bool release) { wr32(gMuxScl.page.va, gpioCfg(gMuxScl, !release)); }
+bool muxReadSda(void *) { return (rd32(gMuxSda.page.va + 4) & 1u) != 0; }
+bool muxReadScl(void *) { return (rd32(gMuxScl.page.va + 4) & 1u) != 0; }
+void muxDelay(void *, unsigned us) { IODelay(us); }
+
 GaugeReading readBus(GaugeBus &b, bool readTimes = false)
 {
   takePin(b.scl);
@@ -423,6 +484,42 @@ GaugeReading readBus(GaugeBus &b, bool readTimes = false)
 }
 
 }  // namespace
+
+extern "C" int piano_dio4485_set_dp_mode(bool dp, bool usb, uint8_t orientation)
+{
+  if (!pianopower::dio4485::orientationValid(orientation)) return pianopower::dio4485::kErrInval;
+  if (!dpMuxEnabledNow()) return pianopower::dio4485::kErrPerm;
+  if (!__atomic_load_n(&gMuxReady, __ATOMIC_ACQUIRE)) return pianopower::dio4485::kErrNoDev;
+  IOLock *l = ensureMuxLock();
+  if (!l) return pianopower::dio4485::kErrNoMem;
+  IOLockLock(l);
+  int ret = pianopower::dio4485::kErrNoDev;
+  if (__atomic_load_n(&gMuxReady, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&gMuxSleepHeld, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&gCpSessionActive, __ATOMIC_ACQUIRE)) {
+      ret = pianopower::dio4485::kErrBusy;
+    } else {
+      takePin(gMuxScl);
+      takePin(gMuxSda);
+      IODelay(20);
+      const I2cIo io = {nullptr, muxSda, muxScl, muxReadSda, muxReadScl, muxDelay};
+      pianopower::dio4485::OpenDrain0x42 bus(io);
+      bool rolledBack = false;
+      ret = pianopower::dio4485::applyDpMode(bus.busIo(), dp, usb, orientation, true, false, &rolledBack);
+      givePin(gMuxSda);
+      givePin(gMuxScl);
+      if (ret == 0)
+        __atomic_store_n(&gDpMuxActive, dp ? 1u : 0u, __ATOMIC_RELEASE);
+      else if (rolledBack)
+        __atomic_store_n(&gDpMuxActive, 0u, __ATOMIC_RELEASE);
+      if (ret != 0)
+        note("mux: DIO4485 dp=%u usb=%u ori=%u failed (%d%s)", unsigned(dp), unsigned(usb), unsigned(orientation),
+             ret, rolledBack ? ", rolled back to USB-only" : "");
+    }
+  }
+  IOLockUnlock(l);
+  return ret;
+}
 
 // ------------------------------------------------------------------------------------------------------------ the service
 class PianoPower : public IOService {
@@ -466,6 +563,8 @@ class PianoPower : public IOService {
   bool mippsEligibleNow() const;
   void cpAnswered();
   void probeCp();
+  void probeMux();
+  void evaluateOtg(uint64_t now, const PortState *port);
   GaugeAlerts fAlerts;
   uint32_t fSafetyValid = 0;
   uint64_t fSafetyMs = 0;
@@ -500,7 +599,6 @@ class PianoPower : public IOService {
   void startChgen(const WdogView &v);
   void chgenWriteLine(uint64_t t, const ChgEnWrite &r);
   void chgenStep(uint64_t t, const PortState *p, char *why, size_t whySize);
-  char fChgenWhy[96] = "";   // the last report's reason for no enable write while the charger read disabled
   ChgEnInputs chgenInputs(const PortState *p);
   // The charger complex (ChargerFix.h, charging-policy.md §20): its snapshot with every report, the 2 s watch of its state, the
   // recovery (piano-power-chgfix), and the picture in the IORegistry (PianoCharger, PianoChargerText, PianoChargerChanges).
@@ -525,6 +623,9 @@ class PianoPower : public IOService {
   void report();
   void startCharger();
   void serviceMca(uint64_t now);
+  void serviceMcaScan(uint64_t now);
+  void finishMcaScan();
+  void publishMcaScan();
   void stepQuiet(uint64_t now);
   // The quiet flag for the DSP's other clients (PianoAdspContract.h): raised per charger generation until it is configured.
   PowerQuiet fQuiet = {};
@@ -586,6 +687,10 @@ OSDefineMetaClassAndStructors(PianoPower, IOService)
 IOService *PianoPower::probe(IOService *provider, SInt32 *score)
 {
   readArgs();
+  __atomic_store_n(&gDpMuxBootEnabled, gArgs.dpMux ? 1u : 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&gDpMuxBootInit, 1u, __ATOMIC_RELEASE);
+  gOtgPolicy.setBudgetMa(gArgs.otgBoostMa);
+  gOtgDecision = gOtgPolicy.evaluate(OtgPolicy::Facts{});
   if ((!gArgs.level && !gArgs.ponHistory) || !OSDynamicCast(IOPlatformExpertDevice, provider)) return nullptr;
   return IOService::probe(provider, score);
 }
@@ -770,6 +875,34 @@ void PianoPower::sampleSafety(uint64_t now)
   fSafetyMs = now;
 }
 
+namespace {
+uint64_t chargeLogSignature(int path, int32_t lastError, uint8_t contractValid, uint32_t iclMa, uint32_t fccMa,
+                            uint8_t hv, uint8_t fallback, int soc0, int soc1)
+{
+  uint64_t h = 14695981039346656037ULL;
+  auto mix32 = [&](uint32_t v) {
+    for (unsigned i = 0; i < 4; ++i) {
+      h ^= (v >> (i * 8)) & 0xffu;
+      h *= 1099511628211ULL;
+    }
+  };
+  auto mix8 = [&](uint8_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+  };
+  mix32(uint32_t(path));
+  mix32(uint32_t(lastError));
+  mix8(contractValid);
+  mix32(iclMa);
+  mix32(fccMa);
+  mix8(hv);
+  mix8(fallback);
+  mix32(uint32_t(soc0));
+  mix32(uint32_t(soc1));
+  return h;
+}
+}  // namespace
+
 void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
 {
   const PianoChargeState &s = fLink.st;
@@ -781,7 +914,7 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
   const bool enabledValid = piano_mca_has(&fMca, McaChargeEnable);
   const int32_t enabled = enabledValid ? fMca.value[McaChargeEnable] : -1;
   const bool applied = !s.pending && !fMca.queued && enabledValid && enabled == int(p.charge);
-  OSDictionary *d = OSDictionary::withCapacity(80);
+  OSDictionary *d = OSDictionary::withCapacity(96);
   if (!d) return;
   auto n = [&](const char *key, uint64_t value) {
     OSNumber *v = OSNumber::withNumber(value, 64);
@@ -887,6 +1020,9 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
     n("OwnBusGuard", fLink.cfg.own_bus);
     n("OwnBus", p.own_bus);
   }
+  n("OTGBudgetMa", gOtgDecision.otgBudgetMa);
+  n("OTGVbusActive", gOtgDecision.otgVbusActive ? 1u : 0u);
+  n("OTGSourceReady", gOtgDecision.otgSourceReady ? 1u : 0u);
   n("InputValid", x.valid); n("Safety", x.safety); n("SafetyValid", fSafetyValid);
   n("CPControl", fCpCtrl);
   if (const pianopower::Sc8541 *cp = gCpHook) {
@@ -932,6 +1068,11 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
   for (unsigned i = 0; i < 2; ++i)
     if (fPack[i].ok) batMw += int32_t(int64_t(fPack[i].voltageMv) * fPack[i].currentMa / 1000);
   n("ChargePath", uint32_t(path)); n("HV", s.hv); n("HVPPS", s.hv_pps); n("HVQC", s.hv_qc); n("HVBudgetMA", s.hv_ma);
+  n("HvWatchdogState", gHvWatchdog.state); n("HvWatchdogFault", gHvWatchdog.hv_session_fault);
+  n("HvWatchdogFaultKind", gHvWatchdog.fault_kind); n("HvIclRelocks", s.hv_icl_relocks);
+  n("HvPdoStepEnabled", fLink.cfg.hv_pdo_step); n("HvPdoStepStage", s.hv_pdo_stage);
+  n("HvPdoStepLatched", s.hv_pdo_latched); n("HvPdoStepReason", s.hv_pdo_latch_reason);
+  n("HvPdoVerifiedMA", s.hv_pdo_verified_ma); n("HvSkinTier", s.hv_skin_tier);
   n("InputMW", uint32_t(inMw)); n("BatteryMW", uint32_t(batMw)); n("TermHot", s.term_hot); n("FVHold", s.fv_hold);
   n("FastOptions", (fLink.cfg.hv_order ? 1u : 0u) | (fLink.cfg.hv_caps ? 2u : 0u) | (fLink.cfg.qc ? 4u : 0u) |
                    (fLink.cfg.fv_hot ? 8u : 0u));
@@ -940,35 +1081,41 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
     if (name) {d->setObject("ChargePathName", name); name->release();}
   }
   setProperty("PianoCharge", d); d->release();
-  note("buck-fast: seq=%u path=%s hv=%u pps=%u qc=%u budget=%u icl=%u fcc=%u in=%d mW battery=%d mW fv=%u hot=%u hold=%u fallback=%u "
-       "[PianoFastChargeV1]", fStatusSeq, piano_charge_path_name(path), s.hv, s.hv_pps, s.hv_qc, s.hv_ma, p.icl_ma, p.fcc_ma, inMw,
-       batMw, p.fv_mv ? p.fv_mv : 4400u, s.term_hot, s.fv_hold, p.fallback);
-  note("buck: seq=%u gen=%u link=%u raw=%d effective=%d valid=%u connector=%u sink=%u pd=%u", fStatusSeq, c.generation,
-       fMca.links, piano_mca_has(&fMca, McaType) ? fMca.value[McaType] : -1, x.type, c.valid, c.connector, c.sink, c.pd);
-  note("buck-contract: gen=%u seq=%u rdo=%#x protocol=%u mv=%u ma=%u error=%d %s stage=%u inflight=%u quarantine=%u cci=%#x cmd=%#llx control=%#llx obj=%u unmapped=%u mca_pdos=%u",
-       c.generation, c.seq, c.rdo, c.protocol, c.mv, c.ma, c.last_error,
-       piano_contract_fresh(&c, now) ? "validated" : !piano_contract_status_fresh(&c, now) ? "status unknown/stale" :
-       !c.connected ? "fresh disconnected status" : !c.sink ? "fresh source status" : !c.pd ? "fresh non-PD status" : "fresh PD status/invalid RDO",
-       c.stage, c.in_flight, c.quarantined, c.cci, c.command, c.control_readback, (c.rdo >> 28) & 15u,
-       (x.valid & PIANO_CHG_IN_PD_UNMAPPED) ? 1u : 0u, piano_mca_has(&fMca, McaPdos) ? unsigned(fMca.pdos) : 0xffu);
-  for (unsigned i = 0; i < c.pdos && i < 7; ++i) note("buck-pdo: gen=%u index=%u raw=%#x", c.generation, i + 1, c.source_pdo[i]);
-  note("buck-current: seq=%u icl=%u/%u rb=%d fcc=%u/%u fcc_rb=unknown bus=%d/%d fv=%u/%d valid=%u", fStatusSeq, p.icl_ma, s.icl_set,
-       x.icl_ma, p.fcc_ma, s.fcc_set, x.bus_mv, x.ibus_ma, fvMv, x.fv_raw, fvValid);
-  note("buck-health: seq=%u rev=%u enabled=%u stop=%u resume=%u hold=%u desired=%u pending=%u applied=%u reason=%u inhibit=%u",
-       fStatusSeq, fConfigRevision, fLink.cfg.limit, fLink.cfg.stop_pct, fLink.cfg.resume_pct, s.hold, p.charge, !applied,
-       applied, p.why_off, fInhibitUntil > now ? 1u : 0u);
-  note("buck-safety: seq=%u valid=%#x cp=%#x lpd=%d dtpt=%u ack=%#x/%u/%d timeout=%u fallback=%u", fStatusSeq, fSafetyValid,
-       fCpCtrl, piano_mca_has(&fMca, McaLpd) ? fMca.value[McaLpd] : -1,
-       fAlerts.active(), fMca.last_property, fMca.last_value, fMca.last_result, fMca.timeouts, p.fallback);
-  note("buck-reobserve: PianoBuckReobserveV6 seq=%u uptime=%llu tried=%#x ok=%#x total=%u first=%u/%u/%u/%u final=%u/%u/%u/%u", fStatusSeq, now,
-       fAlerts.retried, fAlerts.retryValid, fAlerts.rereads, fAlerts.firstIsc[0], fAlerts.firstSoa[0], fAlerts.firstIsc[1], fAlerts.firstSoa[1],
-       fAlerts.isc[0], fAlerts.soa[0], fAlerts.isc[1], fAlerts.soa[1]);
-  note("buck-board: seq=%u valid=%#x age=%u/%u/%u/%u", fStatusSeq, board ? board->valid : 0,
-       board ? board->age_ms[0] : ~0u, board ? board->age_ms[1] : ~0u,
-       board ? board->age_ms[2] : ~0u, board ? board->age_ms[3] : ~0u);
-  for (unsigned i = 0; i < 2; ++i) note("buck-pack: seq=%u pack=%u valid=%u soc=%d ma=%d temp=%d isc=%u soa=%u age=%llu mv=%d error=%u failed=%#x",
-       fStatusSeq, i, fPack[i].ok, fPack[i].socPct, fPack[i].currentMa, fPack[i].tempDeciC, fAlerts.isc[i], fAlerts.soa[i], now - fPackMs,
-       fPack[i].voltageMv, unsigned(fPack[i].error), fPack[i].failedCommand);
+  const uint64_t sig = chargeLogSignature(path, c.last_error, c.valid, p.icl_ma, p.fcc_ma, s.hv, p.fallback,
+                                          fPack[0].socPct, fPack[1].socPct);
+  if (gLastChargeLogMs == 0 || sig != gLastChargeLogSig || (now >= gLastChargeLogMs && now - gLastChargeLogMs >= 5000)) {
+    gLastChargeLogMs = now;
+    gLastChargeLogSig = sig;
+    note("buck-fast: seq=%u path=%s hv=%u pps=%u qc=%u budget=%u icl=%u fcc=%u in=%d mW battery=%d mW fv=%u hot=%u hold=%u fallback=%u "
+         "[PianoFastChargeV1]", fStatusSeq, piano_charge_path_name(path), s.hv, s.hv_pps, s.hv_qc, s.hv_ma, p.icl_ma, p.fcc_ma, inMw,
+         batMw, p.fv_mv ? p.fv_mv : 4400u, s.term_hot, s.fv_hold, p.fallback);
+    note("buck: seq=%u gen=%u link=%u raw=%d effective=%d valid=%u connector=%u sink=%u pd=%u", fStatusSeq, c.generation,
+         fMca.links, piano_mca_has(&fMca, McaType) ? fMca.value[McaType] : -1, x.type, c.valid, c.connector, c.sink, c.pd);
+    note("buck-contract: gen=%u seq=%u rdo=%#x protocol=%u mv=%u ma=%u error=%d %s stage=%u inflight=%u quarantine=%u cci=%#x cmd=%#llx control=%#llx obj=%u unmapped=%u mca_pdos=%u",
+         c.generation, c.seq, c.rdo, c.protocol, c.mv, c.ma, c.last_error,
+         piano_contract_fresh(&c, now) ? "validated" : !piano_contract_status_fresh(&c, now) ? "status unknown/stale" :
+         !c.connected ? "fresh disconnected status" : !c.sink ? "fresh source status" : !c.pd ? "fresh non-PD status" : "fresh PD status/invalid RDO",
+         c.stage, c.in_flight, c.quarantined, c.cci, c.command, c.control_readback, (c.rdo >> 28) & 15u,
+         (x.valid & PIANO_CHG_IN_PD_UNMAPPED) ? 1u : 0u, piano_mca_has(&fMca, McaPdos) ? unsigned(fMca.pdos) : 0xffu);
+    for (unsigned i = 0; i < c.pdos && i < 7; ++i) note("buck-pdo: gen=%u index=%u raw=%#x", c.generation, i + 1, c.source_pdo[i]);
+    note("buck-current: seq=%u icl=%u/%u rb=%d fcc=%u/%u fcc_rb=unknown bus=%d/%d fv=%u/%d valid=%u", fStatusSeq, p.icl_ma, s.icl_set,
+         x.icl_ma, p.fcc_ma, s.fcc_set, x.bus_mv, x.ibus_ma, fvMv, x.fv_raw, fvValid);
+    note("buck-health: seq=%u rev=%u enabled=%u stop=%u resume=%u hold=%u desired=%u pending=%u applied=%u reason=%u inhibit=%u",
+         fStatusSeq, fConfigRevision, fLink.cfg.limit, fLink.cfg.stop_pct, fLink.cfg.resume_pct, s.hold, p.charge, !applied,
+         applied, p.why_off, fInhibitUntil > now ? 1u : 0u);
+    note("buck-safety: seq=%u valid=%#x cp=%#x lpd=%d dtpt=%u ack=%#x/%u/%d timeout=%u fallback=%u", fStatusSeq, fSafetyValid,
+         fCpCtrl, piano_mca_has(&fMca, McaLpd) ? fMca.value[McaLpd] : -1,
+         fAlerts.active(), fMca.last_property, fMca.last_value, fMca.last_result, fMca.timeouts, p.fallback);
+    note("buck-reobserve: PianoBuckReobserveV6 seq=%u uptime=%llu tried=%#x ok=%#x total=%u first=%u/%u/%u/%u final=%u/%u/%u/%u", fStatusSeq, now,
+         fAlerts.retried, fAlerts.retryValid, fAlerts.rereads, fAlerts.firstIsc[0], fAlerts.firstSoa[0], fAlerts.firstIsc[1], fAlerts.firstSoa[1],
+         fAlerts.isc[0], fAlerts.soa[0], fAlerts.isc[1], fAlerts.soa[1]);
+    note("buck-board: seq=%u valid=%#x age=%u/%u/%u/%u", fStatusSeq, board ? board->valid : 0,
+         board ? board->age_ms[0] : ~0u, board ? board->age_ms[1] : ~0u,
+         board ? board->age_ms[2] : ~0u, board ? board->age_ms[3] : ~0u);
+    for (unsigned i = 0; i < 2; ++i) note("buck-pack: seq=%u pack=%u valid=%u soc=%d ma=%d temp=%d isc=%u soa=%u age=%llu mv=%d error=%u failed=%#x",
+         fStatusSeq, i, fPack[i].ok, fPack[i].socPct, fPack[i].currentMa, fPack[i].tempDeciC, fAlerts.isc[i], fAlerts.soa[i], now - fPackMs,
+         fPack[i].voltageMv, unsigned(fPack[i].error), fPack[i].failedCommand);
+  }
 }
 
 // kOff: the thread hands the charger over (decide with the sleep flag until the plan is ready, at most 2 s) and acknowledges; the
@@ -979,6 +1126,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
   if (state == pianopower::kOff) {
     if (__atomic_load_n(&fSleepAsk, __ATOMIC_ACQUIRE)) return kIOPMAckImplied;
     fWentOff = true;
+    __atomic_store_n(&gMuxSleepHeld, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&fSleepAsk, 1u, __ATOMIC_RELEASE);
     thread_wakeup((event_t)this);
     return 3000 * 1000;
@@ -987,6 +1135,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
     fWentOff = false;
     __atomic_add_fetch(&fWakes, 1u, __ATOMIC_ACQ_REL);
   }
+  __atomic_store_n(&gMuxSleepHeld, 0u, __ATOMIC_RELEASE);
   __atomic_store_n(&fSleepAsk, 0u, __ATOMIC_RELEASE);
   thread_wakeup((event_t)this);
   return kIOPMAckImplied;
@@ -995,6 +1144,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
 // Shutdown or restart: a stop of ours lifted and the source back at 5 V (piano_charge_shutdown), at most 2 s, then the assertion goes.
 void PianoPower::systemWillShutdown(IOOptionBits specifier)
 {
+  __atomic_store_n(&gMuxSleepHeld, 1u, __ATOMIC_RELEASE);
   if (fPolicyOn) {
     __atomic_store_n(&fShutdownAsk, 1u, __ATOMIC_RELEASE);
     thread_wakeup((event_t)this);
@@ -1546,14 +1696,104 @@ void PianoPower::probeCp()
   note("cp: SC8541 at 0x6a (id %#x); unarmed until machdep.piano_power_cp_arm=1; no register written", PIANO_CP_DEVICE_ID);
 }
 
+void PianoPower::probeMux()
+{
+  if (!gArgs.dpMux) {
+    note("mux: DIO4485 inert (piano-dp-mux=0)");
+    return;
+  }
+  IOLock *l = ensureMuxLock();
+  if (!l) { note("mux: no lock for DIO4485"); return; }
+  if (!mapPin(gMuxSda) || !mapPin(gMuxScl)) {
+    note("mux: DIO4485 TLMM pins %u/%u do not map", gMuxSda.gpio, gMuxScl.gpio);
+    return;
+  }
+  IOLockLock(l);
+  takePin(gMuxScl);
+  takePin(gMuxSda);
+  IODelay(20);
+  const I2cIo io = {nullptr, muxSda, muxScl, muxReadSda, muxReadScl, muxDelay};
+  pianopower::dio4485::OpenDrain0x42 bus(io);
+  uint8_t id = 0, en = 0, sel = 0, fn = 0;
+  const int r = pianopower::dio4485::probeDevice(bus.busIo(), &id, &en, &sel, &fn);
+  givePin(gMuxSda);
+  givePin(gMuxScl);
+  if (r == 0) {
+    __atomic_store_n(&gMuxReady, 1u, __ATOMIC_RELEASE);
+    note("mux: DIO4485 at 0x42 ready (id=%#x en=%#x sel=%#x fn=%#x)", id, en, sel, fn);
+  } else {
+    note("mux: DIO4485 probe failed (err=%d id=%#x); mux writes refused", r, id);
+  }
+  IOLockUnlock(l);
+}
+
+void PianoPower::evaluateOtg(uint64_t now, const PortState *port)
+{
+  OtgPolicy::Facts f;
+  f.policyOn = fPolicyOn;
+  f.chargerUp = fChannel != nullptr && fWasUp;
+  f.boardOtgReady = (fMca.board_done & 2u) != 0 || piano_mca_has(&fMca, McaOtgCfg) != 0;
+  if (port && port->ok) {
+    f.portAttached = port->attached;
+    f.portSourceSeen = port->sourceSeen;
+    f.portSinkSeen = port->sinkSeen;
+  }
+  if (piano_contract_status_fresh(&fContract, now)) {
+    f.ucsiFresh = true;
+    f.ucsiConnected = fContract.connected != 0;
+    f.ucsiSink = fContract.sink != 0;
+  }
+  f.mcaOtgBoostValid = piano_mca_has(&fMca, McaOtgBoost) != 0;
+  f.mcaOtgBoost = f.mcaOtgBoostValid ? fMca.value[McaOtgBoost] : 0;
+  f.mcaOtgGateValid = piano_mca_has(&fMca, McaOtgGate) != 0;
+  f.mcaOtgGate = f.mcaOtgGateValid ? fMca.value[McaOtgGate] : 0;
+  f.mcaOtgPluginValid = piano_mca_has(&fMca, McaOtgPlugin) != 0;
+  f.mcaOtgPlugin = f.mcaOtgPluginValid ? fMca.value[McaOtgPlugin] : 0;
+  f.mcaOnlineValid = fMca.attached != 0 || piano_mca_has(&fMca, McaBusVoltage) != 0;
+  f.mcaOnline = (fMca.attached != 0 ||
+                 (piano_mca_has(&fMca, McaBusVoltage) && fMca.value[McaBusVoltage] > 4000000)) ? 1 : 0;
+  if (!gArgs.mcaScan || gMcaAbi == PIANO_MCA_ABI_OS3) {
+    f.mcaDataRoleValid = piano_mca_has(&fMca, McaDataRole) != 0;
+    f.mcaDataRole = f.mcaDataRoleValid ? fMca.value[McaDataRole] : 0;
+    f.mcaPdStateValid = piano_mca_has(&fMca, McaPdState) != 0;
+    f.mcaPdState = f.mcaPdStateValid ? fMca.value[McaPdState] : 0;
+  } else if (gMcaAbi == PIANO_MCA_ABI_OS4 || gMcaAbi == PIANO_MCA_ABI_OS4_NOPDO) {
+    uint32_t dr = 0, ps = 0;
+    if (piano_mca_scan_ok_u32(&gMcaScan, piano_mca_pd_id(PIANO_MCA_ABI_OS4, PIANO_MCA_DATA_ROLE), &dr)) {
+      f.mcaDataRoleValid = true;
+      f.mcaDataRole = int32_t(dr);
+    }
+    if (piano_mca_scan_ok_u32(&gMcaScan, piano_mca_pd_id(PIANO_MCA_ABI_OS4, PIANO_MCA_PD_STATE), &ps)) {
+      f.mcaPdStateValid = true;
+      f.mcaPdState = int32_t(ps);
+    }
+  }
+  f.cpSwitching = gCpHook != nullptr && gCpHook->switching();
+  f.cpSessionBusy = gCpSess != nullptr &&
+      (gCpSess->st.state != PIANO_CPS_IDLE || gCpSess->plan.owns_volt || gCpSess->plan.handback);
+  gOtgDecision = gOtgPolicy.evaluate(f);
+  __atomic_store_n(&gOtgActive, gOtgDecision.otgActive ? 1u : 0u, __ATOMIC_RELEASE);
+  if (gOtgDecision.otgActive != gOtgLoggedActive) {
+    gOtgLoggedActive = gOtgDecision.otgActive;
+    note("otg: %s (budget=%u mA vbus=%u ready=%u cpAllow=%u)",
+         gOtgLoggedActive ? "active" : "idle", gOtgDecision.otgBudgetMa,
+         unsigned(gOtgDecision.otgVbusActive), unsigned(gOtgDecision.otgSourceReady),
+         unsigned(gOtgDecision.allowCpSession));
+  }
+}
+
 // Every worker pass: the arm, the kick and the guard; a stop on disarm, sleep or shutdown. The bus is pack A's, taken here.
 void PianoPower::serviceCp(uint64_t now)
 {
-  if (!gArgs.cp || !gCpHook) return;
+  if (!gArgs.cp || !gCpHook) {
+    __atomic_store_n(&gCpSessionActive, 0u, __ATOMIC_RELEASE);
+    return;
+  }
   pianopower::Sc8541 &fCp = *gCpHook;
   fCp.arm.bootArg = true;
   fCp.arm.sysctl = __atomic_load_n(&gCpArm, __ATOMIC_ACQUIRE) == 1;
-  const bool mustStop = fCp.switching() && (!fCp.arm.armed() || fHandover || fShutdownSeen);
+  const bool otgBlocksCp = gOtgDecision.otgActive || __atomic_load_n(&gOtgActive, __ATOMIC_ACQUIRE) != 0;
+  const bool mustStop = fCp.switching() && (!fCp.arm.armed() || fHandover || fShutdownSeen || otgBlocksCp);
   const bool sessionDue = gCpSess && fPolicyOn && fLink.cfg.strict_contract && !fHandoverAcked && now >= gCpSess->nextMs;
   if (!mustStop && !fCp.kickDue(now) && !fCp.guardDue(now) && !sessionDue) return;
   if (fHandoverAcked && !mustStop) return;   // the gauges' I2C idle while asleep (docs/power.md 4)
@@ -1562,13 +1802,15 @@ void PianoPower::serviceCp(uint64_t now)
   const I2cIo io = {&b, busSda, busScl, busReadSda, busReadScl, busDelay};
   I2cBus bus(io);
   if (mustStop) {
-    fCp.stop(bus, !fCp.arm.armed() ? 0x44495341u /* DISA */ : fHandover ? 0x534c4550u /* SLEP */ : 0x444f574eu /* DOWN */);
-    note("cp: stopped (%s)", !fCp.arm.armed() ? "disarmed" : fHandover ? "system sleep" : "shutdown");
+    fCp.stop(bus, !fCp.arm.armed() ? 0x44495341u /* DISA */ : otgBlocksCp ? 0x4f544721u /* OTG! */ : fHandover ? 0x534c4550u /* SLEP */ : 0x444f574eu /* DOWN */);
+    note("cp: stopped (%s)", !fCp.arm.armed() ? "disarmed" : otgBlocksCp ? "OTG source active" : fHandover ? "system sleep" : "shutdown");
   } else {
     fCp.beforeBusTransaction(bus);
   }
   if (sessionDue) runCpSession(now, bus);
   givePin(b.sda); givePin(b.scl);
+  const bool cpBusy = fCp.switching() || (gCpSess && (gCpSess->st.state != PIANO_CPS_IDLE || gCpSess->plan.owns_volt || gCpSess->plan.handback));
+  __atomic_store_n(&gCpSessionActive, cpBusy ? 1u : 0u, __ATOMIC_RELEASE);
   const uint32_t f = fCp.takeFaults();
   if (gCpSess) gCpSess->faultsCarry |= f;   // the session sees every fault, also those of this pass's own writes
   if (f) {gCpFaults |= f; note("cp: faults %#x (lost %u, switching %u)", f, fCp.lost(), fCp.switching());}
@@ -1714,6 +1956,12 @@ void PianoPower::runCpSession(uint64_t now, I2cBus &bus)
     // detached now (the PMIC's Type-C block reads no source)
     if (S.portOk && !(S.port.attached && S.port.sourceSeen)) y.attached = 0;
   }
+  evaluateOtg(now, S.portOk ? &S.port : nullptr);
+  const bool dpMuxHolds = __atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE) != 0;
+  if (!gOtgDecision.allowCpSession || dpMuxHolds) {
+    y.attached = 0;
+    y.health_hold = 1;
+  }
   // the pump
   cp.fill(&S.drv);
   S.drv.faults = S.faultsCarry | cp.takeFaults();
@@ -1731,13 +1979,24 @@ void PianoPower::runCpSession(uint64_t now, I2cBus &bus)
   y.mipps_cleanup_pending = gMippsActive && piano_mipps_cleanup_pending(&gMipps);
   const uint8_t was = S.st.state;
   // charge/mipps2 ladder: an idle armed pump that would start from this confirmed 5 V goes before the buck's 9 V (Ubuntu's order)
-  gCpFirst = fLink.st.ladder == PIANO_CHG_LAD_5V_READY && piano_cp_may_start(&S.cfg, &y, &S.drv, &S.st);
+  gCpFirst = gOtgDecision.allowCpSession && !dpMuxHolds &&
+             fLink.st.ladder == PIANO_CHG_LAD_5V_READY && piano_cp_may_start(&S.cfg, &y, &S.drv, &S.st);
   piano_cp_decide(&S.cfg, &y, &S.drv, &S.st, &S.plan);
   const PianoCpPlan &p = S.plan;
   switch (p.out.action) {
-  case PIANO_CP_ACT_START:
-    if (!cp.start(bus, p.out.busocp_ma)) note("cp session: the driver refused the start (faults %#x)", gCpFaults);
+  case PIANO_CP_ACT_START: {
+    bool startAllowed = gOtgDecision.allowCpSession;
+    if (startAllowed) {
+      IOLock *ml = __atomic_load_n(&gMuxLock, __ATOMIC_ACQUIRE);
+      if (ml) IOLockLock(ml);
+      startAllowed = !__atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE) && gOtgDecision.allowCpSession;
+      if (startAllowed) __atomic_store_n(&gCpSessionActive, 1u, __ATOMIC_RELEASE);
+      if (ml) IOLockUnlock(ml);
+    }
+    if (!startAllowed) note("cp session: start refused (otg=%u dpMux=%u)", unsigned(gOtgDecision.otgActive), unsigned(__atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE)));
+    else if (!cp.start(bus, p.out.busocp_ma)) note("cp session: the driver refused the start (faults %#x)", gCpFaults);
     break;
+  }
   case PIANO_CP_ACT_STOP: cp.stop(bus, 0x53455353u /* 'SESS' */ ^ p.out.stop_reason); break;
   case PIANO_CP_ACT_SET_BUSOCP: cp.setBusOcp(bus, p.out.busocp_ma); break;
   default: break;
@@ -1921,7 +2180,7 @@ void PianoPower::publishBattery(uint64_t t, const PortState *port)
   if (fPolicyOn && piano_contract_fresh(&fContract, nowMs())) {
     real.ok = real.pd = true;
     real.mv = int32_t(fContract.mv);
-    real.ma = int32_t(fContract.ma);
+    real.ma = int32_t(piano_charge_adapter_ma(&fLink.st, fContract.ma, fContract.source_ma));
   } else if (fPolicyOn && fLink.st.hv_qc && fLink.st.hv == PIANO_CHG_HV_ON && fLink.st.icl_set) {
     real.ok = true;   // cfg.qc at 9 V: the source's 9 V at the input limit in force (QC has no contract to show)
     real.mv = 9000;
@@ -1976,6 +2235,9 @@ void PianoPower::publishBattery(uint64_t t, const PortState *port)
        v.adapter ? (v.adapterPd ? " | adapter PD contract" : " | adapter Rp") : "");
 }
 
+static char gReportLine[520];
+static char gReportDiff[480];
+
 void PianoPower::report()
 {
   const uint64_t t = (nowMs() - fStartMs) / 1000;
@@ -2004,8 +2266,8 @@ void PianoPower::report()
   // observer channels earlier in bsd_init, and IOKitBSDInit publishes IOBSD after it, so the two never share a channel.
   const IOService *resources = IOService::getResourceService();
   if (fArbiter.v7 && (fRtcProbed || (resources && resources->getProperty(kIOBSDKey)))) {
-    char line[200];
-    readRtcLine(line, sizeof line);
+    char *const line = gReportLine;
+    readRtcLine(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
     if (!fRtcProbed)
       note("rtc: RTC_RW APID %d (owner EE %u) type %#x subtype %#x EN_CTL %#x; SDAM APID %d (owner EE %u), offset cell %s %u (%#x)",
@@ -2031,8 +2293,8 @@ void PianoPower::report()
       note("[%llus] usb: Type-C status not readable", t);
   }
   if (fSpmi) {   // the SPMI lock every kext shares (PianoSpmi.h): this kext's transactions and waits, and every kext's
-    char line[360];
-    pianospmi::format(line, sizeof line);
+    char *const line = gReportLine;
+    pianospmi::format(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
   }
   if (fWdog.located) {
@@ -2040,18 +2302,18 @@ void PianoPower::report()
     fWdog.check(gIo, gWriter, nowMs(), &clear, &pet);
     wdogWriteLine("again", clear);
     wdogWriteLine("first", pet);
-    char line[512];
-    wdogLine(line, sizeof line, t);
+    char *const line = gReportLine;
+    wdogLine(line, sizeof gReportLine, t);
     note("%s", line);
-    chgenStep(t, havePort && p.ok ? &p : nullptr, fChgenWhy, sizeof fChgenWhy);
+    chgenStep(t, havePort && p.ok ? &p : nullptr, gChgenWhy, sizeof gChgenWhy);
   }
   if (fCx.located) {
     // the whole complex (ChargerFix.h): what changed since the last report, the watch's state, the recovery's turn, the picture
     const uint64_t now = nowMs();
     const CxSnapshot s = fCx.read(gIo, true, now);
     if (fCxHave) {
-      char diff[480];
-      if (cxDiff(fCxLast, s, diff, sizeof diff))
+      char *const diff = gReportDiff;
+      if (cxDiff(fCxLast, s, diff, sizeof gReportDiff))
         note("[%llus] chgr: changed since [%llus]: %s", t, fCxLast.ms > fStartMs ? (fCxLast.ms - fStartMs) / 1000 : 0, diff);
     }
     CxTransition x;
@@ -2079,28 +2341,28 @@ void PianoPower::report()
          t, s.stage, piano_adsp_stage_name(s.stage), s.stage < 0 ? " FAILED" : "", s.slave, s.fatal, s.doorbells, s.glink_in, s.glink_out,
          s.channels_up, s.broken ? " BROKEN" : "", s.qrtr_stage, s.qrtr_requests, s.qrtr_answers, s.qrtr_services, h.link_generation,
          h.quiet, open, delivered, refused, s.text[0] ? ", " : "", s.text);
-    char line[520];
-    mcaLine(line, sizeof line);
+    char *const line = gReportLine;
+    mcaLine(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
-    diagLine(line, sizeof line);
+    diagLine(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
-    diagPortLine(line, sizeof line, false);
+    diagPortLine(line, sizeof gReportLine, false);
     note("[%llus] %s", t, line);
-    diagPortLine(line, sizeof line, true);
+    diagPortLine(line, sizeof gReportLine, true);
     note("[%llus] %s", t, line);
     if (fPolicyOn) {
-      policyLine(line, sizeof line);
+      policyLine(line, sizeof gReportLine);
       note("[%llus] %s", t, line);
-      inputLine(line, sizeof line);
+      inputLine(line, sizeof gReportLine);
       note("[%llus] %s", t, line);
     }
-    chargingLine(line, sizeof line);
+    chargingLine(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
   } else {
     PianoAdspSurvey s;
     if (!piano_adsp_survey(&s)) note("[%llus] adsp: slave-kernel %d (not started at level 1)", t, s.slave);
-    char line[448];
-    chargingLine(line, sizeof line);
+    char *const line = gReportLine;
+    chargingLine(line, sizeof gReportLine);
     note("[%llus] %s", t, line);
   }
 }
@@ -2133,6 +2395,19 @@ void PianoPower::channelReceive(void *context, const uint8_t *data, uint32_t len
 void PianoPower::startCharger()
 {
   piano_mca_init(&fMca, gArgs.write ? 1 : 0, gArgs.hv != 0);
+  piano_mca_hv_watchdog_reset(&gHvWatchdog);
+  gHvWatchdogTripLogged = false;
+  if (gArgs.mcaScan) {
+    piano_mca_scan_reset(&gMcaScan);
+    piano_mca_scan_sched_reset(&gMcaScanSched);
+    gMcaScanRuns = 0;
+    gMcaScanAbi = gMcaScanLatchedAbi = PIANO_MCA_ABI_UNKNOWN;
+    gMcaScanFmt = gMcaScanLatchedFmt = PIANO_MCA_PDO_FMT_NONE;
+    gMcaScanLatchedGen = 0;
+    gMcaAbi = PIANO_MCA_ABI_UNKNOWN;
+    piano_mca_allow_scan(&fMca, &gMcaScan);
+    note("mca-scan: enabled (piano-power-mca-scan=1, Stage 2 OS4 dual-lock armed)");
+  }
   piano_mca_allow_unsuspend(&fMca, gArgs.unsuspend != 0);
   piano_mca_allow_board(&fMca, gArgs.board != 0);
   piano_contract_init(&fContract);
@@ -2158,6 +2433,7 @@ void PianoPower::startCharger()
     o.qc = gArgs.qc != 0;
     o.fvHot = gArgs.fvHot != 0;
     o.ownBus = gArgs.ownBus != 0;
+    o.hvPdoStep = gArgs.hvPdoIcl != 0;
     fLink.configure(fMca, o);
     if (fLink.healthRefused)
       note("policy: piano-power-health-stop=%u / -resume=%u refused (stop 50..100, resume 40..stop - 1): battery health stays off",
@@ -2343,6 +2619,81 @@ void PianoPower::pumpMca(uint64_t now)
   }
 }
 
+struct McaScanTextBufs { char props[256], tailRc[192], pdoRaw[512], pdos[256]; };
+static McaScanTextBufs gMcaScanText;
+
+__attribute__((noinline)) void PianoPower::publishMcaScan()
+{
+  piano_mca_scan_fmt_props(&gMcaScan, gMcaScanText.props, sizeof gMcaScanText.props);
+  piano_mca_scan_fmt_tail_rc(&gMcaScan, gMcaScanText.tailRc, sizeof gMcaScanText.tailRc);
+  piano_mca_scan_fmt_pdo_raw(&gMcaScan, gMcaScanText.pdoRaw, sizeof gMcaScanText.pdoRaw);
+  piano_mca_scan_fmt_pdos(&gMcaScan, gMcaScanText.pdos, sizeof gMcaScanText.pdos);
+  setProperty("McaScanAbi", piano_mca_abi_name((PianoMcaAbi)gMcaScanAbi));
+  setProperty("McaScanPdoFmt", piano_mca_pdo_fmt_name(gMcaScanFmt));
+  setProperty("McaScanRuns", gMcaScanRuns, 32);
+  setProperty("McaScanSessionScans", gMcaScanSched.session_scans, 32);
+  setProperty("McaScanTimeouts", gMcaScan.timeouts, 32);
+  setProperty("McaScanAnsweredMask", gMcaScan.answered_mask, 64);
+  setProperty("McaScanRcOkMask", gMcaScan.rc_ok_mask, 64);
+  setProperty("McaScanNzMask", gMcaScan.nz_mask, 64);
+  setProperty("McaScanProps", gMcaScanText.props);
+  setProperty("McaScanTailRc", gMcaScanText.tailRc);
+  setProperty("McaScanPdoRaw", gMcaScanText.pdoRaw);
+  setProperty("McaScanPdos", gMcaScanText.pdos);
+  note("mca-scan: run #%u session=%u classify=%s fmt=%s timeouts=%u ans=%#llx ok=%#llx nz=%#llx ucsi=%u/%u/%u pdos=%s",
+       gMcaScanRuns, gMcaScanSched.session_scans, piano_mca_abi_name((PianoMcaAbi)gMcaScanAbi),
+       piano_mca_pdo_fmt_name(gMcaScanFmt), gMcaScan.timeouts, (unsigned long long)gMcaScan.answered_mask,
+       (unsigned long long)gMcaScan.rc_ok_mask, (unsigned long long)gMcaScan.nz_mask,
+       unsigned(fContract.connected), unsigned(fContract.sink), unsigned(fContract.pd), gMcaScanText.pdos);
+}
+
+void PianoPower::finishMcaScan()
+{
+  if (!gArgs.mcaScan) return;
+  const PianoMcaAbi prevAbi = (PianoMcaAbi)fMca.abi;
+  const PianoMcaAbi abi = piano_mca_scan_classify_ex(
+      &gMcaScan, fContract.connected != 0, fContract.sink != 0, fContract.pd != 0, gMcaScanSched.session_scans);
+  const uint8_t fmt = piano_mca_scan_pdo_fmt_for(&gMcaScan, abi);
+  gMcaScanAbi = uint8_t(abi);
+  gMcaScanFmt = fmt;
+  if (abi == PIANO_MCA_ABI_OS4 || abi == PIANO_MCA_ABI_OS3) {
+    gMcaScanLatchedAbi = uint8_t(abi);
+    gMcaScanLatchedFmt = fmt;
+    gMcaScanLatchedGen = fMca.links;
+  }
+  const bool keepLatched = (abi == PIANO_MCA_ABI_UNKNOWN || abi == PIANO_MCA_ABI_PENDING_SETTLE) &&
+                           gMcaScanLatchedGen == fMca.links &&
+                           piano_mca_abi_allows_writes((PianoMcaAbi)gMcaScanLatchedAbi);
+  const uint8_t effAbi = keepLatched ? gMcaScanLatchedAbi : uint8_t(abi);
+  const uint8_t effFmt = keepLatched ? gMcaScanLatchedFmt : fmt;
+  gMcaAbi = (PianoMcaAbi)effAbi;
+  piano_mca_set_abi(&fMca, effAbi, effFmt);
+  if (effAbi != uint8_t(prevAbi) && piano_mca_abi_allows_writes((PianoMcaAbi)effAbi))
+    piano_mca_refresh(&fMca);
+  publishMcaScan();
+  gMcaScan.done = 0;
+}
+
+void PianoPower::serviceMcaScan(uint64_t now)
+{
+  if (!gArgs.mcaScan || !fWasUp || fMca.cycles == 0) return;
+  const bool busAttached = piano_mca_has(&fMca, McaBusVoltage) && fMca.value[McaBusVoltage] >= 4000000;
+  const bool physConn = busAttached || (fContract.connected != 0);
+  const uint32_t role = piano_mca_has(&fMca, McaDataRole) && fMca.value[McaDataRole] > 0 ? uint32_t(fMca.value[McaDataRole]) : 0u;
+  const uint32_t pdState = piano_mca_has(&fMca, McaPdState) && fMca.value[McaPdState] > 0 ? uint32_t(fMca.value[McaPdState]) : 0u;
+  const uint32_t verify = piano_mca_has(&fMca, McaVerify) && fMca.value[McaVerify] > 0 ? uint32_t(fMca.value[McaVerify]) : 0u;
+  const uint32_t rawType = piano_mca_has(&fMca, McaType) && fMca.value[McaType] > 0 ? uint32_t(fMca.value[McaType]) : 0u;
+  const uint8_t curPdoN = piano_mca_scan_pdo_count_for(&gMcaScan, (PianoMcaAbi)gMcaScanAbi);
+  if (piano_mca_scan_sched_step(&gMcaScanSched, now, physConn ? 1 : 0, gMcaScan.active ? 1 : 0,
+                                gMcaScanAbi, curPdoN, role, pdState, verify, rawType, fContract.rdo)) {
+    if (piano_mca_scan_start(&fMca) == 0) {
+      gMcaScanRuns++;
+      note("mca-scan: starting run #%u (session=%u cycles=%u conn=%u)", gMcaScanRuns,
+           gMcaScanSched.session_scans, fMca.cycles, physConn ? 1u : 0u);
+    }
+  }
+}
+
 void PianoPower::serviceMca(uint64_t now)
 {
   if (!fChannel) {stepPolicy(now); return;}
@@ -2377,6 +2728,15 @@ void PianoPower::serviceMca(uint64_t now)
                           : "the charger is not reachable now: requests stop");
     piano_mca_link(&fMca, ready);
     piano_contract_link(&fContract, ready);
+    if (gArgs.mcaScan) {
+      piano_mca_scan_sched_reset(&gMcaScanSched);
+      gMcaScanAbi = gMcaScanLatchedAbi = PIANO_MCA_ABI_UNKNOWN;
+      gMcaScanFmt = gMcaScanLatchedFmt = PIANO_MCA_PDO_FMT_NONE;
+      gMcaScanLatchedGen = 0;
+      gMcaAbi = PIANO_MCA_ABI_UNKNOWN;
+    }
+    piano_mca_hv_watchdog_reset(&gHvWatchdog);
+    gHvWatchdogTripLogged = false;
     fContractRefresh = now;
     fRequestDue = fPanDue = fUcsiDue = 0;
     fCycleDue = now + 5000;
@@ -2409,7 +2769,8 @@ void PianoPower::serviceMca(uint64_t now)
     }
     if (piano_usbc_relay_receive(data, length)) continue;   // the UCSI client's traffic (UsbcRelay.h): not PianoMca's
     const int r = piano_mca_receive(&fMca, data, length);
-    if (r == McaAnswer || r == McaCycleDone || r == McaWritten) fRequestDue = 0;
+    if (r == McaAnswer || r == McaCycleDone || r == McaWritten || r == McaScanDone) fRequestDue = 0;
+    if (r == McaScanDone && gArgs.mcaScan) finishMcaScan();
     if (r == McaWritten && fPolicyOn) {
       // each answer logged as it comes (several can arrive in one pass) and handed to the policy
       note("mca: write %s (%#x) = %u: %s (%d)", piano_mca_property_name(fMca.last_property), fMca.last_property, fMca.last_value,
@@ -2475,13 +2836,17 @@ void PianoPower::serviceMca(uint64_t now)
   }
   if (!fWasUp) {stepPolicy(now); stepQuiet(now); return;}
   if (fRequestDue && now >= fRequestDue) {
+    const bool wasScan = gArgs.mcaScan && gMcaScan.active;
     if (fPolicyOn) fLink.timeout(fMca);   // a write's timeout is the policy's answer too (-60)
     else piano_mca_timeout(&fMca);
     fRequestDue = 0;
+    if (wasScan && !gMcaScan.active && gMcaScan.done) finishMcaScan();
   }
   if (fPanDue && now >= fPanDue) {piano_mca_pan_timeout(&fMca); fPanDue = 0;}
   if (fUcsiDue && now >= fUcsiDue) {piano_mca_ucsi_timeout(&fMca); fUcsiDue = 0;}
+  if (gArgs.mcaScan && gMcaScan.done) finishMcaScan();
   if (now >= fCycleDue) {piano_mca_refresh(&fMca); fCycleDue = now + 5000;}
+  serviceMcaScan(now);
   stepPolicy(now);
   pumpMca(now);
   logMcaEvents();
@@ -2528,6 +2893,8 @@ void PianoPower::relinkMca(uint64_t now, const char *why)
   note("mca: %s: the charger codec is linked again (board configuration, port enable, UCSI read, every property read again)", why);
   piano_mca_link(&fMca, 0);
   piano_mca_link(&fMca, 1);
+  if (gArgs.mcaScan) { piano_mca_scan_sched_reset(&gMcaScanSched); gMcaScanAbi = PIANO_MCA_ABI_UNKNOWN; gMcaAbi = PIANO_MCA_ABI_UNKNOWN; }
+  piano_mca_hv_watchdog_reset(&gHvWatchdog); gHvWatchdogTripLogged = false;
   piano_contract_link(&fContract, 1);
   fContractRefresh = now;
   fRequestDue = fPanDue = fUcsiDue = 0;
@@ -2662,8 +3029,8 @@ void PianoPower::chargingLine(char *line, size_t size)
   char state[200] = "";
   if (fWdog.located && fWdog.last.chgrOk)
     snprintf(state, sizeof state, "; CHGR state %u (%s), enable command %#04x, cfg2 %#04x%s%s", fWdog.last.state(),
-             chargerStateName(fWdog.last.state()), fWdog.last.chgrCmd[2], fWdog.last.chgrCfg[1], fChgenWhy[0] ? "; chgen: " : "",
-             fChgenWhy);
+             chargerStateName(fWdog.last.state()), fWdog.last.chgrCmd[2], fWdog.last.chgrCfg[1], gChgenWhy[0] ? "; chgen: " : "",
+             gChgenWhy);
   if (!level2)
     snprintf(line, size, "charging: in ? (level 1: no bus reading without the DSP), battery %+d mA at %d mV (%s W); %s%s; wdog pets %u, "
              "chgen sets %u, pulses %u",
@@ -2886,9 +3253,53 @@ void PianoPower::stepPolicy(uint64_t now)
            unsigned(board.age_ms[PIANO_BOARD_TEMP_CHARGER] > now - fPdUpMs ? board.age_ms[PIANO_BOARD_TEMP_CHARGER] - (now - fPdUpMs) : 0));
     }
   }
+  evaluateOtg(now, v.port);
+  if (gOtgDecision.otgActive) v.cpFirst = false;
   LinkOutcome o;
-  if (reachable) fLink.step(fMca, v, o);
-  else o.handoverReady = !fLink.st.disabled && !fLink.st.pending;
+  if (reachable) {
+    if (fHandover || fShutdownSeen || fLink.cfg.hv == 0 ||
+        (fLink.st.volt_want_prop == PIANO_CHG_PD_FIXED && fLink.st.volt_want_value == 5000u))
+      piano_mca_hv_watchdog_disarm_intentional_5v(&gHvWatchdog);
+    const uint16_t savedIclCap = fLink.cfg.icl_cap_ma, savedRpCap = fLink.cfg.rp_cap_ma;
+    if (gHvWatchdog.hv_session_fault) {
+      fLink.st.hv = PIANO_CHG_HV_BLOCKED;
+      if (!fLink.cfg.icl_cap_ma || fLink.cfg.icl_cap_ma > 1500u) fLink.cfg.icl_cap_ma = 1500u;
+      if (!fLink.cfg.rp_cap_ma || fLink.cfg.rp_cap_ma > 1500u) fLink.cfg.rp_cap_ma = 1500u;
+    }
+    fLink.step(fMca, v, o);
+    fLink.cfg.icl_cap_ma = savedIclCap;
+    fLink.cfg.rp_cap_ma = savedRpCap;
+    if (fLink.st.volt_want_prop == PIANO_CHG_PD_FIXED && fLink.st.volt_want_value == 5000u)
+      piano_mca_hv_watchdog_disarm_intentional_5v(&gHvWatchdog);
+    else if (!gHvWatchdog.hv_session_fault && (fLink.st.hv == PIANO_CHG_HV_ASKED || fLink.st.hv == PIANO_CHG_HV_ON))
+      piano_mca_hv_watchdog_arm(&gHvWatchdog, now);
+    const bool vbusValid = piano_mca_has(&fMca, McaBusVoltage) != 0 && fMca.value[McaBusVoltage] >= 0;
+    const uint32_t vbusMv = vbusValid ? uint32_t(fMca.value[McaBusVoltage] / 1000) : 0u;
+    const bool physAttached = (vbusValid && vbusMv >= 4000u) || (v.port && v.port->ok && v.port->sourceSeen) ||
+                              (fContract.connected != 0);
+    const PianoMcaHvWatchdogOut wd = piano_mca_hv_watchdog_step(
+        &gHvWatchdog, now, physAttached ? 1 : 0, vbusValid ? 1 : 0, vbusMv);
+    if (wd.fault_tripped) {
+      piano_mca_set_hv_fault(&fMca, 1);
+      fLink.st.hv = PIANO_CHG_HV_BLOCKED;
+      if (!gHvWatchdogTripLogged) {
+        gHvWatchdogTripLogged = true;
+        note("hv-wdog: TRIPPED kind=%u vbus=%u mV -> forcing 5000 mV + ICL<=%u mA until detach",
+             gHvWatchdog.fault_kind, vbusMv, wd.icl_cap_ma);
+        fLink.cancelQueued(fMca);
+        if (vbusMv >= 6000u || fLink.st.volt_set_value == 9000u || fLink.st.volt_want_value == 9000u)
+          (void)piano_mca_queue(&fMca, PIANO_MCA_PD_FIXED, 5000u, 4u);
+        if (fLink.st.icl_set > wd.icl_cap_ma)
+          (void)piano_mca_queue(&fMca, PIANO_MCA_ICL, wd.icl_cap_ma, 4u);
+      }
+    } else if (!gHvWatchdog.hv_session_fault && fMca.hv_fault_latched) {
+      piano_mca_set_hv_fault(&fMca, 0);
+      gHvWatchdogTripLogged = false;
+      note("hv-wdog: cleared after debounced physical detach");
+    }
+  } else {
+    o.handoverReady = !fLink.st.disabled && !fLink.st.pending;
+  }
   if (o.decided) {
     if ((o.events & PIANO_CHG_EV_DETACH) && v.port && v.port->ok && !v.port->sourceSeen &&
         piano_contract_recover_detach(&fContract)) {
@@ -2936,6 +3347,7 @@ void PianoPower::run()
   surveyAdsp();
   probeGauges();
   probeCp();
+  probeMux();
   if (gArgs.level >= 2 && gArgs.mipps) mippsLoadKeys();
   else setProperty("PianoMipps", gMippsText);
   if (gArgs.level >= 2) startCharger();
@@ -3001,7 +3413,7 @@ void PianoPower::run()
     if (fShutdownSeen && !fPolicyEnded && fShutdownUntil < next) next = fShutdownUntil;
     const uint32_t wait = next > now ? uint32_t(next - now < 60000 ? next - now : 60000) : 1;
     assert_wait_timeout((event_t)this, THREAD_UNINT, wait, kMillisecondScale);
-    bool pending = __atomic_load_n(&fConfigPending, __ATOMIC_ACQUIRE) || __atomic_load_n(&fLinkChanged, __ATOMIC_ACQUIRE) != 0 || policyAsked() || (!fPolicyOn && piano_usbc_relay_pending());
+    bool pending = __atomic_load_n(&fConfigPending, __ATOMIC_ACQUIRE) || __atomic_load_n(&fLinkChanged, __ATOMIC_ACQUIRE) != 0 || policyAsked() || piano_usbc_relay_pending();
     IOSimpleLockLock(fRingLock);
     pending |= fRingCount != 0;
     IOSimpleLockUnlock(fRingLock);

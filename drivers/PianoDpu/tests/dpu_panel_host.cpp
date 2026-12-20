@@ -1033,6 +1033,26 @@ int main()
   testSleepReplyTimeout();
   testFailures();
   testBacklightOnlyAndSupersededWake();
+  {
+    CHECK(panel::scanoutActive(false, false, false));
+    CHECK(!panel::scanoutActive(true, true, false));
+    CHECK(panel::scanoutActive(true, false, false));
+    CHECK(panel::scanoutActive(true, true, true));
+    CHECK(!panel::scanoutActive(false, false, false, true, false));
+    CHECK(panel::scanoutActive(true, true, false, true, true));
+    const panel::SleepStatus st = panel::readSleepStatus([](uint64_t pa) -> uint32_t {
+      if (pa == kGcc + kGccDispAhb) return 0x80000003u;
+      if (pa == kDispCc + kCcMdssGdsc) return 0x80000000u;
+      if (pa == kDispCc + kCcAhb || pa == kDispCc + kCcMdp) return 1u;
+      if (pa == intfReg(1, kIntfEn) || pa == intfReg(2, kIntfEn)) return 1u;
+      if (pa == intfReg(1, kIntfStatus) || pa == intfReg(2, kIntfStatus)) return 1u;
+      return 0;
+    });
+    CHECK(st.gccOk && st.dispccRead && st.gdscPowered && st.intfRead);
+    char line[245];
+    panel::formatSleepStatus(line, sizeof line, 1u, "on", "awake", "running", st);
+    CHECK(std::strstr(line, "sleep #1 entry: display-power=on panel=awake scanout=running mdss-gdsc=on"));
+  }
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

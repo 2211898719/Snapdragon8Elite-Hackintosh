@@ -102,6 +102,30 @@ void testMap()
   CHECK(native.milliNits(kSdrMax) == kMaxMilliNits);
   const NativeBrightness legacy(kFloor);
   CHECK(legacy.decode(legacy.maxFixed(), code) && code == 2047);
+
+  // Full-range 2047 perceptual curve: strict monotonicity, exact 600 nits <-> 2047 round-trip
+  const NativeBrightness full(PA_SDR_MIN_CODE, PA_HBM_MAX_CODE, true, true);
+  CHECK(full.bounded() && full.fullRange() && full.maxFixed() == PA_SDR_MAX_FIXED);
+  uint32_t prevFullMilli = full.milliNits(PA_SDR_MIN_CODE);
+  for (uint16_t fc = PA_SDR_MIN_CODE + 1; fc <= PA_HBM_MAX_CODE; ++fc) {
+    const uint32_t mn = full.milliNits(fc);
+    CHECK(mn > prevFullMilli);
+    uint16_t rt = 0;
+    CHECK(full.decode(fixedFromMilliNits(mn), rt) && rt == fc);
+    prevFullMilli = mn;
+  }
+  CHECK(prevFullMilli == kMaxMilliNits);
+  CHECK(full.decode(full.maxFixed(), code, &dbv) && code == PA_HBM_MAX_CODE && dbv == 2047);
+  uint16_t prevFwd = PA_SDR_MIN_CODE;
+  for (uint32_t m = 0; m <= kMaxMilliNits; ++m) {
+    uint16_t fc = 0;
+    const uint32_t fx = fixedFromMilliNits(m);
+    if (fx >= full.minFixed()) {
+      CHECK(full.decode(fx, fc) && fc >= prevFwd && fc - prevFwd <= 1);
+      prevFwd = fc;
+    }
+  }
+  CHECK(prevFwd == PA_HBM_MAX_CODE);
 }
 
 void testLuxCurve()
@@ -269,6 +293,7 @@ struct Rig {
     config.floor = kFloor;
     config.bootPercent = 0;
     config.android = config.autoAllowed = true;
+    config.fullRange = false;
     config.errorLimit = errorLimit;
     ctl.configure(config);
     CHECK(ctl.survey() && ctl.start());
@@ -360,11 +385,15 @@ void expectEnable(std::vector<Event> &events, unsigned ic, bool on)
   events.push_back({Operation::read, ic, kRegEn, after});
 }
 
-void checkLitTrace(const std::vector<Event> &trace, const std::vector<Event> &changes)
+void checkLitTrace(const std::vector<Event> &trace, const std::vector<Event> &changes, bool expectPwm = false)
 {
   CHECK(trace.size() > changes.size() && std::equal(changes.begin(), changes.end(), trace.begin()));
-  // Full-duty qualification follows the register updates and never makes stores.
   CHECK(trace.back().op == Operation::done);
+  if (!expectPwm) {
+    CHECK(trace.size() == changes.size() + 1);
+    return;
+  }
+  // Full-duty qualification follows the register updates and never makes stores.
   for (size_t i = changes.size(); i + 1 < trace.size(); ++i) CHECK(trace[i].op == Operation::read);
   for (unsigned ic = 0; ic < kIcs; ++ic) {
     const Event lsb{Operation::read, ic, kRegPwmLsb, 0xff}, msb{Operation::read, ic, kRegPwmMsb, 0x07};
@@ -557,6 +586,21 @@ void testDisplayCycle()
   expectEnable(on, 0, true);
   expectEnable(on, 1, true);
   checkLitTrace(rig.bus.trace, on);
+  rig.checkLit(1601);
+
+  // Repeated manualCode(same) performs zero I2C transactions.
+  rig.bus.trace.clear();
+  rig.ctl.manualCode(1601, kNativeRequest);
+  CHECK(rig.bus.trace.empty());
+
+  // System sleep/wake re-runs full-duty qualification.
+  rig.ctl.sleep(true);
+  rig.bus.trace.clear();
+  rig.ctl.sleep(false);
+  on.clear();
+  expectEnable(on, 0, true);
+  expectEnable(on, 1, true);
+  checkLitTrace(rig.bus.trace, on, true);
   rig.checkLit(1601);
 }
 

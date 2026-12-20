@@ -56,6 +56,7 @@ static void radioCycles()
 static void joinReceipt()
 {
   constexpr uint64_t accepted = 100;
+  constexpr uint64_t acceptDeadline = accepted + WifiJoinRequest::kAcceptTimeoutMs;
   constexpr uint64_t deadline = accepted + WifiJoinRequest::kTimeoutMs;
   WifiUserControl owner;
   WifiJoinRequest request;
@@ -69,9 +70,9 @@ static void joinReceipt()
 
   CHECK(!readReceipt(accepted));
   request.accept(1, accepted, restart);
-  CHECK(readReceipt(accepted) == 1 && readReceipt(deadline - 1) == 1);
-  CHECK(!readReceipt(deadline) && !readReceipt(deadline + 1));
-  request.consume();
+  CHECK(readReceipt(accepted) == 1 && readReceipt(acceptDeadline - 1) == 1);
+  CHECK(!readReceipt(acceptDeadline) && !readReceipt(acceptDeadline + 1));
+  request.consume(accepted);
   active = true;
   CHECK(!readReceipt(deadline - 1)); // previous station still visible
   stationGeneration = 1;
@@ -79,13 +80,14 @@ static void joinReceipt()
   active = false;
   CHECK(!readReceipt(deadline - 1)); // link loss during the attempt
   active = true;
-  CHECK(request.finish(1, 1, deadline, restart) && request.result(deadline) == 9);
+  CHECK(request.finish(1, 2, deadline, restart) && request.result(deadline) == 9);
   authorized = true;
+  CHECK(!request.finish(1, 1, deadline + 1, restart));
   CHECK(!readReceipt(deadline + 1)); // late authorization cannot revive a timed-out attempt
 
   request.accept(2, deadline, restart);
   stationGeneration = 2;
-  request.consume();
+  request.consume(deadline);
   CHECK(!request.finish(1, 1, deadline + 1, restart)); // superseded completion
   CHECK(request.finish(2, 1, deadline + 1, restart));
   CHECK(readReceipt(deadline * 3) == 2); // live through the original pending deadline
@@ -106,7 +108,7 @@ static void joinReceipt()
   ++restart;
   CHECK(!readReceipt(deadline * 3)); // a queued request can authorize on a later pass
   stationGeneration = 3;
-  request.consume();
+  request.consume(deadline * 3);
   CHECK(request.finish(3, 1, deadline * 3, restart));
   CHECK(readReceipt(deadline * 3) == 3);
   const uint32_t off = owner.setPower(false);
@@ -128,9 +130,15 @@ static void joinReceipt()
   CHECK(readReceipt(deadline * 3) == 5); // fresh SET20 queued behind old teardown
   owner.stopped(leave);
   stationGeneration = 5;
-  request.consume();
+  request.consume(deadline * 3);
   CHECK(request.finish(5, 2, deadline * 3, restart));
   CHECK(!readReceipt(deadline * 3));
+  // A request rearmed on a later pass (wake restart / involuntary rejoin) becomes current on that pass.
+  ++restart;
+  request.rearm(deadline * 3 + 5, restart);
+  CHECK(readReceipt(deadline * 3 + 5) == 5);
+  request.consume(deadline * 3 + 6);
+  CHECK(request.finish(5, 1, deadline * 3 + 7, restart) && readReceipt(deadline * 3 + 8) == 5);
 }
 
 static void sleepDuringPowerCycle()
@@ -138,7 +146,7 @@ static void sleepDuringPowerCycle()
   WifiUserControl owner;
   WifiJoinRequest request;
   request.accept(1, 0, 0);
-  request.consume();
+  request.consume(0);
   CHECK(request.finish(1, 1, 1, 0));
   const uint32_t off = owner.setPower(false);
   request.cancel();
@@ -211,13 +219,13 @@ int main()
   CHECK(request.nativeOwner && !request.canStart(100) && request.result(100) == 2);
   request.accept(10, 100, 0);
   CHECK(request.canStart(100) && request.result(100) == 0);
-  request.consume();
+  request.consume(100);
   CHECK(!request.canStart(101) && request.result(9599) == 0);
   CHECK(request.result(9600) == 9 && request.finish(10, 1, 9600, 0));
-  CHECK(request.result(9601) == 9 && !request.canStart(9601));
+  CHECK(request.result(9601) == 1 && !request.canStart(9601));
   request.accept(11, 9700, 0);
   CHECK(!request.finish(10, 1, 9700, 0) && request.result(9700) == 0);
-  request.consume();
+  request.consume(9700);
   CHECK(request.finish(11, 1, 9701, 0) && request.result(9701) == 1);
   CHECK(!request.canStart(20000)); // wake/link loss cannot replay it
   request.cancel();             // SET22, or physical OFF
@@ -225,7 +233,7 @@ int main()
   CHECK(!request.finish(11, 1, 20002, 0) && request.result(20002) == 2);
   request.accept(12, 20003, 0);
   CHECK(request.canStart(20003) && request.result(20003) == 0);
-  request.consume();
+  request.consume(20003);
   CHECK(request.finish(12, 2, 20004, 0) && request.result(20004) == 2);
   const uint32_t first = u.disconnect();
   CHECK(u.join());

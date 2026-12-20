@@ -69,5 +69,24 @@ int main()
   assert(prepare(CleanReason::handoff).action == Action::refused && events == std::vector<Event>{scanout});
   failInit = failFallback = false;
   assert(prepare(CleanReason::eligible).action == Action::initialized);
+
+  // Two-tier policy (cacheMode, mapAttr, skipPolicy) tests
+  const auto allWc = inspect(3);
+  assert(cleanEligibility(0, kMapWriteCombine, 1, allWc) == CleanReason::eligible);
+  assert(cleanEligibility(kSurfaceWriteCombinedIndex, kMapDefaultCache, 1, allWc) == CleanReason::eligible);
+  assert(cleanEligibility(0, 0, 1, allWc) == CleanReason::unknownMode);
+  assert(cleanEligibility(0, 0, 2, allWc) == CleanReason::eligible);
+  assert(cleanEligibility(kSurfaceWriteCombined, kMapWriteCombine, 0, allWc) == CleanReason::forced);
+  assert(cleanEligibility(0, 0x300u, 2, allWc) == CleanReason::mode);
+  assert(cleanEligibility(kSurfaceWriteCombined, 0x300u, 2, allWc) == CleanReason::mode);
+  attrs.back() = 1;
+  assert(cleanEligibility(0, 0, 2, inspect(3)) == CleanReason::attributes);
+  attrs.back() = wc;
+
+  assert(readCleanSkip(3, [](const char *, uint32_t) { return 2u; }) == 0u);
+  assert(readCleanSkip(4, [](const char *, uint32_t) { return 0u; }) == 0u);
+  assert(readCleanSkip(4, [](const char *, uint32_t) { return 1u; }) == 1u);
+  assert(readCleanSkip(4, [](const char *, uint32_t) { return 2u; }) == 2u);
+  assert(readCleanSkip(4, [](const char *, uint32_t) { return 3u; }) == 0u);
   std::puts("PianoDpu conditional clean host tests: all passed");
 }

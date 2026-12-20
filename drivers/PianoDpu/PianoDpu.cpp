@@ -37,6 +37,7 @@
 #include "DpuSurvey.h"
 #include "DpuAhbVote.h"
 #include "DpuFlipKernel.h"
+#include "DpuPanel.h"
 #include "PianoDpuFlipClient.h"
 
 using namespace pianodpu;
@@ -46,6 +47,7 @@ bool dpuSlicesWanted();
 void dpuSlicesReadArgs();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
+void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout);
 void dpuSnapshotStart(uint32_t level, uint32_t ahbVote);   // DpuSnapshot.cpp: machdep.piano_dpu_snapshot with piano-dpu-snapshot=1
 
 extern "C" {
@@ -201,6 +203,55 @@ uint64_t nowNs()
   uint64_t ns = 0;
   absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
   return ns;
+}
+
+constexpr uint64_t kSleepPages[] = {
+    (kGcc + kGccDispAhb) & ~0xfffull,
+    (kDispCc + kCcAhb) & ~0xfffull,
+    (kDispCc + kCcMdssGdsc) & ~0xfffull,
+    panel::intfReg(1, 0) & ~0xfffull,
+    panel::intfReg(2, 0) & ~0xfffull,
+};
+constexpr unsigned kSleepPageCount = sizeof(kSleepPages) / sizeof(kSleepPages[0]);
+Page gSleepPages[kSleepPageCount];
+uint32_t gSleepSeq;
+
+void mapSleepPages()
+{
+  for (unsigned i = 0; i < kSleepPageCount; ++i) {
+    if (gSleepPages[i].va) continue;
+    IODeviceMemory *m = IODeviceMemory::withRange(kSleepPages[i], 0x1000);
+    IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    if (m) m->release();
+    if (map) gSleepPages[i] = {kSleepPages[i], map, uintptr_t(map->getVirtualAddress())};
+  }
+}
+
+uint32_t sleepLoad(uint64_t pa)
+{
+  const uint64_t base = pa & ~0xfffull;
+  for (unsigned i = 0; i < kSleepPageCount; ++i) {
+    if (gSleepPages[i].pa == base && gSleepPages[i].va) return rd32(gSleepPages[i].va + uintptr_t(pa & 0xfffull));
+  }
+  return 0xffffffffu;
+}
+
+void logSleepEntry()
+{
+  const unsigned seq = __atomic_add_fetch(&gSleepSeq, 1u, __ATOMIC_RELAXED);
+  bool started = false, displayOff = false, panelManaged = false, scanoutFlag = true;
+  const char *panelState = "unmanaged";
+  dpuSlicesSleepStatus(&started, &displayOff, &panelManaged, &panelState, &scanoutFlag);
+  const panel::SleepStatus st = panel::readSleepStatus(sleepLoad);
+  const char *displayPower = panelManaged ? (displayOff ? "off" : "on")
+                                          : (displayOff ? "off" : "unmanaged");
+  const char *scanoutState = "unknown";
+  if (started) scanoutState = scanoutFlag ? "running" : "stopped";
+  else if (st.intfRead) scanoutState = ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u)) ? "running" : "stopped";
+  else if (st.gccOk && st.dispccRead && !st.gdscPowered) scanoutState = "stopped";
+  char body[245];
+  panel::formatSleepStatus(body, sizeof(body), seq, displayPower, panelState, scanoutState, st);
+  note("%s", body);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the report
@@ -590,6 +641,8 @@ bool PianoDpu::start(IOService *provider)
          gArgs.level >= 2 ? "; then B1b (piano-dpu=2): the flips of piano-dpu-flip" : "");
   else note("level 1: loads only, nothing written%s", gArgs.level >= 2 ? "; then B1b (piano-dpu=2): the flips of piano-dpu-flip" : "");
   setProperty("piano-dpu", gArgs.level, 32);
+  mapSleepPages();
+  setProperty("IOPlatformSleepAction", 90000u, 32);
   dpuSlicesReadArgs();   // the survey may consult these options as soon as its thread runs
   thread_t t = nullptr;
   if (kernel_thread_start(&PianoDpu::thread, this, &t) != KERN_SUCCESS) {
@@ -607,8 +660,15 @@ IOReturn PianoDpu::callPlatformFunction(const OSSymbol *name, bool wait, void *p
 {
   IOReturn result = kIOReturnUnsupported;
   if (flipFunction(name, p1, p2, &result)) return result;
+  if (vsyncFunction(name, p1, &result)) return result;
   if (name && name->isEqualTo(kPianoDpuScanoutFunction))
     return scanoutRead(static_cast<PianoDpuScanoutRequest *>(p1), static_cast<PianoDpuScanoutDiagnostics *>(p2));
+  if (name && name->isEqualTo("IOPlatformSleepAction")) {
+    IOReturn r = kIOReturnSuccess;
+    dpuSlicesPlatformFunction(name, p1, p2, p3, &r);
+    logSleepEntry();
+    return r;
+  }
   if (dpuSlicesPlatformFunction(name, p1, p2, p3, &result)) return result;
   return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
@@ -672,6 +732,11 @@ void PianoDpu::run()
     reportRefresh(s, r);
     reportPath(s, m, r, summary, sizeof summary);
     if (r.milliHz[0]) setProperty("piano-dpu-refresh-mhz", r.milliHz[0], 64);
+    if (!dpuSlicesWanted()) {
+      const panel::SleepStatus st = panel::readSleepStatus(load);
+      const bool active = st.intfRead && ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u));
+      setProperty("piano-display-scanout", active ? kOSBooleanTrue : kOSBooleanFalse);
+    }
   }
   setProperty("piano-dpu-survey", summary);
   note("summary: %s", summary);

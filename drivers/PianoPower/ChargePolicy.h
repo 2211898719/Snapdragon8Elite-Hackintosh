@@ -126,6 +126,8 @@ typedef struct {
                             * is within 5 mV of that float (released 150 mV below) */
     uint8_t own_bus;       /* piano-power-own-bus (usb-host.md §6.4, Q17; default 0): while PIANO_CHG_IN_OWN_BUS says the bus is our
                             * own boost's (we source VBUS for a USB device), it is no source: decided as nothing attached */
+    uint8_t hv_pdo_step;   /* r9.14 guarded Fixed-9V Source-PDO stepping above RDO operating current (default 0; opt-in with hv_caps):
+                            * steps 1600 -> 2000 -> 2500 mA within SourcePDO headroom, skin/board thermals, and Hard_Reset/sag latch */
 } PianoChargeConfig;
 
 /* writes on, hv off, float off, limit off (80/75 kept for when it is turned on), sleep stop, the stage A ceilings, no steps, the
@@ -196,6 +198,7 @@ typedef struct {
     /* the charger PMIC's Type-C block (PianoPower's level 1 view): a source's Rp is seen, and the current it advertises (0 none,
      * 500 the default, 1500, 3000; ChargerPmic.h rpMilliamps) */
     uint8_t typec_source;
+    uint16_t pd_unmapped_5v_ma;  /* non-contract 5 V RDO object-1 fallback mA when 0x21011 is empty */
     uint32_t rp_ma;
     /* the board thermistors, 0.1 degC: the battery's (joins the pack temperatures), the charger's, the two connectors' */
     int32_t t_ntc_dc, t_chgr_dc, t_conn1_dc, t_conn2_dc;
@@ -239,6 +242,8 @@ typedef struct {
     uint64_t fcc_raise_ms;
     /* 9 V */
     uint8_t hv, hv_pps, hv_qc, hv_renegs, hv_checks;
+    uint8_t hv_icl_relocks;       /* clean-room 9 V USBIN_ICL re-lock counter (rate-limited, <= 3 per attach/gen) */
+    uint64_t hv_icl_relock_ms;
     /* charge/mipps2 ladder: the stage (PIANO_CHG_LAD_*), the source object position the voltage request in force was planned for
      * (0: none; the contract must confirm it), and requests refused because they named no advertised object (saturates) */
     uint8_t ladder, ladder_obj, ladder_refused;
@@ -286,6 +291,15 @@ typedef struct {
     uint8_t kick_stage, kick_count, kick_result;
     uint64_t kick_ms, kick_idle_ms, kick_resumed_ms;
     int32_t kick_ibat_ma;
+    /* r9.14 Fixed-9V smooth skin thermal tier (0=2500, 1=2200, 2=1900, 3=1600 mA) and guarded Source-PDO stepper */
+    uint8_t hv_skin_tier;         /* 0..3 with 1.0 degC cool-down hysteresis */
+    uint8_t hv_pdo_stage;         /* 0=contract (1600), 1=2000 mA probe, 2=pdo cap (<= 2500 mA) */
+    uint8_t hv_pdo_latched;       /* 1=latched to in->contract_ma until >= 10 s physical unplug */
+    uint8_t hv_pdo_latch_reason;  /* 0=none, 1=VBUS<8200mV sag, 2=ADSP ICLReadback clamp, 3=AICL collapse, 4=<10s Hard_Reset */
+    uint8_t hv_pdo_rb_miss;       /* consecutive settled cycles where ICLReadback lagged stepped target */
+    uint8_t hv_pdo_was_stepped;   /* 1 if detach occurred while hv_pdo_stage > 0 (Hard_Reset detector) */
+    uint16_t hv_pdo_verified_ma;  /* highest readback-verified stepped ICL (0 if unstepped/latched) */
+    uint64_t hv_pdo_detach_ms;    /* monotonic detach timestamp for >= 10 s physical unplug vs < 10 s Hard_Reset */
 } PianoChargeState;
 
 #define PIANO_CHG_MAX_WRITES 6
@@ -430,7 +444,10 @@ uint32_t piano_charge_ramp_next(uint32_t from_ma, uint32_t goal_ma);
 uint32_t piano_charge_ramp_back(uint32_t from_ma, uint32_t row_ma);
 /* The input limit's ceiling of the allowlist: icl_cap_ma, or with rp and ramp the larger rp_cap_ma. */
 uint32_t piano_charge_icl_max(const PianoChargeConfig *c);
-uint32_t piano_charge_icl_9v(int cls, uint32_t source_ma);   /* 0: no 9 V row for the class */
+uint32_t piano_charge_icl_9v(int cls, uint32_t source_ma);
+uint32_t piano_charge_hv_skin_cap(uint8_t tier);
+uint32_t piano_charge_fixed9_pdo_cap(uint32_t fixed9_ma);
+uint32_t piano_charge_adapter_ma(const PianoChargeState *s, uint32_t contract_ma, uint32_t source_ma);   /* 0: no 9 V row for the class */
 uint32_t piano_charge_icl_qc3_9v(uint32_t source_ma);        /* HVDCP3 input row, capped at 1600 mA */
 /* cfg.qc: a QC type (HVDCP 5, HVDCP3 6, 3B 7, 3.5 8); its 9 V input row (QC2 1200, QC3 1600) and charge row with cfg.hv_caps (QC2
  * 2600, QC3 3500); 0 for any other type. */

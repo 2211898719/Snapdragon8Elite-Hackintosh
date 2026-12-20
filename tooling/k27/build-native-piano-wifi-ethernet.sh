@@ -18,11 +18,14 @@ mkdir -p "$O/host-tests"
 "$O/host-tests/apple80211_host" || { echo "Error: PianoWifiEthernet host tests failed (apple80211_host)" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/iouc_host.cpp" -o "$O/host-tests/iouc_host"
 "$O/host-tests/iouc_host" || { echo "Error: PianoWifiEthernet host tests failed (iouc_host)" >&2; exit 1; }
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/NwAwdlProto.c" -o "$O/host-tests/NwAwdlProto.o"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/awdl_host.cpp" "$O/host-tests/NwAwdlProto.o" -o "$O/host-tests/awdl_host"
+"$O/host-tests/awdl_host" || { echo "Error: PianoWifiEthernet host tests failed (awdl_host)" >&2; exit 1; }
 python3 "$D/tooling/k27/build-native-kext.py" PianoWifiEthernet "$D/drivers/PianoWifi/PianoWifiEthernet.cpp" \
   "$D/tooling/k27/NativeKextGlue.cpp" -I "$K/out/x12377/inc-net-piano" --obj "${K27_OBJ:-k27-native-obj}"
 # PianoWifi80211's entries run on a requesting process's kernel stack (the ioctl, airportd's: 16 KiB with the syscall's and the
 # network stack's frames above ours) and on thread calls: at most 3 KiB of our own frames each.
-for entry in filterIoctl attachTick scanDoneTick reportTick sysctlAccept; do
+for entry in filterIoctl attachTick scanDoneTick reportTick sysctlAccept awdlIfIoctl awdlIfOutput awdlStatsSysctl; do
   python3 "$D/tooling/k27/check-kext-stack.py" "$O/PianoWifiEthernet.o" "$entry" --max 3072 --brief --indirect userIn,userOut >&2
 done
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
@@ -32,4 +35,4 @@ KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
   --library-prefix __ZN19IOEthernetInterface --library-prefix __ZNK18IONetworkInterface \
   --library-prefix __ZNK19IOEthernetInterface --library-prefix __ZTV18IONetworkInterface \
   --library-prefix __ZTV19IOEthernetInterface --library-prefix __ZTV19IONetworkController \
-  --library-prefix __ZTV20IOEthernetController --library-prefix _piano_wifi_net_ --library-prefix _piano_wifi_assoc_ --library-prefix _piano_wifi_user_control | cut -c1-160 >&2
+  --library-prefix __ZTV20IOEthernetController --library-prefix __ZN18IOBasicOutputQueue --library-prefix __ZTV18IOBasicOutputQueue --library-prefix _piano_wifi_net_ --library-prefix _piano_wifi_assoc_ --library-prefix _piano_wifi_user_control | cut -c1-160 >&2

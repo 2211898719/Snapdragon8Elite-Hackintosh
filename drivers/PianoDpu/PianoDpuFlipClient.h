@@ -17,11 +17,41 @@
 // NativeGopDisplay calls it from its copy thread, after the GPU's fence wait (native-gop-display-flip=1).
 #ifndef PIANO_DPU_FLIP_CLIENT_H
 #define PIANO_DPU_FLIP_CLIENT_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define kPianoDpuServiceClass "PianoDpu"
 #define kPianoDpuFlipFunction "PianoDpuFlip"
-#define kPianoDpuFlipVersion 1u
+#define kPianoDpuFlipVersion 4u
+
+// Hardware vsync subscription and vblank keep-alive for NativeGopDisplay. Non-blocking; safe to call from the
+// work loop or swap path while a flip waits. Callback runs in primary interrupt context with PianoDpu's IRQ lock held.
+#define kPianoDpuVsyncFunction "PianoDpuVsync"
+#define kPianoDpuVsyncVersion 1u
+constexpr uint32_t kPianoDpuVsyncDefaultIdleFrames = 60;  // ~500 ms at 120 Hz (DRM vblank off delay)
+
+enum PianoDpuVsyncOp : uint32_t {
+  kPianoDpuVsyncRegister = 0,   // set/clear primary-IRQ callback and query state
+  kPianoDpuVsyncActivity = 1,   // mark display active: keep INTF1 vsync IRQ on for idleFrames (0 -> default)
+  kPianoDpuVsyncDisable = 2,    // clear keep-alive (e.g. display off or teardown)
+  kPianoDpuVsyncQuery = 3,      // read latest (timestampAbs, seq, irqLive, active) without mutating state
+};
+
+typedef void (*PianoDpuVsyncCallback)(void *context, uint64_t timestampAbs, uint64_t seq);
+
+struct PianoDpuVsyncRequest {
+  uint32_t size;                // sizeof(PianoDpuVsyncRequest)
+  uint32_t version;             // kPianoDpuVsyncVersion
+  uint32_t op;                  // PianoDpuVsyncOp
+  uint32_t idleFrames;          // for Activity (0 -> kPianoDpuVsyncDefaultIdleFrames)
+  PianoDpuVsyncCallback callback;
+  void *context;
+  // out
+  uint64_t timestampAbs;        // latest hardware vsync mach_absolute_time() (0 if none yet)
+  uint64_t seq;                 // monotonic hardware vsync sequence number
+  uint32_t irqLive;             // 1 if PianoDpu is serving, not paused, and SPI 83 vsync IRQ is live
+  uint32_t active;              // 1 if INTF1 vsync IRQ is currently enabled
+};
 
 // Kernel-only readout for NativeGopDisplay. The callback runs outside the flip lock while the window's
 // surface, wiring and CPU map are held. A null surface selects the boot framebuffer. kIOReturnBusy
@@ -55,8 +85,8 @@ enum PianoDpuFlipResult : uint32_t {
   kPianoDpuFlipOff,           // not serving: piano-dpu-flip below 4, not ready yet, or off for the boot after a failure
   kPianoDpuFlipFormat,        // not 'BGRA' (8-bit): 'RGhA' half float, 'b3a8' and the rest are copied
   kPianoDpuFlipPlanes,        // a planar surface
-  kPianoDpuFlipSize,          // smaller than the panel, or larger than a 32 MiB window
-  kPianoDpuFlipStride,        // row bytes above 0xffff, below the panel's 12800, or not a multiple of 64
+  kPianoDpuFlipSize,          // source ROI or backing does not fit the guarded SMMU window
+  kPianoDpuFlipStride,        // row bytes above 0xffff, below the surface's pixel width, or not a multiple of 64
   kPianoDpuFlipAlign,         // the pixels' offset in the memory is not a multiple of 64
   kPianoDpuFlipMemory,        // the memory could not be prepared, listed (4 KiB pages inside XNU's RAM) or mapped
   kPianoDpuFlipSlots,         // no window free (all are on screen or pending)
@@ -80,11 +110,21 @@ struct PianoDpuFlipRequest {
   uint32_t format;            // the IOSurface pixel format, e.g. 'BGRA'
   uint32_t planes;            // its plane count (0 or 1 for 'BGRA')
   uint32_t copyUs;            // the caller's mean copy time so far (0: unknown): what a flip saves, for PianoDpu's log
+  // Full-panel source ROI; zero width/height keeps the legacy native request.
+  uint32_t sourceX, sourceY, sourceWidth, sourceHeight;
   // out
   uint32_t result;            // PianoDpuFlipResult
   uint32_t latchUs;           // flush to latch
   uint32_t workUs;            // the CPU time of the flip itself (map, clean, program)
+  uint32_t latched;           // 1 only after a new target latched; 0 for a reshow
+  uint64_t latchTimeAbs;      // mach_absolute_time() of the hardware vsync IRQ that latched this flip (0 if reshow/polled)
+  uint64_t latchSeq;          // hardware vsync sequence number at latch (0 if none)
 };
+
+inline bool pianoDpuFlipResultFits(uint32_t bytes)
+{
+  return bytes >= offsetof(PianoDpuFlipRequest, result) + sizeof(uint32_t);
+}
 
 inline const char *pianoDpuFlipResultName(uint32_t r)
 {

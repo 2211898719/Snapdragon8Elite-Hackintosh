@@ -15,9 +15,10 @@
 #include "BitI2c.h"
 #include "CmdDb.h"
 #include "HidDescriptors.h"
+#include "PianoMt2.h"
 #include "CoverPower.h"
 #include "HallSim.h"
-#include "../../PianoBacklight/PianoBacklightClient.h"
+#include "../PianoBacklight/PianoBacklightClient.h"
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -1556,6 +1557,266 @@ static void testHallSim()
   }
 }
 
+
+static void testMt2Trackpad()
+{
+  using namespace pianokeyboard::mt2;
+
+  struct DecodedContact {
+    int16_t x13, y13;
+    uint8_t finger, stage, major, minor, size, pressure, mtId, angle;
+  };
+  struct DecodedReport {
+    uint8_t reportId, tracking, frameId, button;
+    uint32_t ts21;
+    std::vector<DecodedContact> contacts;
+  };
+  auto signExt13 = [](uint32_t v) -> int16_t { return int16_t(int32_t(v << 19) >> 19); };
+  auto decodeMt2 = [&](const uint8_t *rep, uint32_t len) -> DecodedReport {
+    DecodedReport d{};
+    CHECK(len >= kHeaderBytes + kFrameHeaderBytes);
+    CHECK((len - kHeaderBytes - kFrameHeaderBytes) % kContactBytes == 0);
+    d.reportId = rep[0];
+    d.tracking = rep[7];
+    d.frameId = rep[8];
+    d.button = rep[9] & 1u;
+    d.ts21 = (uint32_t(rep[9]) >> 3) | (uint32_t(rep[10]) << 5) | (uint32_t(rep[11]) << 13);
+    const unsigned n = (len - kHeaderBytes - kFrameHeaderBytes) / kContactBytes;
+    for (unsigned idx = 0; idx < n; ++idx) {
+      const uint8_t *cp = rep + kHeaderBytes + kFrameHeaderBytes + idx * kContactBytes;
+      const uint32_t w = le32(cp);
+      DecodedContact dc{};
+      dc.x13 = signExt13(w & 0x1fffu);
+      dc.y13 = signExt13((w >> 13) & 0x1fffu);
+      dc.finger = uint8_t((w >> 26) & 7u);
+      dc.stage = uint8_t((w >> 29) & 7u);
+      dc.major = cp[4];
+      dc.minor = cp[5];
+      dc.size = cp[6];
+      dc.pressure = cp[7];
+      dc.mtId = cp[8] & 0x0fu;
+      dc.angle = uint8_t(cp[8] >> 5);
+      d.contacts.push_back(dc);
+    }
+    return d;
+  };
+
+  // 1. 84-byte MIT descriptor parses cleanly.
+  {
+    std::map<int, unsigned> in, out;
+    int depth = 0;
+    parse(kDescriptor, sizeof kDescriptor, in, out, &depth);
+    CHECK(sizeof kDescriptor == 84u);
+    CHECK(depth == 0 && in[kReportId] == 56u && in[kVendorReportId] == 2040u);
+    CHECK(kDescriptor[10] == 0x85u && kDescriptor[11] == kReportId);
+    CHECK(kDescriptor[64] == 0x85u && kDescriptor[65] == kVendorReportId);
+  }
+
+  // 2. All 11 features + 0xD9 94x42 mm + 74-byte 0xDB + set/get toggles + actuator/force writes.
+  {
+    Mt2Features feat;
+    uint8_t buf[kMaxFeatureBytes] = {};
+    uint32_t n = 0;
+    CHECK(feat.get(0x00u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 2u && buf[1] == 1u);
+    CHECK(feat.get(0x02u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 2u && buf[1] == 1u);
+    CHECK(feat.get(0xc8u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 2u && buf[1] == 8u);
+    CHECK(feat.get(0xd1u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 2u && buf[1] == kFamilyId);
+    CHECK(feat.get(0xd3u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 13u && buf[1] == 1u && buf[2] == kRows && buf[3] == kColumns);
+    CHECK(feat.get(0xd0u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 16u && buf[0] == 0xd0u);
+    CHECK(feat.get(0xa1u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 7u && buf[0] == 0xa1u);
+    CHECK(feat.get(0x7fu, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 5u && buf[1] == 0u && buf[4] == 0u);
+    CHECK(feat.get(0xd9u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 17u);
+    CHECK(le32(buf + 1) == 9400u && le32(buf + 5) == 4200u);
+    CHECK(int16_t(le16(buf + 9)) == -4700 && int16_t(le16(buf + 11)) == 2900);
+    CHECK(int16_t(le16(buf + 13)) == 4700 && int16_t(le16(buf + 15)) == 7100);
+    CHECK(feat.get(0xdbu, buf, 74u, n) == Mt2Features::GetStatus::ok && n == 74u && buf[0] == 0xdbu && buf[1] == 0x01u);
+    CHECK(feat.get(0xdbu, buf, 73u, n) == Mt2Features::GetStatus::shortBuffer);
+    CHECK(feat.get(0xd9u, buf, 4u, n) == Mt2Features::GetStatus::shortBuffer);
+    CHECK(feat.get(0xfeu, buf, sizeof buf, n) == Mt2Features::GetStatus::unknown);
+
+    bool changed = false;
+    const uint8_t selD9[2] = {0x01u, 0xd9u};
+    CHECK(feat.set(0x01u, selD9, sizeof selD9, changed) && !changed);
+    CHECK(feat.get(0x01u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 5u && buf[1] == 0xd9u && le16(buf + 3) == 16u);
+    const uint8_t selDb1[1] = {0xdbu};
+    CHECK(feat.set(0x01u, selDb1, sizeof selDb1, changed) && !changed && feat.query == 0xdbu);
+    CHECK(feat.get(0x01u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && n == 5u && le16(buf + 3) == 73u);
+
+    const uint8_t off2[2] = {0x02u, 0x00u};
+    CHECK(feat.set(0x02u, off2, sizeof off2, changed) && changed && !feat.enabled);
+    CHECK(feat.get(0x02u, buf, sizeof buf, n) == Mt2Features::GetStatus::ok && buf[1] == 0u);
+    const uint8_t on1[1] = {0x01u};
+    CHECK(feat.set(0x00u, on1, sizeof on1, changed) && changed && feat.enabled);
+    const uint8_t on2[2] = {0x00u, 0x02u};
+    CHECK(feat.set(0x00u, on2, sizeof on2, changed) && !changed && feat.enabled);
+    const uint8_t off1[1] = {0x00u};
+    CHECK(feat.set(0x02u, off1, sizeof off1, changed) && changed && !feat.enabled);
+    CHECK(feat.set(0x00u, on1, sizeof on1, changed) && changed && feat.enabled);
+    const uint8_t hapticWrite[4] = {0xf1u, 0x01u, 0x02u, 0x03u};
+    CHECK(feat.set(0xf1u, hapticWrite, sizeof hapticWrite, changed) && !changed && feat.enabled);
+  }
+
+  // 3. Exact 94 x 42 mm isotropy (10 mm along X and Y both yield 500 LSB at 0.02 mm/LSB).
+  {
+    CHECK(Mt2Encoder::toX13(0) == -2350 && Mt2Encoder::toX13(int32_t(kTouchXMax)) == 2350);
+    CHECK(Mt2Encoder::toY13(0) == 1050 && Mt2Encoder::toY13(int32_t(kTouchYMax)) == -1050);
+    const int32_t dx = Mt2Encoder::toX13(340) - Mt2Encoder::toX13(0);
+    const int32_t dy = Mt2Encoder::toY13(0) - Mt2Encoder::toY13(508);
+    CHECK(dx >= 499 && dx <= 501 && dy >= 499 && dy <= 501);
+  }
+
+  // 4. TpAssembler: 1..3 packets, 4..5 finger continuations, tail timeout & dropped tail recovery.
+  {
+    TpAssembler asmbl;
+    uint8_t pkt1[kTouchpadBytes], pkt2[kTouchpadBytes];
+    TpFrame f{};
+    constexpr uint8_t kT = 1u | 2u | 4u;
+
+    report(pkt1, 1u, {{kT, 10u, 100u, 200u}, {kT, 11u, 500u, 600u}, {kT, 12u, 900u, 1000u}}, 5u);
+    CHECK(!asmbl.feed(pkt1, 10000ull, f) && asmbl.expectingTail());
+    report(pkt2, 0u, {{kT, 13u, 1500u, 1200u}, {kT, 14u, 2500u, 1800u}}, 0u);
+    CHECK(asmbl.feed(pkt2, 12000ull, f) && !asmbl.expectingTail());
+    CHECK(f.count == 5u && f.buttons == 1u && asmbl.assembledMulti() == 1u);
+    for (unsigned idx = 0; idx < 5u; ++idx) CHECK(f.c[idx].id == 10u + idx && f.c[idx].tip);
+
+    report(pkt1, 0u, {{kT, 1u, 100u, 100u}, {kT, 2u, 200u, 200u}, {kT, 3u, 300u, 300u}}, 4u);
+    CHECK(!asmbl.feed(pkt1, 20000ull, f));
+    report(pkt2, 0u, {{kT, 8u, 400u, 400u}, {kT, 9u, 800u, 800u}}, 2u);
+    CHECK(asmbl.feed(pkt2, 22000ull, f) && !asmbl.expectingTail());
+    CHECK(asmbl.droppedTails() == 1u && f.count == 2u && f.c[0].id == 8u && f.c[1].id == 9u);
+
+    report(pkt1, 0u, {{kT, 1u, 100u, 100u}, {kT, 2u, 200u, 200u}, {kT, 3u, 300u, 300u}}, 4u);
+    CHECK(!asmbl.feed(pkt1, 30000ull, f));
+    report(pkt2, 0u, {{0u, 0u, 0u, 0u}}, 0u);
+    CHECK(asmbl.feed(pkt2, 50000ull, f) && !asmbl.expectingTail());
+    CHECK(asmbl.expiredTails() == 1u && f.count == 0u);
+  }
+
+  // 5. TpPacer: zero drops, backward-anchored tpCount>=2 spacing, clamping, tight burst monotonicity.
+  {
+    TpPacer pacer;
+    pacer.configure(kDefaultIntervalUs);
+    uint64_t ts[8] = {};
+    pacer.pace(1u, 100000ull, ts);
+    CHECK(ts[0] == 100000ull);
+
+    pacer.pace(2u, 118000ull, ts);
+    CHECK(ts[0] == 118000ull - kDefaultIntervalUs && ts[1] == 118000ull);
+
+    pacer.pace(2u, 618000ull, ts);
+    CHECK(ts[0] == 618000ull - kDefaultIntervalUs && ts[1] == 618000ull);
+
+    pacer.pace(2u, 619500ull, ts);
+    CHECK(ts[0] >= 619000ull && ts[1] >= ts[0] + 1000ull);
+
+    pacer.advanceTo(630000ull);
+    pacer.pace(1u, 630200ull, ts);
+    CHECK(ts[0] == 631000ull);
+  }
+
+  // 6. Mt2Encoder: MAKE->TOUCH->BREAK->OUT->EMPTY, tickWaitMs, RR IDs, 20mm jump, sticky palm, OOR guard, resetRelease, ts21 wrap.
+  {
+    Mt2Encoder enc;
+    uint8_t rep[kMaxReportBytes] = {};
+    TpFrame f{};
+    f.count = 1u;
+    f.c[0] = {5u, true, true, true, 1600, 1068};
+
+    uint32_t len = enc.encodeFrame(f, 1000000ull, rep);
+    DecodedReport d = decodeMt2(rep, len);
+    CHECK(d.reportId == kReportId && d.frameId == kFrameId && d.tracking == 0x03u);
+    CHECK(d.contacts.size() == 1u && d.contacts[0].stage == kStageMake && d.contacts[0].mtId == 1u);
+    CHECK(!enc.needsTick() && enc.tickWaitMs(1001000ull) == 0u);
+
+    f.c[0].x = 1620;
+    len = enc.encodeFrame(f, 1009000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.size() == 1u && d.contacts[0].stage == kStageTouch && d.contacts[0].mtId == 1u);
+
+    // >20 mm jump in one frame (~23.5 mm for 800 X counts) breaks ID 1 and makes ID 2.
+    f.c[0].x = 2420;
+    len = enc.encodeFrame(f, 1018000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(enc.stats().jumps == 1u && d.contacts.size() == 2u);
+    CHECK(d.contacts[0].stage == kStageBreak && d.contacts[0].mtId == 1u);
+    CHECK(d.contacts[1].stage == kStageMake && d.contacts[1].mtId == 2u);
+    CHECK(enc.needsTick() && enc.tickWaitMs(1019000ull) == 7u);
+
+    // Next tick sends OUT for ID 1 and maintains TOUCH for ID 2.
+    len = enc.tick(1026000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.size() == 2u && d.contacts[0].stage == kStageOut && d.contacts[1].stage == kStageTouch);
+    CHECK(!enc.needsTick());
+
+    // OOR tip=true must be dropped without moving/creating a track; OOR tip=false cleanly breaks live track at last valid coords.
+    f.c[0] = {9u, true, true, true, int32_t(kTouchXMax) + 10, 500};
+    len = enc.encodeFrame(f, 1035000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(enc.stats().oorDropped == 1u && d.contacts.size() == 1u && d.contacts[0].mtId == 2u && d.contacts[0].stage == kStageBreak);
+    len = enc.tick(1043000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.size() == 1u && d.contacts[0].stage == kStageOut && enc.needsTick());
+    len = enc.tick(1051000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.empty() && d.tracking == 0x02u && !enc.needsTick() && enc.tickWaitMs(1052000ull) == 0u && !enc.busy());
+
+    // OOR tip=false cleanly lifts an active finger at its prior position.
+    f.c[0] = {7u, true, true, true, 1600, 1068};
+    enc.encodeFrame(f, 1060000ull, rep);
+    f.c[0] = {7u, false, true, true, 5000, 500};
+    len = enc.encodeFrame(f, 1069000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.size() == 1u && d.contacts[0].stage == kStageBreak && d.contacts[0].x13 == Mt2Encoder::toX13(1600));
+    enc.tick(1077000ull, rep);
+    enc.tick(1085000ull, rep);
+
+    // Round-robin IDs 1..15 (already used 1, 2, 3 above; next 15 touches cycle 4..15 then 1..3).
+    for (uint8_t step = 0; step < 15u; ++step) {
+      f.count = 1u;
+      f.c[0] = {uint8_t(20u + step), true, true, true, 1000, 1000};
+      len = enc.encodeFrame(f, 1100000ull + uint64_t(step) * 30000ull, rep);
+      d = decodeMt2(rep, len);
+      const uint8_t wantId = uint8_t((3u + step) % kLiveIds + 1u);
+      CHECK(d.contacts.size() == 1u && d.contacts[0].mtId == wantId);
+      f.count = 0u;
+      enc.encodeFrame(f, 1109000ull + uint64_t(step) * 30000ull, rep);
+      enc.tick(1117000ull + uint64_t(step) * 30000ull, rep);
+      enc.tick(1125000ull + uint64_t(step) * 30000ull, rep);
+    }
+
+    // Sticky palm + button + resetRelease + backward clock bump & ts21 wrap.
+    f.count = 1u;
+    f.buttons = 1u;
+    f.c[0] = {40u, true, true, false, 1600, 1068};
+    len = enc.encodeFrame(f, 2000000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.button == 1u && d.contacts[0].finger == kFingerPalm);
+    f.c[0].confident = true;
+    len = enc.encodeFrame(f, 1995000ull, rep);  // bogus backward host time -> bumped
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts[0].finger == kFingerPalm && enc.stats().timestampBumps >= 1u);
+
+    len = enc.resetRelease(2005000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.button == 0u && d.contacts.size() == 1u && d.contacts[0].stage == kStageBreak);
+    len = enc.tick(2013000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.size() == 1u && d.contacts[0].stage == kStageOut);
+    len = enc.tick(2021000ull, rep);
+    d = decodeMt2(rep, len);
+    CHECK(d.contacts.empty() && !enc.busy());
+  }
+
+  // Legacy fallback Pointer remains intact when mt2=0.
+  {
+    Pointer legacyPtr(legacy());
+    uint8_t legacyOut[2][kPointerBytes];
+    uint8_t tp1[kTouchpadBytes];
+    touchpad(tp1, 0, {{1 | 2 | 4, 1, 1000, 1000}});
+    CHECK(legacyPtr.touch(tp1, 0, legacyOut) == 0);
+  }
+}
+
 int main(int argc, char **argv)
 {
   bool noFirmware = false;
@@ -1590,6 +1851,7 @@ int main(int argc, char **argv)
   testCoverInputRelease();
   testHallDebounce();
   testHallSim();
+  testMt2Trackpad();
   if (failures) {
     std::printf("keyboard_host: %d failure(s)\n", failures);
     return 1;

@@ -21,20 +21,22 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 P=$D/drivers/PianoWifi; O=$D/out/native-kexts/PianoWifi
 mkdir -p "$O/host-tests"
 "$D/drivers/include/tests/run.sh"   # PianoWcnRails.h: the rails shared with PianoBluetooth (docs/drivers/bluetooth.md section 7)
-# WifiQrtr.c (the copy of PianoPower's QRTR codec) is a C source: the level 5 test links its object.
+# WifiQrtr.c (the copy of PianoPower's QRTR codec) and NwAwdlProto.c (clean-room AWDL protocol engine) are C sources.
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/WifiQrtr.c" -o "$O/host-tests/WifiQrtr.o"
-for t in user_control_host wifi_host bringup_host qmi_host wmi_host assoc_host profile_host sta_host dp_host net_host phy_host ba_host; do
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/NwAwdlProto.c" -o "$O/host-tests/NwAwdlProto.o"
+for t in user_control_host wifi_host bringup_host qmi_host wmi_host assoc_host profile_host sta_host dp_host net_host phy_host ba_host awdl_host; do
   EXTRA=; [ "$t" = qmi_host ] && EXTRA="$O/host-tests/WifiQrtr.o"
+  [ "$t" = awdl_host ] && EXTRA="$O/host-tests/NwAwdlProto.o"
   "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/$t.cpp" $EXTRA -o "$O/host-tests/$t"
   "$O/host-tests/$t" || { echo "Error: PianoWifi host tests failed ($t)" >&2; exit 1; }
 done
 # FatVolume.c must stay the byte-for-byte copy of PianoPower's (but for its provenance line), which PianoPower never has to change.
 for f in FatVolume.c FatVolume.h; do
   diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
-    || { echo "Error: package/PianoWifi/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
+    || { echo "Error: drivers/PianoWifi/$f has drifted from drivers/PianoPower/$f" >&2; exit 1; }
 done
 python3 "$D/tooling/k27/build-native-kext.py" PianoWifi "$P/PianoWifi.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
-  "$P/WifiFirmware.c" "$P/FatVolume.c" "$P/WifiQrtr.c" "$P/WifiProfileFile.c" -I "$P" --obj "${K27_OBJ:-k27-native-obj}"
+  "$P/WifiFirmware.c" "$P/FatVolume.c" "$P/WifiQrtr.c" "$P/WifiProfileFile.c" "$P/NwAwdlProto.c" -I "$P" --obj "${K27_OBJ:-k27-native-obj}"
 # The ladder's own frames stay well inside its 16 KiB kernel stack (boots 10c, 10d and 10d-ctl, 2026-11-14, overflowed it as level
 # 6 began, with about 16 KiB of them: whole-object resets inlined into level 6, now renew() in place): at most 6 KiB from each
 # thread's entry, the function-pointer targets of the I/O tables, the hooks and en0's callbacks included (an over-estimate).

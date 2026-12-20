@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "PianoMca.h"
+#include "PianoMcaScan_v2.h"
 
 #define NO_CYCLE 0xffu
 #define ONLINE_UV 4000000    /* a bus above 4 V: a source is attached */
@@ -59,12 +60,31 @@ static int one_byte(unsigned field)
     return field == McaChargeEnable || field == McaInputSuspend || field == McaAiclEnable || field == McaCpState || field == McaCcToggle;
 }
 
+static uint32_t pd_read_wire_prop(const PianoMca *m, uint32_t os3_prop)
+{
+    if (os3_prop < PIANO_MCA_SCAN_RANGE_START) return os3_prop;
+    const uint32_t mapped = piano_mca_pd_read_id((PianoMcaAbi)m->abi, os3_prop);
+    return mapped ? mapped : os3_prop;
+}
+
+static uint32_t pd_write_wire_prop(const PianoMca *m, uint32_t os3_prop)
+{
+    if (os3_prop < PIANO_MCA_SCAN_RANGE_START) return os3_prop;
+    if (m->abi_guarded && !piano_mca_abi_allows_writes((PianoMcaAbi)m->abi)) return 0u;
+    const uint32_t mapped = piano_mca_pd_id((PianoMcaAbi)m->abi, os3_prop);
+    return mapped ? mapped : (m->abi_guarded ? 0u : os3_prop);
+}
+
 void piano_mca_init(PianoMca *m, unsigned policy, int hv_allowed)
 {
     zero(m, sizeof *m);
     m->cursor = NO_CYCLE;
     m->policy = policy ? 1 : 0;
     m->hv_allowed = policy && hv_allowed;
+    m->abi = PIANO_MCA_ABI_OS3;
+    m->pdo_fmt = PIANO_MCA_PDO_FMT_NONE;
+    m->abi_guarded = 0u;
+    m->hv_fault_latched = 0u;
 }
 
 static void reset_attach(PianoMca *m)
@@ -86,6 +106,10 @@ void piano_mca_link(PianoMca *m, int up)
     m->pdos = 0;
     m->settled = 0;
     m->late_pending = 0;   /* an answer from before the link belongs to another generation */
+    m->late_wire_property = 0;
+    m->hv_fault_latched = 0;
+    if (m->scan) piano_mca_scan_reset(m->scan);
+    if (m->abi_guarded) {m->abi = PIANO_MCA_ABI_UNKNOWN; m->pdo_fmt = PIANO_MCA_PDO_FMT_NONE;}
     if (!up) {m->pan_enable = 0; return;}
     m->links++;
     m->icl_set = m->fcc_set = 0;   /* a started firmware is on its defaults */
@@ -110,7 +134,7 @@ static void skip_to_wanted(PianoMca *m)
 
 void piano_mca_refresh(PianoMca *m)
 {
-    if (m->cursor != NO_CYCLE) {m->refresh_wanted = 1; return;}
+    if (m->cursor != NO_CYCLE || (m->scan && m->scan->active)) {m->refresh_wanted = 1; return;}
     m->cursor = 0;
     skip_to_wanted(m);
 }
@@ -142,6 +166,29 @@ void piano_mca_allow_cp(int pps, int qc) {gCpPps = (uint8_t)(pps != 0); gCpQc = 
 
 int piano_mca_write_allowed_for(const PianoMca *m, uint32_t property, uint32_t value, uint8_t bytes)
 {
+    if (property >= PIANO_MCA_SCAN_RANGE_START && m->abi_guarded) {
+        if (!piano_mca_abi_allows_writes((PianoMcaAbi)m->abi)) return 0;
+        if (property == PIANO_MCA_PD_FIXED && value != 5000u) {
+            if (m->hv_fault_latched || value != 9000u || bytes != 4u || !m->hv_allowed) return 0;
+            if (!piano_mca_has(m, McaPdos) || m->pdos < 2u ||
+                m->pdo[0][0] != 5000u || m->pdo[0][1] != 5000u || m->pdo[0][2] < 500u ||
+                piano_mca_pdo_fixed(m, 9000u) < 500u)
+                return 0;
+            if (!piano_mca_has(m, McaDataRole) || (m->value[McaDataRole] != 1 && m->value[McaDataRole] != 2))
+                return 0;
+            if (!piano_mca_has(m, McaPdState) ||
+                !piano_mca_pd_sink_ready((PianoMcaAbi)m->abi, m->value[McaPdState],
+                                         piano_mca_has(m, McaOtgBoost) ? m->value[McaOtgBoost] : 0,
+                                         piano_mca_has(m, McaTypecMode) ? m->value[McaTypecMode] : 0,
+                                         piano_mca_has(m, McaType) ? m->value[McaType] : 0, 1u << 28))
+                return 0;
+            if ((piano_mca_has(m, McaOtgPlugin) && m->value[McaOtgPlugin] != 0) ||
+                (piano_mca_has(m, McaOtgBoost) && m->value[McaOtgBoost] != 0))
+                return 0;
+        } else if (property == PIANO_MCA_PPS && m->hv_fault_latched) {
+            return 0;
+        }
+    }
     if (!m->external) return piano_mca_write_allowed(property, value, bytes);
     switch (property) {
     case PIANO_MCA_ICL:
@@ -170,6 +217,40 @@ void piano_mca_allow_mipps(PianoMca *m, PianoMcaAux *aux)
     if (aux) zero(aux, sizeof *aux);
     if (m->aux && m->aux->in_flight) m->in_flight = 0;   /* withdrawn mid-request: the answer, if it comes, is ignored */
     m->aux = aux;
+}
+
+void piano_mca_allow_scan(PianoMca *m, struct PianoMcaScan *scan)
+{
+    if (m->scan && m->scan->in_flight) m->in_flight = 0;
+    if (scan) {
+        piano_mca_scan_reset(scan);
+        m->abi_guarded = 1u;
+        m->abi = PIANO_MCA_ABI_UNKNOWN;
+        m->pdo_fmt = PIANO_MCA_PDO_FMT_NONE;
+    }
+    m->scan = scan;
+}
+
+int piano_mca_scan_start(PianoMca *m)
+{
+    if (!m->scan || m->scan->active) return -1;
+    piano_mca_scan_reset(m->scan);
+    m->scan->active = 1;
+    return 0;
+}
+
+void piano_mca_set_abi(PianoMca *m, uint8_t abi, uint8_t pdo_fmt)
+{
+    if (!m) return;
+    m->abi_guarded = 1u;
+    m->abi = abi <= PIANO_MCA_ABI_PENDING_SETTLE ? abi : PIANO_MCA_ABI_UNKNOWN;
+    m->pdo_fmt = pdo_fmt;
+}
+
+void piano_mca_set_hv_fault(PianoMca *m, int faulted)
+{
+    if (!m) return;
+    m->hv_fault_latched = faulted ? 1u : 0u;
 }
 
 int piano_mca_aux_allowed(int write, uint32_t property, const uint8_t *data, uint32_t len)
@@ -242,15 +323,16 @@ uint32_t piano_mca_next(PianoMca *m, uint8_t out[PIANO_MCA_REQUEST_BYTES])
     while (m->queued && m->cursor == NO_CYCLE) {
         const uint32_t property = m->queue[0].property, value = m->queue[0].value;
         const uint8_t bytes = m->queue[0].bytes;
-        if (m->policy && piano_mca_write_allowed_for(m, property, value, bytes)) {
+        const uint32_t wire_prop = pd_write_wire_prop(m, property);
+        if (m->policy && wire_prop && piano_mca_write_allowed_for(m, property, value, bytes)) {
             zero(out, PIANO_MCA_REQUEST_BYTES);
             header(out, PIANO_MCA_OWNER, PIANO_MCA_OP_WRITE);
-            put32(out + 12, property);
+            put32(out + 12, wire_prop);
             put32(out + 16, ++m->seq);
             if (bytes == 1) out[20] = (uint8_t)value;
             else if (bytes == 16) for (unsigned w = 0; w < 4; ++w) put32(out + 20 + 4 * w, kOtgConfig[w]);
             else put32(out + 20, value);
-            m->sent_property = property;
+            m->sent_property = wire_prop;
             m->sent_opcode = PIANO_MCA_OP_WRITE;
             m->in_flight = 1;
             m->sent_write = 1;
@@ -261,15 +343,34 @@ uint32_t piano_mca_next(PianoMca *m, uint8_t out[PIANO_MCA_REQUEST_BYTES])
         for (unsigned i = 1; i < m->queued; ++i) m->queue[i - 1] = m->queue[i];
         m->queued--;
     }
+    if (m->scan && m->scan->active && m->cursor == NO_CYCLE) {
+        const uint32_t prop = piano_mca_scan_prop(m->scan->idx);
+        if (prop) {
+            zero(out, PIANO_MCA_REQUEST_BYTES);
+            header(out, PIANO_MCA_OWNER, PIANO_MCA_OP_READ);
+            put32(out + 12, prop);
+            put32(out + 16, ++m->seq);
+            m->sent_property = prop;
+            m->sent_opcode = PIANO_MCA_OP_READ;
+            m->in_flight = 1;
+            m->scan->in_flight = 1;
+            return PIANO_MCA_REQUEST_BYTES;
+        }
+        m->scan->active = 0;
+        m->scan->done = 1;
+    }
     if (m->cursor == NO_CYCLE || m->cursor >= McaFields) return 0;
-    zero(out, PIANO_MCA_REQUEST_BYTES);
-    header(out, PIANO_MCA_OWNER, PIANO_MCA_OP_READ);
-    put32(out + 12, kFields[m->cursor].property);
-    put32(out + 16, ++m->seq);
-    m->sent_property = kFields[m->cursor].property;
-    m->sent_opcode = PIANO_MCA_OP_READ;
-    m->in_flight = 1;
-    return PIANO_MCA_REQUEST_BYTES;
+    {
+        const uint32_t wire_prop = pd_read_wire_prop(m, kFields[m->cursor].property);
+        zero(out, PIANO_MCA_REQUEST_BYTES);
+        header(out, PIANO_MCA_OWNER, PIANO_MCA_OP_READ);
+        put32(out + 12, wire_prop);
+        put32(out + 16, ++m->seq);
+        m->sent_property = wire_prop;
+        m->sent_opcode = PIANO_MCA_OP_READ;
+        m->in_flight = 1;
+        return PIANO_MCA_REQUEST_BYTES;
+    }
 }
 
 uint32_t piano_mca_pan_next(PianoMca *m, uint8_t out[PIANO_MCA_PAN_REQUEST_BYTES])
@@ -536,6 +637,17 @@ void piano_mca_timeout(PianoMca *m)
         m->aux->done = 1;
         return;
     }
+    if (m->scan && m->scan->in_flight) {
+        m->in_flight = m->scan->in_flight = 0;
+        piano_mca_scan_timeout(m->scan, m->scan->idx);
+        m->scan->idx++;
+        if (m->scan->idx >= PIANO_MCA_SCAN_COUNT) {
+            m->scan->active = 0;
+            m->scan->done = 1;
+            if (m->refresh_wanted && !m->queued) {m->refresh_wanted = 0; piano_mca_refresh(m);}
+        }
+        return;
+    }
     if (m->sent_write) {
         /* the write counts as tried; its result is unknown until its answer comes after all (McaLateWritten) */
         m->in_flight = m->sent_write = 0;
@@ -545,6 +657,7 @@ void piano_mca_timeout(PianoMca *m)
         m->late_pending = 1;
         m->late_seq = m->seq;
         m->late_property = m->queue[0].property;
+        m->late_wire_property = m->sent_property;
         m->late_value = m->queue[0].value;
         m->writes_failed++;
         m->events |= McaEvWrite;
@@ -654,14 +767,15 @@ int piano_mca_receive(PianoMca *m, const uint8_t *data, uint32_t length)
     if (type != PIANO_MCA_TYPE_REQUEST || length != PIANO_MCA_RESPONSE_BYTES) {m->ignored++; return McaIgnored;}
     const uint32_t property = le32(data + 12), retcode = le32(data + 16), seq = le32(data + 20);
     /* the answer to a write the owner's timer gave up on: taken now (the request in flight, if any, has a later sequence) */
-    if (m->late_pending && opcode == PIANO_MCA_OP_WRITE && seq == m->late_seq && property == m->late_property &&
+    const uint32_t late_wire = m->late_wire_property ? m->late_wire_property : m->late_property;
+    if (m->late_pending && opcode == PIANO_MCA_OP_WRITE && seq == m->late_seq && property == late_wire &&
         !(m->in_flight && seq == m->seq)) {
         m->late_pending = 0;
         m->late_answers++;
-        m->last_property = property;
+        m->last_property = m->late_property;
         m->last_value = m->late_value;
         m->last_result = (int32_t)retcode;
-        if (!retcode) taken(m, property, m->late_value);
+        if (!retcode) taken(m, m->late_property, m->late_value);
         return McaLateWritten;
     }
     if (m->aux && m->aux->in_flight && m->in_flight && seq == m->seq && property == m->sent_property && opcode == m->sent_opcode) {
@@ -679,6 +793,20 @@ int piano_mca_receive(PianoMca *m, const uint8_t *data, uint32_t length)
         a->done = 1;
         return McaAuxDone;
     }
+    if (m->scan && m->scan->in_flight && m->in_flight && seq == m->seq && property == m->sent_property &&
+        opcode == PIANO_MCA_OP_READ) {
+        PianoMcaScan *s = m->scan;
+        m->in_flight = s->in_flight = 0;
+        piano_mca_scan_record(s, s->idx, (int32_t)retcode, data + 24, length - 24);
+        s->idx++;
+        if (s->idx >= PIANO_MCA_SCAN_COUNT) {
+            s->active = 0;
+            s->done = 1;
+            if (m->refresh_wanted && !m->queued) {m->refresh_wanted = 0; piano_mca_refresh(m);}
+            return McaScanDone;
+        }
+        return McaAnswer;
+    }
     if (!m->in_flight || seq != m->seq || property != m->sent_property || opcode != m->sent_opcode) {
         m->ignored++;
         m->ignored_answers++;
@@ -691,11 +819,12 @@ int piano_mca_receive(PianoMca *m, const uint8_t *data, uint32_t length)
     }
     if (m->sent_write) {
         m->in_flight = m->sent_write = 0;
+        const uint32_t logical = m->queue[0].property;
         const uint32_t value = m->queue[0].value;
-        m->last_property = property;
+        m->last_property = logical;
         m->last_value = value;
         m->last_result = (int32_t)retcode;
-        if (!retcode) taken(m, property, value);
+        if (!retcode) taken(m, logical, value);
         else m->writes_failed++;
         m->events |= McaEvWrite;
         drop_write(m);
@@ -709,31 +838,20 @@ int piano_mca_receive(PianoMca *m, const uint8_t *data, uint32_t length)
         m->errors++;
         m->valid &= ~(1u << field);
     } else if (field == McaPdos) {
-        m->pdos = 0;
-        zero(m->pdo, sizeof m->pdo);
-        int good = have >= 7 * 12;
-        uint32_t odd = 0;
-        /* charge/mipps2 (MIPPS-RDO.md): every slot at its own position. The source's object n is slot n - 1, also after an empty
-         * slot (a verified MiPPS adapter's vendor objects; the firmware re-requested object 5 or 7 of a 2-object list on 11-24). An
-         * empty slot stays empty; a slot this codec cannot use (outside every PD field) is left empty and marked in bits 8-14 of
-         * value[McaPdos] (the count is bits 0-7); only an unusable first object (vSafe5V) discards the list. */
-        for (unsigned i = 0; good && i < 7; ++i) {
-            const uint32_t lo = le32(payload + 12 * i), hi = le32(payload + 12 * i + 4);
-            uint32_t ma = le32(payload + 12 * i + 8);
-            if (!lo && !hi && !ma) {if (!i) break; continue;}
-            /* a 67 W PPS object (e.g. 3.3-11 V 6.1 A) is still the source's list: at most 5 A of it is ever used */
-            if (m->pdo_clamp && ma > 5000 && ma <= (lo == hi ? 10230u : 6350u)) ma = 5000;
-            if (lo < 3300 || hi < lo || hi > 21000 || !ma || ma > 5000) {
-                if (!i) {good = 0; break;}
-                odd |= 1u << i;
-                continue;
-            }
-            m->pdo[i][0] = lo; m->pdo[i][1] = hi; m->pdo[i][2] = ma;
-            m->pdos = (uint8_t)(i + 1);
+        uint8_t odd8 = 0u, fmt = PIANO_MCA_PDO_FMT_NONE;
+        const int good = have >= 7 * 12;
+        if (good) {
+            piano_mca_decode_pdo_payload(payload, have, m->pdo_fmt, m->pdo_clamp, m->pdo, 0, &m->pdos, &odd8, &fmt);
+            if (!m->pdo_fmt && fmt) m->pdo_fmt = fmt;
+        } else {
+            m->pdos = 0;
+            zero(m->pdo, sizeof m->pdo);
         }
+        const uint32_t odd = odd8;
         if (odd) m->errors++;
-        m->value[field] = good ? (int32_t)(m->pdos | odd << 8) : 0;
-        if (good) m->valid |= 1u << field;
+        const int ok = good && (m->pdos > 0 || !(odd & 1u));
+        m->value[field] = ok ? (int32_t)(m->pdos | odd << 8) : 0;
+        if (ok) m->valid |= 1u << field;
         else {m->pdos = 0; m->valid &= ~(1u << field); m->errors++;}
     } else if (have >= (one_byte(field) ? 1u : 4u)) {
         m->value[field] = one_byte(field) ? payload[0] : (int32_t)le32(payload);

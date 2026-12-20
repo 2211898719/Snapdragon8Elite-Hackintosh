@@ -27,7 +27,7 @@ void *operator new(size_t, void *) noexcept;
 namespace pianowifi {
 
 // A value reset in place. `x = T{}` builds the fresh T on the stack first and copies it over: with Link (the scan list,
-// about 12 KiB) and HttRx (the buffers' addresses, about 13 KiB) inlined into level 6, the ladder's 16 KiB kernel stack
+// about 12 KiB) and HttRx (the buffers' address arrays) inlined into level 6, the ladder's 16 KiB kernel stack
 // overflowed as level 6 began (boots 10c, 10d and 10d-ctl, 2026-11-14: "Invalid kernel stack pointer (probable overflow)" in
 // the mailbox). Every whole-object reset of this package is renew() for that reason.
 template <class T>
@@ -609,7 +609,8 @@ constexpr uint32_t kWmiCmdIdMask = 0xffffffu;
 constexpr uint32_t kWmiTlvLenMask = 0xffffu, kWmiTlvTagShift = 16;
 enum WmiCommand : uint32_t {
   kWmiCmdInit = 0x00001, kWmiCmdStartScan = 0x03001, kWmiCmdStopScan = 0x03002, kWmiCmdScanChanList = 0x03003,
-  kWmiCmdPdevSetParam = 0x04003, kWmiCmdPdevSetHwMode = 0x0401e, kWmiCmdVdevCreate = 0x05001, kWmiCmdVdevDelete = 0x05002,
+  kWmiCmdPdevSetParam = 0x04003, kWmiCmdPdevSetHwMode = 0x0401e, kWmiCmdPdevSetMacConfig = 0x0401f,
+  kWmiCmdVdevCreate = 0x05001, kWmiCmdVdevDelete = 0x05002,
 };
 enum WmiEvent : uint32_t {
   kWmiEvtServiceReady = 0x00001, kWmiEvtReady = 0x00002, kWmiEvtServiceAvailable = 0x00003, kWmiEvtScan = 0x03001,
@@ -624,10 +625,17 @@ enum WmiTag : uint32_t {
   kWmiTagHostMemoryChunk = 0x04c, kWmiTagStartScanCmd = 0x04d, kWmiTagStopScanCmd = 0x04e, kWmiTagChannel = 0x050,
   kWmiTagPdevSetParamCmd = 0x052, kWmiTagVdevCreateCmd = 0x056, kWmiTagVdevDeleteCmd = 0x057,
   kWmiTagVdevTxrxStreams = 0x19b, kWmiTagServiceReadyExtEvent = 0x1ac, kWmiTagVdevDeleteRespEvent = 0x1c2,
-  kWmiTagPdevSetHwModeCmd = 0x203, kWmiTagPdevSetHwModeResp = 0x206, kWmiTagServiceAvailableEvent = 0x22f,
-  kWmiTagPdevBandToMac = 0x24b,
-  kWmiTagServiceReadyExt2Event = 0x334,
+  kWmiTagPdevSetHwModeCmd = 0x203, kWmiTagPdevSetMacConfigCmd = 0x204, kWmiTagPdevSetHwModeResp = 0x206,
+  kWmiTagMacPhyCapabilities = 0x210, kWmiTagHwModeCapabilities = 0x211, kWmiTagSocMacPhyHwModeCaps = 0x212,
+  kWmiTagHalRegCapabilitiesExt = 0x213, kWmiTagSocHalRegCapabilities = 0x214, kWmiTagServiceAvailableEvent = 0x22f,
+  kWmiTagPdevBandToMac = 0x24b, kWmiTagHeRateSet = 0x285,
+  kWmiTagServiceReadyExt2Event = 0x334, kWmiTagMacPhyCapabilitiesExt = 0x36f,
 };
+// WMI_TLV_SERVICE_11AX in wmi_service_ready_event bitmap (4 bits/word, ath12k/wmi.h:2142, wmi.c:679).
+constexpr uint32_t kWmiSvc11ax = 98;
+// WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT (ath12k/wmi.h): the firmware's SNR words are already dBm. Services from 128 on come
+// in WMI_SERVICE_AVAILABLE, 32 bits per word after the segment offset (ath12k_wmi_tlv_services_parser).
+constexpr uint32_t kWmiSvcDb2Dbm = 178, kWmiSvcExtFirst = 128;
 // The resource configuration this chip's firmware wants (its own entry's values; the structure is 72 words after the TLV header,
 // and a firmware of another version may read more of them, which is why the whole structure is written and the words this driver
 // does not set are left zero).
@@ -679,7 +687,10 @@ constexpr uint32_t kScanChannels5[] = {5180, 5200, 5220, 5240, 5745, 5765, 5785,
 constexpr unsigned kScanChannelCount24 = sizeof kScanChannels24 / sizeof kScanChannels24[0];
 constexpr unsigned kScanChannelCount5 = sizeof kScanChannels5 / sizeof kScanChannels5[0];
 constexpr unsigned kScanChannelMax = kScanChannelCount24 + kScanChannelCount5;
-constexpr unsigned kScanEntriesMax = 32;          // how many networks one scan keeps (the rest are counted, not kept)
+// How many networks the list keeps. The firmware sets no bound: it hands the host every beacon and probe answer it hears, and
+// neither its capability events nor its scan command carry a network count. 128 is what the macOS front end and the registry
+// list carry at a few tens of KiB; a full list keeps the strongest networks heard (WifiWmi.h scanAdd).
+constexpr unsigned kScanEntriesMax = 128;
 constexpr unsigned kSsidMax = 32;                 // 802.11: a service set identifier is at most 32 bytes
 // A management frame's status word: a frame with one of these bits set is thrown away, as this firmware's own host does (a
 // frame that failed its check may carry any bytes at all, and a network's address must never come from one).
@@ -703,6 +714,7 @@ constexpr uint32_t kScanWaitMsDefault = 12000;    // how long the scan itself ma
 // regulatory event allows (WMI_SCAN_CHAN_LIST). Its virtual device is never created with an all-zero address either: a host
 // that has none of its own makes a locally administered one. Facts of the same Ubuntu tree (§3), behaviour only.
 constexpr uint32_t kWmiHwModeDbs = 1;             // the mode a single-radio chip of this family is put in
+constexpr uint32_t kWmiFwConfigAsyncSbsBit = 1u << 26;   // async SBS bit in WMI_SERVICE_READY_EXT / WMI_PDEV_SET_MAC_CONFIG
 constexpr uint32_t kWmiPdevParamTxChainMask = 0x01, kWmiPdevParamRxChainMask = 0x02, kWmiPdevParamDynamicBw = 0x0a,
                    kWmiPdevParamPmfQos = 0x22, kWmiPdevParamArpAcOverride = 0x23, kWmiPdevParamMeshMcastEnable = 0x8f;
 // The address a virtual device takes when the firmware reports none: locally administered (bit 1 of the first byte), not a
@@ -758,8 +770,12 @@ enum HttRingId : uint32_t {
 constexpr uint32_t kRxBufEntryWords = 2, kRxDmaDstEntryWords = 8;
 constexpr uint32_t kRxBufRbmFw = 4, kRxBufRbmSw1 = 6;
 constexpr uint32_t kRxBufAddrHiMask = 0xffu, kRxBufRbmShift = 8, kRxBufCookieShift = 12, kRxBufCookieMask = 0xfffffu;
-// How many of each this host makes (the chip's own host uses 2048/4096/1024; the firmware takes the sizes from the messages).
-constexpr uint32_t kRxRefillEntries = 512, kRxMacBufEntries = 512, kRxErrDstEntries = 128, kRxMonStatusEntries = 64;
+// WCN7860 ring sizes from Linux ath12k (erhai-v1.0.2, ATH12K_QMI_MEMORY_MODE_DEFAULT per wifi7/pci.c:168):
+// rx_refill_buf_ring uses rxdma_buf_ring_size=8192 (core.c:57; DP_RXDMA_REFILL_RING_SIZE=2048 in dp.h:215 is rx_buf_size
+// passed to ath12k_dp_tx_htt_rx_filter_setup at dp_htt.c:1245,982-985), rx_mac_buf_ring uses DP_RX_MAC_BUF_RING_SIZE=4096
+// (dp.h:214, dp_rx.c:1713), rxdma_err_dst_ring uses DP_RXDMA_ERR_DST_RING_SIZE=1024 (dp.h:216, dp_rx.c:1725). Monitor-status
+// rings stay at 64 (scan diagnostics only).
+constexpr uint32_t kRxRefillEntries = 8192, kRxMacBufEntries = 4096, kRxErrDstEntries = 1024, kRxMonStatusEntries = 64;
 constexpr uint32_t kRxBufferBytes = 2048, kRxRadios = 2;
 // The scan's diagnostics: the firmware's channel-information event (one at the start and one at the end of every channel visit:
 // its counters of busy and receiving cycles and its noise floor say whether the radio hears anything at all), and its radio
@@ -815,8 +831,20 @@ enum WmiStaTag : uint32_t {
 constexpr uint32_t kRegEventWords = 14, kRegExtEventWords = 78;
 constexpr uint32_t kRegRuleWords = 3, kRegRuleExtWords = 4;
 constexpr uint32_t kRegRuleFlagDisabled = 1u << 0, kRegRuleFlagNoIr = 1u << 1, kRegRuleFlagRadar = 1u << 3,
-                   kRegRuleFlagNoOfdm = 1u << 6, kRegRuleFlagIndoorOnly = 1u << 9;
+                   kRegRuleFlagNoHt40 = 1u << 4, kRegRuleFlagNoOfdm = 1u << 6, kRegRuleFlagNo80Mhz = 1u << 7,
+                   kRegRuleFlagNo160Mhz = 1u << 8, kRegRuleFlagIndoorOnly = 1u << 9, kRegRuleFlagNo20Mhz = 1u << 11;
+constexpr uint32_t kRegPhyBitmapNo11ax = 1u << 5;
 constexpr unsigned kRegRulesMax = 16;             // per band; a country has a handful
+// The event's status word: 0 the country asked for is set; 1 that country is not in the firmware's database, 2 neither is its
+// initial one, 3 a change is not allowed, 4 no memory, 5 another failure. Whatever the status, a refused change leaves the
+// firmware in the domain it had, and the event answering it is not that domain's description.
+constexpr uint32_t kRegStatusPass = 0;
+// The current country (WMI_SET_CURRENT_COUNTRY, the regulatory group's first command; the WCN7860 entry of the Ubuntu tree's
+// hardware table takes this one, not the initial-country command): one structure of two words, the radio and the country's
+// two characters in the low half of the second. The firmware answers with a regulatory event of the new domain.
+constexpr uint32_t kWmiCmdSetCurrentCountry = 0x3a001;
+constexpr uint32_t kWmiTagSetCurrentCountryCmd = 0x25f;
+constexpr uint32_t kCountryWaitMsDefault = 3000;  // for that event (the Ubuntu tree's own wait for a domain update)
 // The channel list (WMI_SCAN_CHAN_LIST): the fixed structure (channel count, flags, radio), then an array of channel
 // structures, each its header and six words: frequency, the two centre frequencies, the information word, and two of
 // regulatory power. The information word: the radio mode (5:0), passive (7), radar (10), HT (11), VHT (12), HE (17). The first
@@ -833,10 +861,12 @@ constexpr uint32_t kWmiModeLegacy5 = 0, kWmiModeLegacy24 = 1, kWmiModeLegacy24Cc
 // rate's): the firmware's modes for them (its list counts on from the legacy ones), its peer flags, the rate-control
 // capabilities of a peer, the channel's HT40-above bit, and 802.11's elements and fields.
 constexpr uint32_t kWmiModeHt20 = 4, kWmiModeHt20G = 5, kWmiModeHt40 = 6, kWmiModeHt40G = 7, kWmiModeVht20 = 8,
-                   kWmiModeVht40 = 9, kWmiModeVht80 = 10;
-constexpr uint32_t kWmiPeerFlagHt = 0x1000, kWmiPeerFlag40 = 0x2000, kWmiPeerFlagStbc = 0x8000, kWmiPeerFlagLdpc = 0x10000,
-                   kWmiPeerFlagDynMimoPs = 0x20000, kWmiPeerFlagStaticMimoPs = 0x40000, kWmiPeerFlagSpatialMux = 0x200000,
-                   kWmiPeerFlagVht = 0x02000000, kWmiPeerFlag80 = 0x04000000;
+                   kWmiModeVht40 = 9, kWmiModeVht80 = 10, kWmiModeHe20 = 16, kWmiModeHe40 = 17, kWmiModeHe80 = 18,
+                   kWmiModeHe160 = 20;
+constexpr uint32_t kWmiPeerFlagHe = 0x400, kWmiPeerFlagHt = 0x1000, kWmiPeerFlag40 = 0x2000, kWmiPeerFlagStbc = 0x8000,
+                   kWmiPeerFlagLdpc = 0x10000, kWmiPeerFlagDynMimoPs = 0x20000, kWmiPeerFlagStaticMimoPs = 0x40000,
+                   kWmiPeerFlagSpatialMux = 0x200000, kWmiPeerFlagVht = 0x02000000, kWmiPeerFlag80 = 0x04000000,
+                   kWmiPeerFlag160Mhz = 0x40000000;
 constexpr uint32_t kWmiRcDs = 0x01, kWmiRcCw40 = 0x02, kWmiRcSgi = 0x04, kWmiRcHt = 0x08, kWmiRcTxStbc = 0x20,
                    kWmiRcRxStbcShift = 6, kWmiRcTs = 0x200;
 constexpr uint32_t kWmiChanInfoHt40Plus = 1u << 6;
@@ -873,7 +903,7 @@ constexpr uint32_t kWmiVdevStartOk = 0;
 // (2: 0 a start, 1 a restart), the status (3: 0 taken), the chain mask (4) and the stream mode (5).
 constexpr uint32_t kWmiVdevUpWords = 8, kWmiVdevStartRespWords = 6;
 // A device parameter (WMI_VDEV_SET_PARAM): device, parameter, value. The one this level sets is the stream count.
-constexpr uint32_t kWmiVdevParamNss = 0x22;
+constexpr uint32_t kWmiVdevParamNss = 0x22, kWmiVdevParamSetHeMuMode = 0x8002;
 // The station's power save (WMI_STA_POWERSAVE_MODE): device, mode (0 off). Off at this level: the radio stays awake.
 constexpr uint32_t kWmiStaPsOff = 0, kWmiStaPsOn = 1;
 // A peer (WMI_PEER_CREATE): device, the peer's address (two words), its type (0 default); then an array holding one

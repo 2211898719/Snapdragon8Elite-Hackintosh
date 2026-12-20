@@ -54,7 +54,7 @@ struct BootArgs {
         });
   }
 
-  bool cleanSkip(uint32_t flipLevel) const
+  uint32_t cleanSkip(uint32_t flipLevel) const
   {
     return flip::readCleanSkip(flipLevel, [&](const char *name, uint32_t fallback) { return number(name, fallback); });
   }
@@ -121,8 +121,10 @@ void testStartup()
   }
 
   boot = BootArgs{{{"piano-dpu", 2}, {"piano-dpu-clean-skip", 1}}};
-  for (unsigned level : {1u, 2u, 3u, 4u}) CHECK(boot.cleanSkip(level) == (level == 4));
-  for (unsigned invalid : {0u, 2u, UINT32_MAX}) {
+  for (unsigned level : {1u, 2u, 3u, 4u}) CHECK(boot.cleanSkip(level) == (level == 4 ? 1u : 0u));
+  boot.numbers["piano-dpu-clean-skip"] = 2u;
+  for (unsigned level : {1u, 2u, 3u, 4u}) CHECK(boot.cleanSkip(level) == (level == 4 ? 2u : 0u));
+  for (unsigned invalid : {0u, 3u, UINT32_MAX}) {
     boot.numbers["piano-dpu-clean-skip"] = invalid;
     CHECK(!boot.cleanSkip(4));
   }
@@ -490,6 +492,7 @@ struct DailyFlipIo {
   }
   void surfaceRelease(void *) {}
   uint32_t surfaceCacheMode(void *) { return flip::kSurfaceWriteCombined; }
+  uint32_t surfaceMapCacheAttribute(void *) { return 0; }
   flip::CleanPages surfaceAttributes(const uint64_t *, unsigned count) { return {count, 0, 0}; }
   bool surfaceClean(void *, uint64_t, uint64_t) { CHECK(false); return false; }
   bool surfaceCleanPhysical(const uint64_t *, uint64_t offset, uint64_t bytes)

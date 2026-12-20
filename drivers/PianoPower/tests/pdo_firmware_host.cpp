@@ -48,6 +48,9 @@ struct Bench {
   unsigned wrongObject = 0;       // the firmware confirms 9 V on this object instead of the one asked for
   bool wrongPps = false;          // ... as a PPS RDO
   int flipRdoAfterStatus = -1;    // change the RDO after this many status reads (Verify disagreement)
+  bool portOk = false, portSource = false;
+  uint8_t rpBits = 0;
+  PortState port{};
   std::vector<PianoChargeWrite> writes;
 
   explicit Bench(bool fallback, unsigned hv = 1, bool rp = false) {
@@ -78,6 +81,13 @@ struct Bench {
     LinkView v; v.nowMs = now; v.chargerPdUp = true; v.chargerPdUpMs = 1;
     v.contract = &contract; v.safetyFresh = true; v.cpOff = true; v.dtptValid = alerts.complete(); v.dtpt = alerts.active();
     v.packs = packs; v.packsFresh = true; v.packsMs = now; v.board = &board;
+    if (portOk) {
+      port = PortState{};
+      port.ok = true;
+      port.sourceSeen = portSource;
+      port.rpBits = rpBits;
+      v.port = &port;
+    }
     v.mippsPending = mippsPending; v.cpFirst = cpFirst;
     ChargeLink::fill(link.in, m, v);
   }
@@ -593,8 +603,63 @@ static void ladderOrder() {
   }
 }
 
+static void pcUsbFixed5vEmptyMcaList() {
+  static_assert(sizeof(PianoChargeInput) <= 256, "PianoChargeInput layout");
+  // Live tablet capture replay: RDO=0x13025896 (obj 1, 5 V / 1.5 A), McaPdState=1, McaPdos=0, Rp 3.0 A, bus 5138 mV.
+  for (bool reportEmptyMcaList : {false, true}) {
+    Bench b(true, 1, true);
+    b.fwReady = false;
+    b.rdo = 0x13025896u;
+    b.bus = 5138;
+    b.mcaPdos = reportEmptyMcaList;
+    b.mcaOwn = reportEmptyMcaList;
+    b.mcaN = 0;
+    b.portOk = true; b.portSource = true; b.rpBits = 0x2;
+    for (unsigned i = 0; i < 12; ++i) b.tick();
+    CHECK(!b.contract.valid && b.contract.status_valid && b.contract.pd && b.contract.last_error == PIANO_CONTRACT_RDO);
+    CHECK((b.link.in.valid & PIANO_CHG_IN_PD_UNMAPPED) && b.link.in.rdo_object == 1 && b.link.in.pd_unmapped_5v_ma == 1500);
+    CHECK(b.icl == 1500 && b.fcc <= 1500 && !b.voltageRequests && b.bus == 5138);
+  }
+  // Control 1: bus above the 5 V window (6220 mV) rejects 5 V unmapped fallback.
+  {
+    Bench b(true, 1, true);
+    b.fwReady = false;
+    b.portOk = true; b.portSource = true; b.rpBits = 0x2;
+    for (unsigned i = 0; i < 8; ++i) {
+      b.bus = 6220;
+      b.rdo = 0x13025896u;
+      b.tick();
+      CHECK(b.icl <= 100 && !b.voltageRequests);
+    }
+  }
+  // Control 2: missing or non-source Type-C port state keeps 100 mA.
+  for (bool hasPort : {false, true}) {
+    Bench b(true, 1, true);
+    b.fwReady = false; b.rdo = 0x13025896u; b.bus = 5138;
+    b.portOk = hasPort; b.portSource = false; b.rpBits = 0x2;
+    for (unsigned i = 0; i < 8; ++i) b.tick();
+    CHECK(!(b.link.in.valid & PIANO_CHG_IN_PD_UNMAPPED) && b.icl <= 100 && !b.voltageRequests);
+  }
+  // Control 3: 500 mA Rp (rpBits = 0x8) caps 1500 mA RDO at min(op_ma, rp_ma) = 500 mA; rpBits=0 rejects fallback.
+  {
+    Bench b(true, 1, true);
+    b.fwReady = false; b.rdo = 0x13025896u; b.bus = 5138;
+    b.portOk = true; b.portSource = true; b.rpBits = 0x8;
+    for (unsigned i = 0; i < 8; ++i) b.tick();
+    CHECK((b.link.in.valid & PIANO_CHG_IN_PD_UNMAPPED) && b.link.in.pd_unmapped_5v_ma == 500 && b.icl == 500 && !b.voltageRequests);
+  }
+  {
+    Bench b(true, 1, true);
+    b.fwReady = false; b.rdo = 0x13025896u; b.bus = 5138;
+    b.portOk = true; b.portSource = true; b.rpBits = 0x0;
+    for (unsigned i = 0; i < 8; ++i) b.tick();
+    CHECK(!(b.link.in.valid & PIANO_CHG_IN_PD_UNMAPPED) && b.icl <= 100);
+  }
+}
+
 int main() {
   ladderOrder();
+  pcUsbFixed5vEmptyMcaList();
   mippsVendorObject();
   cpFirst2Replay();
   codecList();

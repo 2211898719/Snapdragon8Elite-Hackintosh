@@ -77,7 +77,8 @@ void testRegulatory()
     uint8_t set[8] = {1, 0, 0, 0, uint8_t(test.country[0]), uint8_t(test.country[1]), 0, 0};
     CHECK(!front.ask(true, apple::kCountryCode, set, sizeof set).error);
     set[4] = set[5] = 'Z';
-    CHECK(front.ask(true, apple::kCountryCode, set, sizeof set).error == apple::kErrUnsupported);
+    const auto change = front.ask(true, apple::kCountryCode, set, sizeof set);
+    CHECK(!change.error && (change.effects & apple::kDoSetCountry) && std::memcmp(change.country, "ZZ", 3) == 0);
     CHECK(!front.ask(false, apple::kCountryCode, country, sizeof country).error);
     CHECK(std::memcmp(country, test.country, 3) == 0);
 

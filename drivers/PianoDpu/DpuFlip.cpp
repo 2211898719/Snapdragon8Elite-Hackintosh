@@ -40,11 +40,11 @@
 #include <vm/memory_types.h>
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
+#include "DpuCursorYield.h"
 #include "../common/PianoIrq.h"
 
 extern "C" task_t kernel_task;
 extern "C" volatile int32_t piano_dpu_stage;
-extern "C" uint64_t gPhysBase, gPhysSize;
 extern "C" vm_offset_t phystokv_range(uint64_t pa, vm_size_t *length);
 extern "C" boolean_t pmap_valid_page(ppnum_t pn);
 extern "C" unsigned pmap_cache_attributes(ppnum_t pn);
@@ -52,6 +52,7 @@ extern "C" unsigned pmap_cache_attributes(ppnum_t pn);
 #if PIANO_DPU_IOSURFACE_CACHE_MODE
 class IOSurface;
 uint32_t ioSurfaceCacheMode(const IOSurface *) __asm("__ZNK9IOSurface12getCacheModeEv");
+uint32_t ioSurfaceMapCacheAttribute(const IOSurface *) __asm("__ZNK9IOSurface20getMapCacheAttributeEv");
 #endif
 
 namespace pianodpu {
@@ -214,9 +215,10 @@ struct Cookie {
 
 bool aperturePage(uint64_t pa)
 {
-  return page_size == 4096 && !(pa & 4095) && pa >= gPhysBase &&
-         gPhysSize >= 4096 && pa - gPhysBase <= gPhysSize - 4096 &&
-         pmap_valid_page(ppnum_t(pa >> 12));
+  if (page_size != 4096 || (pa & 4095) || !pmap_valid_page(ppnum_t(pa >> 12)))
+    return false;
+  vm_size_t run = 4096;
+  return phystokv_range(pa, &run) != 0 && run >= 4096;
 }
 
 // The 4 KiB pages of md (at most max); false with why when a segment is not 4 KiB aligned or there are too many.
@@ -256,6 +258,23 @@ bool listPages(IOMemoryDescriptor *md, uint64_t *pages, unsigned max, unsigned *
 }
 
 // ------------------------------------------------------------------------------------------------------------- the Hw
+IOSimpleLock *volatile gIntrLock = nullptr;
+PianoDpuVsyncCallback gVsyncCallback = nullptr;
+void *gVsyncContext = nullptr;
+volatile uint64_t gVsyncTimeAbs = 0;
+volatile uint64_t gVsyncSeq = 0;
+
+IOSimpleLock *ensureIntrLock()
+{
+  IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
+  if (lock) return lock;
+  IOSimpleLock *fresh = IOSimpleLockAlloc();
+  if (!fresh) return nullptr;
+  if (__atomic_compare_exchange_n(&gIntrLock, &lock, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
+  IOSimpleLockFree(fresh);
+  return lock;
+}
+
 class KernelHw {
  public:
   // The MDSS block (0xae00000) and the DPU behind it, one mapping: kMdss .. kMdp + kMdpBytes.
@@ -265,7 +284,7 @@ class KernelHw {
   uint32_t bankOff = 0;
   uint64_t stores = 0, smmuStores = 0, refusedStores = 0;
   uint32_t cleanPolicy = 1;   // piano-dpu-clean
-  bool cleanSkip = false;
+  uint32_t cleanSkip = 0;
   uint32_t cleanThreads = 1;  // piano-dpu-clean-threads
   uint64_t readOnlyPrepares = 0;   // surfaces prepared kIODirectionOut because their own direction was refused
   // The vsync interrupt.
@@ -312,19 +331,21 @@ class KernelHw {
   void delayUs(uint32_t us) { IODelay(us); }
   void sleepMs(uint32_t ms) { IOSleep(ms); }
 
-  static void handler(void *context)
+  static void handler(void *context);
+  template <class Fn>
+  void withIntrLock(Fn &&fn)
   {
-    KernelHw *h = static_cast<KernelHw *>(context);
-    const uint32_t bits = flip::serviceIrq([h](uint64_t pa) { return h->rd(pa); },
-                                           [h](uint64_t pa, uint32_t v) { wr32(h->mdss + uintptr_t(pa - kMdss), v); });
-    dsb();
-    if (bits) {
-      __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
-      h->waiter.kick();
+    IOSimpleLock *lock = ensureIntrLock();
+    if (!lock) {
+      fn();
       return;
     }
-    if (h->line.stray()) h->waiter.kick();   // a storm: the line is off at the GIC now, the waits poll
+    const IOInterruptState state = IOSimpleLockLockDisableInterrupt(lock);
+    fn();
+    IOSimpleLockUnlockEnableInterrupt(lock, state);
   }
+  uint64_t lastVsyncAbs() const { return __atomic_load_n(&gVsyncTimeAbs, __ATOMIC_ACQUIRE); }
+  uint64_t lastVsyncSeq() const { return __atomic_load_n(&gVsyncSeq, __ATOMIC_ACQUIRE); }
   void attachIrq()
   {
     const uint32_t id = pianoirq::intid(flip::kSpiMdss);
@@ -455,9 +476,21 @@ class KernelHw {
   {
 #if PIANO_DPU_IOSURFACE_CACHE_MODE
     const Cookie *c = static_cast<Cookie *>(cookie);
-    const auto *surface = c->surface->metaCast("IOSurface");
+    const auto *surface = (c && c->surface) ? c->surface->metaCast("IOSurface") : nullptr;
     return surface ? ioSurfaceCacheMode(reinterpret_cast<const IOSurface *>(surface)) : 0;
 #else
+    (void)cookie;
+    return 0;
+#endif
+  }
+  uint32_t surfaceMapCacheAttribute(void *cookie)
+  {
+#if PIANO_DPU_IOSURFACE_CACHE_MODE
+    const Cookie *c = static_cast<Cookie *>(cookie);
+    const auto *surface = (c && c->surface) ? c->surface->metaCast("IOSurface") : nullptr;
+    return surface ? ioSurfaceMapCacheAttribute(reinterpret_cast<const IOSurface *>(surface)) : 0;
+#else
+    (void)cookie;
     return 0;
 #endif
   }
@@ -557,10 +590,56 @@ constinit KernelHw gHw;
 constinit flip::Flipper<KernelHw> gFlipper(gHw);
 IOLock *volatile gLock;
 const OSSymbol *volatile gSymbol;
+const OSSymbol *volatile gVsyncSymbol;
 volatile bool gServing;            // step 4 ready: requests go to the engine (else refused without the lock)
-bool gPanelPaused;                 // under gLock: no flips or watch while timing is stopped
+volatile bool gPanelPaused;        // under gLock: no flips or watch while timing is stopped
 pianoirq::Waiter gWatch;           // the watch thread's wake-up: a surface came on the panel
 IOService *gOwner;
+cursor_yield::CursorYieldCoordinator gCursorYield;
+
+bool dpHoldsCursorPipe(unsigned pipe)
+{
+  return pipe == cursor_yield::kDefaultCursorPipeIndex && !gCursorYield.flipCanUseHwCursor();
+}
+
+void observeCursorYieldLocked()
+{
+  const bool usesCursorPipe = gFlipper.usesPipe(cursor_yield::kDefaultCursorPipeIndex);
+  const bool cleared = (gFlipper.state != flip::State::ready) || !usesCursorPipe;
+  const bool hwCursorActive = (gFlipper.state == flip::State::ready) && usesCursorPipe;
+  gCursorYield.flipObserveCommit(cleared, hwCursorActive, gFlipper.state == flip::State::failed);
+}
+
+void KernelHw::handler(void *context)
+{
+  const uint64_t irqTs = mach_absolute_time();
+  KernelHw *h = static_cast<KernelHw *>(context);
+  const uint32_t bits = flip::serviceIrq([h](uint64_t pa) { return h->rd(pa); },
+                                         [h](uint64_t pa, uint32_t v) { wr32(h->mdss + uintptr_t(pa - kMdss), v); });
+  dsb();
+  if (bits) {
+    __atomic_fetch_or(&h->sticky, bits, __ATOMIC_RELEASE);
+    if (bits & flip::kVsyncIntf1) {
+      IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
+      if (lock) IOSimpleLockLock(lock);
+      const uint64_t seq = gVsyncSeq + 1;
+      gVsyncSeq = seq;
+      gVsyncTimeAbs = irqTs;
+      if (gFlipper.vblank.onVsyncIrq()) {
+        gFlipper.intrEn &= ~flip::kVsyncIntf1;
+        wr32(h->mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        dsb();
+      }
+      PianoDpuVsyncCallback cb = gVsyncCallback;
+      void *ctx = gVsyncContext;
+      if (cb) cb(ctx, irqTs, seq);
+      if (lock) IOSimpleLockUnlock(lock);
+    }
+    h->waiter.kick();
+    return;
+  }
+  if (h->line.stray()) h->waiter.kick();   // a storm: the line is off at the GIC now, the waits poll
+}
 
 // The boot loader's table memory for the walk of a bank it translates (piano-dpu-smmu=3): pages mapped on demand, read only.
 struct TablePage {
@@ -684,7 +763,15 @@ void flipPanelBegin()
 {
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     IOLockLock(lock);
-    gPanelPaused = true;   // drain the current flip, then reject new ones while the panel worker runs
+    __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
+    gCursorYield.setPanelOnline(false);
+    gHw.withIntrLock([] {
+      if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready) {
+        gFlipper.intrEn &= ~flip::kVsyncIntf1;
+        wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+        dsb();
+      }
+    });
     IOLockUnlock(lock);
   }
 }
@@ -693,10 +780,48 @@ void flipPanelEnd(bool paused)
 {
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
     IOLockLock(lock);
-    gPanelPaused = paused;
+    __atomic_store_n(&gPanelPaused, paused, __ATOMIC_RELEASE);
+    if (!paused) gFlipper.invalidateCleanEpochs();
+    gCursorYield.setPanelOnline(!paused);
     IOLockUnlock(lock);
     gWatch.kick();
   }
+}
+
+uint32_t flipRequestCursorYieldForDp(unsigned pipesNeeded, bool cursorSwitchEnabled)
+{
+  bool wake = false;
+  const auto st = gCursorYield.requestForDpPipes(pipesNeeded, cursorSwitchEnabled, wake);
+  if (wake) gWatch.kick();
+  return static_cast<uint32_t>(st);
+}
+
+void flipCommitDpSsppMask(uint32_t liveMask)
+{
+  bool wake = false;
+  gCursorYield.commitDpSsppMask(liveMask, wake);
+  if (wake) gWatch.kick();
+}
+
+void flipReleaseDpSsppMask()
+{
+  bool wake = false;
+  gCursorYield.releaseDpSsppMask(wake);
+  if (wake) gWatch.kick();
+}
+
+uint32_t flipCursorYieldReservedFetch(unsigned pipesNeeded, bool cursorSwitchEnabled, uint32_t cursorActiveBitMask)
+{
+  return gCursorYield.computeReservedFetch(pipesNeeded, cursorSwitchEnabled, cursorActiveBitMask);
+}
+
+void flipCursorYieldTelemetry(uint32_t *requests, uint32_t *completions, uint32_t *reclaims, uint32_t *refusals)
+{
+  const auto tel = gCursorYield.telemetrySnapshot();
+  if (requests) *requests = tel.yieldRequests;
+  if (completions) *completions = tel.yieldCompletions;
+  if (reclaims) *reclaims = tel.reclaimCompletions;
+  if (refusals) *refusals = tel.busyRefusals;
 }
 
 bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result)
@@ -706,29 +831,103 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   PianoDpuFlipRequest *r = static_cast<PianoDpuFlipRequest *>(request);
   *result = kIOReturnSuccess;
   if (!r || r->size < sizeof(PianoDpuFlipRequest) || r->version != kPianoDpuFlipVersion) {
-    if (r && r->size >= 4 * sizeof(uint32_t)) r->result = kPianoDpuFlipVersionMismatch;
+    if (r && pianoDpuFlipResultFits(r->size)) r->result = kPianoDpuFlipVersionMismatch;
     *result = kIOReturnBadArgument;
     return true;
   }
   if (!__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {   // not serving: nothing on the panel but the boot framebuffer
     r->result = r->surface ? kPianoDpuFlipOff : kPianoDpuFlipShown;
     r->latchUs = r->workUs = 0;
+    r->latched = 0;
+    r->latchTimeAbs = r->latchSeq = 0;
     return true;
   }
   IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
   IOLockLock(lock);
-  if (gPanelPaused) {
+  if (__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
     r->result = kPianoDpuFlipPaused;
     r->latchUs = r->workUs = 0;
+    r->latched = 0;
+    r->latchTimeAbs = r->latchSeq = 0;
     IOLockUnlock(lock);
     return true;
   }
   const bool before = gFlipper.watching();
   gFlipper.request(*r, reinterpret_cast<uintptr_t>(handoff) == kPianoDpuFlipProducerComplete);
+  observeCursorYieldLocked();
   const bool after = gFlipper.watching();
   if (gFlipper.state != flip::State::ready) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
   IOLockUnlock(lock);
   if (after && !before) gWatch.kick();
+  return true;
+}
+
+bool vsyncFunction(const OSSymbol *name, void *request, IOReturn *result)
+{
+  if (!name) return false;
+  const OSSymbol *ours = __atomic_load_n(&gVsyncSymbol, __ATOMIC_ACQUIRE);
+  if (ours ? !name->isEqualTo(ours) : !name->isEqualTo(kPianoDpuVsyncFunction)) return false;
+  PianoDpuVsyncRequest *r = static_cast<PianoDpuVsyncRequest *>(request);
+  if (!r || r->size < sizeof(PianoDpuVsyncRequest) || r->version != kPianoDpuVsyncVersion) {
+    *result = kIOReturnBadArgument;
+    return true;
+  }
+  if (!ensureIntrLock()) {
+    *result = kIOReturnNoMemory;
+    return true;
+  }
+  *result = kIOReturnSuccess;
+  gHw.withIntrLock([&] {
+    const bool serving = __atomic_load_n(&gServing, __ATOMIC_ACQUIRE);
+    const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
+    const bool live = serving && !paused && gHw.irqLive();
+    switch (r->op) {
+      case kPianoDpuVsyncRegister:
+        gVsyncCallback = r->callback;
+        gVsyncContext = r->context;
+        if (!r->callback) {
+          gFlipper.vblankKeepFrames = 0;
+          gFlipper.vblank.idleLeft = 0;
+          if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
+            gFlipper.vblank.enabled = false;
+            gFlipper.intrEn &= ~flip::kVsyncIntf1;
+            wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+            dsb();
+          }
+        }
+        break;
+      case kPianoDpuVsyncActivity: {
+        const uint32_t frames = r->idleFrames ? r->idleFrames : kPianoDpuVsyncDefaultIdleFrames;
+        gFlipper.vblankKeepFrames = frames;
+        if (live && gFlipper.vblank.activity(frames)) {
+          wr32(gHw.mdss + uintptr_t(kMdp + flip::kTopIntrClear - kMdss), flip::kVsyncIntf1);
+          gFlipper.intrEn |= flip::kVsyncIntf1;
+          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+          dsb();
+        }
+        break;
+      }
+      case kPianoDpuVsyncDisable:
+        gFlipper.vblankKeepFrames = 0;
+        gFlipper.vblank.idleLeft = 0;
+        if (!gFlipper.vblank.flipBusy && gFlipper.vblank.enabled && gHw.mdss && gFlipper.state == flip::State::ready) {
+          gFlipper.vblank.enabled = false;
+          gFlipper.intrEn &= ~flip::kVsyncIntf1;
+          wr32(gHw.mdss + uintptr_t(kMdp + kTopIntrEn - kMdss), gFlipper.intrEn);
+          dsb();
+        }
+        break;
+      case kPianoDpuVsyncQuery:
+        break;
+      default:
+        *result = kIOReturnBadArgument;
+        return;
+    }
+    r->timestampAbs = gVsyncTimeAbs;
+    r->seq = gVsyncSeq;
+    r->irqLive = live ? 1u : 0u;
+    r->active = gFlipper.vblank.enabled ? 1u : 0u;
+  });
   return true;
 }
 
@@ -739,7 +938,7 @@ bool flipStatsSnapshot(flip::Stats &stats, flip::CleanQualification &clean)
   IOLockLock(lock);
   stats = gFlipper.st;
   if (gFlipper.cfg.cleanSkip) {
-    clean.policy = !gFlipper.cfg.forceFullClean;
+    clean.policy = gFlipper.cfg.forceFullClean ? 0 : int(gFlipper.cfg.cleanSkip);
     clean.serving = gFlipper.state == flip::State::ready;
     clean.pendingUnderruns = flipPendingUnderruns(false);
   }
@@ -754,17 +953,23 @@ int cleanSkipSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
   if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
   IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
   IOLockLock(lock);
-  int value = !gFlipper.cfg.forceFullClean;
+  int value = gFlipper.cfg.forceFullClean ? 0 : int(gFlipper.cfg.cleanSkip);
   IOLockUnlock(lock);
   const int err = sysctl_handle_int(oid, &value, 0, req);
   if (err || !req->newptr) return err;
-  if (value != 0 && value != 1) return EINVAL;
+  if (value < 0 || value > 2) return EINVAL;
   IOLockLock(lock);
-  gFlipper.cfg.forceFullClean = !value;
+  if (value == 0) {
+    gFlipper.cfg.forceFullClean = true;
+  } else {
+    gFlipper.cfg.cleanSkip = uint32_t(value);
+    gFlipper.cfg.forceFullClean = false;
+  }
   ++gFlipper.st.cleanPolicyWrites;
   // Restart epoch qualification even for a slot that is idle during the control.
   flipInvalidateCleanEpochs();
   IOLockUnlock(lock);
+  note("clean skip policy now %d (machdep.piano_dpu_clean_skip)", value);
   return 0;
 }
 
@@ -777,7 +982,7 @@ void registerCleanSkipSysctl()
   oid.oid_name = "piano_dpu_clean_skip";
   oid.oid_handler = cleanSkipSysctl;
   oid.oid_fmt = "I";
-  oid.oid_descr = "PianoDpu WC-clean policy (0 full clean, 1 conditional)";
+  oid.oid_descr = "PianoDpu WC-clean policy (0 full clean, 1 strict WC, 2 pmap-WC)";
   oid.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&oid);
 }
@@ -792,6 +997,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   cfg.level = bootArg("piano-dpu-flip", 1);
   if (cfg.level < 1) cfg.level = 1;
   if (cfg.level > 4) cfg.level = 4;
+  gCursorYield.reset(cursor_yield::kDefaultCursorPipeIndex, true);
+  cfg.dpHoldsPipe = &dpHoldsCursorPipe;
   cfg.irq = bootArg("piano-dpu-irq", 1) != 0;
   cfg.clean = bootArg("piano-dpu-clean", 1);
   if (cfg.clean > 2) cfg.clean = 2;
@@ -801,6 +1008,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   cfg.latchMs = bootArg("piano-dpu-latch", 50);
   if (cfg.latchMs < 10) cfg.latchMs = 10;
   if (cfg.latchMs > 500) cfg.latchMs = 500;
+  cfg.summaryS = bootArg("piano-dpu-status", 0) ? 60 : 0;
   cfg.watchS = bootArg("piano-dpu-watch", 10);
   if (cfg.watchS > 3600) cfg.watchS = 3600;
   cfg.cleanThreads = bootArg("piano-dpu-clean-threads", 1);
@@ -854,15 +1062,18 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   }
   IOLock *lock = flipTransactionLock();
   const OSSymbol *symbol = OSSymbol::withCStringNoCopy(kPianoDpuFlipFunction);
-  if (!lock || !symbol) {
+  const OSSymbol *vsyncSym = OSSymbol::withCStringNoCopy(kPianoDpuVsyncFunction);
+  if (!lock || !ensureIntrLock() || !symbol || !vsyncSym) {
     stage(-6, "B1b: no lock");
     publish("failed: no lock");
     return;
   }
   __atomic_store_n(&gSymbol, symbol, __ATOMIC_RELEASE);
+  __atomic_store_n(&gVsyncSymbol, vsyncSym, __ATOMIC_RELEASE);
   if (cfg.cleanSkip) {
     registerCleanSkipSysctl();
-    note("piano-dpu-clean-skip=1: strict WC policy; machdep.piano_dpu_clean_skip selects the full-clean control");
+    note("piano-dpu-clean-skip=%u: %s policy; machdep.piano_dpu_clean_skip selects 0=full, 1=strict-wc, 2=pmap-wc",
+         cfg.cleanSkip, cfg.cleanSkip >= 2 ? "pmap-WC" : "strict WC");
   }
   gFlipper.pages = static_cast<uint64_t *>(IOMalloc(smmu::kSlotPages * sizeof(uint64_t)));   // kept for the boot
   stage(7, cfg.level == 1 ? "B1b step 1: the boot framebuffer's addresses flushed again"
@@ -872,6 +1083,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   IOLockLock(lock);
   const bool ok = gFlipper.ladder(s, m, identity);
   const bool ready = gFlipper.state == flip::State::ready;
+  if (ready) observeCursorYieldLocked();
+  else gCursorYield.setPanelOnline(false);
   IOLockUnlock(lock);
   note("B1b: %llu DPU stores, %llu SMMU stores (all to bank page %#x), %llu refused stores", (unsigned long long)gHw.stores,
        (unsigned long long)gHw.smmuStores, gHw.bankOff, (unsigned long long)gHw.refusedStores);
@@ -891,8 +1104,10 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   for (;;) {
     const uint32_t seen = gWatch.now();   // before the look: a surface shown after it wakes the wait below
     IOLockLock(lock);
-    if (!gPanelPaused) gFlipper.watch();
-    const bool watching = !gPanelPaused && gFlipper.watching();
+    const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
+    observeCursorYieldLocked();
+    if (!paused) gFlipper.watch();
+    const bool watching = !paused && gFlipper.watching();
     const bool failed = gFlipper.state == flip::State::failed;
     if (failed) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
     IOLockUnlock(lock);

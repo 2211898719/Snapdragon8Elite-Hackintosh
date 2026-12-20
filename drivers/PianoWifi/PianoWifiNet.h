@@ -37,6 +37,7 @@ extern "C" {
  * 802.1X client sends PIANO_WIFI_8021X_AUTHORIZE), `link(ctx, 0, mac)` when the association ends. */
 #define PIANO_WIFI_NET_VERSION 1u
 #define PIANO_WIFI_NET_FRAME_MAX 1600u
+#define PIANO_WIFI_NET_QUEUE_SLOTS 512u
 
 struct piano_wifi_net_client {
   uint32_t version;                                                   /* PIANO_WIFI_NET_VERSION */
@@ -48,6 +49,13 @@ struct piano_wifi_net_client {
 /* 0, or EBUSY (a client is attached already), EINVAL (a field missing, another version). The client is called as soon as
  * this returns (the link callback first, with the state at that moment). */
 int piano_wifi_net_attach(const struct piano_wifi_net_client *client);
+/* Queue-aware clients receive these calls under the same detach barrier as input/link. */
+enum piano_wifi_queue_action { PIANO_WIFI_TX_RESUME, PIANO_WIFI_TX_DROP_COUNT };
+typedef uint32_t (*piano_wifi_queue_handler)(void *ctx, enum piano_wifi_queue_action action);
+int piano_wifi_net_attach_queue(const struct piano_wifi_net_client *client, piano_wifi_queue_handler handler);
+struct __mbuf;
+/* Copies the mbuf without consuming it. EAGAIN lets IOBasicOutputQueue retain and retry it. */
+int piano_wifi_net_send_mbuf(void *ctx, struct __mbuf *packet, uint32_t length, int can_retry);
 /* Returns when no callback of the client runs and none will start. Never call it from inside a callback. */
 void piano_wifi_net_detach(void *ctx);
 /* 0 queued, ENETDOWN (no link), ENOBUFS (the queue is full: the frame is dropped), EMSGSIZE (shorter than 14 bytes or longer
@@ -201,6 +209,106 @@ struct piano_wifi_8021x_result {
   uint32_t detail;
   uint32_t generation;
 } __attribute__((packed));
+
+/* ============================================================================ 3. PianoWifi <-> PianoWifiEthernet AWDL (awdl0)
+ * Software AWDL (Apple80211 interface role 6, BSD ifnet awdl0) shared between
+ * PianoWifi (WCN7860/QCC2072 HAL, Monitor VDEV + P2P ROC + BA + data path) and
+ * PianoWifiAwdlIf / PianoWifiAwdlUc inside PianoWifiEthernet.
+ * All public functions share the piano_wifi_net_ symbol prefix so
+ * check-kext-imports.py validates the kext link automatically. */
+#define PIANO_WIFI_NET_AWDL_VERSION 1u
+#define PIANO_WIFI_AWDL_MAX_PEERS 16u
+#define PIANO_WIFI_AWDL_SERVICE_TLVS_MAX 2048u
+
+struct piano_awdl_peer_info {
+  uint8_t mac[6];
+  int8_t rssi_dbm;
+  uint8_t version;
+  uint32_t last_freq_mhz;
+  uint32_t age_ms;
+  uint32_t metric;
+};
+
+struct piano_awdl_dp_stats {
+  uint32_t dp_mode;
+  uint32_t vdev_active;
+  uint32_t vdev_freq_mhz;
+  uint32_t vdev_bw_mhz;
+  uint32_t peers;
+  uint64_t tcl_tx_ok;
+  uint64_t tcl_tx_err;
+  uint64_t tcl_compl_ok;
+  uint64_t tcl_compl_fail;
+  uint32_t ba_req_rx;
+  uint32_t ba_resp_tx;
+  uint32_t ba_req_tx;
+  uint32_t ba_resp_rx;
+  uint32_t ba_delba_rx;
+  uint32_t mon_err_entries;
+  uint32_t mon_reinject_ok;
+  uint32_t mon_reinject_dup;
+  uint32_t mon_raw_awdl;
+  uint32_t sw2wbm_returned;
+  uint32_t sw2wbm_full;
+  uint32_t coex_holds;
+  uint32_t icmpv6_ignored;
+};
+
+struct piano_awdl_status {
+  uint8_t enabled;
+  uint8_t is_master;
+  uint8_t dist_to_master;
+  uint8_t ch6_active;
+  uint32_t master_counter;
+  uint32_t self_metric;
+  uint32_t master_metric;
+  uint8_t master_mac[6];
+  uint16_t current_freq_mhz;
+  uint8_t chanseq[16];
+  uint32_t peer_count;
+  struct piano_awdl_peer_info peers[PIANO_WIFI_AWDL_MAX_PEERS];
+  uint32_t tx_psf;
+  uint32_t tx_mif;
+  uint32_t rx_psf;
+  uint32_t rx_mif;
+  uint32_t tx_data;
+  uint32_t rx_data;
+  uint32_t rx_dropped;
+  struct piano_awdl_dp_stats dp;
+};
+
+struct piano_awdl_action_meta {
+  uint8_t src_mac[6];
+  uint8_t bssid[6];
+  uint32_t freq_mhz;
+  int32_t rssi_dbm;
+  uint64_t rx_ts_us;
+};
+
+struct piano_wifi_net_awdl_client {
+  uint32_t version;
+  void *ctx;
+  void (*rx_eth)(void *ctx, const uint8_t *frame, uint32_t length);
+  void (*state_changed)(void *ctx, const struct piano_awdl_status *status);
+  void (*action_rx)(void *ctx, const struct piano_awdl_action_meta *meta,
+                    const uint8_t *action_body, uint32_t length);
+  void (*bt_coex)(void *ctx, int ch6_active);
+};
+
+int piano_wifi_net_awdl_attach(const struct piano_wifi_net_awdl_client *client);
+void piano_wifi_net_awdl_detach(void *ctx);
+int piano_wifi_net_awdl_configure(int enable, uint32_t oper_mode, const uint8_t mac[6]);
+int piano_wifi_net_awdl_set_chanseq(const uint16_t *freqs_mhz, uint32_t count);
+void piano_wifi_net_awdl_status_get(struct piano_awdl_status *out);
+int piano_wifi_net_awdl_tx_mbuf(void *ctx, struct __mbuf *packet, uint32_t length);
+int piano_wifi_net_awdl_tx(const uint8_t *frame, uint32_t length);
+int piano_wifi_net_awdl_tx_action(const uint8_t dst_mac[6], uint32_t freq_mhz,
+                                  const uint8_t *action_body, uint32_t length);
+int piano_wifi_net_awdl_set_service_tlvs(const uint8_t *tlvs, uint32_t length);
+void piano_wifi_net_awdl_sleep_quiesce(void);
+void piano_wifi_net_awdl_set_dp_mode(uint32_t mode);
+uint32_t piano_wifi_net_awdl_get_dp_mode(void);
+void piano_wifi_net_awdl_wake(void);
 
 #ifdef __cplusplus
 }

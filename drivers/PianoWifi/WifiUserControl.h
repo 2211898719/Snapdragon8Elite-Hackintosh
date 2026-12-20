@@ -10,7 +10,8 @@ namespace pianowifi {
 // Serialized with the profile store. Native control is sticky across radio
 // restarts, while every accepted SET20 grants exactly one station attempt.
 struct WifiJoinRequest {
-  static constexpr uint64_t kTimeoutMs = 9500; // before IO80211's ~10 s poll ends
+  static constexpr uint64_t kTimeoutMs = 9500; // handshake after the worker takes the profile
+  static constexpr uint64_t kAcceptTimeoutMs = 22000; // cold radio startup and scan
   bool nativeOwner = false;
   uint32_t generation = 0;
   uint32_t radioRestart = 0;
@@ -22,17 +23,28 @@ struct WifiJoinRequest {
     nativeOwner = true;
     generation = gen;
     radioRestart = restart;
-    deadline = now + kTimeoutMs;
+    deadline = now + kAcceptTimeoutMs;
     consumed = false;
     terminal = 0;
   }
   void cancel() { nativeOwner = true; terminal = 2; }
+  // The same request again on the pass that runs it (a wake's restart, a rejoin after the access point
+  // ended the association): its receipt belongs to that pass.
+  void rearm(uint64_t now, uint32_t restart) {
+    if (!nativeOwner || !generation) return;
+    radioRestart = restart;
+    deadline = now + kAcceptTimeoutMs;
+    consumed = false;
+    terminal = 0;
+  }
   uint32_t result(uint64_t now) const { return !terminal && now >= deadline ? 9u : terminal; }
   bool canStart(uint64_t now) const { return !nativeOwner || (!consumed && !result(now)); }
-  void consume() { if (nativeOwner) consumed = true; }
+  void consume(uint64_t now = 0) {
+    if (nativeOwner) { consumed = true; deadline = now + kTimeoutMs; }
+  }
   bool finish(uint32_t gen, uint32_t status, uint64_t now, uint32_t restart) {
     if (!gen || gen != generation || terminal) return false;
-    terminal = now >= deadline ? 9u : status;
+    terminal = (status == 1u) ? 1u : (now >= deadline ? 9u : status);
     // A request queued during a restart belongs to the new pass once it authorizes there.
     if (terminal == 1) radioRestart = restart;
     return terminal != 0;

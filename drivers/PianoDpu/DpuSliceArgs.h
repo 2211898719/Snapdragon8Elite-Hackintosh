@@ -21,8 +21,16 @@ struct SliceArgs {
   unsigned panel = 0, panelEngines = 1, panelHs = 0, panelTest = 0;
   bool panelTrace = false, panelVideoOnly = false;
   unsigned ahbVote = 0;   // piano-dpu-ahb-vote: 1 = the gate's Linux rule for GCC's display AHB (DpuAhbVote.h)
+  bool dynRefresh = false;
+  bool dynIdle = false;   // piano-dpu-dyn-idle=1: allow auto-refresh idle-drop alongside dynamic refresh
 
   bool modesEnabled() const { return modeHz && !refresh && refreshDb; }
+  bool modeAllowed(uintptr_t hz) const
+  {
+    if (!modesEnabled()) return false;
+    return dynRefresh ? (hz == modes::kBootModeHz || hz == modes::kInheritedModeHz) : (hz == modeHz);
+  }
+  bool autoRefreshAllowed() const { return refresh == kRefreshAuto && (!dynRefresh || dynIdle); }
   bool wanted() const { return refresh || modesEnabled() || pcc || panel || nightShift; }
 };
 
@@ -45,6 +53,9 @@ SliceArgs readStartupArgs(ReadNumber readNumber, ReadString readString)
   }
   args.refreshDb = argNumber("piano-dpu-refresh-db", 1, 0, 2);
   args.modeHz = modes::bootModeHz(argNumber("piano-dpu-modes", 0, 0, UINT32_MAX));
+  const uint32_t dynRefresh = argNumber("native-gop-display-dyn-refresh", 0, 0, 1);
+  args.dynRefresh = dynRefresh == 1 && (args.modeHz == modes::kBootModeHz || args.modeHz == modes::kInheritedModeHz);
+  args.dynIdle = args.dynRefresh && argNumber("piano-dpu-dyn-idle", 0, 0, 1) == 1;
   args.refreshTest = argNumber("piano-dpu-refresh-test", 0, 0, 1000);
   args.policy.idleMs = argNumber("piano-dpu-refresh-idle", 1000, 100, 60000);
   args.policy.burstSwaps = argNumber("piano-dpu-refresh-burst", 2, 1, 8);

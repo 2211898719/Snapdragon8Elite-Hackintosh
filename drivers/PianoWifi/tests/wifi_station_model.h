@@ -66,7 +66,7 @@ inline RegDomain firmwareDomain(const char *alpha2, uint32_t countryId, uint32_t
 // event parsers, management frames and teardown on a bounded logical clock.
 struct Station {
   Sta sta;
-  ScanList scan;
+  ScanListWith<> scan;
   const RegDomain reg = firmwareDomain("CN", 156, 1, true, {{2402, 2482, 40, 20, 0}, {5170, 5250, 80, 23, 0}});
   ChanList channels;
   uint8_t frames[kAssocFrameBuffers][kAssocFrameBytes];
@@ -254,7 +254,7 @@ struct Station {
 // Firmware consumes real refill entries and posts real REO descriptors. Keep
 // the same DMA arena and ring positions across station generations.
 struct ReceiveRings {
-  std::vector<uint64_t> memory = std::vector<uint64_t>((8u << 20) / sizeof(uint64_t));
+  std::vector<uint64_t> memory = std::vector<uint64_t>((32u << 20) / sizeof(uint64_t));
   HttRx rx;
   Dp dp;
   std::array<uint32_t, 2> doorbells{};

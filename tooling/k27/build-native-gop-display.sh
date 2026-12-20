@@ -14,6 +14,15 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 KC_BASE=${KC_BASE:-$K/out/kc/kc27.bin}
 export PATH="${LLVM_BIN:-$([ -d /opt/homebrew/opt/llvm/bin ] && echo /opt/homebrew/opt/llvm/bin || echo /usr/bin)}:$PATH"
 P=$D/drivers/NativeGopDisplay; O=$D/out/native-kexts/NativeGopDisplay
+python3 -B - "$P/NativeGopDisplay.cpp" <<'PY'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1]).read_text()
+assert "copyMatchingService(" not in src, "Forbidden copyMatchingService( in NativeGopDisplay.cpp"
+assert "platform->getProvider()" in src, "Expected platform->getProvider() lookup in NativeGopDisplay.cpp"
+assert "resolveInitialM3Mode(" in src, "Expected resolveInitialM3Mode( M3 fallback guard in NativeGopDisplay.cpp"
+print("NativeGopDisplay static check: zero copyMatchingService( calls, platform->getProvider() present, resolveInitialM3Mode( present")
+PY
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/gop_host.cpp" -o "$O/host-tests/gop_host"
 "$O/host-tests/gop_host" || { echo "Error: NativeGopDisplay host tests failed" >&2; exit 1; }

@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
+#include "UsbcWake.h"
 extern "C" {
 #include "PianoAdsp.h"
 #include "UsbcRelay.h"
@@ -15,6 +16,11 @@ extern "C" {
 namespace {
 UsbcRelay gRelay;                 // zero: no client (usbc_relay_attach sets what a client needs)
 PianoUsbcObservation gObservation;
+pianopower::UsbcWakeSlot gWakeSlot;
+pianopower::UsbcWakeTracker gWakeTracker;
+bool gRelayReadySnapshot = false;
+uint32_t gRelayGenSnapshot = 0;
+uint32_t gWakeAttachPending = 0;
 IOSimpleLock *volatile gLock;
 const void *volatile gWake;       // PianoPower's wait event (set by the first step)
 thread_t volatile gOwner;         // PianoPower's thread (set by the first step)
@@ -105,10 +111,31 @@ extern "C" void piano_usbc_observation(PianoUsbcObservation *out)
   else memset(out, 0, sizeof *out);
 }
 
+extern "C" int piano_usbc_wake_attach(void (*wake)(void *context), void *context)
+{
+  const int r = gWakeSlot.attach(wake, context);
+  if (r == 0) {
+    __atomic_store_n(&gWakeAttachPending, 1u, __ATOMIC_RELEASE);
+    wakeOwner();
+  }
+  return r;
+}
+
 extern "C" void piano_usbc_relay_observe(const PianoUsbcObservation *snapshot)
 {
-  Held h;
-  if (h.l && snapshot) gObservation = *snapshot;
+  bool notify = false;
+  if (snapshot) {
+    Held h;
+    if (h.l) {
+      gObservation = *snapshot;
+      const pianopower::UsbcWakeKey key = pianopower::makeUsbcWakeKey(
+          gObservation, gRelayReadySnapshot, gRelayGenSnapshot);
+      const bool changed = gWakeTracker.observe(key);
+      const bool attachNotify = __atomic_exchange_n(&gWakeAttachPending, 0u, __ATOMIC_ACQ_REL) != 0;
+      notify = changed || (attachNotify && (key.ready || key.valid || key.relayReady));
+    }
+  }
+  if (notify) gWakeSlot.notify();   // called with no relay lock held
 }
 
 // ---------------------------------------------------------------------------------------------------- PianoPower's hooks
@@ -119,6 +146,7 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
   PianoUsbcClient client = {};
   void *context = nullptr;
   bool tell = false;
+  bool notifyWake = false;
   uint32_t told = 0;
   {
     Held h;
@@ -131,6 +159,13 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
       told = gRelay.generation;
       gRelay.busy++;
     }
+    gRelayReadySnapshot = gRelay.ready != 0;
+    gRelayGenSnapshot = gRelay.generation;
+    const pianopower::UsbcWakeKey key = pianopower::makeUsbcWakeKey(
+        gObservation, gRelayReadySnapshot, gRelayGenSnapshot);
+    const bool wakeChanged = gWakeTracker.observe(key);
+    const bool attachNotify = __atomic_exchange_n(&gWakeAttachPending, 0u, __ATOMIC_ACQ_REL) != 0;
+    notifyWake = wakeChanged || (attachNotify && (key.ready || key.valid || key.relayReady));
   }
   if (tell) {
     if (client.state) client.state(context, ready != 0, told);
@@ -138,6 +173,7 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
     usbc_relay_told(&gRelay);
     gRelay.busy--;
   }
+  if (notifyWake) gWakeSlot.notify();   // called with no relay lock held
   if (!channel) return;
   // The queue, in order; a full channel queue keeps the request for the next pass (PianoPower's thread wakes at least every 5 s while
   // the charger is linked).
@@ -183,7 +219,7 @@ extern "C" int piano_usbc_relay_receive(const uint8_t *data, uint32_t length)
 extern "C" int piano_usbc_relay_pending(void)
 {
   Held h;
-  return h.l && gRelay.kick;
+  return h.l && (gRelay.kick || __atomic_load_n(&gWakeAttachPending, __ATOMIC_ACQUIRE) != 0);
 }
 
 extern "C" int piano_usbc_relay_attached(void)

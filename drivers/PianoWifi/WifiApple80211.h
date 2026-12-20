@@ -43,9 +43,12 @@ enum : int32_t {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10,
   kScanResult = 11, kCardCapabilities = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19,
   kAssociate = 20, kAssociateResult = 21, kDisassociate = 22, kStatusDevName = 23, kSupportedChannels = 27, kLocale = 28,
-  kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51, kRadioInfo = 54, kRsnConf = 77,
-  kPmkCache = 83, kScanReqMultiple = 86, kVirtualIfRole = 96, kScanCacheClear = 90, kCurrentNetwork = 103, kLinkChangedEventData = 156, kOffloadRsn = 177, kChannelsInfo = 207,
-  kHwSupportedChannels = 254, kScanControl = 360, kCurPmk = 376, kRsnXe = 457, kInfraEnumerated = 512, kHeCapability = 570,
+  kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kRsnIe = 46, kCountryCode = 51, kRadioInfo = 54,
+  kGuardInterval = 55, kMcs = 57, kRsnConf = 77,
+  kPmkCache = 83, kScanReqMultiple = 86, kVirtualIfCreate = 94, kVirtualIfDelete = 95, kVirtualIfRole = 96,
+  kScanCacheClear = 90, kCurrentNetwork = 103, kLinkChangedEventData = 156, kOffloadRsn = 177, kChannelsInfo = 207,
+  kHwSupportedChannels = 254, kNss = 353, kScanControl = 360, kCurPmk = 376, kGatewayAddr = 450, kRsnXe = 457,
+  kInfraEnumerated = 512, kHeCapability = 570,
   kSuspendInterface = 606, kAggressiveEdca = 607,
 };
 
@@ -82,18 +85,24 @@ inline const char *requestName(int32_t type)
   case kRsnIe: return "RSN_IE";
   case kCountryCode: return "COUNTRY_CODE";
   case kRadioInfo: return "RADIO_INFO";
+  case kGuardInterval: return "GUARD_INTERVAL";
+  case kMcs: return "MCS";
   case kRsnConf: return "RSN_CONF";
   case kPmkCache: return "PMK_CACHE";
   case kScanReqMultiple: return "SCAN_REQ_MULTIPLE";
   case kScanCacheClear: return "SCANCACHE_CLEAR";
+  case kVirtualIfCreate: return "VIRTUAL_IF_CREATE";
+  case kVirtualIfDelete: return "VIRTUAL_IF_DELETE";
   case kVirtualIfRole: return "VIRTUAL_IF_ROLE";
   case kCurrentNetwork: return "CURRENT_NETWORK";
   case kLinkChangedEventData: return "LINK_CHANGED_EVENT_DATA";
   case kOffloadRsn: return "OFFLOAD_RSN";
   case kChannelsInfo: return "CHANNELS_INFO";
   case kHwSupportedChannels: return "HW_SUPPORTED_CHANNELS";
+  case kNss: return "NSS";
   case kScanControl: return "SCAN_CONTROL";
   case kCurPmk: return "CUR_PMK";
+  case kGatewayAddr: return "AWDL_GATEWAY_MAC";
   case kRsnXe: return "RSN_XE";
   case kInfraEnumerated: return "INFRA_ENUMERATED";
   case kHeCapability: return "HE_CAPABILITY";
@@ -118,9 +127,23 @@ enum : uint32_t {
   kEvLinkChanged = 4,
   kEvAssocDone = 9,
   kEvScanDone = 10,
+  kEvCountryCodeChanged = 11,
   kEvScanCacheUpdated = 15,
   kEvDriverAvailable = 55,
 };
+
+// The interface's link quality metric (XNU IFNET_LQM_THRESH_*). configd publishes it as the interface's LinkQuality, and apsd
+// does not use an interface whose quality is off. Off while the link is not authorized, as IOEthernetInterface reports a link
+// down (IONetworkingFamily IOEthernetInterface::inputEvent, which leaves 802.11 media to the Wi-Fi family). -75 dBm is where
+// macOS starts to roam (Apple, "Wi-Fi roaming support in Apple devices"); -82 dBm is 802.11's minimum sensitivity at MCS 0 in
+// 20 MHz. Abort (10) is never reported: the kernel drops TCP connections on it.
+enum : int32_t { kLqmOff = -2, kLqmMinimallyViable = 20, kLqmPoor = 50, kLqmGood = 100 };
+inline int32_t linkQuality(bool authorized, int32_t rssiDbm)
+{
+  if (!authorized) return kLqmOff;
+  if (!rssiDbm || rssiDbm >= -75) return kLqmGood;
+  return rssiDbm >= -82 ? kLqmPoor : kLqmMinimallyViable;
+}
 
 // Link-changed event4 and GET156: 27.3 airportd/CoreWiFi consume the same 32 bytes.
 struct LinkEvent {
@@ -278,12 +301,14 @@ inline const char *associateProblemName(uint32_t problem)
 // ------------------------------------------------------------------------------------------------------------- the values
 enum : uint32_t { kStateInit = 0, kStateScan = 1, kStateAuth = 2, kStateAssoc = 3, kStateRun = 4 };
 constexpr uint32_t kOpModeStation = 1;
-// PHY modes (bit masks): auto, 11a, 11b, 11g, 11n, 11ac.
-enum : uint32_t { kPhyAuto = 0x1, kPhy11a = 0x2, kPhy11b = 0x4, kPhy11g = 0x8, kPhy11n = 0x10, kPhy11ac = 0x80 };
-constexpr uint32_t kPhySupported = kPhyAuto | kPhy11a | kPhy11b | kPhy11g | kPhy11n | kPhy11ac;
-// Channel flags: 20 MHz, 2.4 GHz, 5 GHz, active (not passive-only). sheng's conservative set (REPORT.md 5: Ventura's menu wanted
-// conservative scan-channel flags).
-enum : uint32_t { kChan20MHz = 0x2, kChan2GHz = 0x8, kChan5GHz = 0x10, kChanActive = 0x80 };
+// PHY modes (bit masks from 27.3 IO80211LinkQualityMonitor::getPhyModeIndex): auto, 11a, 11b, 11g, 11n, 11ac, 11ax.
+enum : uint32_t { kPhyAuto = 0x1, kPhy11a = 0x2, kPhy11b = 0x4, kPhy11g = 0x8, kPhy11n = 0x10, kPhy11ac = 0x80, kPhy11ax = 0x100 };
+constexpr uint32_t kPhySupported = kPhyAuto | kPhy11a | kPhy11b | kPhy11g | kPhy11n | kPhy11ac | kPhy11ax;
+// Channel flags (27.3 ChanSpecConvToApple80211Channel): width, band, 40 MHz extension direction, and active scan bit.
+enum : uint32_t {
+  kChan20MHz = 0x2, kChan40MHz = 0x4, kChan2GHz = 0x8, kChan5GHz = 0x10,
+  kChanActive = 0x80, kChanExtAbv = 0x200, kChan80MHz = 0x400, kChan160MHz = 0x800,
+};
 // Card capabilities, the bit numbers of the bitmap: AES, AES-CCM, power management, short slot, short preamble, WPA2, short
 // guard interval at 20 MHz, TSN — sheng's set (what this station does: WPA2-PSK with CCMP, power save, 11n). 27.3 (host analysis
 // 2026-11-14, docs/drivers/wifi-menu.md section 5.2): a raw 23-byte bitmap from offset 0, no version word, asked by
@@ -478,11 +503,15 @@ inline uint32_t rsnElementBytes(const Bss &b)
   return security.truncated ? 0 : b.rsnLength;
 }
 
-inline void fillChannel(Channel &c, uint32_t mhz, uint32_t channel)
+inline void fillChannel(Channel &c, uint32_t mhz, uint32_t channel, uint32_t bandwidthMhz = 20, bool ht40Above = false)
 {
   c.version = 1;
   c.channel = channel ? channel : channelOfFreq(mhz);
-  c.flags = kChan20MHz | (mhz >= 4900 ? kChan5GHz : kChan2GHz);
+  uint32_t widthFlag = kChan20MHz;
+  if (bandwidthMhz == 160) widthFlag = kChan160MHz;
+  else if (bandwidthMhz == 80) widthFlag = kChan80MHz;
+  else if (bandwidthMhz == 40) widthFlag = kChan40MHz | (ht40Above ? kChanExtAbv : 0u);
+  c.flags = widthFlag | (mhz >= 4900 ? kChan5GHz : kChan2GHz);
 }
 
 // The elements of a scan result, rebuilt from what the list keeps (the list does not keep the frame's elements): SSID (0), the
@@ -576,8 +605,8 @@ enum : uint32_t {
                          // with this bit; without it the results are read the moment the request returns"
   kShengUcKernel = 0x8,  // a user-client request's data rides inside the structure itself (a kernel buffer): byte replies
                          // are memcpy'd, not copyout'd (their macOS-27.3 EFAULT fix)
-  kShengGrant = 0x10,    // NativeSandboxGrantProcess = "airportd" (their "airportd,sharingd,wifivelocityd" cannot match:
-                         // our kernel's native_sandbox_grant compares the whole property with one process name)
+  kShengGrant = 0x10,    // NativeSandboxGrantProcess comma-list ("airportd,sharingd,wifip2pd,...,AirPlayXPCHelper")
+                         // matched by k27 IOUserClient native_sandbox_grant
   kShengMediaFilter = 0x20,  // SIOCGIFMEDIA answered in the interface filter outright (their non-macOS if_ioctl form), for
                              // the case the family's answer lags the selected medium
   kShengInterfaceBinding = 0x40, // interface primary/class/name/grant plus controller discovery identity A/B
@@ -610,7 +639,124 @@ struct Association {
   uint32_t result = 0;
   uint32_t generation = 0;
   uint32_t state = kStateInit;
+  uint32_t phyMode = 0;
+  uint16_t channelWidth = 0;
+  uint8_t phyKind = 0;         // 0=legacy, 1=HT, 2=VHT, 3=HE
+  uint8_t bandwidthMhz = 0;    // 0 (legacy/unset), 20, 40, 80, 160
+  uint8_t ht40Above = 0;
+  uint8_t nss = 1;
+  uint8_t mcs = 0;
+  uint16_t guardIntervalNs = 800;
 };
+
+// Scan completion delays (ms): cached requests (scan type 3) with held networks
+// complete quickly so airportd does not stall 2 s between cached reads and join.
+constexpr unsigned kScanDoneMs = 250;
+constexpr unsigned kCachedScanDoneMs = 20;
+
+inline unsigned scanDoneDelayMs(int32_t requestType, uint32_t scanType, uint32_t networks)
+{
+  return (requestType == kScanReq && scanType == kScanTypeCached && networks > 0) ? kCachedScanDoneMs : kScanDoneMs;
+}
+
+inline bool bgScanImmediateOnIdle(bool fastRestartWithLastNet, uint32_t scanCount)
+{
+  return fastRestartWithLastNet || scanCount == 0;
+}
+
+inline uint32_t legacyMaxRateMbps(const uint8_t *rates, uint8_t count)
+{
+  uint32_t best = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    const uint32_t mbps = uint32_t(rates[i] & 0x7fu) / 2u;
+    if (mbps > best) best = mbps;
+  }
+  return best ? best : 6u;
+}
+
+inline uint32_t phyModeForChoice(uint32_t phyKind, bool band5, uint32_t legacyMbps)
+{
+  if (phyKind == 3 /* kPhyHe */) return kPhy11ax;
+  if (phyKind == 2 /* kPhyVht */) return kPhy11ac;
+  if (phyKind == 1 /* kPhyHt */) return kPhy11n;
+  if (band5) return kPhy11a;
+  return legacyMbps > 11u ? kPhy11g : kPhy11b;
+}
+
+inline uint32_t packPhyInfo(uint32_t phyMode, uint16_t channelWidth)
+{
+  return (phyMode & 0xffffu) | (uint32_t(channelWidth) << 16);
+}
+
+inline void unpackPhyInfo(uint32_t packed, uint32_t &phyMode, uint16_t &channelWidth)
+{
+  phyMode = packed & 0xffffu;
+  channelWidth = uint16_t(packed >> 16);
+}
+
+inline uint32_t nominalPhyRateMbps(uint32_t phyKind, uint32_t nss, bool bw40, bool bw80, uint32_t htCaps,
+                                   const uint8_t *htRates, uint32_t htRateCount, uint32_t vhtCaps, uint32_t vhtTxMcs,
+                                   uint32_t vhtTxMaxRate, const uint8_t *netRates, uint8_t netRateCount)
+{
+  const uint32_t legacy = legacyMaxRateMbps(netRates, netRateCount);
+  if (phyKind == 2 /* kPhyVht */) {
+    const uint32_t capStreams = nss >= 2u ? 2u : 1u;
+    uint32_t effNss = 0;
+    uint32_t maxMcs = 7u;
+    for (uint32_t s = capStreams; s >= 1u; --s) {
+      const uint32_t code = (vhtTxMcs >> (2u * (s - 1u))) & 3u;
+      if (code != 3u) {
+        effNss = s;
+        maxMcs = code == 2u ? 9u : code == 1u ? 8u : 7u;
+        break;
+      }
+    }
+    if (!effNss) return legacy;
+    if (!bw80 && !bw40 && maxMcs == 9u && effNss <= 2u) maxMcs = 8u;   // 20 MHz 1-2ss caps at MCS 8 per IEEE 802.11ac
+    const unsigned bw = bw80 ? 2u : bw40 ? 1u : 0u;
+    const bool sgi = bw == 2u ? ((vhtCaps & kDot11VhtCapSgi80) != 0)
+                              : bw == 1u ? ((htCaps & kDot11HtCapSgi40) != 0) : ((htCaps & kDot11HtCapSgi20) != 0);
+    // Single-stream Mbps * 10 for MCS {7, 8, 9} across {20, 40, 80} MHz.
+    static constexpr uint16_t kVht1ssTenths[3][2][3] = {
+        {{650, 780, 780}, {722, 867, 867}},
+        {{1350, 1620, 1800}, {1500, 1800, 2000}},
+        {{2925, 3510, 3900}, {3250, 3900, 4333}},
+    };
+    uint32_t rate = (uint32_t(kVht1ssTenths[bw][sgi ? 1u : 0u][maxMcs - 7u]) * effNss + 5u) / 10u;
+    if (vhtTxMaxRate >= 65u && vhtTxMaxRate < rate) rate = vhtTxMaxRate;
+    return rate >= legacy ? rate : legacy;
+  }
+  if (phyKind == 1 /* kPhyHt */) {
+    uint32_t maxMcs = 7u;
+    bool found = false;
+    for (uint32_t i = 0; i < htRateCount; ++i) {
+      if (htRates[i] <= 15u && (!found || htRates[i] > maxMcs)) {
+        maxMcs = htRates[i];
+        found = true;
+      }
+    }
+    const uint32_t effNss = maxMcs >= 8u ? 2u : 1u;
+    const uint32_t mcsMod = maxMcs & 7u;
+    const bool sgi = bw40 ? ((htCaps & kDot11HtCapSgi40) != 0) : ((htCaps & kDot11HtCapSgi20) != 0);
+    static constexpr uint16_t kHt1ssTenths[2][2][8] = {
+        {{65, 130, 195, 260, 390, 520, 585, 650}, {72, 144, 217, 289, 433, 578, 650, 722}},
+        {{135, 270, 405, 540, 810, 1080, 1215, 1350}, {150, 300, 450, 600, 900, 1200, 1350, 1500}},
+    };
+    const uint32_t rate = (uint32_t(kHt1ssTenths[bw40 ? 1u : 0u][sgi ? 1u : 0u][mcsMod]) * effNss + 5u) / 10u;
+    return rate >= legacy ? rate : legacy;
+  }
+  return legacy;
+}
+
+inline uint32_t activePhyMode(const Association &a)
+{
+  if (!a.associated) return 0;
+  if (a.phyMode) return a.phyMode;
+  if (a.phyKind == 3) return kPhy11ax;
+  if (a.phyKind == 2) return kPhy11ac;
+  if (a.phyKind == 1) return kPhy11n;
+  return a.bandwidthMhz ? (a.frequency >= 4900 ? kPhy11a : kPhy11g) : kPhy11n;
+}
 
 inline Association associationFromSnapshot(const struct piano_wifi_assoc_snapshot &raw)
 {
@@ -631,19 +777,26 @@ inline Association associationFromSnapshot(const struct piano_wifi_assoc_snapsho
   next.result = raw.associate_result;
   next.generation = raw.join_generation;
   next.state = raw.state;
+  next.phyKind = raw.phy_kind;
+  next.bandwidthMhz = raw.bandwidth_mhz;
+  next.ht40Above = raw.ht40_above;
+  next.nss = raw.nss ? raw.nss : 1;
+  next.mcs = raw.mcs;
+  next.guardIntervalNs = raw.guard_interval_ns ? raw.guard_interval_ns : 800;
   return next;
 }
 
 constexpr unsigned kAssociateWaitMs = 8000, kAssociateWaitStepMs = 20;
 
-inline const char *associateWaitOutcome(const struct piano_wifi_assoc_snapshot &raw, uint32_t generation, uint64_t elapsedNs)
+inline const char *associateWaitOutcome(const struct piano_wifi_assoc_snapshot &raw, uint32_t generation,
+                                        uint64_t elapsedNs, uint64_t waitMs = kAssociateWaitMs)
 {
   if (raw.join_generation != generation) return "superseded";
   if (!raw.power) return "power off";
   if (raw.authorized) return "authorized";
   if (raw.associate_result == 2) return "failed";
   if (raw.associate_result == 9) return "timed out";
-  if (elapsedNs >= uint64_t(kAssociateWaitMs) * 1000000ull) return raw.associated ? "associated, not yet authorized" : "timeout";
+  if (elapsedNs >= waitMs * 1000000ull) return raw.associated ? "associated, not yet authorized" : "timeout";
   return nullptr;
 }
 
@@ -706,6 +859,7 @@ inline AssociationEvents associationEvents(const Association &old, const Associa
 // a data allocation.
 struct State {
   bool power = true;              // requested power; the worker owns physical off/on
+  uint16_t virtualIfRoleQueries = 0;   // uses alignment padding before Association
   Association association;        // current GET state
   Association eventAssociation;   // last notified state: GET polling never consumes an event
   uint16_t associationCapability = 0;
@@ -715,6 +869,7 @@ struct State {
   LinkEvent linkEvent = {};        // event4 and GET156 agree, including a voluntary leave
   uint32_t cursor = 0;            // the next SCAN_RESULT
   bool cacheCleared = false;      // SCANCACHE_CLEAR since the last SCAN_REQ: no result until the next scan
+  uint16_t virtualIfRoleAnswered = 0;  // uses alignment padding before ScanSnapshot
   ScanSnapshot scan;              // the scan list as of the last refresh
   uint8_t mac[6] = {};
   char country[3] = {'X', 'X', 0};   // XX until PianoWifi publishes the firmware regulatory alpha2
@@ -723,6 +878,7 @@ struct State {
   uint32_t accept = kAcceptDefault;   // kAccept*: how requests without a layout of ours are answered (a runtime switch, M1b)
   uint32_t acceptedUnknown = 0;   // requests answered only because of `accept`
   uint32_t sheng = 0;             // kSheng*: the UniXNU-sheng binding bits above (a runtime switch)
+  bool awdlEnabled = false;       // piano-wifi-awdl=1: advertise AWDL capability & accept role-6 virtual if ops on en0
   uint64_t nowNs = 0;             // the request's time (mach_continuous_time in ns): the scan records' TIMESTAMP
 };
 
@@ -732,6 +888,13 @@ struct State {
 inline bool powerEventRequired(const State &s, bool power, bool acceptedSet = false)
 {
   return acceptedSet || s.eventPower != power;
+}
+
+// When SET 19 power-on is accepted while cached scan entries are already ready,
+// emit SCAN_CACHE_UPDATED right after POWER_CHANGED so airportd consumes the cache.
+inline bool powerOnScanCacheEventRequired(bool powerSetAccepted, bool powerOn, uint32_t networks)
+{
+  return powerSetAccepted && powerOn && networks > 0;
 }
 
 // Current GET state and last-notified state are separate: a GET arriving
@@ -747,9 +910,21 @@ inline Association observeAssociation(State &s, const Association &next, bool po
   return old;
 }
 
-inline Association observeAssociation(State &s, const struct piano_wifi_assoc_snapshot &raw, bool emit)
+inline Association observeAssociation(State &s, const struct piano_wifi_assoc_snapshot &raw, bool emit,
+                                      uint32_t phyMode = 0, uint16_t channelWidth = 0)
 {
-  const auto old = observeAssociation(s, associationFromSnapshot(raw), raw.power != 0, emit);
+  Association next = associationFromSnapshot(raw);
+  if (next.associated) {
+    if (phyMode || channelWidth) {
+      next.phyMode = phyMode;
+      next.channelWidth = channelWidth;
+      if (!next.bandwidthMhz && channelWidth) next.bandwidthMhz = uint8_t(channelWidth);
+    } else if (!raw.bandwidth_mhz) {
+      next.phyMode = kPhy11n;
+      next.channelWidth = 20;
+    }
+  }
+  const auto old = observeAssociation(s, next, raw.power != 0, emit);
   s.associationCapability = raw.capability;
   s.associationRsnLength = raw.rsn_length <= sizeof raw.rsn ? raw.rsn_length : 0;
   for (unsigned i = 0; i < s.associationRsnLength; ++i) s.associationRsn[i] = raw.rsn[i];
@@ -768,6 +943,7 @@ inline void reset(State &s)
   s.gaps = kGapDefault;
   s.accept = kAcceptDefault;
   s.sheng = 0;
+  s.awdlEnabled = false;
 }
 
 // The identity strings (the kext's; the host test passes its own).
@@ -783,6 +959,7 @@ enum : uint32_t {
   kDoScanStarted = 0x2,    // arm the scan's completion (kEvScanDone after the time a short scan takes)
   kDoDisassociate = 0x8,   // ask the radio worker to tear down and suppress retry
   kDoRefreshScan = 0x4,    // (asked before the handler runs for SCAN_REQ: the kext refreshes the snapshot first)
+  kDoSetCountry = 0x10,    // SET 51 for another country: the kext has the firmware set Answer::country (its answer is the error)
 };
 
 struct Answer {
@@ -802,6 +979,7 @@ struct Answer {
   uint32_t associationCredentialCipher = 0;
   bool associationHeaderValid = false;
   piano_wifi_profile associationProfileData = {};
+  char country[3] = {};            // kDoSetCountry: the country asked for
 };
 
 // The user-space copies (copyin/copyout in the kext, memcpy in the host test); each returns 0 or an errno.
@@ -832,12 +1010,17 @@ inline int copyOut(Req &rq, const UserIo &io, const void *src, uint32_t size, An
   if (!e) a.wrote = n;
   return e ? kErrFault : 0;
 }
-// A single value: in req_val when no buffer is given, else {version 1, value} (sheng's answer_value).
+// A single value: in req_val when no buffer is given, a 32-bit scalar when
+// the caller buffer holds fewer than two words (e.g. macOS 27.3 4-byte
+// GET RATE/ASSOCIATE_RESULT/OP_MODE queries), else {version 1, value}.
 inline int value(Req &rq, const UserIo &io, uint32_t v, Answer &a)
 {
   if (rq.length == 0 || !rq.data) {
     rq.value = int32_t(v);
     return 0;
+  }
+  if (rq.length < sizeof(uint32_t[2])) {
+    return copyOut(rq, io, &v, sizeof v, a);
   }
   const uint32_t w[2] = {1, v};
   return copyOut(rq, io, w, sizeof w, a);
@@ -1082,7 +1265,13 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
         a.error = kErrInval;
         return a;
       }
-      if (country[4] != uint8_t(s.country[0]) || country[5] != uint8_t(s.country[1])) a.error = kErrUnsupported;
+      if (country[4] == uint8_t(s.country[0]) && country[5] == uint8_t(s.country[1])) return a;   // already the domain
+      // Another country is the firmware's to set. The kext asks for it (kDoSetCountry) and its answer is this request's
+      // error; s.country follows the domain the firmware confirms, never the request.
+      a.effects |= kDoSetCountry;
+      a.country[0] = char(country[4]);
+      a.country[1] = char(country[5]);
+      a.country[2] = 0;
       return a;
     }
     case kLocale:
@@ -1125,6 +1314,28 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
       // and report the real link through the following gets/events.
       a.error = 0;
       return a;
+    case kVirtualIfCreate: {
+      if (!s.awdlEnabled) {
+        a.error = kErrUnsupported;
+        return a;
+      }
+      uint32_t role = uint32_t(rq.value);
+      if (rq.length >= 16u && rq.data) {
+        uint8_t buf[16] = {};
+        if ((a.error = copyIn(rq, io, buf, sizeof buf))) return a;
+        role = uint32_t(buf[12]) | (uint32_t(buf[13]) << 8) | (uint32_t(buf[14]) << 16) | (uint32_t(buf[15]) << 24);
+      }
+      a.error = (role == 6u) ? 0 : kErrUnsupported;
+      return a;
+    }
+    case kVirtualIfDelete:
+    case kGatewayAddr:
+      if (!s.awdlEnabled) {
+        a.error = kErrUnsupported;
+        return a;
+      }
+      a.error = 0;
+      return a;
     case kInfraEnumerated:
       if (s.accept & kAcceptInfraEnumerated) {
         a.accepted = true;
@@ -1160,6 +1371,10 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     // read the moment the request returns, before the radio scanned" (WifiNet.cpp:646-651). Our scan-done is posted after
     // kScanDoneMs whether or not the bit is set; the bit only changes what the framework waits for.
     if (s.sheng & kShengCaps46) scratch[46 / 8] |= uint8_t(1u << (46 % 8));
+    if (s.awdlEnabled) {
+      scratch[32 / 8] |= uint8_t(1u << (32 % 8));                  // bit 32: APPLE80211_CAP_AWDL
+      scratch[72 / 8] &= uint8_t(~(1u << (72 % 8)));               // bit 72: NAN stays off
+    }
     a.error = bytes(rq, io, scratch, kCapBytes, a);
     return a;
   }
@@ -1181,10 +1396,19 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     PhyMode *p = reinterpret_cast<PhyMode *>(scratch);
     p->version = 1;
     p->supported = kPhySupported;
-    p->active = s.association.associated ? kPhy11n : 0;
+    p->active = activePhyMode(s.association);
     a.error = copyOut(rq, io, p, sizeof *p, a);
     return a;
   }
+  case kGuardInterval:
+    a.error = value(rq, io, s.association.associated ? s.association.guardIntervalNs : 0u, a);
+    return a;
+  case kMcs:
+    a.error = value(rq, io, s.association.associated ? s.association.mcs : 0u, a);
+    return a;
+  case kNss:
+    a.error = value(rq, io, s.association.associated ? s.association.nss : 0u, a);
+    return a;
   case kNoise: {
     Rssi *r = reinterpret_cast<Rssi *>(scratch);
     r->version = 1;
@@ -1205,7 +1429,9 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     if (!s.association.associated) { a.error = kErrNotAssociated; return a; }
     if (rq.length == 0 || !rq.data) a.error = value(rq, io, s.association.channel, a);
     else { ChannelAnswer *c = reinterpret_cast<ChannelAnswer *>(scratch); c->version = 1;
-      fillChannel(c->channel, s.association.frequency, s.association.channel);
+      const uint32_t bw = s.association.channelWidth ? s.association.channelWidth
+                                                     : (s.association.bandwidthMhz ? s.association.bandwidthMhz : 20u);
+      fillChannel(c->channel, s.association.frequency, s.association.channel, bw, s.association.ht40Above != 0);
       a.error = copyOut(rq, io, c, sizeof *c, a); }
     return a;
   case kRate:
@@ -1247,6 +1473,10 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
         b.rates[0] = uint8_t(s.association.rate > 63 ? 126 : s.association.rate * 2);
       }
       ScanResult *r = reinterpret_cast<ScanResult *>(scratch); fillScanResult(*r, b);
+      {
+        const uint32_t bw = s.association.channelWidth ? s.association.channelWidth : s.association.bandwidthMhz;
+        if (bw) fillChannel(r->channel, s.association.frequency, s.association.channel, bw, s.association.ht40Above != 0);
+      }
       stampScanResult(scratch, s.nowNs);
       a.error = copyOut(rq, io, r, resultBytes(*r), a); }
     return a;
@@ -1261,9 +1491,11 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     a.error = value(rq, io, s.association.result, a);
     return a;
   case kVirtualIfRole:   // an answer may make airportd take the interface for a virtual one: refused unless kAcceptVirtualRole
+    if (s.virtualIfRoleQueries < 0xffffu) ++s.virtualIfRoleQueries;
     if (s.accept & kAcceptVirtualRole) {
       a.accepted = true;
       ++s.acceptedUnknown;
+      if (s.virtualIfRoleAnswered < 0xffffu) ++s.virtualIfRoleAnswered;
       a.error = value(rq, io, 0, a);
       return a;
     }

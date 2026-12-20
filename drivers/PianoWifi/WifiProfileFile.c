@@ -76,7 +76,6 @@ int piano_wifi_profile_read_file(struct piano_wifi_profile *out, struct piano_wi
 {
     vfs_context_t ctx = vfs_context_kernel();
     vnode_t dir = NULLVP, vp = NULLVP;
-    static uint8_t text[PROFILE_MAX];
     uint64_t size = 0;
     int error;
     *problem = 0;
@@ -93,17 +92,26 @@ int piano_wifi_profile_read_file(struct piano_wifi_profile *out, struct piano_wi
         vnode_close(vp, FREAD, ctx);
         return EPERM;
     }
+    uint8_t *text = (uint8_t *)IOMallocData(PROFILE_MAX);
+    if (!text) {
+        vnode_close(vp, FREAD, ctx);
+        *problem = "the profile buffer could not be allocated";
+        return ENOMEM;
+    }
+    wipe(text, PROFILE_MAX);
     int resid = (int)size;
     error = vn_rdwr(UIO_READ, vp, (caddr_t)text, (int)size, 0, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid,
                     vfs_context_proc(ctx));
     vnode_close(vp, FREAD, ctx);
     if (error || resid) {
-        wipe(text, sizeof text);
+        wipe(text, PROFILE_MAX);
+        IOFreeData(text, PROFILE_MAX);
         *problem = "the file could not be read whole";
         return EIO;
     }
     *problem = piano_wifi_profile_parse(text, (uint32_t)size, out);
-    wipe(text, sizeof text);
+    wipe(text, PROFILE_MAX);
+    IOFreeData(text, PROFILE_MAX);
     if (*problem) {
         piano_wifi_profile_wipe(out);
         return EINVAL;

@@ -5,11 +5,17 @@
 namespace pianodpu::flip {
 
 constexpr uint32_t kSurfaceWriteCombined = 0x400;   // IOSurface's requested mode
+constexpr uint32_t kMapCacheMask = 0x700;
+constexpr uint32_t kMapDefaultCache = 0x000;
+constexpr uint32_t kMapWriteCombine = 0x400;
+constexpr uint32_t kSurfaceWriteCombinedIndex = 4;  // raw getCacheMode() index when unshifted
 
 template <class BootArg>
-bool readCleanSkip(uint32_t flipLevel, BootArg bootArg)
+uint32_t readCleanSkip(uint32_t flipLevel, BootArg bootArg)
 {
-  return flipLevel == 4 && bootArg("piano-dpu-clean-skip", 0) == 1;
+  if (flipLevel != 4) return 0;
+  const uint32_t policy = bootArg("piano-dpu-clean-skip", 0);
+  return (policy == 1 || policy == 2) ? policy : 0;
 }
 
 enum class CleanReason : unsigned {
@@ -50,11 +56,34 @@ CleanPages cachePages(unsigned count, Page page, Attribute attribute, unsigned m
   return result;
 }
 
+inline CleanReason cleanEligibility(uint32_t cacheMode, uint32_t mapAttr, uint32_t skipPolicy, const CleanPages &pages)
+{
+  if (skipPolicy == 0) return CleanReason::forced;
+
+  const uint32_t maskedMap = mapAttr & kMapCacheMask;
+  if (maskedMap != kMapDefaultCache && maskedMap != kMapWriteCombine) {
+    return CleanReason::mode;
+  }
+
+  const bool explicitWc =
+      (maskedMap == kMapWriteCombine) ||
+      (cacheMode == kSurfaceWriteCombined) ||
+      (cacheMode == kSurfaceWriteCombinedIndex);
+
+  if (explicitWc) {
+    return pages.allWriteCombined() ? CleanReason::eligible : CleanReason::attributes;
+  }
+
+  if (skipPolicy >= 2 && cacheMode == 0 && maskedMap == kMapDefaultCache) {
+    return pages.allWriteCombined() ? CleanReason::eligible : CleanReason::attributes;
+  }
+
+  return (!cacheMode && !maskedMap) ? CleanReason::unknownMode : CleanReason::mode;
+}
+
 inline CleanReason cleanEligibility(uint32_t mode, const CleanPages &pages)
 {
-  if (!mode) return CleanReason::unknownMode;
-  if (mode != kSurfaceWriteCombined) return CleanReason::mode;
-  return pages.allWriteCombined() ? CleanReason::eligible : CleanReason::attributes;
+  return cleanEligibility(mode, 0u, 1u, pages);
 }
 
 // One epoch per retained, wired slot. A whole-backing clean covers any later valid subrange.

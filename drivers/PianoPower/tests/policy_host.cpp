@@ -328,7 +328,12 @@ static void testTables()
   CHECK(piano_charge_write_allowed(&cfg, PIANO_CHG_PD_FIXED, 9000, 4) && !piano_charge_write_allowed(&cfg, PIANO_CHG_PD_FIXED, 12000, 4));
   CHECK(piano_charge_write_allowed(&cfg, PIANO_CHG_QC_VOLT, 9000, 4) && piano_charge_write_allowed(&cfg, PIANO_CHG_QC_VOLT, 5000, 4));
   CHECK(!piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2500), 4));
-  cfg.strict_contract = cfg.limit = 1;
+  cfg.strict_contract = 1; cfg.limit = 0;
+  CHECK(piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2500), 4));
+  CHECK(!piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2550), 4));
+  cfg.limit = 1; cfg.stop_pct = 80; cfg.resume_pct = 80;
+  CHECK(!piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2500), 4));
+  cfg.resume_pct = 75;
   CHECK(piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2500), 4));
   CHECK(!piano_charge_write_allowed(&cfg, PIANO_CHG_PPS, piano_charge_pps_word(9000, 2550), 4));
   cfg.strict_contract = cfg.limit = 0;

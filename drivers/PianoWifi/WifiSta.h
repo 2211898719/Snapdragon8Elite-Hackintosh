@@ -203,6 +203,8 @@ struct StaEnv {
   const uint8_t *ownMac = nullptr;
   const ScanList *scan = nullptr;
   const RegDomain *reg = nullptr;
+  const HeRadio *heRadio = nullptr;
+  bool svc11ax = false;
   const ChanList *chanList = nullptr;
   const HttRx *htt = nullptr;           // null: the data interface is not connected (no peer map to wait for)
   StaDma frame[kAssocFrameBuffers];
@@ -211,7 +213,7 @@ struct StaEnv {
 
 struct StaChoice {
   bool found = false;
-  uint32_t index = 0, candidates = 0, excludedRadar = 0;
+  uint32_t index = 0, candidates = 0, excludedRadar = 0, excludedDomain = 0;
   uint32_t freq = 0, channel = 0;
   int32_t rssi = 0;
   bool band5 = false, passive = false, radar = false;
@@ -256,7 +258,7 @@ struct Sta {
   uint32_t tries = 0, descId = 0, lastFrameCheck = 0;
   uint16_t seq = 0;
   bool frameOut = false;                // the current frame went out (its answer is waited for)
-  bool authAnswered = false, assocAnswered = false, peerAssocConf = false;
+  bool authAnswered = false, assocAnswered = false, heMuSent = false, peerAssocSent = false, peerAssocConf = false;
   uint16_t authStatus = 0, assocStatus = 0, aid = 0, assocCapability = 0;
   Dot11Answer assocAnswer;
   uint32_t authMs = 0, assocMs = 0;
@@ -372,6 +374,7 @@ inline uint32_t classOf(const Sta &s, const StaChoice &c)
 inline uint32_t chooseAll(const Sta &s, StaChoice *out, uint32_t capacity, uint32_t &total, uint32_t &radar, uint32_t &hidden)
 {
   total = radar = hidden = 0;
+  uint32_t outside = 0;
   if (!s.env.scan || !out || !capacity) return 0;
   if (capacity > kStaCandidatesMax) capacity = kStaCandidatesMax;
   const ScanList &list = *s.env.scan;
@@ -393,7 +396,10 @@ inline uint32_t chooseAll(const Sta &s, StaChoice *out, uint32_t capacity, uint3
     c.freq = e.freq;
     c.rssi = e.rssi;
     c.net = e;
-    if (!channelFacts(s, c)) continue;
+    if (!channelFacts(s, c)) {
+      ++outside;
+      continue;
+    }
     ++total;
     if (c.radar && !(s.options.flags & kStaFlagRadarOk)) {
       ++radar;
@@ -418,6 +424,7 @@ inline uint32_t chooseAll(const Sta &s, StaChoice *out, uint32_t capacity, uint3
   for (uint32_t i = 0; i < kept; ++i) {
     out[i].candidates = total;
     out[i].excludedRadar = radar;
+    out[i].excludedDomain = outside;
   }
   return kept;
 }
@@ -568,7 +575,8 @@ inline bool postAssoc(Sta &s)
   r.firstChannel = uint8_t(s.choice.channel >= 149 ? 149 : s.choice.channel >= 100 ? 100 : s.choice.channel >= 52 ? 52 : 36);
   r.channelCount = uint8_t(s.choice.channel >= 149 ? 5 : s.choice.channel >= 100 ? 12 : 4);
   r.ht = s.phy.kind != kPhyLegacy;
-  r.vht = s.phy.kind == kPhyVht;
+  r.vht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
+  r.he = s.phy.kind == kPhyHe ? &s.phy.ownHe : nullptr;
   r.wmm = s.phy.qos;
   const uint32_t length = dot11BuildAssocRequest(d.va, d.bytes, r);
   return length && postFrame(s, kStaFrameAssoc, length, kDot11AssocRequest);
@@ -613,11 +621,37 @@ inline bool postPeerAssoc(Sta &s)
     a.vhtCaps = s.phy.vhtCaps;
     for (uint32_t i = 0; i < s.phy.htRateCount && i < sizeof a.htRates; ++i) a.htRates[i] = s.phy.htRates[i];
     a.htRateCount = s.phy.htRateCount;
-    a.vht = s.phy.kind == kPhyVht;
+    a.vht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
     a.vhtRxMaxRate = s.phy.vhtRxMaxRate;
     a.vhtRxMcs = s.phy.vhtRxMcs;
     a.vhtTxMaxRate = s.phy.vhtTxMaxRate;
     a.vhtTxMcs = s.phy.vhtTxMcs;
+    if (s.phy.kind == kPhyHe) {
+      HeCaps peer = s.phy.peerHe;
+      if (s.assocAnswer.he.seen) {
+        peer = s.assocAnswer.he;
+        for (unsigned i = 0; i < 2; ++i) {
+          peer.rx[i] = phydetail::vhtLimit(peer.rx[i], s.phy.ownHe.tx[i]);
+          peer.tx[i] = phydetail::vhtLimit(peer.tx[i], s.phy.ownHe.rx[i]);
+        }
+        peer.phy[0] &= ~kHePhyCap0Bw80p80;
+        if (!s.phy.bw160) peer.phy[0] &= ~kHePhyCap0Bw160;
+      }
+      a.he = true;
+      a.bwRxNssOverride = s.phy.heBwRxNssOverride;
+      hePpeToWmi(peer.ppe, peer.ppeBytes, a.ppetNssM1, a.ppetRuMask, a.ppet);
+      a.heCapInfo = heGet32(peer.mac);
+      a.heCapInfoExt = heGet16(peer.mac + 4);
+      a.heOps = (s.assocAnswer.heOp.seen ? s.assocAnswer.heOp.params : s.phy.heOpParams) & 0x00ffffffu;
+      a.heCapPhy[0] = heGet32(peer.phy);
+      a.heCapPhy[1] = heGet32(peer.phy + 4);
+      a.heCapPhy[2] = uint32_t(peer.phy[8]) | uint32_t(peer.phy[9]) << 8 | uint32_t(peer.phy[10]) << 16;
+      a.heMcsCount = s.phy.peerHeMcsCount;
+      for (unsigned i = 0; i < a.heMcsCount && i < 2; ++i) {
+        a.heRxMcs[i] = peer.rx[i];
+        a.heTxMcs[i] = peer.tx[i];
+      }
+    }
   }
   a.needPtk4Way = s.rsn;
   a.needGtk2Way = false;
@@ -628,15 +662,19 @@ inline bool postPeerAssoc(Sta &s)
 
 inline bool postVdevStart(Sta &s)
 {
-  // boot 10r: the candidate's HT/VHT choice, made here (its first use) and kept for the association and the peer's
-  s.phy = phyChoose(s.choice.net, s.options.phy, s.options.chains, s.choice.band5, s.choice.freq);
+  // boot 10r: the candidate's HT/VHT/HE choice, made here (its first use) and kept for the association and the peer's
+  s.phy = phyChoose(s.choice.net, s.options.phy, s.options.chains, s.choice.band5, s.choice.freq,
+                    s.env.heRadio, s.env.svc11ax, s.env.reg, (s.options.flags & kStaFlagRadarOk) != 0);
   VdevStart v;
   v.vdevId = s.options.vdevId;
   v.freq = s.choice.freq;
   v.mode = phyMode(s);
   v.centerFreq = s.phy.centerFreq;
+  v.centerFreq2 = s.phy.centerFreq2;
+  v.heOps = s.phy.heOpParams;
   v.allowHt = s.phy.kind != kPhyLegacy;
-  v.allowVht = s.phy.kind == kPhyVht;
+  v.allowVht = s.phy.kind >= kPhyVht && s.choice.net.vhtCapSeen;
+  v.allowHe = s.phy.kind == kPhyHe;
   v.ht40Above = s.phy.ht40Above;
   v.beaconIntervalTu = s.choice.net.beaconInterval ? s.choice.net.beaconInterval : 100;
   v.dtimPeriod = s.choice.net.dtimPeriod ? s.choice.net.dtimPeriod : 1;
@@ -674,7 +712,7 @@ inline void resetJoin(Sta &s)
   renew(s.startResp);
   s.tries = 0;
   s.frameOut = false;
-  s.authAnswered = s.assocAnswered = s.peerAssocConf = false;
+  s.authAnswered = s.assocAnswered = s.heMuSent = s.peerAssocSent = s.peerAssocConf = false;
   s.authStatus = s.assocStatus = s.aid = s.assocCapability = 0;
   renew(s.assocAnswer);
   s.authMs = s.assocMs = 0;
@@ -729,13 +767,13 @@ inline constexpr uint8_t kProbeIes24[] = {kDot11ElementRates, 8, 0x82, 0x84, 0x8
 // Level 7's own scan number `n` (0, 1, ...): with bit 9 the first is an active scan with a directed probe on the 5 GHz
 // channels the station may transmit on, the second the same on 2.4 GHz (a network that hides its name answers only a probe
 // that names it), and the rest passive over every channel; without bit 9 all are passive. Returns the kind (1, 2, 3).
-inline uint32_t planScan(const Sta &s, uint32_t n, WmiScanRequest &req)
+inline uint32_t planScan(const Sta &s, uint32_t n, WmiScanRequest &req, bool passiveAll = false, uint32_t idOffset = 0)
 {
   renew(req);
-  req.scanId = kAssocScanId + n;
+  req.scanId = kAssocScanId + idOffset + n;
   req.requestorId = kWmiScanRequestorId;
   req.vdevId = s.options.vdevId;
-  uint32_t kind = (s.options.flags & kStaFlagDirected) ? (n == 0 ? 1u : n == 1 ? 2u : 3u) : 3u;
+  uint32_t kind = passiveAll ? 3u : (s.options.flags & kStaFlagDirected) ? (n == 0 ? 1u : n == 1 ? 2u : 3u) : 3u;
   for (int pass = 0; pass < 2; ++pass) {
     req.channelCount = 0;
     if (s.env.chanList && s.env.chanList->count) {
@@ -761,6 +799,7 @@ inline uint32_t planScan(const Sta &s, uint32_t n, WmiScanRequest &req)
     kind = 3;   // no channel of that kind: a passive scan instead
   }
   req.passive = kind == 3;
+  if (req.passive) req.dwellPassiveMs = kAssocScanDwellMs;
   if (kind != 3) {
     req.ssidLength = s.ssidLength;
     for (uint32_t i = 0; i < s.ssidLength && i < kSsidMax; ++i) req.ssid[i] = s.ssid[i];
@@ -936,11 +975,30 @@ inline bool staOnEvent(Sta &s, uint32_t id, const uint8_t *payload, uint32_t len
       s.aid = a.aid;
       s.assocCapability = a.capability;
       enter(s, kStaPeerAssoc, nowMs, s.options.stepMs);
-      if (!postPeerAssoc(s)) fail(s, kStaErrBuild, nowMs);
+      if (s.phy.kind == kPhyHe) {
+        // Set HE MU mode before WMI_PEER_ASSOC (ath12k_bss_assoc, mac.c:3728-3787, 3988-3995).
+        s.heMuSent = true;
+        s.peerAssocSent = false;
+        const uint32_t vdev = s.options.vdevId, mu = s.phy.heMuMode;
+        if (!post(s, [&](WmiWriter &w, uint8_t *b, uint32_t c) {
+              return assocBuildVdevSetParam(w, b, c, vdev, kWmiVdevParamSetHeMuMode, mu);
+            }))
+          fail(s, kStaErrBuild, nowMs);
+      } else {
+        s.peerAssocSent = true;
+        if (!postPeerAssoc(s)) fail(s, kStaErrBuild, nowMs);
+      }
       return true;
     }
     if ((a.kind == kDot11AnsDeauth || a.kind == kDot11AnsDisassoc) && (a.toUs || a.broadcast)) {
       ++s.mgmtOurs;
+      if ((s.step == kStaAuth || s.step == kStaAssoc) && s.tries < s.options.frameTries) {
+        s.frameOut = false;
+        s.authAnswered = false;
+        s.pace = nowMs + 120;
+        if (s.step == kStaAssoc) enter(s, kStaAuth, nowMs, s.options.frameWaitMs);
+        return true;
+      }
       if (s.disconnect) return true;
       s.disconnect = a.kind == kDot11AnsDeauth ? kStaDiscDeauth : kStaDiscDisassoc;
       s.disconnectReason = a.reason;
@@ -1039,10 +1097,10 @@ inline int staRun(Sta &s, uint64_t nowMs)
     uint32_t total = 0, radar = 0, hidden = 0;
     const uint32_t cap = s.options.maxCandidates && s.options.maxCandidates < kStaCandidatesMax ? s.options.maxCandidates
                                                                                                   : kStaCandidatesMax;
-    if (s.options.scanFirst && !s.scanFirstDone) {   // a rejoin after an end that was not ours: the list is refreshed first
+    if (s.options.scanFirst && !s.scanFirstDone) {   // a rejoin after an end that was not ours: passive refresh across all channels including DFS Ch52
       s.scanFirstDone = true;
       WmiScanRequest req;
-      const uint32_t kind = planScan(s, 0, req);
+      const uint32_t kind = planScan(s, 0, req, true, 0);
       s.scanId = req.scanId;
       s.scanAsked = true;
       s.scanDone = false;
@@ -1061,7 +1119,7 @@ inline int staRun(Sta &s, uint64_t nowMs)
       s.choice.excludedRadar = radar;
       if (s.rescansDone < s.options.rescans) {
         WmiScanRequest req;
-        const uint32_t kind = planScan(s, s.rescansDone, req);
+        const uint32_t kind = planScan(s, s.rescansDone, req, false, s.options.scanFirst ? 1u : 0u);
         s.scanId = req.scanId;
         s.scanAsked = true;
         s.scanDone = false;
@@ -1212,6 +1270,12 @@ inline int staRun(Sta &s, uint64_t nowMs)
     break;
   }
   case kStaPeerAssoc:
+    if (!s.peerAssocSent) {
+      if (!paced) break;
+      s.peerAssocSent = true;
+      if (!postPeerAssoc(s)) fail(s, kStaErrBuild, nowMs);
+      break;
+    }
     if (s.peerAssocConf || nowMs > s.deadline) {
       if (!s.peerAssocConf) say(s, kStaRepPeerAssocConf, 0, uint32_t(nowMs - s.sentAt));
       enter(s, kStaVdevUp, nowMs, s.options.stepMs);

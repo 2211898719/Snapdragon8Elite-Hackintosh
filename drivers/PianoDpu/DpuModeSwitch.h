@@ -57,7 +57,10 @@ struct Options {
   bool panelUnavailable = false;
   bool allowUnqualified = false;  // host model exercise of all hardware timings
   unsigned fixedHz = kBootModeHz;
+  bool dynamic120_60 = false;     // opt-in online VFP switch strictly within {120, 60} Hz
 };
+
+constexpr bool isVfpDynamicHz(unsigned hz) { return hz == kBootModeHz || hz == kInheritedModeHz; }
 
 struct Result {
   unsigned from = 0;
@@ -281,9 +284,16 @@ template <class Io>
 Result switchTiming(Io &io, unsigned hz, const Options &o)
 {
   Result r;
-  if (!o.allowUnqualified && hz != o.fixedHz) {
-    r.why = "the requested mode is not qualified";
-    return r;
+  if (!o.allowUnqualified) {
+    if (o.dynamic120_60) {
+      if (!isVfpDynamicHz(o.fixedHz) || !isVfpDynamicHz(hz)) {
+        r.why = "only 120/60 Hz VFP modes are qualified for dynamic refresh";
+        return r;
+      }
+    } else if (hz != o.fixedHz) {
+      r.why = "the requested mode is not qualified";
+      return r;
+    }
   }
   if (o.panelUnavailable) {
     r.why = "the panel is off or its scanout is unavailable";

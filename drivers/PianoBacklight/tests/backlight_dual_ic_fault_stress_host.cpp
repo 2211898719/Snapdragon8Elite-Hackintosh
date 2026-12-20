@@ -24,6 +24,7 @@ struct Profile {
 };
 
 constexpr Profile kCandidate{921, 1952, true};
+constexpr Profile kFullCandidate{921, 2047, true};
 constexpr Profile kAndroidDaily{178, 1952, true};
 constexpr Profile kLegacyDaily{178, 2047, false};
 constexpr unsigned kCycles = 512; // per profile
@@ -180,13 +181,14 @@ int curveCode(Profile profile, uint32_t lux)
 class Rig {
  public:
   explicit Rig(Profile profile)
-    : profile(profile), bus(profile), native(profile.floor, profile.ceiling, profile.android),
+    : profile(profile), bus(profile), native(profile.floor, profile.ceiling, profile.android, profile.android),
       revision(native.initialRevision())
   {
     Config config;
     config.floor = profile.floor;
     config.bootPercent = 0;
     config.android = config.autoAllowed = profile.android;
+    config.fullRange = profile.ceiling == PA_HBM_MAX_CODE;
     ctl.configure(config);
     CHECK(ctl.survey() && ctl.start());
     CHECK(ctl.floor() == profile.floor && ctl.ceiling() == profile.ceiling && ctl.exponential());
@@ -371,18 +373,19 @@ void testCurveAndSlider()
     CHECK(curveCode(profile, UINT32_MAX) == previousCode);
   }
 
-  for (const Profile profile : {kLegacyDaily, kAndroidDaily, kCandidate}) {
+  for (const Profile profile : {kLegacyDaily, kAndroidDaily, kCandidate, kFullCandidate}) {
     Rig rig(profile);
     uint16_t previous = profile.floor;
     uint32_t previousMilli = 0;
-    // An unleased, settled stream can also report the user's move directly.
+    // An unleased, settled stream must follow without trimming automatic mode.
     rig.lease.set(0, rig.bus.now);
     if (profile.android) {
-      rig.checkAmbient(0, uint16_t(curveCode(profile, 0)));
+      const uint16_t darkCode = uint16_t(curveCode(profile, 0));
+      rig.checkAmbient(0, darkCode);
       CHECK(!rig.swap(0.25));
       rig.bus.now += NativeIntent::kSettleMs;
-      CHECK(rig.swap(800.0) && rig.ctl.autoActive());
-      rig.checkLit(profile.ceiling);
+      CHECK(!rig.swap(800.0) && rig.ctl.autoActive() && rig.ctl.ambientState().trim() == 0);
+      rig.checkLit(darkCode);
       CHECK(rig.ctl.automatic(false, kSwap));
     }
     for (unsigned quarterNits = 1; quarterNits <= 3200; ++quarterNits) {
@@ -551,6 +554,6 @@ int main()
   testStaleWakeReadback();
   testCurveAndSlider();
   testBoundedBlankAndWake();
-  for (const Profile profile : {kCandidate, kAndroidDaily, kLegacyDaily}) stress(profile);
-  std::printf("backlight_dual_ic_fault_stress_host: %u cycles passed\n", 3 * kCycles);
+  for (const Profile profile : {kCandidate, kFullCandidate, kAndroidDaily, kLegacyDaily}) stress(profile);
+  std::printf("backlight_dual_ic_fault_stress_host: %u cycles passed\n", 4 * kCycles);
 }

@@ -5,6 +5,7 @@
 //   c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I.. phy_host.cpp -o /tmp/phy_host && /tmp/phy_host
 #include <cstdio>
 #include <cstring>
+#include "WifiApple80211.h"
 #include "WifiAssoc.h"
 #include "WifiDot11.h"
 #include "WifiHtVht.h"
@@ -86,6 +87,19 @@ int main()
     for (int i = 3; i < 13; ++i) empty.htCap[i] = 0;
     const PhyChoice ec = phyChoose(empty, kPhyHt, 2, true, 5180);
     CHECK(ec.htRateCount == 8 && ec.nss == 1);
+    ScanEntry apRates = ap;
+    apRates.rates[0] = 0x8c;
+    apRates.rates[1] = 0x6c;
+    apRates.rateCount = 2;
+    CHECK(a80211::nominalPhyRateMbps(vht.kind, vht.nss, vht.bw40, vht.bw80, vht.htCaps, vht.htRates, vht.htRateCount,
+                                     vht.vhtCaps, vht.vhtTxMcs, vht.vhtTxMaxRate, apRates.rates, apRates.rateCount) == 867);
+    CHECK(a80211::nominalPhyRateMbps(one.kind, one.nss, one.bw40, one.bw80, one.htCaps, one.htRates, one.htRateCount,
+                                     one.vhtCaps, one.vhtTxMcs, one.vhtTxMaxRate, apRates.rates, apRates.rateCount) == 150);
+    CHECK(a80211::nominalPhyRateMbps(g24.kind, g24.nss, g24.bw40, g24.bw80, g24.htCaps, g24.htRates, g24.htRateCount,
+                                     g24.vhtCaps, g24.vhtTxMcs, g24.vhtTxMaxRate, apRates.rates, apRates.rateCount) == 144);
+    CHECK(a80211::nominalPhyRateMbps(legacy.kind, legacy.nss, legacy.bw40, legacy.bw80, legacy.htCaps, legacy.htRates,
+                                     legacy.htRateCount, legacy.vhtCaps, legacy.vhtTxMcs, legacy.vhtTxMaxRate,
+                                     apRates.rates, apRates.rateCount) == 54);
   }
   // ---- the association request: the three elements, in order after RSN
   {

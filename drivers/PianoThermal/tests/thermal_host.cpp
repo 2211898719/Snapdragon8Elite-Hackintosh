@@ -17,6 +17,7 @@
 #include "Perf.h"
 #include "Policy.h"
 #include "Scmi.h"
+#include "PianoMemlat.h"
 #include "Tsens.h"
 #include <cstdio>
 #include <algorithm>
@@ -1105,17 +1106,17 @@ static void testPerf()
   // step tables: below 15 C no cap; 15 C -> 2745.6 / 3072; up the triggers at once, down only under the clear point
   SkinCap c0, c1;
   CHECK(c0.update(kCluster0, kCluster0Steps, true, 14000) == 0 && c0.step() == -1);
-  CHECK(c0.update(kCluster0, kCluster0Steps, true, 15000) == 2745600);
-  CHECK(c1.update(kCluster1, kCluster1Steps, true, 30000) == 3072000);
-  CHECK(c1.update(kCluster1, kCluster1Steps, true, 34000) == 2649600);
-  CHECK(c1.update(kCluster1, kCluster1Steps, true, 33000) == 2649600);   // above the 32 C clear point: held
-  CHECK(c1.update(kCluster1, kCluster1Steps, true, 31900) == 3072000);
-  CHECK(c0.update(kCluster0, kCluster0Steps, true, 48500) == 748800 && c0.step() == int(kCluster0Steps) - 1);
-  CHECK(c0.update(kCluster0, kCluster0Steps, false, 0) == 748800);       // no reading: the step stays
+  CHECK(c0.update(kCluster0, kCluster0Steps, true, 15000) == 3532800);
+  CHECK(c1.update(kCluster1, kCluster1Steps, true, 30000) == 4089600);
+  CHECK(c1.update(kCluster1, kCluster1Steps, true, 44000) == 3801600);
+  CHECK(c1.update(kCluster1, kCluster1Steps, true, 41000) == 3801600);   // above the 41 C clear point: held
+  CHECK(c1.update(kCluster1, kCluster1Steps, true, 40900) == 4089600);
+  CHECK(c0.update(kCluster0, kCluster0Steps, true, 52000) == 1555200 && c0.step() == int(kCluster0Steps) - 1);
+  CHECK(c0.update(kCluster0, kCluster0Steps, false, 0) == 1555200);       // no reading: the step stays
   SkinCap cold;
   CHECK(cold.update(kCluster1, kCluster1Steps, false, 0) == skinFaultCap(1));
-  CHECK(c0.update(kCluster0, kCluster0Steps, true, 36000) == 2400000);   // 48.5 -> 36: down to the step whose clear point holds (37 C, clear 35)
-  CHECK(c0.update(kCluster0, kCluster0Steps, true, 34900) == 2745600);
+  CHECK(c0.update(kCluster0, kCluster0Steps, true, 47000) == 2745600);   // 52 -> 47: down to the step whose clear point holds (48.5 C, clear 45.5)
+  CHECK(c0.update(kCluster0, kCluster0Steps, true, 45400) == 3072000);
   // the tables are ordered and every clear point under its trigger
   for (unsigned i = 0; i < kCluster0Steps; ++i) CHECK(kCluster0[i].clrMilli < kCluster0[i].trigMilli && (!i || kCluster0[i].trigMilli > kCluster0[i - 1].trigMilli));
   for (unsigned i = 0; i < kCluster1Steps; ++i) CHECK(kCluster1[i].clrMilli < kCluster1[i].trigMilli && (!i || kCluster1[i].trigMilli > kCluster1[i - 1].trigMilli));
@@ -1133,7 +1134,7 @@ static void testPerf()
   CHECK(!b.tick(bc, 3060, false, true, true, 30000));                    // the load went: closed
   CHECK(!b.tick(bc, 3080, true, true, true, 30000));                     // an onset inside the 500 ms gap: refused
   CHECK(!b.tick(bc, 3700, false, true, true, 30000) && b.tick(bc, 3720, true, true, true, 30000));
-  CHECK(!b.tick(bc, 3740, true, true, true, 48000));                     // the skin limit closes it
+  CHECK(!b.tick(bc, 3740, true, true, true, 51000));                     // the skin limit closes it
   Burst missing;
   CHECK(!missing.tick(bc, 0, true, true, false, 0));
   CHECK(!missing.tick(bc, 10, false, true, true, 30000));
@@ -1293,7 +1294,7 @@ static void testFullopp()
 {
   using namespace pianothermal::perf;
   const SceneTable normal = sceneTable(perf::Scene::normal), nolimits = sceneTable(perf::Scene::nolimits);
-  CHECK(normal.steps[0] == kCluster0 && normal.count[1] == kCluster1Steps && normal.boostLimitMilli == 48000 && !strcmp(normal.name, "normal"));
+  CHECK(normal.steps[0] == kCluster0 && normal.count[1] == kCluster1Steps && normal.boostLimitMilli == 51000 && !strcmp(normal.name, "normal"));
   CHECK(nolimits.count[0] == 1 && nolimits.count[1] == 1 && nolimits.boostLimitMilli == 51000 && !strcmp(nolimits.name, "nolimits"));
   CHECK(sceneFor(true) == perf::Scene::nolimits && sceneFor(false) == perf::Scene::normal);
   // nolimits: no cap (the whole table) up to 51 C, then 748.8 / 1017.6, cleared under 50 C
@@ -1304,7 +1305,7 @@ static void testFullopp()
   CHECK(n1.update(nolimits.steps[1], 1, false, 0) == 1017600);   // no reading: the step stays
   // the same 40 C virtual skin: normal caps cpu6-7 at 1401.6 (the installed v13.1y6 picture), nolimits not at all
   SkinCap w1, w2;
-  CHECK(w1.update(normal.steps[1], normal.count[1], true, 40300) == 1401600 && w2.update(nolimits.steps[1], 1, true, 40300) == 0);
+  CHECK(w1.update(normal.steps[1], normal.count[1], true, 40300) == 4089600 && w2.update(nolimits.steps[1], 1, true, 40300) == 0);
   // the battery limit: <= 3 % -> 1785.6 / 1401.6, <= 1 % -> 1363.2 / 1401.6; down only at 2 % / 4 %; no reading keeps it
   SocLimit b;
   CHECK(b.update(78) == 0 && b.khz(0) == 0 && b.khz(1) == 0);
@@ -1373,6 +1374,126 @@ static void testFullopp()
   CHECK(q.khz(q.enforce(PowerSource::battery)) == 1958400);   // the power cap (Power Saver) stays on top of a pin
 }
 
+
+static void testMemlat()
+{
+  using namespace pianothermal;
+  struct MemlatSim {
+    uint32_t mem[scmi::kShmemBytes / 4]{};
+    bool supports0x80 = true;
+    uint32_t configuredMask = 0;
+    bool running = false;
+    uint32_t sampleMs = 0;
+    uint32_t legacyMethod = 0;
+    uint32_t monitorsSet = 0;
+    uint32_t freqMaps = 0;
+    static uint32_t r(void *c, uint32_t o) { return static_cast<MemlatSim *>(c)->mem[o / 4]; }
+    static void w(void *c, uint32_t o, uint32_t v) { static_cast<MemlatSim *>(c)->mem[o / 4] = v; }
+    static void ringCb(void *c) { static_cast<MemlatSim *>(c)->handle(); }
+    static uint64_t now(void *) { return 100; }
+    static void pause(void *, uint32_t) {}
+    scmi::Io io() {
+      mem[scmi::kChanStatus / 4] = scmi::kStatusFree;
+      return {this, r, w, ringCb, now, pause};
+    }
+    void reply(uint32_t h, const uint32_t *wds, unsigned n) {
+      mem[scmi::kHeader / 4] = h;
+      mem[scmi::kLength / 4] = 4u + 4u * n;
+      for (unsigned i = 0; i < n; ++i) mem[scmi::kPayload / 4 + i] = wds[i];
+      mem[scmi::kChanStatus / 4] = scmi::kStatusFree;
+    }
+    void handle() {
+      const uint32_t h = mem[scmi::kHeader / 4];
+      const scmi::Header hd = scmi::decodeHeader(h);
+      if (hd.protocol == scmi::kProtocolBase && hd.message == scmi::kBaseDiscoverListProtocols) {
+        const uint32_t protos = supports0x80 ? (0x13u | (0x80u << 8)) : 0x13u;
+        const uint32_t out[3] = {0u, supports0x80 ? 2u : 1u, protos};
+        reply(h, out, 3);
+        return;
+      }
+      if (hd.protocol == scmi::kProtocolQcomGeneric) {
+        if (!supports0x80) {
+          const uint32_t out[1] = {uint32_t(-1)};
+          reply(h, out, 1);
+          return;
+        }
+        if (hd.message == memlat::kMsgVersion) {
+          const uint32_t out[2] = {0u, 0x10000u};
+          reply(h, out, 2);
+          return;
+        }
+        const uint32_t param = mem[scmi::kPayload / 4 + 3];
+        if (hd.message == memlat::kMsgSetParam) {
+          const uint32_t *p = &mem[scmi::kPayload / 4 + 4];
+          if (param == memlat::kParamSetMemGroup) {
+            const uint32_t hw = p[1];
+            if (p[0] != memlat::kAllCpuMask) { const uint32_t out[1] = {uint32_t(-2)}; reply(h, out, 1); return; }
+            if (configuredMask & (1u << hw)) { const uint32_t out[1] = {uint32_t(-6)}; reply(h, out, 1); return; }
+            configuredMask |= (1u << hw);
+          } else if (param == memlat::kParamSetMonitor) {
+            ++monitorsSet;
+          } else if (param == memlat::kParamSetFreqMap) {
+            ++freqMaps;
+          } else if (param == memlat::kParamSetSampleMs) {
+            sampleMs = p[0];
+          } else if (param == memlat::kParamSetLegacyFreqMethod) {
+            legacyMethod = p[0];
+          }
+          const uint32_t out[1] = {0u};
+          reply(h, out, 1);
+          return;
+        }
+        if (hd.message == memlat::kMsgGetParam && param == memlat::kParamGetCurFreq) {
+          const uint32_t hw = mem[scmi::kPayload / 4 + 4];
+          const uint32_t out[2] = {0u, hw == memlat::kHwDdr ? 2092000u : hw == memlat::kHwLlcc ? 806000u : 1u};
+          reply(h, out, 2);
+          return;
+        }
+        if (hd.message == memlat::kMsgStartActivity) {
+          running = true;
+          const uint32_t out[1] = {0u};
+          reply(h, out, 1);
+          return;
+        }
+        if (hd.message == memlat::kMsgStopActivity) {
+          running = false;
+          const uint32_t out[1] = {0u};
+          reply(h, out, 1);
+          return;
+        }
+      }
+      const uint32_t out[1] = {uint32_t(-1)};
+      reply(h, out, 1);
+    }
+  };
+
+  // Case 1: SM8750 0x80 supported — configures DDR (0x03f+0x0c0+0x0ff) + LLCC (0x03f+0x0c0), toggles cleanly without -6, then upgrades to QoS
+  {
+    MemlatSim sim;
+    scmi::Channel ch;
+    ch.io = sim.io();
+    memlat::State st{};
+    CHECK(memlat::probeVersion(ch, st) == 0 && st.has0x80 && st.protoVer == 0x10000u);
+    CHECK(memlat::startSm8750(ch, st, false) == 0 && st.running && sim.running);
+    CHECK(st.configuredMask == 0x3u && sim.configuredMask == 0x3u && sim.monitorsSet == 5u && sim.freqMaps == 5u);
+    CHECK(sim.sampleMs == 4u && sim.legacyMethod == 1u);
+    CHECK(memlat::queryAllCurFreqs(ch, st, false) == 0 && st.ddrKhz[0] == 2092000u && st.llccKhz[1] == 806000u);
+    CHECK(memlat::stopSm8750(ch, st) == 0 && !st.running && !sim.running);
+    // Restarting must reuse START_TIMER without re-sending SET_MEM_GROUP (-6), and upgrade group 2 only when enableQos=true
+    CHECK(memlat::startSm8750(ch, st, true) == 0 && st.running && st.configuredMask == 0x7u && sim.monitorsSet == 7u);
+    CHECK(memlat::queryAllCurFreqs(ch, st, true) == 0 && st.qosVal[0] == 1u && ch.lastError == 0);
+  }
+  // Case 2: 0x80 unsupported (-1) — NEVER poisons ch.lastError for 0x13 cpufreq!
+  {
+    MemlatSim sim;
+    sim.supports0x80 = false;
+    scmi::Channel ch;
+    ch.io = sim.io();
+    memlat::State st{};
+    CHECK(memlat::startSm8750(ch, st, false) == -1 && !st.has0x80 && st.failedStep == 1u && ch.lastError == 0);
+  }
+}
+
 int main(int argc, char **argv)
 {
   if (argc > 1 && !strcmp(argv[1], "--map")) {
@@ -1395,6 +1516,7 @@ int main(int argc, char **argv)
   testPerf();
   testBoosts();
   testFullopp();
+  testMemlat();
   if (failures) {
     std::printf("thermal_host: %d FAILED\n", failures);
     return 1;

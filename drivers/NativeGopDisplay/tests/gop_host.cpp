@@ -39,8 +39,10 @@
 #include "GopFence.h"
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
-#include "../../PianoDpu/PianoDpuFlipClient.h"           // pianoPrepareSurface: how the copy's kept maps prepare a surface
-#include "../../../PianoDpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
+#include "SwapChainTimeline.h"
+#include "../../include/DisplayHold.h"
+#include "../PianoDpu/PianoDpuFlipClient.h"           // pianoPrepareSurface: how the copy's kept maps prepare a surface
+#include "../../PianoDpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
 
 using namespace gopcompose;
 static int failures, checks;
@@ -842,6 +844,36 @@ static void testDamage()
   Job whole;
   whole.kind = Job::kFull;
   CHECK(mergeJobs(f1, whole).frameAll && mergeJobs(whole, f2).frameAll && mergeJobs(whole, f2).frameDamage.empty());
+  // holdWatermark propagates and keeps max across mergeJobs() / offer()
+  {
+    Job h1, h2, h3;
+    h1.kind = h2.kind = h3.kind = Job::kFull;
+    h1.holdWatermark = 9;
+    h2.holdWatermark = 4;
+    h3.holdWatermark = 14;
+    CHECK(mergeJobs(h1, h2).holdWatermark == 9);
+    CHECK(mergeJobs(h2, h1).holdWatermark == 9);
+    CHECK(mergeJobs(h1, h3).holdWatermark == 14);
+    CHECK(mergeJobs(h1, cur).holdWatermark == 9);
+    CHECK(mergeJobs(cur, h1).holdWatermark == 9);
+    Slot holdSlot;
+    Job holdDisp;
+    CHECK(offer(holdSlot, h1, &holdDisp) == Offer::Taken && holdSlot.job.holdWatermark == 9);
+    CHECK(offer(holdSlot, h2, &holdDisp) == Offer::Merged && holdSlot.job.holdWatermark == 9);
+    CHECK(offer(holdSlot, h3, &holdDisp) == Offer::Merged && holdSlot.job.holdWatermark == 14);
+    CHECK(verdict(h1, /*retired=*/false, kRefreshUncovered, false, true) == Verdict::Unfinished);
+    CHECK(verdict(h1, /*retired=*/true, kRefreshUncovered, true, true) == Verdict::Draw);
+    DisplayHoldTracker dh;
+    const void *ws = reinterpret_cast<const void *>(0x101);
+    const uint64_t t1 = dh.take(ws, 88);
+    dh.noteSubmit(88, 0, 220);
+    dh.noteSubmit(88, 1, 7);
+    CHECK(t1 != 0 && dh.snapshot().watermark == t1 && dh.end(ws, 88, t1) && dh.drained(t1));
+    DisplayHoldFence collected[kDisplayHoldMaxRings]{};
+    uint32_t collectedCount = 0;
+    dh.collectFences(t1, collected, &collectedCount);
+    CHECK(collectedCount == 2 && collected[0].seqno == 220 && collected[1].seqno == 7);
+  }
   // the plan
   const Rect panel = panelRect(3200, 2136), cursorA{500, 500, 128, 128}, cursorB{520, 510, 128, 128};
   PanelState p;
@@ -2050,8 +2082,352 @@ static void testShotBusyDiagnostics()
     CHECK(counts.byReason[unsigned(BusyReason::finalEpoch)] == 1);
 }
 
+static void testPresentationContent()
+{
+    using namespace gopcompose;
+    Pipeline p;
+    SwapLayers s{};
+    s.mask=1;s.surface[0]=reinterpret_cast<const void *>(0x1000);
+    LayerChange c;
+    const Job first=p.swapJob(s,true,1,true,&c);
+    CHECK(first.content==1);
+    Job refresh;
+    CHECK(p.forcedRefreshJob(&refresh) && refresh.content==first.content);
+    CHECK(p.retryJob(true,&refresh) && refresh.content==first.content);
+    s.surface[0]=reinterpret_cast<const void *>(0x2000);
+    const Job second=p.swapJob(s,true,2,true,&c);
+    CHECK(second.content==2);
+    CHECK(p.forcedRefreshJob(&refresh) && refresh.content==second.content);
+}
+
+static void testM3ModeFallback()
+{
+    using namespace goprefresh;
+    {
+        const auto d = resolveInitialM3Mode(120, 60, false, true, 120);
+        CHECK(d.outcome == M3ModeOutcome::Applied);
+        CHECK(d.refreshHz == 120);
+        CHECK(d.refreshContract);
+        CHECK(d.dpuModeHz == 120);
+    }
+    {
+        const auto d = resolveInitialM3Mode(120, 60, false, true, 60);
+        CHECK(d.outcome == M3ModeOutcome::Applied);
+        CHECK(d.refreshHz == 60);
+        CHECK(d.refreshContract);
+    }
+    {
+        const auto d = resolveInitialM3Mode(120, 60, false, false, 0);
+        CHECK(d.outcome == M3ModeOutcome::FallbackBoot60);
+        CHECK(d.refreshHz == 60);
+        CHECK(!d.refreshContract);
+        CHECK(d.dpuModeHz == 0);
+    }
+    {
+        const auto d = resolveInitialM3Mode(120, 60, false, true, 0);
+        CHECK(d.outcome == M3ModeOutcome::FallbackBoot60);
+        CHECK(d.refreshHz == 60);
+        CHECK(!d.refreshContract);
+        CHECK(d.dpuModeHz == 0);
+    }
+    {
+        const auto d = resolveInitialM3Mode(120, 60, true, false, 0);
+        CHECK(d.outcome == M3ModeOutcome::OfflineFail);
+    }
+    CHECK(m3PollStepEnd(100, 50, 200) == 150);
+    CHECK(m3PollStepEnd(170, 50, 200) == 200);
+    CHECK(m3PollStepEnd(200, 50, 200) == 200);
+    CHECK(m3PollStepEnd(250, 50, 200) == 200);
+    CHECK(m3PollStepEnd(UINT64_MAX - 10, 50, UINT64_MAX) == UINT64_MAX);
+    CHECK(m3PollShouldContinue(true, 100, 200, 0, kM3PollMaxAttempts));
+    CHECK(!m3PollShouldContinue(false, 100, 200, 0, kM3PollMaxAttempts));
+    CHECK(!m3PollShouldContinue(true, 200, 200, 0, kM3PollMaxAttempts));
+    CHECK(!m3PollShouldContinue(true, 250, 200, 0, kM3PollMaxAttempts));
+    CHECK(!m3PollShouldContinue(true, 100, 200, kM3PollMaxAttempts - 1, kM3PollMaxAttempts));
+}
+
+static void testVsyncPacing()
+{
+    using namespace goprefresh;
+    // Hardware vsync suppresses software timer when hwIrqLive is active and work or vsync clients are present.
+    auto d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, true, false, false);
+    CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
+
+    // Active VSync clients or timed-held swap keep hardware vsync alive even without queued/waiting swap.
+    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, true, false);
+    CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
+    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, false, true);
+    CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
+
+    // Idle with no activity, no vsync clients, and no timed hold stops hardware vsync cleanly without arming software timer.
+    d = chooseVblSource(true, false, false, true, true, true, 0, false, false, false, false, false, false);
+    CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && !d.keepHwVsync && d.idleStopped);
+
+    // Fallback to software timer when hardware IRQ is unavailable (keeps running for queued swap, vsync clients, or timed hold).
+    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, true, true, false, false);
+    CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
+    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, false, false, true, false);
+    CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
+    d = chooseVblSource(false, false, false, true, true, true, 0, false, false, false, false, false, true);
+    CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
+
+    // Panel off with nothing pending stops both.
+    d = chooseVblSource(true, true, false, true, true, true, 0, false, false, false, false, true, false);
+    CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && d.darkStopped);
+
+    // External D6 display keeps software timer (fVblIdleStop is false on external).
+    d = chooseVblSource(true, false, true, true, false, true, 0, false, false, false, false, false, false);
+    CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
+
+    // GPU fence deadline projection onto hardware vsync grid (24 MHz ticks: 200000 = 8.333 ms, margin 12000 = 500 us).
+    const uint64_t P = 200000, M = 12000;
+    CHECK(fenceDeadlineAbs(1000000 + 50000, 1000000, P, M) == 1000000 + P - M);
+    CHECK(fenceDeadlineAbs(1000000 + 2 * P + 10, 1000000, P, M) == 1000000 + 3 * P - M);
+    // Stale (>120 periods) or zero lastVsyncAbs falls back to now + P - M.
+    CHECK(fenceDeadlineAbs(500000, 0, P, M) == 500000 + P - M);
+    CHECK(fenceDeadlineAbs(1000000 + 125 * P, 1000000, P, M) == 1000000 + 126 * P - M);
+    CHECK(fenceDeadlineAbs(100, 0, P, P + 5000) == 0);  // no underflow
+
+    // swap_wait packing preserves 16-bit IOReturns, 24-bit swapID, options bits [6:0] and bit 31.
+    const uint32_t b = packSwapWaitB(static_cast<int32_t>(0xe00002d1u), 0);
+    CHECK((b & 0xffffu) == 0x02d1u && (b >> 16) == 0u);
+    const uint32_t c = packSwapWaitC(12345u, 0x80000003u);
+    CHECK((c & 0x00ffffffu) == 12345u && ((c >> 24) & 0x7fu) == 3u && (c & 0x80000000u) != 0);
+}
+
+static void testPeriodTracker()
+{
+    using namespace goprefresh;
+    constexpr uint64_t nominal = 200000;
+    constexpr uint64_t actual = 200128;
+
+    // 64-frame telescoping window cancels +/- intermediate IRQ jitter.
+    VblankPeriodTracker tracker;
+    uint64_t t = 1000000;
+    CHECK(!tracker.record(t, nominal));
+    bool updated = false;
+    for (uint32_t i = 1; i <= VblankPeriodTracker::kCalibrationWindow; ++i) {
+        const int64_t jitter = (i == VblankPeriodTracker::kCalibrationWindow) ? 0 : ((i & 1) ? 4000 : -4000);
+        const uint64_t edge = t + i * actual + static_cast<uint64_t>(jitter);
+        if (tracker.record(edge, nominal))
+            updated = true;
+    }
+    CHECK(updated && tracker.calibrated() && tracker.periodAbs == actual);
+
+    // Out-of-band gap (e.g. idle off) resets run without erasing calibrated periodAbs.
+    const uint64_t afterIdle = t + VblankPeriodTracker::kCalibrationWindow * actual + 5 * nominal;
+    CHECK(!tracker.record(afterIdle, nominal));
+    CHECK(tracker.periodAbs == actual && tracker.steps == 0);
+
+    // Second 64-frame span applies 3:1 EMA smoothing.
+    constexpr uint64_t shifted = 200208;
+    updated = false;
+    for (uint32_t i = 1; i <= VblankPeriodTracker::kCalibrationWindow; ++i) {
+        if (tracker.record(afterIdle + i * shifted, nominal))
+            updated = true;
+    }
+    CHECK(updated && tracker.periodAbs == (actual * 3 + shifted + 2) / 4);
+
+    tracker.reset();
+    CHECK(!tracker.calibrated() && tracker.effective(nominal) == nominal);
+}
+
+static void testTimedPresent()
+{
+    using namespace goprefresh;
+    constexpr uint64_t P = 200000;
+    constexpr uint64_t H = 24000000;
+    const uint64_t now = 100000000;
+
+    // Immediate Due cases: 0 requested, past/near deadline, or beyond 1 s horizon.
+    const PresentQuery base{now, now, now - P / 4, P, H, now - 1000, true};
+    CHECK(evaluatePresent(0, base) == PresentVerdict::Due && presentReady(PresentVerdict::Due));
+    CHECK(evaluatePresent(now + P / 2, base) == PresentVerdict::Due);
+    CHECK(evaluatePresent(now + H + 100, base) == PresentVerdict::Due);
+
+    // Sleep offset invariance: nowCont = nowAbs + asleep.
+    const uint64_t asleep = 500000000ULL;
+    const PresentQuery slept{now, now + asleep, now - P / 4, P, H, now + asleep - 1000, true};
+    const uint64_t nextEdge = (now - P / 4) + P;
+    CHECK(evaluatePresent(nextEdge + asleep + P, slept) == PresentVerdict::HoldUntilEdge);
+    CHECK(!presentReady(PresentVerdict::HoldUntilEdge));
+
+    // Anchor expiration & single-frame unphased pass vs explicit future hold.
+    PresentQuery staleCal = base;
+    staleCal.anchorAbs = now - 120 * P;
+    CHECK(evaluatePresent(now + P + P / 32, staleCal) == PresentVerdict::DueUnphased);
+    CHECK(evaluatePresent(now + 2 * P, staleCal) == PresentVerdict::HoldForPhase);
+
+    PresentQuery staleRaw = base;
+    staleRaw.calibrated = false;
+    staleRaw.anchorAbs = now - 16 * P;
+    CHECK(evaluatePresent(now + 2 * P, staleRaw) == PresentVerdict::HoldForPhase);
+
+    // Explicit 60 fps target (>= nextEdge + P) holds; macOS 27.3 2-frame latch-up stamp (nextEdge + 0.875*P) escapes.
+    CHECK(evaluatePresent(nextEdge + P, base) == PresentVerdict::HoldUntilEdge);
+    CHECK(evaluatePresent(nextEdge + (P * 7) / 8, base) == PresentVerdict::EscapeLatchup);
+    CHECK(presentReady(PresentVerdict::EscapeLatchup));
+
+    // Drift uncertainty band: calibrated age=50 gives drift = 50*(200000/4096)=2400; gap<=drift triggers phase hold/unphased.
+    PresentQuery nearBoundary = base;
+    nearBoundary.anchorAbs = now - 50 * P - 1000;
+    CHECK(evaluatePresent(now + P + P / 32, nearBoundary) == PresentVerdict::DueUnphased);
+    CHECK(evaluatePresent(now + 2 * P, nearBoundary) == PresentVerdict::HoldForPhase);
+
+    // Stale >2 periods anchor does not trigger latch-up escape for 0.875*P.
+    PresentQuery aged = base;
+    aged.anchorAbs = now - 3 * P - P / 4;
+    CHECK(evaluatePresent(nextEdge + (P * 7) / 8, aged) == PresentVerdict::HoldUntilEdge);
+}
+
+static void testSwapChainDeferredRelbuf()
+{
+    using namespace gopswap;
+    auto initTimeline = [](SwapChainTimeline &timeline, bool external) {
+        timeline.reset();
+        timeline.setDeferRelbuf(!external);
+    };
+    SwapChainTimeline tl;
+    CHECK(!tl.deferRelbuf && tl.activeScanoutSwapID == 0);
+    initTimeline(tl, /*external=*/true);
+    CHECK(!tl.deferRelbuf);
+    initTimeline(tl, /*external=*/false);
+    CHECK(tl.deferRelbuf);
+
+    // 1. Swap 1 latches onto DPU: activeScanoutSwapID = 1, swap completes presentation.
+    tl.noteSubmit(1u);
+    tl.setActiveScanout(1u);
+    tl.noteComplete(1u, 1000000ULL);
+
+    // Querying Swap 1 with kSwapWaitBufferReleased (mode 0) stays busy even when queue is idle,
+    // forcing WindowServer into triple buffering rather than overwriting active DPU scanout.
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::NonBlockingBusy);
+    const auto blk1 = tl.evaluate(1u, kSwapWaitBufferReleased, 0, 0, false);
+    CHECK(blk1.verdict == WaitVerdict::BlockForRetirement && blk1.waitBudgetNs == kMaxInFlightWaitNs);
+
+    // Completion / all-completed / vblank queries on Swap 1 succeed immediately (zero 10fps regression).
+    CHECK(tl.evaluate(1u, kSwapWaitCompleted, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitCompleted, 0, 0, false).verdict ==
+          WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(1u, kSwapWaitAllCompleted, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(0u, kSwapWaitAllCompleted, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(1u, kSwapWaitForVblank, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+
+    // 2. Swap 2 submits (in-flight), while Swap 1 stays active on DPU scanout.
+    tl.noteSubmit(2u);
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, true).verdict ==
+          WaitVerdict::NonBlockingBusy);
+    CHECK(tl.evaluate(2u, kSwapWaitNonBlocking | kSwapWaitCompleted, 0, 0, true).verdict ==
+          WaitVerdict::NonBlockingBusy);
+
+    // 3. Swap 2 latches onto DPU: activeScanoutSwapID advances to 2 -> Swap 1 immediately completes for mode 0!
+    tl.setActiveScanout(2u);
+    tl.noteComplete(2u, 9333333ULL);
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(1u, kSwapWaitBufferReleased, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(2u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::NonBlockingBusy);
+    CHECK(tl.evaluate(2u, kSwapWaitCompleted, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+
+    // 4. Wraparound across UINT32_MAX -> 1: retired 0xffffffff completes, active 1 stays busy for mode 0.
+    tl.reset();
+    tl.setDeferRelbuf(true);
+    tl.noteSubmit(0xffffffffu);
+    tl.setActiveScanout(0xffffffffu);
+    tl.noteComplete(0xffffffffu, 10000ULL);
+    tl.noteSubmit(1u);
+    tl.setActiveScanout(1u);
+    tl.noteComplete(1u, 20000ULL);
+    CHECK(tl.evaluate(0xffffffffu, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::CompleteNow);
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::NonBlockingBusy);
+    CHECK(tl.evaluate(1u, kSwapWaitCompleted, 0, 0, false).verdict == WaitVerdict::CompleteNow);
+
+    // 5. Boot framebuffer fallback (setActiveScanout(0)) and deferRelbuf toggle release active scanout immediately.
+    tl.setActiveScanout(0u);
+    CHECK(tl.evaluate(1u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::CompleteNow);
+    tl.noteSubmit(2u);
+    tl.setActiveScanout(2u);
+    tl.noteComplete(2u, 30000ULL);
+    CHECK(tl.evaluate(2u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::NonBlockingBusy);
+    tl.setDeferRelbuf(false);
+    CHECK(tl.evaluate(2u, kSwapWaitNonBlocking | kSwapWaitBufferReleased, 0, 0, false).verdict ==
+          WaitVerdict::CompleteNow);
+
+    // 6. Model of notify_swap_done_gated + flushScanoutSwap relbufinfo dispatch ordering:
+    //    relbufinfo fires for prev upon next latch, not immediately for the newly latched swap N.
+    struct RelbufEvent { uint32_t swapID; uint64_t tsAbs; };
+    struct RelbufModel {
+        uint32_t scanoutSwapID = 0;
+        bool deferRelbuf = true;
+        std::vector<RelbufEvent> events;
+
+        void notifyDone(uint32_t swapID, bool flipLatched, bool bootBacked, uint64_t tsAbs)
+        {
+            if (deferRelbuf && flipLatched) {
+                const uint32_t prev = scanoutSwapID;
+                scanoutSwapID = swapID;
+                if (prev && prev != swapID)
+                    events.push_back({prev, tsAbs});
+                return;
+            }
+            if (scanoutSwapID && (!deferRelbuf || bootBacked)) {
+                const uint32_t prev = scanoutSwapID;
+                scanoutSwapID = 0;
+                if (prev != swapID)
+                    events.push_back({prev, tsAbs});
+            }
+            events.push_back({swapID, tsAbs});
+        }
+
+        void flushStop(uint64_t tsAbs)
+        {
+            const uint32_t prev = scanoutSwapID;
+            scanoutSwapID = 0;
+            if (prev)
+                events.push_back({prev, tsAbs});
+        }
+    };
+
+    RelbufModel rm;
+    // Swap 10 latches -> NOT released yet.
+    rm.notifyDone(10u, /*flipLatched=*/true, /*bootBacked=*/false, 100ULL);
+    CHECK(rm.scanoutSwapID == 10u && rm.events.empty());
+
+    // Swap 11 latches -> relbufinfo fires for prev (10), NOT 11.
+    rm.notifyDone(11u, /*flipLatched=*/true, /*bootBacked=*/false, 200ULL);
+    CHECK(rm.scanoutSwapID == 11u && rm.events.size() == 1 && rm.events[0].swapID == 10u && rm.events[0].tsAbs == 200ULL);
+
+    // Swap 12 is a reshow / kNone (not latched, not bootBack) -> 12 fires, 11 stays active.
+    rm.notifyDone(12u, /*flipLatched=*/false, /*bootBacked=*/false, 250ULL);
+    CHECK(rm.scanoutSwapID == 11u && rm.events.size() == 2 && rm.events[1].swapID == 12u);
+
+    // Swap 13 falls back to boot framebuffer (dpuFlip(nullptr)) -> 11 flushes first, then 13 fires, scanout resets to 0.
+    rm.notifyDone(13u, /*flipLatched=*/false, /*bootBacked=*/true, 300ULL);
+    CHECK(rm.scanoutSwapID == 0u && rm.events.size() == 4 &&
+          rm.events[2].swapID == 11u && rm.events[2].tsAbs == 300ULL &&
+          rm.events[3].swapID == 13u && rm.events[3].tsAbs == 300ULL);
+
+    // Swap 14 latches, then stop_hardware_gated() flushes 14 cleanly.
+    rm.notifyDone(14u, /*flipLatched=*/true, /*bootBacked=*/false, 400ULL);
+    CHECK(rm.scanoutSwapID == 14u && rm.events.size() == 4);
+    rm.flushStop(500ULL);
+    CHECK(rm.scanoutSwapID == 0u && rm.events.size() == 5 && rm.events[4].swapID == 14u && rm.events[4].tsAbs == 500ULL);
+}
+
 int main()
 {
+    testM3ModeFallback();
+    testSwapChainDeferredRelbuf();
+    testVsyncPacing();
+    testPeriodTracker();
+    testTimedPresent();
+    testPresentationContent();
     testShotBusyDiagnostics();
     testRefreshContract();
     testFencePoll();

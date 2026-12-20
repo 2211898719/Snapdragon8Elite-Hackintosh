@@ -27,9 +27,29 @@ for t in refresh pcc panel modes mode_switch snapshot clean clock_read; do
   "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/dpu_${t}_host.cpp" -o "$O/host-tests/dpu_${t}_host"
   "$O/host-tests/dpu_${t}_host" || { echo "Error: PianoDpu $t host tests failed" >&2; exit 1; }
 done
-# Bind the optional accessor only when the target IOSurface supplies a unique definition.
-IOSURFACE_CACHE_MODE=0
-if python3 -B - "$K/scripts" "${KC_BASE:-$K/out/kc/kc27.bin}" <<'PY'
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -pthread -Wframe-larger-than=2048 -DTEST_PATCHED_DPU=1 -I "$P" "$P/tests/dpu_cursor_yield_host.cpp" -o "$O/host-tests/dpu_cursor_yield_host"
+"$O/host-tests/dpu_cursor_yield_host" || { echo "Error: PianoDpu cursor_yield host tests failed" >&2; exit 1; }
+# Resolve base kernelcache and fail loudly unless PIANO_DPU_ALLOW_NO_CACHE_MODE=1.
+KC_CANDIDATE=${KC_BASE:-}
+if [ -z "$KC_CANDIDATE" ]; then
+  for p in "$D/out/inputs/k273/kc/kc273-mac17j.bin" "$K/out/kc/kc27.bin"; do
+    if [ -f "$p" ]; then
+      KC_CANDIDATE=$p
+      break
+    fi
+  done
+fi
+if [ -z "$KC_CANDIDATE" ] || [ ! -f "$KC_CANDIDATE" ]; then
+  if [ "${PIANO_DPU_ALLOW_NO_CACHE_MODE:-0}" = 1 ]; then
+    echo "PianoDpu: KC_BASE missing; building with PIANO_DPU_IOSURFACE_CACHE_MODE=0 (override active)" >&2
+    IOSURFACE_CACHE_MODE=0
+  else
+    echo "FATAL: KC_BASE not found ($KC_CANDIDATE); refusing to silently disable PIANO_DPU_IOSURFACE_CACHE_MODE" >&2
+    exit 1
+  fi
+else
+  IOSURFACE_CACHE_MODE=0
+  if python3 -B - "$K/scripts" "$KC_CANDIDATE" <<'PY'
 from pathlib import Path
 from struct import error as StructError
 import sys
@@ -41,14 +61,24 @@ try:
     symbols = kc.symbols(kc.macho('com.apple.iokit.IOSurface'))
 except (ImportError, OSError, ValueError, KeyError, StructError):
     sys.exit(1)
-matches = [name for name, kind, _, _, _ in symbols
-           if name == '__ZNK9IOSurface12getCacheModeEv' and kind & 0xee == 0x0e]
-sys.exit(len(matches) != 1)
+want = {
+    '__ZNK9IOSurface12getCacheModeEv',
+    '__ZNK9IOSurface20getMapCacheAttributeEv',
+}
+counts = {w: 0 for w in want}
+for name, kind, _, _, _ in symbols:
+    if name in counts and (kind & 0xee) == 0x0e:
+        counts[name] += 1
+sys.exit(0 if all(v == 1 for v in counts.values()) else 1)
 PY
-then
-  IOSURFACE_CACHE_MODE=1
-else
-  echo "PianoDpu: IOSurface cache-mode accessor unavailable; M2 will require full cleans" >&2
+  then
+    IOSURFACE_CACHE_MODE=1
+  elif [ "${PIANO_DPU_ALLOW_NO_CACHE_MODE:-0}" = 1 ]; then
+    echo "PianoDpu: IOSurface accessors unavailable in $KC_CANDIDATE (override active)" >&2
+  else
+    echo "FATAL: IOSurface cache-mode accessors missing in $KC_CANDIDATE" >&2
+    exit 1
+  fi
 fi
 python3 "$D/tooling/k27/build-native-kext.py" PianoDpu "$P/PianoDpu.cpp" "$P/DpuFlip.cpp" "$P/DpuSlices.cpp" "$P/DpuSnapshot.cpp" "$D/tooling/k27/NativeKextGlue.cpp" -I "$P" \
   -D "PIANO_DPU_IOSURFACE_CACHE_MODE=$IOSURFACE_CACHE_MODE" --obj "${K27_OBJ:-k27-native-obj}"
@@ -58,4 +88,5 @@ KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
   --library-prefix _Sm8750CmdDbCopy --library-prefix _Sm8750CmdDbBcm --library-prefix _Sm8750BcmCommand --library-prefix _Sm8750RpmhWriteActive \
   --library-prefix _Sm8750CmdDbArc --library-prefix _Sm8750RpmhReadActive \
   --library-prefix __ZNK9IOSurface12getCacheModeEv \
+  --library-prefix __ZNK9IOSurface20getMapCacheAttributeEv \
   | cut -c1-160 >&2

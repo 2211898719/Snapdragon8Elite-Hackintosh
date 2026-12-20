@@ -26,6 +26,7 @@
 #include "PianoBoardTemps.h"
 #include "ChargePolicy.h"
 #include "PianoMca.h"
+#include "PianoMcaScan_v2.h"
 #include "ChargeContract.h"
 
 namespace pianopower {
@@ -47,6 +48,7 @@ struct LinkOptions {
   bool qc = false;                 // piano-power-qc: QC2/QC3 9 V through 0x2011 (cfg.qc)
   bool fvHot = false;              // piano-power-fv-hot: 4060 mV from 48 degC and the warm hold (cfg.fv_hot)
   bool ownBus = false;             // piano-power-own-bus: our own VBUS (a USB device on the port) is no source (cfg.own_bus)
+  bool hvPdoStep = false;          // piano-power-hv-pdo-icl: guarded Fixed-9V Source-PDO stepping above RDO (cfg.hv_pdo_step)
 };
 
 // What the owner knows besides the codec, for one decision.
@@ -144,6 +146,7 @@ class ChargeLink {
     cfg.qc = o.strictContract && o.qc ? 1 : 0;
     cfg.fv_hot = o.strictContract && o.fvHot ? 1 : 0;
     cfg.own_bus = o.ownBus ? 1 : 0;
+    cfg.hv_pdo_step = o.strictContract && o.hvCaps && o.hvPdoStep ? 1 : 0;
     healthRefused = o.health && piano_charge_config_limit(&cfg, 1, o.stopPct, o.resumePct) != 0;
     piano_charge_init(&st);
     // 0x2003 = 0 through the codec only for battery health's stop and the charging restart's
@@ -249,7 +252,11 @@ class ChargeLink {
           }
         }
       }
-      if (fixed5 && has(McaPdState) && m.value[McaPdState] == 2 &&
+      if (fixed5 && has(McaPdState) &&
+          piano_mca_pd_sink_ready((PianoMcaAbi)m.abi, m.value[McaPdState],
+                                  has(McaOtgBoost) ? m.value[McaOtgBoost] : 0,
+                                  has(McaTypecMode) ? m.value[McaTypecMode] : 0,
+                                  has(McaType) ? m.value[McaType] : 0, c.rdo) &&
           (!has(McaType) || x.type == PIANO_CHG_T_UNKNOWN || x.type == PIANO_CHG_T_FLOAT ||
            x.type == PIANO_CHG_T_TYPEC || x.type == PIANO_CHG_T_DCP)) {
         x.type = c.protocol == PIANO_CONTRACT_PPS ? PIANO_CHG_T_PPS : PIANO_CHG_T_PD;
@@ -278,6 +285,22 @@ class ChargeLink {
       x.valid |= PIANO_CHG_IN_TYPEC;
       x.typec_source = v.port->sourceSeen ? 1 : 0;
       x.rp_ma = v.port->sourceSeen ? rpMilliamps(v.port->rpBits) : 0;
+    }
+    if (!(x.valid & (PIANO_CHG_IN_CONTRACT | PIANO_CHG_IN_PD_UNMAPPED)) &&
+        v.contract && piano_contract_status_fresh(v.contract, v.nowMs) && v.contract->connected && v.contract->sink &&
+        v.contract->pd && !v.contract->valid && v.contract->last_error == PIANO_CONTRACT_RDO &&
+        (!(x.valid & PIANO_CHG_IN_PDOS) || !x.pdos) &&
+        (x.valid & PIANO_CHG_IN_TYPEC) && x.typec_source && x.rp_ma >= 500) {
+      const uint32_t rdo = v.contract->rdo;
+      const unsigned object = (rdo >> 28) & 15u;
+      const uint32_t op_ma = ((rdo >> 10) & 1023u) * 10u;
+      const uint32_t lim_ma = (rdo & 1023u) * 10u;
+      const bool giveback_ok = (rdo & (1u << 27)) ? (lim_ma <= op_ma) : (lim_ma >= op_ma);
+      if (object == 1 && op_ma >= 100 && op_ma <= 3000 && lim_ma >= 100 && lim_ma <= 3000 && giveback_ok) {
+        x.valid |= PIANO_CHG_IN_PD_UNMAPPED;
+        x.rdo_object = 1;
+        x.pd_unmapped_5v_ma = uint16_t(op_ma < x.rp_ma ? op_ma : x.rp_ma);
+      }
     }
     if (ownBusGuard && ownBus(v.contract, v.port, v.nowMs)) x.valid |= PIANO_CHG_IN_OWN_BUS;
     // PianoThermal's: each temperature only with its valid bit (missing = unknown, never cool). The charger thermistor only from a
@@ -441,7 +464,7 @@ class ChargeLink {
   }
 
  private:
-  bool ppsEnabled() const {return piano_charge_pps_enabled(&cfg);}
+  bool ppsEnabled() const {return !healthRefused && piano_charge_pps_enabled(&cfg);}
   struct Pending {uint32_t property = 0, value = 0, cycle = 0; bool armed = false;};
   struct Shown {uint8_t cls = 0xff, hv = 0xff, charge = 0xff, why = 0xff, hold = 0xff; uint32_t icl = 0, fcc = 0;};
   uint32_t lastCycles_ = 0, answersAtDecision_ = 0, boardLinks_ = 0;

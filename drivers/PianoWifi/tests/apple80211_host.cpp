@@ -6,6 +6,7 @@
 // request, the scan list's address parse and the rebuilt elements, and the log's one-line-per-kind table.
 //   c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I.. apple80211_host.cpp -o /tmp/apple80211_host && /tmp/apple80211_host
 #include "WifiApple80211.h"
+#include "WifiHtVht.h"
 #include "PianoWifiUcTransport.h"
 #include "WifiUserControl.h"
 #include <cerrno>
@@ -124,27 +125,38 @@ struct PowerRig : Rig {
   WifiUserControl owner;
   WifiBootPower bootGuard;
   PowerRig() { bootGuard.enabled = false; } // existing unrestricted-lifecycle replays
-  unsigned powerEvents = 0, downEvents = 0;
+  unsigned powerEvents = 0, downEvents = 0, scanCacheEvents = 0;
+  std::vector<uint32_t> eventLog;
   void publish(bool acceptedPowerSet = false) {
     const bool on = owner.reportedPower(owner.read());
     const bool notify = powerEventRequired(st, on, acceptedPowerSet);
     Association next = st.association;
     if (!owner.allowed(owner.read())) { next = {}; next.result = 2; }
     const Association old = observeAssociation(st, next, on, true);
-    if (notify) ++powerEvents;
+    if (notify) {
+      ++powerEvents;
+      eventLog.push_back(kEvPowerChanged);
+    }
     if (associationLinkDownEvent(old, next)) {
       ++downEvents;
       st.linkEvent = {};
       st.linkEvent.down = 1; // explicit local leave: involuntary/reason remain zero
+      eventLog.push_back(kEvLinkChanged);
     }
   }
   Answer control(int32_t type, uint32_t length) {
     Answer a = ask(true, type, length);
     if (!a.error && (a.effects & (kDoPowerChanged | kDoDisassociate))) {
+      const uint32_t networks = st.scan.count;
       if (a.effects & kDoDisassociate) owner.disconnect();
       else if (!bootGuard.setPower(owner, a.powerOn)) a.error = EBUSY;
       else if (!a.powerOn) owner.radioOff(owner.read());
-      publish(!a.error && (a.effects & kDoPowerChanged) != 0);
+      const bool powerSetAccepted = !a.error && (a.effects & kDoPowerChanged) != 0;
+      publish(powerSetAccepted);
+      if (powerOnScanCacheEventRequired(powerSetAccepted, a.powerOn, networks)) {
+        ++scanCacheEvents;
+        eventLog.push_back(kEvScanCacheUpdated);
+      }
     }
     return a;
   }
@@ -165,7 +177,12 @@ struct PowerRig : Rig {
 
 static void testPowerAndAvailabilityEvents()
 {
-  CHECK(kEvPowerChanged == 1 && kEvDriverAvailable == 55);
+  CHECK(kEvPowerChanged == 1 && kEvScanCacheUpdated == 15 && kEvDriverAvailable == 55);
+  CHECK(powerOnScanCacheEventRequired(true, true, 32));
+  CHECK(powerOnScanCacheEventRequired(true, true, 1));
+  CHECK(!powerOnScanCacheEventRequired(true, true, 0));
+  CHECK(!powerOnScanCacheEventRequired(true, false, 32));
+  CHECK(!powerOnScanCacheEventRequired(false, true, 32));
   Rig r;
   for (bool on : {false, true}) {
     const Power power = powerRecord(on);
@@ -285,8 +302,19 @@ static Bss network(uint8_t last, const char *name, uint32_t freq, int32_t rssi, 
   return b;
 }
 
+// The link quality metric the interface reports: off until the link is authorized, then by the beacons' signal (good before
+// the first reading).
+static void testLinkQuality()
+{
+  CHECK(linkQuality(false, -40) == kLqmOff && linkQuality(false, 0) == kLqmOff);
+  CHECK(linkQuality(true, 0) == kLqmGood && linkQuality(true, -40) == kLqmGood && linkQuality(true, -75) == kLqmGood);
+  CHECK(linkQuality(true, -76) == kLqmPoor && linkQuality(true, -82) == kLqmPoor);
+  CHECK(linkQuality(true, -83) == kLqmMinimallyViable && linkQuality(true, -100) == kLqmMinimallyViable);
+}
+
 int main()
 {
+  testLinkQuality();
   testPowerAndAvailabilityEvents();
   // Replay validated SET19 -> production boot guard -> owner -> coherent GET
   // and accepted-SET event. Early OFF must not create even a pending cycle.
@@ -681,14 +709,17 @@ int main()
     CHECK(r.associate().error == 0);
     CHECK(r.ask(true, kCipherKey, 148).error == 0);
     CHECK(r.ask(false, 9999, 16).error == kErrUnsupported);
-    // Country SET has a version word; an unsupported change must not succeed.
+    // Country SET has a version word. The country already set is done; another is the firmware's to set: the kext is asked
+    // (kDoSetCountry) and the state keeps the old country until the firmware's domain changes.
     std::memset(r.user.mem.data(), 0, 8);
     r.put32(0, 1);
     r.user.mem[4] = 'X'; r.user.mem[5] = 'X';
-    CHECK(r.ask(true, kCountryCode, 8).error == 0);
+    Answer same = r.ask(true, kCountryCode, 8);
+    CHECK(same.error == 0 && !(same.effects & kDoSetCountry));
     CHECK(r.ask(true, kCountryCode, 3).error == kErrInval);
     r.user.mem[4] = 'U'; r.user.mem[5] = 'S';
-    CHECK(r.ask(true, kCountryCode, 8).error == kErrUnsupported);
+    Answer change = r.ask(true, kCountryCode, 8);
+    CHECK(change.error == 0 && (change.effects & kDoSetCountry) && std::memcmp(change.country, "US", 3) == 0);
     CHECK(r.st.country[0] == 'X' && r.st.country[1] == 'X');
     r.user.mem[6] = 'A';
     CHECK(r.ask(true, kCountryCode, 8).error == kErrInval);
@@ -998,10 +1029,11 @@ int main()
 
   // ---- the front end's memory: three fixed allocations at its start (the state, the scratch buffer, the kind table), none per
   // request (the handler has no allocator: every answer is built in the scratch buffer). wm3's boot failed for kernel memory
-  // (decmpfs ENOMEM); this bounds what PianoWifi80211 can have taken: under 16 KiB for the whole boot, whatever airportd asks.
+  // (decmpfs ENOMEM); this bounds what PianoWifi80211 can have taken: under 32 KiB for the whole boot, whatever airportd asks
+  // (the scan snapshot of kScanEntriesMax networks is most of it).
   {
     const size_t total = sizeof(State) + kScratchBytes + sizeof(Seen);
-    CHECK(total < 16 * 1024);
+    CHECK(total < 32 * 1024);
     Rig r;
     r.st.scan.bss[0] = network(1, "a", 2412, -50, false);
     r.st.scan.count = 1;
@@ -1035,6 +1067,228 @@ int main()
     CHECK(shengKernelBuffer(base + 64, 0, buf, sizeof buf, offset) && offset == 64);     // an empty copy at the end is inside
     CHECK(!shengKernelBuffer(base + 64, 0, buf, 0, offset));                             // an empty range matches nothing
     CHECK(!shengKernelBuffer(0, 0, nullptr, 0, offset));                                  // null is never a kernel buffer
+  }
+
+
+  // ---- scalar 4-byte vs 8-byte value(), VHT/HT/legacy rate/PHY/channel-width reporting, and cached-scan/bgscan delays
+  {
+    Rig r;
+    piano_wifi_assoc_snapshot raw{};
+    raw.version = PIANO_WIFI_ASSOC_SNAPSHOT_VERSION;
+    raw.power = 1;
+    raw.associated = 1;
+    raw.authorized = 1;
+    raw.state = kStateRun;
+    raw.ssid_length = 4;
+    std::memcpy(raw.ssid, "fast", 4);
+    const uint8_t bssid[6] = {0x10, 0x5f, 0x02, 0xaa, 0xbb, 0xcc};
+    std::memcpy(raw.bssid, bssid, sizeof bssid);
+    raw.channel = 52;
+    raw.frequency_mhz = 5260;
+    raw.rssi_dbm = -35;
+    raw.noise_dbm = -95;
+    raw.rate_mbps = 867;
+    raw.auth_type = 2;
+    raw.cipher = 4;
+    raw.op_mode = kOpModeStation;
+    raw.associate_result = 2;
+    raw.join_generation = 7;
+
+    uint32_t decodedPhy = 0;
+    uint16_t decodedWidth = 0;
+    const uint32_t packed = packPhyInfo(kPhy11ac, 80);
+    unpackPhyInfo(packed, decodedPhy, decodedWidth);
+    CHECK(decodedPhy == kPhy11ac && decodedWidth == 80);
+
+    observeAssociation(r.st, raw, true, decodedPhy, decodedWidth);
+    // 4-byte output buffer (what macOS 27.3 CoreWLAN passes on GET RATE/OP_MODE/ASSOCIATE_RESULT/VIRTUAL_IF_ROLE)
+    // must receive the scalar value directly, NOT version header 1.
+    CHECK(r.ask(false, kRate, 4).error == 0 && r.rq.length == 4 && r.u32(0) == 867);
+    CHECK(r.ask(false, kRate, 8).error == 0 && r.u32(0) == 1 && r.u32(4) == 867);
+    CHECK(r.ask(false, kRate, 0, false).error == 0 && r.rq.value == 867);
+    CHECK(r.ask(false, kOpMode, 4).error == 0 && r.u32(0) == kOpModeStation);
+    CHECK(r.ask(false, kAssociateResult, 4).error == 0 && r.u32(0) == 2);
+    CHECK(r.st.virtualIfRoleQueries == 0 && r.st.virtualIfRoleAnswered == 0);
+    CHECK(r.ask(false, kVirtualIfRole, 4).error == kErrUnsupported);
+    CHECK(r.st.virtualIfRoleQueries == 1 && r.st.virtualIfRoleAnswered == 0);
+    r.st.accept |= kAcceptVirtualRole;
+    CHECK(r.ask(false, kVirtualIfRole, 4).error == 0 && r.u32(0) == 0);
+    CHECK(r.st.virtualIfRoleQueries == 2 && r.st.virtualIfRoleAnswered == 1);
+
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(4) == kPhySupported && r.u32(8) == kPhy11ac);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(8) == 52 && r.u32(12) == (kChan80MHz | kChan5GHz));
+    Answer net = r.ask(false, kCurrentNetwork, kScanResultBytes27);
+    CHECK(net.error == 0);
+    ScanResult current;
+    std::memcpy(&current, r.at(0), sizeof current);
+    CHECK(current.channel.channel == 52 && current.channel.flags == (kChan80MHz | kChan5GHz));
+
+    // HT 40 MHz / 20 MHz / legacy PHY mode + fallback
+    observeAssociation(r.st, raw, true, kPhy11n, 40);
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11n);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan40MHz | kChan5GHz));
+    observeAssociation(r.st, raw, true, kPhy11a, 20);
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11a);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan20MHz | kChan5GHz));
+    observeAssociation(r.st, raw, true, 0, 0);
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11n);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan20MHz | kChan5GHz));
+
+    // Negotiated nominal PHY rate table checks
+    const uint8_t ht2ss[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const uint8_t ht1ss[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    const uint8_t legRates[2] = {0x8c, 0x6c};   // 6 Mbps, 54 Mbps
+    CHECK(nominalPhyRateMbps(2, 2, true, true, kDot11HtCapSgi40 | kDot11HtCapSgi20, ht2ss, 16,
+                             kDot11VhtCapSgi80, 0xfffa, 0, legRates, 2) == 867);
+    CHECK(nominalPhyRateMbps(2, 2, true, true, 0, ht2ss, 16, 0, 0xfffa, 0, legRates, 2) == 780);
+    CHECK(nominalPhyRateMbps(2, 1, true, true, 0, ht1ss, 8, kDot11VhtCapSgi80, 0xfffe, 0, legRates, 2) == 433);
+    CHECK(nominalPhyRateMbps(2, 2, true, false, kDot11HtCapSgi40, ht2ss, 16, 0, 0xfffa, 0, legRates, 2) == 400);
+    CHECK(nominalPhyRateMbps(2, 2, false, false, kDot11HtCapSgi20, ht2ss, 16, 0, 0xfffa, 0, legRates, 2) == 173);
+    CHECK(nominalPhyRateMbps(2, 2, true, true, kDot11HtCapSgi40, ht2ss, 16, kDot11VhtCapSgi80, 0xfffa, 780, legRates, 2) == 780);
+    CHECK(nominalPhyRateMbps(1, 2, true, false, kDot11HtCapSgi40, ht2ss, 16, 0, 0, 0, legRates, 2) == 300);
+    CHECK(nominalPhyRateMbps(1, 2, true, false, 0, ht2ss, 16, 0, 0, 0, legRates, 2) == 270);
+    CHECK(nominalPhyRateMbps(1, 2, false, false, kDot11HtCapSgi20, ht2ss, 16, 0, 0, 0, legRates, 2) == 144);
+    CHECK(nominalPhyRateMbps(1, 1, false, false, kDot11HtCapSgi20, ht1ss, 8, 0, 0, 0, legRates, 2) == 72);
+    CHECK(nominalPhyRateMbps(0, 1, false, false, 0, nullptr, 0, 0, 0, 0, legRates, 2) == 54);
+    CHECK(nominalPhyRateMbps(0, 1, false, false, 0, nullptr, 0, 0, 0, 0, nullptr, 0) == 6);
+    CHECK(phyModeForChoice(2, true, 54) == kPhy11ac);
+    CHECK(phyModeForChoice(1, true, 54) == kPhy11n);
+    CHECK(phyModeForChoice(0, true, 54) == kPhy11a);
+    CHECK(phyModeForChoice(0, false, 54) == kPhy11g);
+    CHECK(phyModeForChoice(0, false, 11) == kPhy11b);
+
+    // Scan completion delay & idle bgscan invariants
+    CHECK(scanDoneDelayMs(kScanReq, kScanTypeCached, 32) == kCachedScanDoneMs && kCachedScanDoneMs < 100);
+    CHECK(scanDoneDelayMs(kScanReq, kScanTypeCached, 0) == kScanDoneMs);
+    CHECK(scanDoneDelayMs(kScanReq, 1, 32) == kScanDoneMs && kScanDoneMs < 2000);
+    CHECK(scanDoneDelayMs(kScanReqMultiple, kScanTypeCached, 32) == kScanDoneMs);
+    CHECK(!bgScanImmediateOnIdle(false, 32));
+    CHECK(bgScanImmediateOnIdle(false, 0));
+    CHECK(bgScanImmediateOnIdle(true, 1));
+  }
+
+  // SET 19 power-on with cached scan networks emits event 15 right after event 1;
+  // zero networks, power-off, and rejected SET 19 do not emit event 15.
+  {
+    PowerRig r;
+    r.st.scan.count = 4;
+    r.setPowerRecord(true);
+    CHECK(r.control(kPower, sizeof(Power)).error == 0);
+    CHECK((r.eventLog == std::vector<uint32_t>{kEvPowerChanged, kEvScanCacheUpdated}));
+    CHECK(r.scanCacheEvents == 1);
+
+    r.eventLog.clear();
+    r.setPowerRecord(false);
+    CHECK(r.control(kPower, sizeof(Power)).error == 0);
+    CHECK((r.eventLog == std::vector<uint32_t>{kEvPowerChanged, kEvLinkChanged}));
+    CHECK(r.scanCacheEvents == 1);
+
+    r.eventLog.clear();
+    r.st.scan.count = 0;
+    r.setPowerRecord(true);
+    CHECK(r.control(kPower, sizeof(Power)).error == 0);
+    CHECK((r.eventLog == std::vector<uint32_t>{kEvPowerChanged}));
+    CHECK(r.scanCacheEvents == 1);
+
+    // Rejected SET 19 (EBUSY while bootGuard is disarmed) does not emit event 15.
+    PowerRig guarded;
+    guarded.bootGuard.enabled = true;
+    guarded.st.scan.count = 4;
+    guarded.setPowerRecord(false);
+    CHECK(guarded.control(kPower, sizeof(Power)).error == EBUSY);
+    CHECK(guarded.eventLog.empty() && guarded.scanCacheEvents == 0);
+  }
+
+  // ---- Real PHY mode, width flags, MCS/NSS/GI and 4-byte scalar IOUserClient GET path
+  {
+    Rig r;
+    r.st.association.associated = true;
+    r.st.association.authorized = true;
+    r.st.association.channel = 36;
+    r.st.association.frequency = 5180;
+    r.st.association.phyKind = 3;         // HE
+    r.st.association.bandwidthMhz = 160;
+    r.st.association.nss = 2;
+    r.st.association.mcs = 11;
+    r.st.association.guardIntervalNs = 800;
+    r.st.association.rate = 2402;
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(4) == kPhySupported && r.u32(8) == kPhy11ax);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan160MHz | kChan5GHz));
+    // 4-byte scalar buffer (IOUserClient path) must return exact value, not version 1:
+    CHECK(r.ask(false, kRate, 4).error == 0 && r.rq.length == 4 && r.u32(0) == 2402u);
+    CHECK(r.ask(false, kMcs, 4).error == 0 && r.rq.length == 4 && r.u32(0) == 11u);
+    CHECK(r.ask(false, kNss, 4).error == 0 && r.rq.length == 4 && r.u32(0) == 2u);
+    CHECK(r.ask(false, kGuardInterval, 4).error == 0 && r.rq.length == 4 && r.u32(0) == 800u);
+    // 8-byte {version, value} and val-only paths still work:
+    CHECK(r.ask(false, kRate, 8).error == 0 && r.u32(0) == 1u && r.u32(4) == 2402u);
+    CHECK(r.ask(false, kMcs, 0, false).error == 0 && r.rq.value == 11);
+    CHECK(r.ask(false, kNss, 0, false).error == 0 && r.rq.value == 2);
+    CHECK(r.ask(false, kGuardInterval, 0, false).error == 0 && r.rq.value == 800);
+
+    // VHT 80 MHz
+    r.st.association.phyKind = 2;
+    r.st.association.bandwidthMhz = 80;
+    r.st.association.mcs = 9;
+    r.st.association.guardIntervalNs = 400;
+    r.st.association.rate = 867;
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11ac);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan80MHz | kChan5GHz));
+    CHECK(r.ask(false, kRate, 4).error == 0 && r.u32(0) == 867u);
+
+    // HT 40 MHz above and below
+    r.st.association.phyKind = 1;
+    r.st.association.bandwidthMhz = 40;
+    r.st.association.ht40Above = 1;
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11n);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan40MHz | kChanExtAbv | kChan5GHz));
+    r.st.association.ht40Above = 0;
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan40MHz | kChan5GHz));
+
+    // Legacy 5 GHz vs 2.4 GHz
+    r.st.association.phyKind = 0;
+    r.st.association.bandwidthMhz = 20;
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11a);
+    r.st.association.frequency = 2437;
+    r.st.association.channel = 6;
+    CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(8) == kPhy11g);
+    CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(12) == (kChan20MHz | kChan2GHz));
+
+    // phyMetrics() IEEE 802.11n/ac/ax golden rates
+    ScanEntry se;
+    se.rateCount = 1;
+    se.rates[0] = 0x6c;  // 54 Mbps legacy
+    PhyChoice he160;
+    he160.kind = kPhyHe; he160.bw80 = true; he160.bw160 = true; he160.nss = 2; he160.wideNss = 2;
+    he160.peerHe.rx[1] = he160.peerHe.tx[1] = 0xfffau;  // MCS 0-11 on 2 SS
+    const PhyMetrics mHe160 = phyMetrics(he160, se);
+    CHECK(mHe160.bandwidthMhz == 160 && mHe160.nss == 2 && mHe160.mcs == 11 &&
+          mHe160.guardIntervalNs == 800 && mHe160.rateMbps == 2402u);
+
+    PhyChoice he80;
+    he80.kind = kPhyHe; he80.bw80 = true; he80.nss = 2;
+    he80.peerHe.rx[0] = he80.peerHe.tx[0] = 0xfffau;
+    const PhyMetrics mHe80 = phyMetrics(he80, se);
+    CHECK(mHe80.bandwidthMhz == 80 && mHe80.nss == 2 && mHe80.mcs == 11 && mHe80.rateMbps == 1201u);
+
+    PhyChoice vht80;
+    vht80.kind = kPhyVht; vht80.bw80 = true; vht80.nss = 2;
+    vht80.vhtCaps = kDot11VhtCapSgi80;
+    vht80.vhtRxMcs = vht80.vhtTxMcs = 0xfffau;  // MCS 0-9 on 2 SS
+    const PhyMetrics mVht80 = phyMetrics(vht80, se);
+    CHECK(mVht80.bandwidthMhz == 80 && mVht80.nss == 2 && mVht80.mcs == 9 &&
+          mVht80.guardIntervalNs == 400 && mVht80.rateMbps == 867u);
+
+    PhyChoice ht40;
+    ht40.kind = kPhyHt; ht40.bw40 = true; ht40.nss = 2; ht40.rateCaps = kWmiRcSgi;
+    ht40.htRateCount = 16;
+    for (uint8_t i = 0; i < 16; ++i) ht40.htRates[i] = i;
+    const PhyMetrics mHt40 = phyMetrics(ht40, se);
+    CHECK(mHt40.bandwidthMhz == 40 && mHt40.nss == 2 && mHt40.mcs == 15 &&
+          mHt40.guardIntervalNs == 400 && mHt40.rateMbps == 300u);
+
+    PhyChoice leg;
+    const PhyMetrics mLeg = phyMetrics(leg, se);
+    CHECK(mLeg.bandwidthMhz == 20 && mLeg.nss == 1 && mLeg.mcs == 0 && mLeg.rateMbps == 54u);
   }
 
   if (failures) {

@@ -62,7 +62,11 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/libkern.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
@@ -89,8 +93,12 @@
 #include "PianoThermalIrq.h"
 #include "Perf.h"
 #include "Policy.h"
+#include <PianoBoardTemps.h>
 #include "Scmi.h"
+#include "PianoMemlat.h"
 #include "Tsens.h"
+#include "Schedutil.h"
+#include "ThermalEnvelope.h"
 
 using namespace pianothermal;
 SYSCTL_DECL(_machdep);
@@ -120,8 +128,8 @@ constexpr int kRbHalt = 0x08;                                                   
 struct Args {
   uint32_t level, cpufreq, shutdown, pollMs, logS, clock, srot, warmC, marginC, delay, sleepMask, boostS, boostCap, boostStepC,
       boostEndC;
-  uint32_t cap[2], bat[2], ac[2], minMhz[2], hispeed[2], tickMs, fastMs, warmMs, warmPollC, fastMhz, fastTempC, clockMs, gpuMhz, hotC,
-      releaseC, cutC;
+  uint32_t cap[2], bat[2], ac[2], minMhz[2], hispeed[2], tickMs, fastMs, warmMs, warmPollC, fastMhz, fastTempC, clockMs, gpuMhz,
+      gpuSoftMhz, hotC, releaseC, cutC;
   bool capGiven[2];
   bool android, androidArmed;
   // the stock-level policy (Perf.h)
@@ -131,6 +139,8 @@ struct Args {
   // the full table (Perf.h fullopp; 2026-11-22 22:43): boot default of machdep.piano_cpufreq_fullopp / _walt, the thermal limit's
   // release rate (every policy) and the full table's Android rule (release point, rate, no temperature gate), the test-only sweep
   uint32_t fullopp, walt, riseMs, fullRiseMs, fullReleaseC, fullGate, sweep, fwCheckMs;
+  // v13.20-erhai port: P-core utility/bg unlock, fastchannel csw schedutil, 4-stage proportional thermal envelope
+  uint32_t allClusters, schedutil, envelope, memlat;
 };
 // The panel's display power, followed through NativeGopDisplay's messages (package/include/PianoDisplayFollow.h): the clock line's rule.
 pianodisplay::Follow gDisplay;
@@ -160,7 +170,7 @@ void readArgs()
   // the boost's own thermal back-off (2026-11-15, ufs5r3): the hottest CPU sensor at boostStepC steps the boost one level down
   // (never up again in this boot), at boostEndC the boost is over at once; the ufs5 rerun's boost peaked at 97.3 C (92 C line)
   gArgs.boostStepC = clampU(bootArg("piano-cpufreq-boost-step", 88), 0, 110);
-  gArgs.boostEndC = clampU(bootArg("piano-cpufreq-boost-end", 90), 0, 110);
+  gArgs.boostEndC = clampU(bootArg("piano-cpufreq-boost-end", 105), 0, 115);
   if (gArgs.boostS && !gArgs.cpufreq) gArgs.cpufreq = 1;
   if (gArgs.level > 2) gArgs.level = 2;
   if (gArgs.cpufreq && !gArgs.level) gArgs.level = 1;
@@ -177,7 +187,7 @@ void readArgs()
   // Ubuntu's GNOME profiles on piano (docs/ubuntu-history/device.md 2.6): Power Saver caps cpu0-5 at 1785.6 MHz and cpu6-7 at
   // 1958.4 MHz, Balanced at 3532.8 / 4089.6 MHz (boost off). piano-cpufreq-cap (both clusters) or -cap0/-cap1: the fixed level of
   // mode 2 (default Power Saver's); in mode 3 a hard ceiling, only when given. A cap in MHz admits the levels of that whole MHz.
-  static const uint32_t kSaver[2] = {1785, 1958}, kBalanced[2] = {3532, 4089};
+  static const uint32_t kSaver[2] = {1785, 1958}, kAcTop[2] = {3532, 4320};
   uint32_t capBoth = 0;
   const bool bothGiven = PE_parse_boot_argn("piano-cpufreq-cap", &capBoth, sizeof capBoth);
   for (unsigned d = 0; d < 2; ++d) {
@@ -191,8 +201,8 @@ void readArgs()
       androidCpuArmed(CpuMode(gArgs.cpufreq), gArgs.cap[0], gArgs.cap[1]);
   gArgs.bat[0] = bootArg("piano-cpufreq-bat0", kSaver[0]);
   gArgs.bat[1] = bootArg("piano-cpufreq-bat1", kSaver[1]);
-  gArgs.ac[0] = bootArg("piano-cpufreq-ac0", kBalanced[0]);
-  gArgs.ac[1] = bootArg("piano-cpufreq-ac1", kBalanced[1]);
+  gArgs.ac[0] = bootArg("piano-cpufreq-ac0", kAcTop[0]);
+  gArgs.ac[1] = bootArg("piano-cpufreq-ac1", kAcTop[1]);
   gArgs.minMhz[0] = bootArg("piano-cpufreq-min0", 0);
   gArgs.minMhz[1] = bootArg("piano-cpufreq-min1", 0);
   gArgs.hispeed[0] = bootArg("piano-cpufreq-hispeed0", 1500);
@@ -213,7 +223,7 @@ void readArgs()
   gArgs.burstMs = clampU(bootArg("piano-cpufreq-burst-ms", 1500), 0, 10000);
   gArgs.burstGapMs = clampU(bootArg("piano-cpufreq-burst-gap-ms", 500), 0, 60000);
   gArgs.skin = bootArg("piano-cpufreq-skin", 1) ? 1 : 0;
-  gArgs.skinLimitC = clampU(bootArg("piano-cpufreq-skin-boost-limit", 48), 30, 60);
+  gArgs.skinLimitC = clampU(bootArg("piano-cpufreq-skin-boost-limit", 51), 30, 60);
   gArgs.boosts = bootArg("piano-cpufreq-boosts", 1) ? 1 : 0;
   gArgs.launchMhz[0] = clampU(bootArg("piano-cpufreq-launch0", 2745), 0, 5000);
   gArgs.launchMhz[1] = clampU(bootArg("piano-cpufreq-launch1", 4089), 0, 5000);
@@ -242,10 +252,15 @@ void readArgs()
   gArgs.walt = bootArg("piano-cpufreq-walt", 0) ? 1 : 0;
   gArgs.riseMs = clampU(bootArg("piano-cpufreq-rise-ms", 1000), 10, 10000);
   gArgs.fullRiseMs = clampU(bootArg("piano-cpufreq-fullopp-rise-ms", 100), 10, 10000);
-  gArgs.fullReleaseC = clampU(bootArg("piano-cpufreq-fullopp-release", 87), 40, 118);
+  gArgs.fullReleaseC = clampU(bootArg("piano-cpufreq-fullopp-release", 95), 40, 118);
   gArgs.fullGate = bootArg("piano-cpufreq-fullopp-gate", 0) ? 1 : 0;
   gArgs.sweep = bootArg("piano-cpufreq-sweep", 0) ? 1 : 0;
   gArgs.fwCheckMs = clampU(bootArg("piano-cpufreq-fw-check-ms", 1000), 100, 60000);
+  gArgs.allClusters = bootArg("piano-cpufreq-all-clusters", 1) ? 1 : 0;
+  gArgs.schedutil = bootArg("piano-cpufreq-schedutil", 1) ? 1 : 0;
+  gArgs.envelope = bootArg("piano-thermal-envelope", 1) ? 1 : 0;
+  gArgs.memlat = bootArg("piano-memlat", 0);
+  if (gArgs.memlat > 3) gArgs.memlat = 3;
   // Poll tiers (Cluster.h pollTier): 10 ms near a trip (Linux: 10 ms while passive), 250 ms from 70 C, the base below.
   gArgs.fastMs = clampU(bootArg("piano-thermal-fast-ms", 10), 5, 1000);
   gArgs.warmMs = clampU(bootArg("piano-thermal-warm-ms", 250), 10, 10000);
@@ -256,6 +271,7 @@ void readArgs()
   gArgs.fastTempC = clampU(bootArg("piano-thermal-fast-temp", 70), 30, 104);
   gArgs.clockMs = clampU(bootArg("piano-thermal-clock-ms", 100), 5, 100);
   gArgs.gpuMhz = clampU(bootArg("piano-thermal-gpu-mhz", 160), 100, 1100);   // the GPU ceiling at passive (160: the A830's floor)
+  gArgs.gpuSoftMhz = clampU(bootArg("piano-thermal-gpu-soft-mhz", 900), 160, 1100);   // blind-spot soft ceiling (step down top Turbo OPPs)
   // The cluster thermal limit's thresholds (Cluster.h): the ceiling piano-cpufreq-hot, absolute degrees C for every cpu-* zone,
   // default 90 C (2026-11-12, P9), each zone's stock passive trip (105 C or 118 C) when that is lower; 0 = the stock DT's per zone
   // (105 C or 118 C passive, 5 or 8 C hysteresis). The release point piano-cpufreq-release (default: 5 C under the ceiling, or the
@@ -363,6 +379,36 @@ bool mapWindow(Window &w, uint64_t pa, uint32_t bytes)
   w = {map, uintptr_t(map->getVirtualAddress()), bytes};
   return true;
 }
+
+void unmapWindow(Window &w)
+{
+  OSSafeReleaseNULL(w.map);
+  w.va = 0;
+  w.bytes = 0;
+}
+
+struct MmioMap {
+  IOMemoryMap *map = nullptr;
+  volatile void *addr = nullptr;
+  bool open(uint64_t pa, uint32_t bytes)
+  {
+    if (!pa || !bytes) return false;
+    const uint64_t page = pa & ~0xfffULL;
+    const uint64_t offset = pa & 0xfffULL;
+    const uint64_t span = (offset + bytes + 0xfffULL) & ~0xfffULL;
+    IODeviceMemory *mem = IODeviceMemory::withRange(page, span);
+    map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    OSSafeReleaseNULL(mem);
+    if (!map) return false;
+    addr = reinterpret_cast<volatile void *>(map->getVirtualAddress() + offset);
+    return true;
+  }
+  void close()
+  {
+    OSSafeReleaseNULL(map);
+    addr = nullptr;
+  }
+};
 
 uint32_t tsensRead(void *, unsigned c, uint32_t off)
 {
@@ -555,8 +601,10 @@ int sysctlAndroidCpu(struct sysctl_oid *oid, void *, int, struct sysctl_req *req
   return 0;
 }
 
+bool gAndroidRegistered = false;
 void registerAndroidCpu()
 {
+  if (gAndroidRegistered) return;
   gAndroidOid.oid_parent = &sysctl__machdep_children;
   gAndroidOid.oid_number = OID_AUTO;
   gAndroidOid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
@@ -566,6 +614,7 @@ void registerAndroidCpu()
   gAndroidOid.oid_descr = "Root-only opt-in CPU ceiling step on external power";
   gAndroidOid.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gAndroidOid);
+  gAndroidRegistered = true;
 }
 
 // ------------------------------------------------------------------------------------------------------------- perf (Perf.h)
@@ -610,21 +659,38 @@ uint32_t gSocLevel, gClkMhz[kMaxCpus];
 bool gClkOn[kMaxCpus];
 uint64_t gClkAtMs;
 struct sysctl_oid gFulloppOid, gWaltOid, gSweepOid[kDomains], gMeasureOid;
+struct sysctl_oid gAllClustersOid, gSchedutilOid, gC0DownHoldOid, gC0HighFloorOid;
+uint32_t gAllClusters = 1, gSchedutil = 1, gC0DownHoldMs = 16, gC0HighFloorMhz = 3321;
+bool gPerfRegistered = false, gSweepRegistered = false, gBoostRegistered = false, gAllClustersRegistered = false, gMemlatRegistered = false;
+struct sysctl_oid gMemlatOid, gMemlatStateOid;
+struct ScmiLockGuard {
+  IOLock *lock;
+  explicit ScmiLockGuard(IOLock *l) : lock(l) { if (lock) IOLockLock(lock); }
+  ~ScmiLockGuard() { if (lock) IOLockUnlock(lock); }
+  ScmiLockGuard(const ScmiLockGuard &) = delete;
+  ScmiLockGuard &operator=(const ScmiLockGuard &) = delete;
+};
 void (*gKick)(void);                // the thread's wake-up (set in start)
+
+#include "SchedulerCallbacks.inc"
 
 int sysctlPerfInt(struct sysctl_oid *oid, void *, int which, struct sysctl_req *req)
 {
   if (req->newptr && !kauth_cred_issuser(kauth_cred_get())) return EPERM;
   if (req->newptr && req->newlen != sizeof(int)) return EINVAL;
   uint32_t *slot = which == 1 ? &gPerfTickMs : which == 2 ? &gFullopp : which == 3 ? &gWalt : which == 4 ? &gSweepMhz[0]
-                 : which == 5 ? &gSweepMhz[1] : which == 6 ? &gMeasures : &gPerf;
+                 : which == 5 ? &gSweepMhz[1] : which == 6 ? &gMeasures : which == 7 ? &gAllClusters
+                 : which == 8 ? &gSchedutil : which == 9 ? &gC0DownHoldMs
+                 : which == 10 ? &gC0HighFloorMhz : &gPerf;
   int value = int(__atomic_load_n(slot, __ATOMIC_ACQUIRE));
   const int status = sysctl_handle_int(oid, &value, 0, req);
   if (status || !req->newptr) return status;
   const bool bad = which == 1 ? (value < 20 || value > 1000)
-                 : which == 2 || which == 3 ? (value < 0 || value > 1)
+                 : which == 2 || which == 3 || which == 7 || which == 8 ? (value < 0 || value > 1)
                  : which == 4 || which == 5 ? (value < 0 || value > 5000)
                  : which == 6 ? value != 1
+                 : which == 9 ? (value < 0 || value > 100)
+                 : which == 10 ? (value < 0 || value > 4000)
                  : (value < 0 || value > 2);
   if (bad) return EINVAL;
   if (which == 6) {   // a request, not a value: the thread measures at its next poll and counts gMeasures
@@ -633,15 +699,39 @@ int sysctlPerfInt(struct sysctl_oid *oid, void *, int which, struct sysctl_req *
     return 0;
   }
   __atomic_store_n(slot, uint32_t(value), __ATOMIC_RELEASE);
+  if (which == 8) __atomic_store_n(&schedState.schedutilEnabled, uint32_t(value), __ATOMIC_RELEASE);
+  if (which == 9 || which == 10) {
+    if (__atomic_load_n(&gProfileNow, __ATOMIC_ACQUIRE) == uint32_t(Profile::performance)) {
+      uint64_t abs = 0;
+      const uint32_t holdMs = __atomic_load_n(&gC0DownHoldMs, __ATOMIC_ACQUIRE);
+      nanoseconds_to_absolutetime(uint64_t(holdMs) * NSEC_PER_MSEC, &abs);
+      const uint32_t floorMhz = __atomic_load_n(&gC0HighFloorMhz, __ATOMIC_ACQUIRE);
+      const uint32_t lvl = (floorMhz > 0 && schedState.domains[0].count > 0)
+          ? scmi::slowestAtLeast(schedState.domains[0], floorMhz * 1000u)
+          : 0u;
+      __atomic_store_n(&schedState.sched[0].downHoldAbs, abs, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[0].highFloorLevel, lvl, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[0].mtFloorLevel, lvl, __ATOMIC_RELEASE);
+      if (!abs || !lvl) __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    } else {
+      __atomic_store_n(&schedState.sched[0].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[0].highFloorLevel, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[0].mtFloorLevel, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    }
+  }
+  if ((which == 7 || which == 8 || which == 9 || which == 10) && gKick) gKick();
   return 0;
 }
 
 int sysctlPerfState(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
   if (req->newptr) return EPERM;
-  char buf[2400];
+  constexpr size_t kBufSize = 2400;
+  char *buf = static_cast<char *>(IOMallocZero(kBufSize));
+  if (!buf) return ENOMEM;
   const uint64_t now = nowNs();
-  int at = snprintf(buf, sizeof buf, "perf=%u profile=%u above_refused=%u/%u tick_ms=%u skin_mC=%d skin_valid=%u skin_inputs=%#x "
+  int at = snprintf(buf, kBufSize, "perf=%u profile=%u above_refused=%u/%u tick_ms=%u skin_mC=%d skin_valid=%u skin_inputs=%#x "
                     "uptime_ms=%llu boost=%u "
                     "launches=%u inputs=%u launch_boosts=%u input_boosts=%u launch_boost_ms=%llu input_boost_ms=%llu gpu_boost=%u/%u/%u",
                     __atomic_load_n(&gPerf, __ATOMIC_ACQUIRE), __atomic_load_n(&gProfileNow, __ATOMIC_ACQUIRE), gAboveRefused[0] ? 1u : 0u,
@@ -653,26 +743,34 @@ int sysctlPerfState(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     const PerfDomain &pd = gPd[d];
     if (!pd.count) continue;
     const uint32_t set = pd.set < pd.count ? pd.set : 0;
-    at = catf(buf, sizeof buf, at, " | c%u now_mhz=%u ceil_mhz=%u perfcap_mhz=%u step=%d bursts=%u burst_ms=%llu res_ms=", d,
+    at = catf(buf, kBufSize, at, " | c%u now_mhz=%u ceil_mhz=%u perfcap_mhz=%u step=%d bursts=%u burst_ms=%llu res_ms=", d,
               pd.khz[set] / 1000, pd.ceilKhz / 1000, pd.perfKhz / 1000, pd.step, pd.bursts, (unsigned long long)pd.burstMs);
     for (unsigned i = 0; i < pd.count; ++i) {
       uint64_t ns = pd.totalNs[i];
       if (i == set && now > pd.sinceNs) ns += now - pd.sinceNs;
-      at = catf(buf, sizeof buf, at, "%s%u:%llu", i ? "," : "", pd.khz[i] / 1000, (unsigned long long)(ns / 1000000ull));
+      at = catf(buf, kBufSize, at, "%s%u:%llu", i ? "," : "", pd.khz[i] / 1000, (unsigned long long)(ns / 1000000ull));
     }
     // appended after the residency list, so the parsers of the fields before it keep working
-    at = catf(buf, sizeof buf, at, " limit_mhz=%u hot_dC=%d", pd.limitKhz / 1000, pd.hotDeci);
+    at = catf(buf, kBufSize, at, " limit_mhz=%u hot_dC=%d", pd.limitKhz / 1000, pd.hotDeci);
     if (gArgs.fullopp || gArgs.sweep)   // the full table's fields after the older ones (their parsers keep working)
-      at = catf(buf, sizeof buf, at, " scene_step=%d scene_mhz=%u sweep_mhz=%u fw_mhz=%u fw_checks=%u fw_mismatch=%u demand_mhz=%u",
+      at = catf(buf, kBufSize, at, " scene_step=%d scene_mhz=%u sweep_mhz=%u fw_mhz=%u fw_checks=%u fw_mismatch=%u demand_mhz=%u",
                 pd.sceneStep, pd.sceneKhz / 1000, pd.sweepKhz / 1000, pd.fwKhz / 1000, pd.fwChecks, pd.fwMismatch, pd.demandKhz / 1000);
   }
   if (gArgs.fullopp || gArgs.sweep) {
-    at = catf(buf, sizeof buf, at, " | fo fullopp=%u walt=%u soc=%d soc_level=%u measures=%u clk_ms=%llu clk=",
+    at = catf(buf, kBufSize, at, " | fo fullopp=%u walt=%u soc=%d soc_level=%u measures=%u clk_ms=%llu clk=",
               __atomic_load_n(&gFullopp, __ATOMIC_ACQUIRE), __atomic_load_n(&gWalt, __ATOMIC_ACQUIRE), gSoc, gSocLevel,
               __atomic_load_n(&gMeasures, __ATOMIC_ACQUIRE), (unsigned long long)gClkAtMs);
-    for (unsigned i = 0; i < gCpuCount; ++i) at = catf(buf, sizeof buf, at, "%s%u:%u", i ? "," : "", gCpus[i].id, gClkOn[i] ? gClkMhz[i] : 0u);
+    for (unsigned i = 0; i < gCpuCount; ++i) at = catf(buf, kBufSize, at, "%s%u:%u", i ? "," : "", gCpus[i].id, gClkOn[i] ? gClkMhz[i] : 0u);
   }
-  return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+  at = catf(buf, kBufSize, at, " | su fc=%u schedutil=%u all_clusters=%u csw=%llu,%llu",
+            __atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE),
+            __atomic_load_n(&schedState.schedutilEnabled, __ATOMIC_ACQUIRE),
+            __atomic_load_n(&gAllClusters, __ATOMIC_ACQUIRE),
+            (unsigned long long)__atomic_load_n(&schedState.cswUpdates[0], __ATOMIC_RELAXED),
+            (unsigned long long)__atomic_load_n(&schedState.cswUpdates[1], __ATOMIC_RELAXED));
+  const int rc = SYSCTL_OUT(req, buf, strlen(buf) + 1);
+  IOFree(buf, kBufSize);
+  return rc;
 }
 
 void registerPerf()
@@ -702,6 +800,13 @@ void registerPerf()
        "root writes 0/1");
   fill(gWaltOid, "piano_cpufreq_walt", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 3, "I",
        "CPU WALT-like demand (max of the latest window and the mean of 5, frequency-invariant) under perf policy >= 1; root writes 0/1");
+  fill(gSchedutilOid, "piano_cpufreq_schedutil", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 8, "I",
+       "Context-switch PELT + SCMI fastchannel governor (0 polling fallback, 1 schedutil); root writes 0/1");
+  fill(gC0DownHoldOid, "piano_c0_down_hold_ms", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 9, "I",
+       "Cluster 0 high-OPP down-hold duration in ms (0..100); root writes");
+  fill(gC0HighFloorOid, "piano_c0_high_floor_mhz", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 10, "I",
+       "Cluster 0 high-OPP hold threshold and >=3-core MT floor in MHz (0..4000, 0 off); root writes");
+  gPerfRegistered = true;
   if (gArgs.sweep) {   // test only
     fill(gSweepOid[0], "piano_cpufreq_sweep0", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 4, "I",
          "TEST: cluster 0 pinned at the fastest level <= MHz (0 off), the thermal limit on top; root writes");
@@ -709,7 +814,25 @@ void registerPerf()
          "TEST: cluster 1 pinned at the fastest level <= MHz (0 off), the thermal limit on top; root writes");
     fill(gMeasureOid, "piano_cpufreq_measure", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlPerfInt, 6, "I",
          "TEST: write 1 = each core's clock measured at the next poll (piano_cpufreq_state clk=); reads the count");
+    gSweepRegistered = true;
   }
+}
+
+void registerAllClusters()
+{
+  if (gAllClustersRegistered) return;
+  __atomic_store_n(&gAllClusters, gArgs.allClusters, __ATOMIC_RELEASE);
+  gAllClustersOid.oid_parent = &sysctl__machdep_children;
+  gAllClustersOid.oid_number = OID_AUTO;
+  gAllClustersOid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+  gAllClustersOid.oid_name = "piano_cpufreq_all_clusters";
+  gAllClustersOid.oid_handler = sysctlPerfInt;
+  gAllClustersOid.oid_arg2 = 7;
+  gAllClustersOid.oid_fmt = "I";
+  gAllClustersOid.oid_descr = "Allow utility/background thread groups onto P-cores (1 inherit from tg, 0 E-core confine); root writes";
+  gAllClustersOid.oid_version = SYSCTL_OID_VERSION;
+  sysctl_register_oid(&gAllClustersOid);
+  gAllClustersRegistered = true;
 }
 
 uint32_t curTickMs() { return __atomic_load_n(&gPerf, __ATOMIC_ACQUIRE) ? __atomic_load_n(&gPerfTickMs, __ATOMIC_ACQUIRE) : gArgs.tickMs; }
@@ -802,6 +925,45 @@ void registerBoost()
   gBoostOid.oid_descr = "the launch and input boosts of piano_cpufreq_perf >= 1: 0 off, 1 on; root writes";
   gBoostOid.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gBoostOid);
+  gBoostRegistered = true;
+}
+
+void unregisterAllSysctls()
+{
+  if (gBoostRegistered) {
+    sysctl_unregister_oid(&gBoostOid);
+    gBoostRegistered = false;
+  }
+  if (gSweepRegistered) {
+    sysctl_unregister_oid(&gMeasureOid);
+    sysctl_unregister_oid(&gSweepOid[1]);
+    sysctl_unregister_oid(&gSweepOid[0]);
+    gSweepRegistered = false;
+  }
+  if (gPerfRegistered) {
+    sysctl_unregister_oid(&gC0HighFloorOid);
+    sysctl_unregister_oid(&gC0DownHoldOid);
+    sysctl_unregister_oid(&gSchedutilOid);
+    sysctl_unregister_oid(&gWaltOid);
+    sysctl_unregister_oid(&gFulloppOid);
+    sysctl_unregister_oid(&gPerfStateOid);
+    sysctl_unregister_oid(&gPerfTickOid);
+    sysctl_unregister_oid(&gPerfOid);
+    gPerfRegistered = false;
+  }
+  if (gAndroidRegistered) {
+    sysctl_unregister_oid(&gAndroidOid);
+    gAndroidRegistered = false;
+  }
+  if (gAllClustersRegistered) {
+    sysctl_unregister_oid(&gAllClustersOid);
+    gAllClustersRegistered = false;
+  }
+  if (gMemlatRegistered) {
+    sysctl_unregister_oid(&gMemlatStateOid);
+    sysctl_unregister_oid(&gMemlatOid);
+    gMemlatRegistered = false;
+  }
 }
 
 // Probe an absent publisher at most once per second and drop a detached service.
@@ -910,6 +1072,12 @@ class PianoThermal : public IOService {
   void report(const Monitor &m, bool clock);
   void publish(const Monitor &m);
   void protect(const PolicyEvent &e);
+  bool gpuLoadActive() const;
+  void applyClassPolicy();
+  void updateEnvelope(const Monitor &m, uint64_t now);
+  void publishThermalPressure(envelope::Stage stage, uint32_t speedLimitPct, int peakCpuDeciC);
+  void applyCombinedGpuCeiling(bool emergencyPark);
+  void syncSchedutilDomain(unsigned d, uint64_t now);
   void cpuStart();
   void cpuTick(const Monitor &m, bool slow, bool loadTick);
   void cpuApply(unsigned d, unsigned want, uint64_t now);
@@ -922,7 +1090,8 @@ class PianoThermal : public IOService {
   Policy policy_;
   int32_t peakDeci_ = 0;
   unsigned peakC_ = 0, peakS_ = 0;
-  bool peakValid_ = false, parked_ = false, gpuCapped_ = false, halting_ = false, criticalPendingLogged_ = false;
+  bool peakValid_ = false, parked_ = false, gpuCapped_ = false, gpuSoftCapped_ = false, halting_ = false,
+       criticalPendingLogged_ = false;
   uint64_t criticalLogNs_ = 0;
   // cpufreq
   scmi::Channel channel_;
@@ -987,14 +1156,43 @@ class PianoThermal : public IOService {
  private:
   // system sleep: the thread parks between kOff and kOn (SleepPlan says what each does)
   IOLock *sleepLock_ = nullptr;
+  IOLock *scmiLock_ = nullptr;
+  memlat::State memlatSt_{};
+  uint32_t memlatMode_ = 0;
+  bool memlatReady_ = false;
   SleepPlan sleep_;
+  void memlatInit();
+  void memlatApplyModeLocked(uint32_t mode);
+ public:
+  int handleMemlatSysctl(struct sysctl_oid *oid, struct sysctl_req *req);
+  int handleMemlatStateSysctl(struct sysctl_req *req);
+ private:
+  MmioMap fcSetChanMap_[kDomains]{}, fcSetDbMap_[kDomains]{}, fcGetMap_[kDomains]{};
+  scmi::FastChannel fcGet_[kDomains]{};
+  bool fastSwitchReady_ = false;
+  bool schedutilRegistered_ = false;
+  int appliedClassPolicy_ = -1;
+  uint32_t onlineCpuCount_ = 8;
+  envelope::DomainEnvelope cpuEnv_[kDomains]{};
+  envelope::GpuEnvelope gpuEnv_{};
+  uint32_t cpuPermille_[kDomains] = {1000u, 1000u};
+  int hottestCpuDeciC_[kDomains] = {-2049, -2049};
+  unsigned xoStage_ = 0;
+  uint32_t envGpuKhz_ = 0, policyGpuKhz_ = 0, appliedGpuKhz_ = 0;
+  int32_t publishedThermalState_ = -1;
+  uint32_t publishedWarningLevel_ = 9999u, publishedSpeedLimitPct_ = 9999u;
+  const OSSymbol *symThermalWarning_ = nullptr, *symCpuPowerLimits_ = nullptr;
+  uint64_t schedChangesSeen_[kDomains] = {};
+
   bool sleepWanted_ = false, threadParked_ = false, threadRunning_ = false;
+  bool stopWanted_ = false, threadExited_ = false;
   bool park();
   void pollWait(uint32_t ms);
 
  public:
   IOService *probe(IOService *provider, SInt32 *score) override;
   bool start(IOService *provider) override;
+  void stop(IOService *provider) override;
   IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
                                 void *param4) override;
   IOReturn setPowerState(unsigned long state, IOService *device) override;
@@ -1007,6 +1205,36 @@ PianoThermal *gSelfThermal;
 void kickThermal()
 {
   if (gSelfThermal) gSelfThermal->kick();
+}
+int sysctlMemlat(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
+{
+  return gSelfThermal ? gSelfThermal->handleMemlatSysctl(oid, req) : ENXIO;
+}
+int sysctlMemlatState(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+  return gSelfThermal ? gSelfThermal->handleMemlatStateSysctl(req) : ENXIO;
+}
+void registerMemlatSysctls()
+{
+  if (gMemlatRegistered) return;
+  auto fill = [](struct sysctl_oid &oid, const char *name, unsigned kind, int (*handler)(struct sysctl_oid *, void *, int, struct sysctl_req *),
+                 const char *fmt, const char *descr) {
+    oid.oid_parent = &sysctl__machdep_children;
+    oid.oid_number = OID_AUTO;
+    oid.oid_kind = int(kind);
+    oid.oid_name = name;
+    oid.oid_handler = handler;
+    oid.oid_arg2 = 0;
+    oid.oid_fmt = fmt;
+    oid.oid_descr = descr;
+    oid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&oid);
+  };
+  fill(gMemlatOid, "piano_memlat", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlMemlat, "I",
+       "SM8750 CPUCP SCMI 0x80 MEMLAT governor mode (0=off, 1=readonly probe, 2=ddr+llcc, 3=ddr+llcc+qos); root writes");
+  fill(gMemlatStateOid, "piano_memlat_state", CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2, sysctlMemlatState, "A",
+       "SM8750 SCMI 0x80 MEMLAT probe, monitor status, and current DDR/LLCC frequencies");
+  gMemlatRegistered = true;
 }
 }
 
@@ -1071,7 +1299,7 @@ void PianoThermal::pollWait(uint32_t ms)
 {
   if (irq::hookSleep(ms, &sleepWanted_)) return;   // piano-thermal-irq live: an uplow interrupt or the park request ends it
   IOLockLock(sleepLock_);
-  if (!sleepWanted_) {
+  if (!sleepWanted_ && !stopWanted_) {
     uint64_t deadline = 0;
     clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
     IOLockSleepDeadline(sleepLock_, &sleepWanted_, deadline, THREAD_UNINT);
@@ -1088,11 +1316,15 @@ bool PianoThermal::park()
     cpuAndroidSuspend();
     IOLockLock(sleepLock_);
   }
+  if (stopWanted_) {
+    IOLockUnlock(sleepLock_);
+    return false;
+  }
   const bool parking = sleepWanted_;
   if (parking) {
     threadParked_ = true;
     IOLockWakeup(sleepLock_, &threadParked_, false);
-    while (sleepWanted_) IOLockSleep(sleepLock_, &sleepWanted_, THREAD_UNINT);
+    while (sleepWanted_ && !stopWanted_) IOLockSleep(sleepLock_, &sleepWanted_, THREAD_UNINT);
     threadParked_ = false;
   }
   IOLockUnlock(sleepLock_);
@@ -1119,6 +1351,12 @@ IOReturn PianoThermal::setPowerState(unsigned long state, IOService *)
   const bool parked = threadParked_;
   IOLockUnlock(sleepLock_);
   if (s.park) {
+    __atomic_store_n(&schedState.fastSwitchSuspended, 1u, __ATOMIC_RELEASE);
+    for (unsigned d = 0; d < kDomains; ++d) {
+      if (schedState.fcLock[d]) {
+        FcGuard guard(schedState.fcLock[d]);
+      }
+    }
     int masked = 0;
     if (s.mask) sleep_.maskResult(masked = piano_thermal_suspend_prepare());
     note("[%us] sleep: %s; %s", upS(), !threadRunning_ ? "no thread to park" : parked ? "the thread is parked (no SCMI, no TSENS)"
@@ -1126,7 +1364,16 @@ IOReturn PianoThermal::setPowerState(unsigned long state, IOService *)
          !s.mask ? "threshold interrupts as they are (piano-thermal-sleep-mask=0)"
                  : masked < 0 ? "threshold interrupts already masked by another caller" : "threshold interrupts masked");
   }
-  if (s.finish) piano_thermal_suspend_finish();
+  if (s.finish) {
+    piano_thermal_suspend_finish();
+    for (unsigned d = 0; d < kDomains; ++d) {
+      if (schedState.fcLock[d]) {
+        FcGuard guard(schedState.fcLock[d]);
+        __atomic_store_n(&schedState.sched[d].lastUpdate, mach_absolute_time(), __ATOMIC_RELEASE);
+      }
+    }
+    __atomic_store_n(&schedState.fastSwitchSuspended, 0u, __ATOMIC_RELEASE);
+  }
   if (s.unpark) {
     IOLockLock(sleepLock_);
     sleepWanted_ = false;
@@ -1161,11 +1408,20 @@ bool PianoThermal::start(IOService *provider)
   policy_ = Policy(pc);
   setProperty("piano-thermal", gArgs.level, 32);
   setProperty("piano-cpufreq", gArgs.cpufreq, 32);
+  setProperty("piano-thermal-envelope", gArgs.envelope, 32);
+  setProperty("thermal-state", 0ull, 32);
   if (gArgs.cpufreq >= 2) {
     setProperty("piano-thermal-profile", 0ull, 32);
     setProperty("piano-thermal-profiles", uint64_t(kProfileMax), 32);   // mode 3 (High Power) is taken
   }
+  if (const ml_topology_info_t *topo = ml_get_topology_info(); topo && topo->num_cpus)
+    onlineCpuCount_ = topo->num_cpus;
+  symThermalWarning_ = OSSymbol::withCStringNoCopy(kIOPMThermalLevelWarningKey);
+  symCpuPowerLimits_ = OSSymbol::withCStringNoCopy(kIOPMCPUPowerLimitsKey);
+  registerAllClusters();
+  applyClassPolicy();
   sleepLock_ = IOLockAlloc();
+  scmiLock_ = IOLockAlloc();
   // piano-thermal-irq=1 uses the threshold interrupts, so a sleep masks them (the hooks: lower only while it is live, as Linux)
   sleep_ = SleepPlan(gArgs.sleepMask != 0 || irq::hookLevel() != 0);
   registerService();
@@ -1193,6 +1449,85 @@ bool PianoThermal::start(IOService *provider)
        gArgs.sleepMask ? ", the threshold interrupts masked (piano-thermal-sleep-mask=1)"
        : irq::hookLevel() ? ", the threshold interrupts masked (piano-thermal-irq=1: the lower ones while it is live)" : "");
   return true;
+}
+
+void PianoThermal::stop(IOService *provider)
+{
+  if (schedutilRegistered_) {
+    unregisterPerfcontrol();
+    schedutilRegistered_ = false;
+  }
+  __atomic_store_n(&schedState.schedutilEnabled, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n(&schedState.fastSwitchReady, 0u, __ATOMIC_RELEASE);
+  if (sleepLock_) {
+    IOLockLock(sleepLock_);
+    stopWanted_ = true;
+    IOLockWakeup(sleepLock_, &sleepWanted_, false);
+    IOLockUnlock(sleepLock_);
+    irq::hookKick();
+    if (threadRunning_) {
+      IOLockLock(sleepLock_);
+      uint64_t deadline = 0;
+      clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
+      while (!threadExited_ && IOLockSleepDeadline(sleepLock_, &threadExited_, deadline, THREAD_UNINT) != THREAD_TIMED_OUT) {
+      }
+      IOLockUnlock(sleepLock_);
+    }
+  }
+  unregisterAllSysctls();
+  if (gLaunchListener) {
+    kauth_unlisten_scope(gLaunchListener);
+    gLaunchListener = nullptr;
+  }
+  for (unsigned d = 0; d < kDomains; ++d) {
+    if (boot_[d] >= 0 && domainOk_[d] && domain_[d].canSet) {
+      if (schedState.fcSet[d].ready()) {
+        auto &ds = schedState.sched[d];
+        if (ds.lastUpdate) clock_delay_until(ds.lastUpdate + ds.rateLimitAbs);
+        if (scmi::fastLevelSet(schedState.fcSet[d], domain_[d], unsigned(boot_[d])))
+          __atomic_store_n(&ds.lastUpdate, mach_absolute_time(), __ATOMIC_RELEASE);
+      } else if (!channel_.lastError) {
+        ScmiLockGuard lock(scmiLock_);
+        scmi::levelSet(channel_, domain_[d], d, unsigned(boot_[d]));
+      }
+    }
+    if (schedState.fcLock[d]) {
+      FcGuard guard(schedState.fcLock[d]);
+      schedState.fcSet[d] = {};
+    }
+    fcGet_[d] = {};
+    fcSetChanMap_[d].close();
+    fcSetDbMap_[d].close();
+    fcGetMap_[d].close();
+  }
+  if (appliedGpuKhz_ && !parked_) gpuCeiling(0);
+  for (unsigned c = 0; c < kControllers; ++c) {
+    unmapWindow(gTm[c]);
+    unmapWindow(gSrot[c]);
+    unmapWindow(gSuspendTm[c]);
+  }
+  unmapWindow(gShmem);
+  unmapWindow(gMbox);
+  OSSafeReleaseNULL(symThermalWarning_);
+  OSSafeReleaseNULL(symCpuPowerLimits_);
+  OSSafeReleaseNULL(gGpuBoostSym);
+  OSSafeReleaseNULL(androidPolicy_);
+  OSSafeReleaseNULL(androidPower_);
+  gKick = nullptr;
+  gSelfThermal = nullptr;
+  if (memlatSt_.running) {
+    ScmiLockGuard lock(scmiLock_);
+    memlat::stopSm8750(channel_, memlatSt_);
+  }
+  if (scmiLock_) {
+    IOLockFree(scmiLock_);
+    scmiLock_ = nullptr;
+  }
+  if (sleepLock_) {
+    IOLockFree(sleepLock_);
+    sleepLock_ = nullptr;
+  }
+  IOService::stop(provider);
 }
 
 void PianoThermal::thread(void *self, wait_result_t)
@@ -1313,6 +1648,19 @@ void PianoThermal::publish(const Monitor &m)
   }
   setProperty("ThermalState", stateName(policy_.state()));
   if (peakValid_) setProperty("PeakDeciC", uint64_t(int64_t(peakDeci_)), 32);
+  const GpuHealth &gh = policy_.lastGpuHealth();
+  setProperty("GpuTsensValidCount", uint64_t(gh.validCount), 32);
+  setProperty("GpuTsensRetiredCount", uint64_t(gh.retiredCount), 32);
+  setProperty("GpuTsensSpreadDeciC", uint64_t(int64_t(gh.spreadDeci)), 32);
+  setProperty("GpuThermalCapState",
+              parked_ ? "parked" : gpuCapped_ ? "hard-cap" : gpuSoftCapped_ ? "soft-cap" : "none");
+}
+
+bool PianoThermal::gpuLoadActive() const
+{
+  uint32_t flags = 0;
+  (void)adreno830_thermal_state(&flags);
+  return (flags & (kA830Valid | kA830Limiting | kA830Emergency)) != 0;
 }
 
 void PianoThermal::protect(const PolicyEvent &e)
@@ -1327,28 +1675,17 @@ void PianoThermal::protect(const PolicyEvent &e)
     note("[%us] state %s -> %s: %s s%u %s %s C", upS(), stateName(e.before), stateName(e.after), kMap[e.controller].name, e.sensor,
          sn.name, Deci(e.deci).s);
   if (gArgs.level < 2) return;
-  // The GPU: at passive a reversible ceiling (PianoA830's "piano-gpu-ceiling", once it has one: docs/drivers/thermal.md section
-  // 10), else the boot-long park; at critical always the park.
-  if (e.gpuLimited() && !parked_ && !gpuCapped_) {
-    const IOReturn result = gpuCeiling(gArgs.gpuMhz * 1000u);
-    if (result == kIOReturnSuccess) {
-      gpuCapped_ = true;
-      note("[%us] GPU capped at %u MHz (%s)", upS(), gArgs.gpuMhz, e.incomplete ? "incomplete TSENS poll" : "passive trip");
-    } else if (result == kIOReturnUnsupported) {
-      parked_ = true;
-      adreno830_dcvs_park();
-      note("[%us] GPU parked at its lowest level (PianoA830 has no reversible ceiling)", upS());
-    }
+  if (e.gpuParkRequired()) {
+    policyGpuKhz_ = gArgs.gpuMhz * 1000u;
+    gpuSoftCapped_ = false;
+  } else if (e.gpuSoftCapRequired() && gpuLoadActive()) {
+    policyGpuKhz_ = gArgs.gpuSoftMhz * 1000u;
+    gpuSoftCapped_ = true;
+  } else {
+    policyGpuKhz_ = 0u;
+    gpuSoftCapped_ = false;
   }
-  if (e.after == State::critical && !parked_) {
-    parked_ = true;
-    adreno830_dcvs_park();
-    note("[%us] CRITICAL: GPU parked at its lowest level for the rest of the boot (adreno830_dcvs_park)", upS());
-  }
-  if (!e.gpuLimited() && gpuCapped_ && !parked_ && gpuCeiling(0) == kIOReturnSuccess) {
-    gpuCapped_ = false;
-    note("[%us] GPU ceiling cleared (state %s)", upS(), stateName(e.after));
-  }
+  applyCombinedGpuCeiling(e.after == State::critical);
   if (!e.criticalPending && e.after != State::critical) criticalPendingLogged_ = false;
   const uint64_t now = nowNs();
   if (e.after == State::critical && (e.before != State::critical || now - criticalLogNs_ >= 5000000000ull)) {
@@ -1371,15 +1708,251 @@ void PianoThermal::protect(const PolicyEvent &e)
   }
 }
 
+void PianoThermal::applyCombinedGpuCeiling(bool emergencyPark)
+{
+  if (emergencyPark && !parked_) {
+    parked_ = true;
+    adreno830_dcvs_park();
+    note("[%us] CRITICAL: GPU parked at its lowest level for the rest of the boot (adreno830_dcvs_park)", upS());
+    return;
+  }
+  if (parked_) return;
+  uint32_t targetKhz = 0;
+  if (policyGpuKhz_) targetKhz = policyGpuKhz_;
+  if (envGpuKhz_ && (!targetKhz || envGpuKhz_ < targetKhz)) targetKhz = envGpuKhz_;
+  if (targetKhz == appliedGpuKhz_) return;
+  const IOReturn result = gpuCeiling(targetKhz);
+  if (result == kIOReturnSuccess) {
+    if (targetKhz) {
+      gpuCapped_ = !gpuSoftCapped_ || (envGpuKhz_ && envGpuKhz_ <= targetKhz && envGpuKhz_ < gArgs.gpuSoftMhz * 1000u);
+      note("[%us] GPU %s at %u MHz", upS(), gpuCapped_ ? "capped" : "soft-capped", targetKhz / 1000u);
+    } else {
+      gpuCapped_ = false;
+      gpuSoftCapped_ = false;
+      note("[%us] GPU ceiling cleared", upS());
+    }
+    appliedGpuKhz_ = targetKhz;
+  } else if (result == kIOReturnUnsupported && targetKhz) {
+    parked_ = true;
+    adreno830_dcvs_park();
+    note("[%us] GPU parked at its lowest level (PianoA830 has no reversible ceiling)", upS());
+  }
+}
+
+void PianoThermal::applyClassPolicy()
+{
+  const int value = int(__atomic_load_n(&gAllClusters, __ATOMIC_ACQUIRE));
+  if (value == appliedClassPolicy_) return;
+  // AMP's default confines utility/background work to E cores. Follow the thread group's recommendation;
+  // QoS priorities stay in force.
+  sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_UTILITY, value != 0);
+  sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_BACKGROUND, value != 0);
+  appliedClassPolicy_ = value;
+  setProperty("all-clusters", value != 0);
+  note("[%us] scheduler: all-clusters=%d (P-core recommendation inherit=%d)", upS(), value, value != 0 ? 1 : 0);
+}
+
+void PianoThermal::publishThermalPressure(envelope::Stage stage, uint32_t speedLimitPct, int peakCpuDeciC)
+{
+  const int32_t stateVal = static_cast<int32_t>(stage);
+  const uint32_t warnLevel = envelope::iopmThermalWarningLevel(stage);
+  setProperty("thermal-state", uint64_t(uint32_t(stateVal)), 32);
+  setProperty("thermal-warning-level", warnLevel, 32);
+  setProperty("cpu-speed-limit", speedLimitPct, 32);
+  if (peakCpuDeciC > -2049)
+    setProperty("hottest-cpu-deci-c", uint64_t(uint32_t(peakCpuDeciC)), 32);
+
+  IOPMrootDomain *root = getPMRootDomain();
+  if (root && symThermalWarning_ && warnLevel != publishedWarningLevel_) {
+    if (root->systemPowerEventOccurred(symThermalWarning_, warnLevel) == kIOReturnSuccess)
+      publishedWarningLevel_ = warnLevel;
+  }
+  if (root && symCpuPowerLimits_ && (speedLimitPct != publishedSpeedLimitPct_ || stateVal != publishedThermalState_)) {
+    OSDictionary *limits = OSDictionary::withCapacity(3);
+    OSNumber *speedNum = OSNumber::withNumber(speedLimitPct, 32);
+    OSNumber *cpusNum = OSNumber::withNumber(onlineCpuCount_, 32);
+    OSNumber *schedNum = OSNumber::withNumber(100ULL, 32);
+    if (limits && speedNum && cpusNum && schedNum) {
+      limits->setObject(kIOPMCPUPowerLimitProcessorSpeedKey, speedNum);
+      limits->setObject(kIOPMCPUPowerLimitProcessorCountKey, cpusNum);
+      limits->setObject(kIOPMCPUPowerLimitSchedulerTimeKey, schedNum);
+      if (root->systemPowerEventOccurred(symCpuPowerLimits_, limits) == kIOReturnSuccess)
+        publishedSpeedLimitPct_ = speedLimitPct;
+    }
+    OSSafeReleaseNULL(schedNum);
+    OSSafeReleaseNULL(cpusNum);
+    OSSafeReleaseNULL(speedNum);
+    OSSafeReleaseNULL(limits);
+  }
+  if (stateVal != publishedThermalState_) {
+    if (publishedThermalState_ >= 0)
+      note("[%us] envelope: thermal-state %d -> %d (IOPM warning %u, CPU speed limit %u%%, peak CPU %d deci-C)",
+           upS(), publishedThermalState_, stateVal, warnLevel, speedLimitPct, peakCpuDeciC);
+    publishedThermalState_ = stateVal;
+    messageClients(kIOMessageServicePropertyChange, const_cast<char *>("thermal-state"));
+  }
+}
+
+void PianoThermal::updateEnvelope(const Monitor &m, uint64_t /*now*/)
+{
+  if (!gArgs.envelope) {
+    cpuPermille_[0] = cpuPermille_[1] = 1000u;
+    xoStage_ = 0;
+    envGpuKhz_ = 0;
+    return;
+  }
+  for (unsigned c = 0; c < kDomains; ++c) {
+    int passivePeak = -2049;
+    const unsigned first = kMap[c].cpuFirst, last = kMap[c].cpuLast;
+    for (unsigned s = first; s <= last && s < kMap[c].count; ++s) {
+      if (!m.usable(c, s)) continue;
+      const int temp = int(m.deci(c, s));
+      if (temp > passivePeak) passivePeak = temp;
+    }
+    if (passivePeak > -2049) {
+      hottestCpuDeciC_[c] = passivePeak;
+      cpuEnv_[c].update(passivePeak);
+      if (c == 0)
+        __atomic_store_n(&schedState.sched[0].mtFloorThermalOk, passivePeak < envelope::cpuFairEnter ? 1u : 0u, __ATOMIC_RELEASE);
+    }
+  }
+  envelope::GpuScan gpuScan{};
+  for (unsigned s = 1; s <= envelope::kGpuPassiveSensors && s < kMap[2].count; ++s) {
+    const bool usable = m.usable(2, s);
+    gpuScan.sample(usable ? int(m.deci(2, s)) : -2049, usable);
+  }
+  gpuEnv_.update(gpuScan);
+
+  piano_skin_temps skin{};
+  skin.version = PIANO_SKIN_TEMPS_VERSION;
+  if (adc::hookSkinTemps(&skin) && (skin.valid & (1u << PIANO_SKIN_XO))) {
+    const int32_t t = skin.milli_c[PIANO_SKIN_XO];
+    if (t >= envelope::xoUpper) xoStage_ = 2;
+    else if (!xoStage_ && t >= envelope::xoPassive) xoStage_ = 1;
+    else if (t < envelope::xoClear) xoStage_ = 0;
+  }
+
+  for (unsigned d = 0; d < kDomains; ++d)
+    cpuPermille_[d] = gpuEnv_.cpuCeiling(envelope::packageCoupledPermille(cpuEnv_[d], cpuEnv_[1u - d]));
+
+  envGpuKhz_ = gpuEnv_.ceilingKhz(1100u, xoStage_);
+  if (gArgs.level >= 2) applyCombinedGpuCeiling(false);
+
+  const envelope::Stage sysStage =
+      envelope::combineSystemStage(cpuEnv_[0].stage, cpuEnv_[1].stage, gpuEnv_.pressure(), xoStage_);
+  uint32_t effPermille = cpuPermille_[0] < cpuPermille_[1] ? cpuPermille_[0] : cpuPermille_[1];
+  if (xoStage_ >= 2u) effPermille = 0u;
+  else if (xoStage_ == 1u && effPermille > 880u) effPermille = 880u;
+  const uint32_t minDomKhz = domainOk_[1] && domain_[1].count ? domain_[1].levels[0].khz
+                           : (domainOk_[0] && domain_[0].count ? domain_[0].levels[0].khz : 0u);
+  const uint32_t maxDomKhz = domainOk_[1] && domain_[1].count ? domain_[1].levels[domain_[1].count - 1].khz
+                           : (domainOk_[0] && domain_[0].count ? domain_[0].levels[domain_[0].count - 1].khz : 0u);
+  const uint32_t speedPct = envelope::cpuSpeedLimitPercent(effPermille, minDomKhz, maxDomKhz);
+  const int peakCpu = hottestCpuDeciC_[0] > hottestCpuDeciC_[1] ? hottestCpuDeciC_[0] : hottestCpuDeciC_[1];
+  publishThermalPressure(sysStage, speedPct, peakCpu);
+}
+
+void PianoThermal::memlatApplyModeLocked(uint32_t mode)
+{
+  memlatMode_ = mode;
+  if (!gShmem.va || !gMbox.va) return;
+  if (!channel_.ready()) channel_.io = {nullptr, shmRead, shmWrite, ring, scmiNowUs, scmiPause};
+  if (mode == 0) {
+    if (memlatSt_.running) memlat::stopSm8750(channel_, memlatSt_);
+    return;
+  }
+  if (!memlatSt_.baseProbed || memlatSt_.protoVer == 0) (void)memlat::probeVersion(channel_, memlatSt_);
+  if (mode == 1) {
+    if (memlatSt_.running) (void)memlat::stopSm8750(channel_, memlatSt_);
+    if (memlatSt_.has0x80 && memlatSt_.protoVer) (void)memlat::queryAllCurFreqs(channel_, memlatSt_, false);
+    return;
+  }
+  const int32_t rc = memlat::startSm8750(channel_, memlatSt_, mode >= 3);
+  if (rc == 0) (void)memlat::queryAllCurFreqs(channel_, memlatSt_, mode >= 3);
+}
+
+void PianoThermal::memlatInit()
+{
+  if (!gShmem.va || !gMbox.va) {
+    setProperty("piano-memlat", 0ull, 32);
+    setProperty("piano-memlat-has0x80", false);
+    return;
+  }
+  {
+    ScmiLockGuard lock(scmiLock_);
+    memlatApplyModeLocked(gArgs.memlat);
+  }
+  memlatReady_ = true;
+  setProperty("piano-memlat", uint64_t(memlatMode_), 32);
+  setProperty("piano-memlat-has0x80", memlatSt_.has0x80);
+  if (memlatSt_.protoVer) setProperty("piano-memlat-version", memlatSt_.protoVer, 32);
+  registerMemlatSysctls();
+  note("memlat: mode=%u has0x80=%u ver=%#x verRc=%d cfgMask=%#x run=%u fail=%u/%u rc=%d queryRc=%d ddr=%u,%u,%u llcc=%u,%u",
+       memlatMode_, memlatSt_.has0x80 ? 1u : 0u, memlatSt_.protoVer, memlatSt_.verRc, memlatSt_.configuredMask,
+       memlatSt_.running ? 1u : 0u, memlatSt_.failedStep, memlatSt_.failedParam, memlatSt_.lastRc, memlatSt_.queryRc,
+       memlatSt_.ddrKhz[0], memlatSt_.ddrKhz[1], memlatSt_.ddrKhz[2], memlatSt_.llccKhz[0], memlatSt_.llccKhz[1]);
+}
+
+int PianoThermal::handleMemlatSysctl(struct sysctl_oid *oid, struct sysctl_req *req)
+{
+  if (req->newptr && !kauth_cred_issuser(kauth_cred_get())) return EPERM;
+  if (req->newptr && req->newlen != sizeof(int)) return EINVAL;
+  int value = int(__atomic_load_n(&memlatMode_, __ATOMIC_ACQUIRE));
+  const int status = sysctl_handle_int(oid, &value, 0, req);
+  if (status || !req->newptr) return status;
+  if (value < 0 || value > 3) return EINVAL;
+  {
+    ScmiLockGuard lock(scmiLock_);
+    memlatApplyModeLocked(uint32_t(value));
+  }
+  setProperty("piano-memlat", uint64_t(memlatMode_), 32);
+  setProperty("piano-memlat-has0x80", memlatSt_.has0x80);
+  note("[%us] memlat: sysctl mode=%u has0x80=%u ver=%#x cfgMask=%#x run=%u fail=%u/%u rc=%d queryRc=%d ddr=%u,%u,%u llcc=%u,%u",
+       upS(), memlatMode_, memlatSt_.has0x80 ? 1u : 0u, memlatSt_.protoVer, memlatSt_.configuredMask,
+       memlatSt_.running ? 1u : 0u, memlatSt_.failedStep, memlatSt_.failedParam, memlatSt_.lastRc, memlatSt_.queryRc,
+       memlatSt_.ddrKhz[0], memlatSt_.ddrKhz[1], memlatSt_.ddrKhz[2], memlatSt_.llccKhz[0], memlatSt_.llccKhz[1]);
+  return memlatMode_ >= 2 && memlatSt_.lastRc && memlatSt_.lastRc < -10 ? EIO : 0;
+}
+
+int PianoThermal::handleMemlatStateSysctl(struct sysctl_req *req)
+{
+  constexpr size_t kBufSize = 512;
+  char *buf = static_cast<char *>(IOMalloc(kBufSize));
+  if (!buf) return ENOMEM;
+  memlat::State snap{};
+  uint32_t mode = 0;
+  {
+    ScmiLockGuard lock(scmiLock_);
+    mode = memlatMode_;
+    if (mode >= 1 && memlatSt_.has0x80 && memlatSt_.protoVer != 0 && !channel_.lastError) {
+      (void)memlat::queryAllCurFreqs(channel_, memlatSt_, mode >= 3);
+    }
+    snap = memlatSt_;
+  }
+  snprintf(buf, kBufSize,
+           "mode=%u has0x80=%u ver=%#x verRc=%d configured=%#x running=%u failedStep=%u failedParam=%u lastRc=%d tx=%u queryRc=%d "
+           "ddr=%u,%u,%u llcc=%u,%u qos=%u,%u",
+           mode, snap.has0x80 ? 1u : 0u, snap.protoVer, snap.verRc, snap.configuredMask, snap.running ? 1u : 0u,
+           snap.failedStep, snap.failedParam, snap.lastRc, snap.txCount, snap.queryRc,
+           snap.ddrKhz[0], snap.ddrKhz[1], snap.ddrKhz[2], snap.llccKhz[0], snap.llccKhz[1], snap.qosVal[0], snap.qosVal[1]);
+  const int rc = SYSCTL_OUT(req, buf, strlen(buf) + 1);
+  IOFree(buf, kBufSize);
+  return rc;
+}
+
 // ------------------------------------------------------------------------------------------------------------- cpufreq
 void PianoThermal::cpuStart()
 {
   readTopology();
+  for (unsigned d = 0; d < kDomains; ++d)
+    if (!schedState.fcLock[d]) schedState.fcLock[d] = IOSimpleLockAlloc();
   if (!gShmem.va || !gMbox.va) {
     note("cpufreq: SCMI channel or doorbell not mapped (%#llx, %#llx); off", (unsigned long long)scmi::kShmemTx,
          (unsigned long long)scmi::kMboxTx);
+    setProperty("cpu-fast-switch", false);
     return;
   }
+  ScmiLockGuard scmiGuard(scmiLock_);
   channel_.io = {nullptr, shmRead, shmWrite, ring, scmiNowUs, scmiPause};
   int32_t r = scmi::queryProtocol(channel_, protocol_);
   if (r) {
@@ -1411,11 +1984,49 @@ void PianoThermal::cpuStart()
         tat = catf(t, sizeof t, tat, " %u:%u:%u", dom.levels[i].khz / 1000, dom.levels[i].power, dom.levels[i].latencyUs);
       note("cpufreq: domain %u table (MHz:power cost:latency us):%s", d, t);
     }
+    scmi::DomainFastChannels fcDesc{};
+    scmi::describeDomainFastChannels(channel_, dom, d, fcDesc);
+    if (fcDesc.get.valid && fcGetMap_[d].open(fcDesc.get.chanAddr, fcDesc.get.chanSize)) {
+      fcGet_[d].chan = reinterpret_cast<volatile uint32_t *>(fcGetMap_[d].addr);
+      fcGet_[d].rateLimitUs = fcDesc.get.rateLimitUs;
+    }
+    if (fcDesc.set.valid && fcSetChanMap_[d].open(fcDesc.set.chanAddr, fcDesc.set.chanSize)) {
+      if (!fcDesc.set.hasDoorbell || fcSetDbMap_[d].open(fcDesc.set.dbAddr, fcDesc.set.dbWidth)) {
+        schedState.fcSet[d].chan = reinterpret_cast<volatile uint32_t *>(fcSetChanMap_[d].addr);
+        schedState.fcSet[d].db = fcSetDbMap_[d].addr;
+        schedState.fcSet[d].dbWidth = fcDesc.set.dbWidth;
+        schedState.fcSet[d].dbSet = fcDesc.set.dbSet;
+        schedState.fcSet[d].dbPreserve = fcDesc.set.dbPreserve;
+        schedState.fcSet[d].rateLimitUs = fcDesc.set.rateLimitUs;
+      } else {
+        fcSetChanMap_[d].close();
+      }
+    }
+    note("cpufreq: domain %u: fcSet %s (status %d, db=%s, rl=%u us) fcGet %s (status %d)", d,
+         schedState.fcSet[d].ready() ? "ready" : "msg", fcDesc.setStatus,
+         fcDesc.set.hasDoorbell ? "yes" : "no", schedState.fcSet[d].rateLimitUs,
+         fcGet_[d].ready() ? "ready" : "msg", fcDesc.getStatus);
     int idx = -1;
-    r = scmi::levelGet(channel_, dom, d, idx);
+    if (fcGet_[d].ready() && scmi::fastLevelGet(fcGet_[d], dom, idx)) r = 0;
+    else r = scmi::levelGet(channel_, dom, d, idx);
     if (r || idx < 0) {
-      note("cpufreq: domain %u: current level unknown (%d, %s)", d, r, scmi::statusName(r));
-      continue;
+      if (dom.canSet && mode >= CpuMode::fixed && dom.count > 0) {
+        const int sr = scmi::levelSet(channel_, dom, d, 0);
+        if (!sr) {
+          int probeIdx = -1;
+          const int pr = scmi::levelGet(channel_, dom, d, probeIdx);
+          idx = (!pr && probeIdx >= 0) ? probeIdx : 0;
+          note("cpufreq: domain %u: boot LEVEL_GET failed (%d, %s); seeded level 0 (%u MHz), post-set GET (%d, idx=%d); enabling domain",
+               d, r, scmi::statusName(r), dom.levels[0].khz / 1000, pr, probeIdx);
+        } else {
+          note("cpufreq: domain %u: current level unknown (%d, %s) and seed LEVEL_SET(0) failed (%d, %s)",
+               d, r, scmi::statusName(r), sr, scmi::statusName(sr));
+          continue;
+        }
+      } else {
+        note("cpufreq: domain %u: current level unknown (%d, %s)", d, r, scmi::statusName(r));
+        continue;
+      }
     }
     boot_[d] = idx;
     set_[d] = unsigned(idx);
@@ -1438,6 +2049,50 @@ void PianoThermal::cpuStart()
     gPd[d].sinceNs = levelSinceNs_[d];
     gPd[d].step = -1;
     domainOk_[d] = true;
+    schedState.domains[d] = dom;
+    schedState.maxKhz[d] = dom.count ? dom.levels[dom.count - 1].khz : 0u;
+    __atomic_store_n(&schedState.curKhz[d], dom.levels[idx].khz, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[d].nextLevel, uint32_t(idx), __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[d].maxLevel, uint32_t(dom.count - 1), __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[d].minLevel, 0u, __ATOMIC_RELEASE);
+    const uint32_t rlUs = schedutil::rateLimitUs(dom, schedState.fcSet[d].rateLimitUs);
+    nanoseconds_to_absolutetime(uint64_t(rlUs) * 1000ULL, &schedState.sched[d].rateLimitAbs);
+    __atomic_store_n(&schedState.sched[d].interactiveFloorKhz, 0u, __ATOMIC_RELEASE);
+    if (d == 1) {
+      nanoseconds_to_absolutetime(20ULL * NSEC_PER_MSEC, &schedState.sched[d].downHoldAbs);
+      __atomic_store_n(&schedState.sched[d].highFloorLevel, dom.sustained, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].mtFloorLevel, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].mtFloorThermalOk, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    } else {
+      __atomic_store_n(&schedState.sched[d].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].highFloorLevel, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].mtFloorLevel, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].mtFloorThermalOk, 1u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    }
+    {
+      char prop[48];
+      snprintf(prop, sizeof prop, "cpu%u-boot-khz", d);
+      setProperty(prop, dom.levels[idx].khz, 32);
+      uint32_t propLevels[scmi::kMaxLevels];
+      for (unsigned i = 0; i < dom.count; ++i) propLevels[i] = dom.levels[i].khz;
+      snprintf(prop, sizeof prop, "cpu%u-levels-khz", d);
+      if (OSData *lv = OSData::withBytes(propLevels, dom.count * sizeof(uint32_t))) {
+        setProperty(prop, lv);
+        lv->release();
+      }
+      snprintf(prop, sizeof prop, "cpu%u-max-khz", d);
+      setProperty(prop, dom.levels[dom.count - 1].khz, 32);
+      snprintf(prop, sizeof prop, "cpu%u-can-set", d);
+      setProperty(prop, dom.canSet);
+      snprintf(prop, sizeof prop, "cpu%u-fc-set", d);
+      setProperty(prop, schedState.fcSet[d].ready());
+      snprintf(prop, sizeof prop, "cpu%u-fc-get", d);
+      setProperty(prop, fcGet_[d].ready());
+      snprintf(prop, sizeof prop, "cpu%u-rate-limit-us", d);
+      setProperty(prop, rlUs, 32);
+    }
     if (mode >= CpuMode::fixed) {
       if (!dom.canSet) note("cpufreq: domain %u: the firmware does not allow LEVEL_SET; reporting only", d);
       else if (mode == CpuMode::fixed)
@@ -1451,13 +2106,44 @@ void PianoThermal::cpuStart()
     }
   }
   cpuOk_ = domainOk_[0] || domainOk_[1];
+  bool allFast = cpuOk_;
+  for (unsigned d = 0; d < kDomains; ++d) {
+    if (!domainOk_[d]) continue;
+    if (!domain_[d].canSet || !schedState.fcSet[d].ready() || !schedState.fcLock[d]) allFast = false;
+  }
+  fastSwitchReady_ = allFast;
+  if (fastSwitchReady_) {
+    for (auto &cd : schedState.coreDomain) cd = -1;
+    schedState.domainMask[0] = schedState.domainMask[1] = 0;
+    for (unsigned i = 0; i < gCpuCount; ++i) {
+      if (gCpus[i].domain < kDomains && gCpus[i].id < schedutil::Tracker::kCores) {
+        schedState.coreDomain[gCpus[i].id] = int8_t(gCpus[i].domain);
+        schedState.domainMask[gCpus[i].domain] |= uint64_t(1) << gCpus[i].id;
+      }
+    }
+    tracker = {};
+    nanoseconds_to_absolutetime(32 * NSEC_PER_MSEC, &tracker.halfLife);
+    tracker.base = mach_absolute_time();
+  }
+  __atomic_store_n(&schedState.fastSwitchReady, fastSwitchReady_ ? 1u : 0u, __ATOMIC_RELEASE);
+  setProperty("cpu-fast-switch", fastSwitchReady_);
   if (cpuOk_ && mode == CpuMode::govern) {
     __atomic_store_n(&gPerfTickMs, gArgs.perfTickMs, __ATOMIC_RELEASE);
     __atomic_store_n(&gPerf, gArgs.perf, __ATOMIC_RELEASE);
     __atomic_store_n(&gPerfReady, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gSchedutil, gArgs.schedutil, __ATOMIC_RELEASE);
     registerPerf();
     __atomic_store_n(&gBoost, gArgs.boosts, __ATOMIC_RELEASE);
     registerBoost();
+    if (fastSwitchReady_ && !gArgs.boostS) {
+      __atomic_store_n(&schedState.schedutilEnabled, gArgs.schedutil ? 1u : 0u, __ATOMIC_RELEASE);
+      registerPerfcontrol();
+      schedutilRegistered_ = true;
+      note("cpufreq: schedutil context-switch PELT + fastchannel registered (machdep.piano_cpufreq_schedutil=%u)", gArgs.schedutil);
+    } else if (!fastSwitchReady_) {
+      __atomic_store_n(&schedState.schedutilEnabled, 0u, __ATOMIC_RELEASE);
+      note("cpufreq: fast channels incomplete; staying on polling governor");
+    }
     note("boost: machdep.piano_cpufreq_boost now %u: launch %u / %u MHz (floor and ceiling) for %u ms, input %u / %u MHz floor for %u "
          "ms after the last HID report, GPU floor %u MHz at a launch (cap %u MHz, 0 none)%s; only with perf policy >= 1 on Balanced, below %u C skin, and "
          "while the cluster's hottest cpu zone is under %u C with none there in the last %u ms (an open boost ends at %u C) and its thermal limit is not active",
@@ -1523,12 +2209,52 @@ void PianoThermal::cpuStart()
   }
 }
 
+void PianoThermal::syncSchedutilDomain(unsigned d, uint64_t now)
+{
+  auto &ds = schedState.sched[d];
+  const uint64_t chg = __atomic_load_n(&schedState.levelChanges[d], __ATOMIC_RELAXED);
+  if (chg > schedChangesSeen_[d]) {
+    changes_[d] += uint32_t(chg - schedChangesSeen_[d]);
+    schedChangesSeen_[d] = chg;
+  }
+  int idx = -1;
+  if (fcGet_[d].ready()) scmi::fastLevelGet(fcGet_[d], domain_[d], idx);
+  if (idx < 0) idx = int(__atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED));
+  const unsigned u = unsigned(idx) < domain_[d].count ? unsigned(idx) : set_[d];
+  residencyNs_[d][set_[d]] += now - levelSinceNs_[d];
+  if (set_[d] < scmi::kMaxLevels) gPd[d].totalNs[set_[d]] += now - gPd[d].sinceNs;
+  gPd[d].sinceNs = now;
+  gPd[d].set = u;
+  levelSinceNs_[d] = now;
+  set_[d] = u;
+}
+
 // The level the governor wants for domain d, sent when it differs from the one set last.
 void PianoThermal::cpuApply(unsigned d, unsigned want, uint64_t now)
 {
   Governor &g = governor_[d];
   if (want == set_[d]) return;
-  const int32_t r = scmi::levelSet(channel_, domain_[d], d, want);
+  if (schedState.fcSet[d].ready() && schedState.fcLock[d]) {
+    FcGuard guard(schedState.fcLock[d]);
+    auto &ds = schedState.sched[d];
+    const int committed = ds.commitFast(schedState.fcSet[d], domain_[d], want, mach_absolute_time, schedutil::FastRequest::Clamp);
+    if (committed >= 0) {
+      __atomic_store_n(&schedState.curKhz[d], domain_[d].levels[committed].khz, __ATOMIC_RELEASE);
+      residencyNs_[d][set_[d]] += now - levelSinceNs_[d];
+      if (set_[d] < scmi::kMaxLevels) gPd[d].totalNs[set_[d]] += now - gPd[d].sinceNs;
+      gPd[d].sinceNs = now;
+      gPd[d].set = unsigned(committed);
+      levelSinceNs_[d] = now;
+      set_[d] = unsigned(committed);
+      ++changes_[d];
+      return;
+    }
+  }
+  int32_t r = 0;
+  {
+    ScmiLockGuard lock(scmiLock_);
+    r = scmi::levelSet(channel_, domain_[d], d, want);
+  }
   if (r && want > domain_[d].sustained && !gAboveRefused[d]) {   // mode 2's burst: the firmware does not take levels over sustained
     gAboveRefused[d] = true;
     note("[%us] cpufreq: domain %u: %u MHz (above sustained) refused (%d, %s): bursts and High Power stay at sustained for this boot", upS(), d,
@@ -1602,7 +2328,11 @@ void PianoThermal::cpuAndroidReport(const AndroidCpuInput &in, const AndroidCpuS
   for (unsigned d = 0; d < kDomains && !channel_.lastError; ++d) {
     if (!domainOk_[d]) continue;
     int actual = -1;
-    const int32_t status = scmi::levelGet(channel_, domain_[d], d, actual);
+    int32_t status = 0;
+    {
+      ScmiLockGuard lock(scmiLock_);
+      status = scmi::levelGet(channel_, domain_[d], d, actual);
+    }
     const bool known = !status && actual >= 0;
     note("PianoCpuAndroidV1 scmi domain=%u get_key=%u get_known=%u get_status=%d actual_khz=%u "
          "request_key=%u request_valid=%u request_status=%d changes=%u refusals=%u",
@@ -1725,6 +2455,25 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
          waltNow ? "on" : "off", perfMode ? "" : " (both need perf policy >= 1)");
   }
   const bool highNow = profile == Profile::performance;
+  const uint32_t iFloorNow = highNow ? schedutil::kInteractiveFloorKhz : 0u;
+  __atomic_store_n(&schedState.sched[0].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
+  __atomic_store_n(&schedState.sched[1].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
+  if (highNow) {
+    uint64_t c0Hold = 0;
+    const uint32_t holdMs = __atomic_load_n(&gC0DownHoldMs, __ATOMIC_ACQUIRE);
+    nanoseconds_to_absolutetime(uint64_t(holdMs) * NSEC_PER_MSEC, &c0Hold);
+    const uint32_t floorMhz = __atomic_load_n(&gC0HighFloorMhz, __ATOMIC_ACQUIRE);
+    const uint32_t floorLvl = (floorMhz > 0 && domain_[0].count > 0) ? scmi::slowestAtLeast(domain_[0], floorMhz * 1000u) : 0u;
+    __atomic_store_n(&schedState.sched[0].downHoldAbs, c0Hold, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[0].highFloorLevel, floorLvl, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[0].mtFloorLevel, floorLvl, __ATOMIC_RELEASE);
+    if (!c0Hold || !floorLvl) __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+  } else {
+    __atomic_store_n(&schedState.sched[0].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[0].highFloorLevel, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[0].mtFloorLevel, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+  }
   const perf::SceneTable sceneNow = perf::sceneTable(perf::sceneFor(fullNow && highNow));
   const int32_t boostLimitMilli = fullNow ? sceneNow.boostLimitMilli : int32_t(gArgs.skinLimitC) * 1000;
   const PowerSource power = perfMode ? profilePower(power_, profile) : gArgs.androidArmed ? selection.power : power_;
@@ -1791,7 +2540,12 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
     if (g.mode() == CpuMode::report) {
       if (!slow) continue;
       int idx = -1;
-      if (!scmi::levelGet(channel_, domain_[d], d, idx) && idx >= 0 && unsigned(idx) != set_[d]) {
+      bool gotFast = fcGet_[d].ready() && scmi::fastLevelGet(fcGet_[d], domain_[d], idx);
+      if (!gotFast) {
+        ScmiLockGuard lock(scmiLock_);
+        gotFast = !scmi::levelGet(channel_, domain_[d], d, idx);
+      }
+      if (gotFast && idx >= 0 && unsigned(idx) != set_[d]) {
         residencyNs_[d][set_[d]] += now - levelSinceNs_[d];
         levelSinceNs_[d] = now;
         set_[d] = unsigned(idx);
@@ -1938,16 +2692,92 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
       }
       gPd[d].demandKhz = demand;
     }
-    const unsigned want = loadTick && busy[d] >= 0 && g.mode() == CpuMode::govern
-                              ? g.tick({uint32_t(busy[d]), power, waltNow ? demand : 0u})
-                              : g.enforce(power);
-    cpuApply(d, want, now);
-    // the full table and the sweep: the firmware's level (LEVEL_GET) against ours, once per piano-cpufreq-fw-check-ms
+    const unsigned envCeiling = (gArgs.envelope && domain_[d].count)
+                                  ? envelope::ceilingLevelForPermille(domain_[d], cpuPermille_[d], xoStage_)
+                                  : (domain_[d].count - 1u);
+    const bool critStop = critical || (envCeiling == 0u && gArgs.envelope && (cpuEnv_[d].hardClamp || xoStage_ >= 2u));
+    const unsigned pinSweepMhz = (g.mode() == CpuMode::govern && gArgs.sweep)
+                                     ? __atomic_load_n(&gSweepMhz[d], __ATOMIC_ACQUIRE)
+                                     : 0u;
+    unsigned govCeiling = (g.mode() == CpuMode::govern) ? g.ceiling(power) : g.enforce(power);
+    unsigned effCeiling = critStop ? 0u : (govCeiling < envCeiling ? govCeiling : envCeiling);
+    const uint32_t cfgFloorKhz = gArgs.minMhz[d] * 1000u;
+    const uint32_t bFloorKhz = g.boostFloorKhz();
+    const uint32_t floorKhz = critStop ? 0u
+                            : (pinSweepMhz ? domain_[d].levels[effCeiling].khz
+                                           : (bFloorKhz > cfgFloorKhz ? bFloorKhz : cfgFloorKhz));
+    unsigned effFloor = floorKhz ? scmi::slowestAtLeast(domain_[d], floorKhz) : 0u;
+    if (effFloor > effCeiling) effFloor = effCeiling;
+
+    // Late-register schedutil once any boot boost completes across both domains
+    const bool bootBoostEndedAll = !boostEndNs_ || (boostEnded_[0] && boostEnded_[1]);
+    if (!schedutilRegistered_ && fastSwitchReady_ && g.mode() == CpuMode::govern && bootBoostEndedAll) {
+      registerPerfcontrol();
+      schedutilRegistered_ = true;
+      note("cpufreq: schedutil context-switch PELT + fastchannel registered after boot boost");
+    }
+
+    const bool globalSchedutil = schedutilRegistered_ && g.mode() == CpuMode::govern && bootBoostEndedAll &&
+                                 __atomic_load_n(&gSchedutil, __ATOMIC_ACQUIRE) != 0;
+    __atomic_store_n(&schedState.schedutilEnabled, globalSchedutil ? 1u : 0u, __ATOMIC_RELEASE);
+    const bool useSchedutil = globalSchedutil && !critStop && schedState.fcSet[d].ready() && schedState.fcLock[d] != nullptr;
+
+    if (schedState.fcSet[d].ready() && schedState.fcLock[d] && (useSchedutil || critStop)) {
+      const uint64_t absNow = mach_absolute_time();
+      auto &ds = schedState.sched[d];
+      const uint32_t curKhz = __atomic_load_n(&schedState.curKhz[d], __ATOMIC_RELAXED);
+      uint32_t reqKhz = critStop ? 0u
+          : (pinSweepMhz ? domain_[d].levels[effCeiling].khz
+                         : tracker.domainDemandKhz(schedState.domainMask[d], absNow, curKhz, schedState.maxKhz[d],
+                                                   domain_[d].levels[effCeiling].khz,
+                                                   __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE)));
+      // r8: context-switch PELT alone left NCC1 at 1017.6 MHz with a core 100 % busy; the measured busy share is a floor
+      if (!critStop && !pinSweepMhz && loadTick && busy[d] >= 0) {
+        const uint32_t bk = schedutil::busyFloorKhz(domain_[d], set_[d], busy[d]);
+        if (bk > reqKhz) reqKhz = bk;
+      }
+      {
+        FcGuard guard(schedState.fcLock[d]);
+        __atomic_store_n(&ds.maxLevel, effCeiling, __ATOMIC_RELEASE);
+        __atomic_store_n(&ds.minLevel, effFloor, __ATOMIC_RELEASE);
+        const unsigned current = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
+        unsigned desired = critStop ? 0u : (pinSweepMhz ? effCeiling : scmi::slowestAtLeast(domain_[d], reqKhz));
+        desired = ds.clampLevel(desired);
+        auto req = schedutil::FastRequest::Demand;
+        if (critStop || current > effCeiling || current < effFloor)
+          req = schedutil::FastRequest::Clamp;
+        else if (desired < current && ds.shouldHoldDown(current, absNow))
+          desired = current;
+        const int committed = ds.commitFast(schedState.fcSet[d], domain_[d], desired, mach_absolute_time, req);
+        if (committed >= 0) {
+          __atomic_store_n(&schedState.curKhz[d], domain_[d].levels[committed].khz, __ATOMIC_RELEASE);
+          __atomic_fetch_add(&schedState.levelChanges[d], 1u, __ATOMIC_RELAXED);
+        }
+      }
+      syncSchedutilDomain(d, now);
+    } else {
+      if (schedState.fcLock[d]) {
+        __atomic_store_n(&schedState.sched[d].maxLevel, effCeiling, __ATOMIC_RELEASE);
+        __atomic_store_n(&schedState.sched[d].minLevel, effFloor, __ATOMIC_RELEASE);
+      }
+      unsigned want = loadTick && busy[d] >= 0 && g.mode() == CpuMode::govern
+                            ? g.tick({uint32_t(busy[d]), power, waltNow ? demand : 0u})
+                            : g.enforce(power);
+      if (want > effCeiling) want = effCeiling;
+      if (want < effFloor) want = effFloor;
+      cpuApply(d, want, now);
+    }
+    // the full table and the sweep: the firmware's level against ours, once per piano-cpufreq-fw-check-ms
     if ((gArgs.fullopp || gArgs.sweep) && domainOk_[d] && domain_[d].canSet && !channel_.lastError &&
         now - fwAtNs_[d] >= uint64_t(gArgs.fwCheckMs) * 1000000ull) {
       fwAtNs_[d] = now;
       int idx = -1;
-      if (!scmi::levelGet(channel_, domain_[d], d, idx) && idx >= 0) {
+      bool gotFast = fcGet_[d].ready() && scmi::fastLevelGet(fcGet_[d], domain_[d], idx);
+      if (!gotFast) {
+        ScmiLockGuard lock(scmiLock_);
+        gotFast = !scmi::levelGet(channel_, domain_[d], d, idx);
+      }
+      if (gotFast && idx >= 0) {
         gPd[d].fwKhz = domain_[d].levels[idx].khz;
         ++gPd[d].fwChecks;
         if (unsigned(idx) != set_[d] && ++gPd[d].fwMismatch <= 5)
@@ -1955,13 +2785,26 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
                domain_[d].levels[idx].khz / 1000, domain_[d].levels[set_[d]].khz / 1000, gPd[d].fwMismatch, gPd[d].fwChecks);
       }
     }
-    gPd[d].ceilKhz = g.khz(g.ceiling(power));
+    gPd[d].ceilKhz = domain_[d].levels[effCeiling].khz;
     gPd[d].perfKhz = g.perfKhz();
     gPd[d].limitKhz = g.khz(g.limit());
     gPd[d].hotDeci = thermal[d].valid ? thermal[d].hotExcessDeci + (gTrips.hotDeci ? gTrips.hotDeci : 1050) : -9999;
     gPd[d].step = skinCap_[d].step();
     gPd[d].bursts = burst_[d].windows();
     gPd[d].burstMs = burst_[d].openMs(now / 1000000ull);
+    if (slow) {
+      char pname[48];
+      snprintf(pname, sizeof pname, "cpu%u-target-khz", d);
+      setProperty(pname, domain_[d].levels[set_[d]].khz, 32);
+      snprintf(pname, sizeof pname, "cpu%u-ceiling-khz", d);
+      setProperty(pname, domain_[d].levels[effCeiling].khz, 32);
+      snprintf(pname, sizeof pname, "cpu%u-thermal-permille", d);
+      setProperty(pname, cpuPermille_[d], 32);
+      snprintf(pname, sizeof pname, "cpu%u-level-changes", d);
+      setProperty(pname, __atomic_load_n(&schedState.levelChanges[d], __ATOMIC_RELAXED), 64);
+      snprintf(pname, sizeof pname, "cpu%u-csw-updates", d);
+      setProperty(pname, __atomic_load_n(&schedState.cswUpdates[d], __ATOMIC_RELAXED), 64);
+    }
   }
   // boost bookkeeping and the GPU's side (PianoA830 "piano-gpu-boost": a launch once per exec, input at most every 250 ms only when
   // piano-cpufreq-gpu-input-mhz is given: the input kexts already ask PianoA830 themselves on gpu/boost342)
@@ -2137,11 +2980,12 @@ void PianoThermal::run()
   }
   if (!mapWindow(gShmem, scmi::kShmemTx, 0x1000)) gShmem = {};
   else gShmem.bytes = scmi::kShmemBytes;
-  if (gArgs.cpufreq && !mapWindow(gMbox, scmi::kMboxTx, 0x1000)) gMbox = {};
+  if ((gArgs.cpufreq || gArgs.memlat) && !mapWindow(gMbox, scmi::kMboxTx, 0x1000)) gMbox = {};
   surveyControllers();
   peekChannel();
   if (gArgs.cpufreq) cpuStart();
   else readTopology();
+  memlatInit();
   const bool governing = cpuOk_ && gArgs.cpufreq == 3;
   // The poll period by tier (Cluster.h pollTier): base = the governor's tick (100 ms; the perf policy's tick, 20 ms) or 1 s; warm
   // (hottest >= 70 C) 250 ms; clock (a cluster above piano-thermal-fast-mhz, every sensor under piano-thermal-fast-temp) 100 ms; fast
@@ -2156,17 +3000,22 @@ void PianoThermal::run()
        gArgs.fastTempC, gArgs.fastMs, gArgs.pollMs, gArgs.logS, gMapFailures ? " (some windows not mapped)" : "");
   const uintptr_t tmVa[kControllers] = {gTm[0].va, gTm[1].va, gTm[2].va, gTm[3].va};
   irq::hookStart(this, tmVa, base, governing, gArgs.logS, gStartNs);   // piano-thermal-irq (PianoThermalIrq.cpp): nothing without it
-  uint64_t lastPolicy = 0, lastLoad = 0, lastLog = nowNs(), lastCpuLog = nowNs(), tierSince = nowNs(), lastSensors = 0;
+  uint64_t lastPolicy = 0, lastLoad = 0, lastLog = nowNs(), lastCpuLog = nowNs(), tierSince = nowNs(), lastSensors = 0, lastEnvelopeNs = 0;
   uint64_t tierNs[kPollTiers] = {};
   uint32_t tierChanges = 0;
   Poll tier = Poll::base;
-  bool first = true, fastNoted = false, policyFresh = false;
+  bool first = true, fastNoted = false, policyFresh = false, policyGpuActive = false;
+  uint8_t policyGpuMask = 0;
   for (;;) {
+    if (__atomic_load_n(&stopWanted_, __ATOMIC_ACQUIRE)) break;
     const bool woke = park();
+    if (__atomic_load_n(&stopWanted_, __ATOMIC_ACQUIRE)) break;
+    applyClassPolicy();
     if (woke) {   // back from a system sleep: the power source read again at the next CPU tick, the zones now
       powerAtNs_ = 0;
       androidInputsAt_ = 0;
       policy_.resetCriticalStreak();
+      policy_.resetGpuTracker();
       note("[%us] wake %u: polling again", upS(), sleep_.wakes());
     }
     const uint64_t workStart = mach_absolute_time();   // this poll's own work, up to the wait: noteSelf, left out of busy
@@ -2179,7 +3028,13 @@ void PianoThermal::run()
       if (gArgs.cpufreq == 3) hotAccount(nowNs());
     }
     const uint64_t now = nowNs();
-    if (sensorsDue) irq::hookPolled(monitor_, now / 1000000ull);
+    if (sensorsDue) {
+      irq::hookPolled(monitor_, now / 1000000ull);
+      if (first || !lastEnvelopeNs || (now - lastEnvelopeNs >= 100000000ull)) {
+        updateEnvelope(monitor_, now);
+        lastEnvelopeNs = now;
+      }
+    }
     int32_t d;
     unsigned c, s;
     if (monitor_.hottestAll(d, c, s)) {
@@ -2216,12 +3071,18 @@ void PianoThermal::run()
       }
       tier = next;
     }
+    const uint8_t curGpuMask = uint8_t((monitor_.freshMask(kGpuController) >> kGpuSensorFirst) & 0xffu);
+    const bool curGpuActive = gpuLoadActive();
+    const bool gpuHolding = policy_.lastGpuHealth().heldCount != 0;
     if (sensorsDue && (first || woke || tier != Poll::base || monitor_.allFresh() != policyFresh ||
+                       curGpuMask != policyGpuMask || curGpuActive != policyGpuActive || gpuHolding ||
                        now - lastPolicy >= uint64_t(gArgs.pollMs) * 1000000ull)) {
       lastPolicy = now;
-      const PolicyEvent e = policy_.update(monitor_, now / 1000000ull);
+      const PolicyEvent e = policy_.update(monitor_, now / 1000000ull, curGpuActive);
       policyFresh = !e.incomplete;
-      if (e.gpuLimited() && gArgs.level >= 2 && e.after < State::passive) piano_thermal_state = int32_t(State::passive);
+      policyGpuMask = curGpuMask;
+      policyGpuActive = curGpuActive;
+      if (e.gpuParkRequired() && gArgs.level >= 2 && e.after < State::passive) piano_thermal_state = int32_t(State::passive);
       else piano_thermal_state = int32_t(e.after);
       protect(e);
     }
@@ -2268,5 +3129,12 @@ void PianoThermal::run()
     // the base relaxed at rest (piano-thermal-irq)
     const uint32_t wait = pollPeriodMs(tier, irq::hookBase(base), gArgs.warmMs, gArgs.fastMs, gArgs.clockMs);
     pollWait(gArgs.androidArmed && wait > gArgs.tickMs ? gArgs.tickMs : wait);
+    if (__atomic_load_n(&stopWanted_, __ATOMIC_ACQUIRE)) break;
+  }
+  if (sleepLock_) {
+    IOLockLock(sleepLock_);
+    threadExited_ = true;
+    IOLockWakeup(sleepLock_, &threadExited_, false);
+    IOLockUnlock(sleepLock_);
   }
 }

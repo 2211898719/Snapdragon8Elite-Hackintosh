@@ -182,7 +182,7 @@ void testDenseScan()
   constexpr unsigned bursts = 10;
   constexpr unsigned total = bursts * kScanEntriesMax;
   static_assert(total >= 256);
-  ScanList list{};
+  ScanListWith<> list{};
   FrontEnd front;
   apple::ScanCompletions completions;
   front.state.nowNs = 0x123456789abcdef0ull;
@@ -195,7 +195,7 @@ void testDenseScan()
     for (unsigned i = 0; i < kScanEntriesMax; ++i) {
       const unsigned id = start + i;
       const auto channel = kChannels[id % std::size(kChannels)];
-      const int32_t rssi = -90 + int32_t(i);
+      const int32_t rssi = -90 + (i == 0 ? 0 : 1 + int32_t(i) / 3);
       const auto *entry = hear(list, id, channel, rssi, id % 2 != 0, kName);
       assert(entry && entry->channel == channel.number && entry->freq == channel.freq && entry->heardFreq == channel.freq);
       assert(!entry->offChannel && entry->heardRound == list.round && entry->rssi == rssi);
@@ -259,7 +259,7 @@ void testSsidAndFraming()
   std::array<uint8_t, 255> name;
   for (unsigned i = 0; i < name.size(); ++i) name[i] = uint8_t(0xfe + i);
   for (unsigned length = 0; length <= 33; ++length) {
-    ScanList list{};
+    ScanListWith<> list{};
     const auto *entry = hear(list, length, kChannels[0], -55, false, Bytes(name).first(length));
     assert(entry && entry->hidden == (length == 0));
     const unsigned accepted = length <= 32 ? length : 0;
@@ -272,7 +272,7 @@ void testSsidAndFraming()
 
   constexpr uint8_t allZero[32] = {};
   for (const Bytes hidden : {Bytes{}, Bytes(allZero)}) {
-    ScanList list{};
+    ScanListWith<> list{};
     const auto *entry = hear(list, 1, kChannels[0], -75, false, hidden, kSecured, kWpa2);
     assert(entry && entry->hidden && entry->ssidLength == hidden.size());
     assert(hear(list, 1, kChannels[0], -60, true, Bytes(name).first(32), kSecured, kWpa2) == entry);
@@ -292,7 +292,7 @@ void testSsidAndFraming()
   constexpr uint8_t cutRsn[] = {48, 20, 1, 0, 0};
   constexpr uint8_t oddTail[] = {48};
   for (const Bytes tail : {Bytes(zeroLength), Bytes(shortVendor), Bytes(cutVendor), Bytes(cutRsn), Bytes(oddTail)}) {
-    ScanList list{};
+    ScanListWith<> list{};
     const auto *entry = hear(list, 1, kChannels[1], -62, false, {}, kSecured, {}, tail);
     assert(entry && entry->hidden && !entry->ssidLength && !entry->security.rsn && !entry->security.wpa1);
     assert(hear(list, 1, kChannels[1], -40, true, kName, kSecured, kWpa2, tail) == entry);
@@ -304,7 +304,7 @@ void testSsidAndFraming()
 
   // Complete IE framing with an incomplete RSN suite is still rejected by the reply builder.
   constexpr uint8_t shortSuite[] = {48, 5, 1, 0, 0, 0x0f, 0xac};
-  ScanList list{};
+  ScanListWith<> list{};
   const auto *entry = hear(list, 1, kChannels[1], -44, false, kName, kSecured, shortSuite);
   assert(entry && entry->security.rsn && entry->security.truncated);
   front.publish(list);
@@ -328,7 +328,7 @@ void testAdvertisedSecurity()
                {kSae, kSae, sae, pmf, kRsnCipherCcmp, false},
                {kOwe, kOwe, 1u << kOweAkm, pmf, kRsnCipherCcmp, false}};
 
-  ScanList list{};
+  ScanListWith<> list{};
   FrontEnd front;
   for (unsigned i = 0; i < std::size(cases); ++i) {
     const auto &test = cases[i];
@@ -378,7 +378,7 @@ piano_wifi_assoc_snapshot radioSnapshot(uint32_t generation, const ScanEntry *en
 
 void testCurrentNetwork()
 {
-  ScanList list{};
+  ScanListWith<> list{};
   FrontEnd front;
   const auto *first = hear(list, 1, kChannels[1], -45, false, kName, kSecured, kWpa2);
   assert(first);
@@ -407,7 +407,7 @@ void testCurrentNetwork()
   apple::observeAssociation(front.state, radioSnapshot(3, roam, 1), true);
   checkBss(front.readBss(apple::kCurrentNetwork), *roam, kWpa2);
 
-  ScanList afterWake{};
+  ScanListWith<> afterWake{};
   const auto *open = hear(afterWake, 2, kChannels[4], -40, false, kName);
   assert(open);
   apple::observeAssociation(front.state, radioSnapshot(4, open, 1), true);
@@ -454,7 +454,7 @@ void testRapidRequests()
   using namespace apple;
   FrontEnd front;
   checkDefaults(front);
-  ScanList list{};
+  ScanListWith<> list{};
   const auto *ap = hear(list, 1, kChannels[1], -42, false, kName, kSecured, kTransition);
   assert(ap);
 
@@ -526,7 +526,7 @@ void testRapidRequests()
     assert(front.ask(true, kScanReq).effects == kDoScanStarted && scans.start());
     const uint32_t stale = set20(now);
     assert(intent.allowed(intent.read()) && native.canStart(now));
-    native.consume();
+    native.consume(now);
     assert(publish(radioSnapshot(stale), true).empty());
     assert(!associateWaitOutcome(radioSnapshot(stale), stale, 20000000));
 
@@ -549,7 +549,7 @@ void testRapidRequests()
     assert(front.ask(false, kCurrentNetwork).error == kErrNotAssociated);
     intent.stopped(stop);
     assert(intent.allowed(intent.read()) && native.canStart(now + 4));
-    native.consume();
+    native.consume(now + 4);
     assert(native.currentReceipt(now + 4, restart, stale, true, true) == 0);
     assert(native.currentReceipt(now + 4, restart, active, true, false) == active);
 

@@ -87,11 +87,15 @@ bash "$P/tests/run-battery-health-host.sh"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/usbc_host.cpp" "$T/UsbcRelay.o" "$T/PianoMca.o" \
   -o "$T/usbc_host"
 "$T/usbc_host" || { echo "Error: PianoPower USB-C relay host tests failed" >&2; exit 1; }
+"${CXX:-c++}" -std=c++20 -O1 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -Wframe-larger-than=2048 -I "$P" -I "$D/drivers/include" "$P/tests/usbc_wake_otg_mux_host.cpp" \
+  -o "$T/usbc_wake_otg_mux_host"
+"$T/usbc_wake_otg_mux_host" || { echo "Error: PianoPower UCSI wake / OTG / DIO4485 mux host tests failed" >&2; exit 1; }
 # The kernel's calendar uses the same arithmetic: k27 0060 adds PmicRtc.h unchanged as osfmk/arm64/piano_rtc.h.
 for p in "$D"/k27/patches/k27/0060-*.patch; do
   [ -f "$p" ] || continue
   awk '/^\+\+\+ b\/osfmk\/arm64\/piano_rtc.h/{f=1;next} f&&/^@@/{next} f&&/^(diff --git|-- $)/{f=0} f{sub(/^\+/,"");print}' "$p" \
-    | cmp -s - "$P/PmicRtc.h" || { echo "Error: $(basename "$p")'s osfmk/arm64/piano_rtc.h is not package/PianoPower/PmicRtc.h" >&2; exit 1; }
+    | cmp -s - "$P/PmicRtc.h" || { echo "Error: $(basename "$p")'s osfmk/arm64/piano_rtc.h is not drivers/PianoPower/PmicRtc.h" >&2; exit 1; }
 done
 # MiPPS's key file (ChargeMipps.h; the seeds and keys: third-party protocol material, NEVER in this repository): private/charging/
 # mipps-keys.bin (PIANO_POWER_MIPPS_KEYS; PIANO_POWER_MIPPS=0 builds without it) is pinned as a PRIVATE file (firmware.py stage with a

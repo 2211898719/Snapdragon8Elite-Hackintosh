@@ -14,9 +14,11 @@
 // policy, the alpha bit, multirect), the safety reverts (missed latch, fault, underrun, the watch), the interrupt (service, misses),
 // the rate-limited summary.
 //   c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I.. dpu_flip_host.cpp -o /tmp/dpu_flip_host && /tmp/dpu_flip_host
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -358,6 +360,7 @@ struct FakeSurface {
   int refs = 0;
   bool cleanable = true, mapFails = false;
   uint32_t cacheMode = 0;
+  uint32_t mapCacheAttr = 0;
   unsigned cleans = 0;
   PrepareModel md;   // its memory descriptor's prepares (XNU's read-only rule)
   // 16 KiB pages from base, every fourth 16 KiB page skipped (not contiguous)
@@ -386,6 +389,8 @@ struct HostHw {
   bool irq = true, deliver = true, irqDead = false;
   unsigned misses = 0, handled = 0, strays = 0;
   uint32_t gen = 0, armed = 0, sticky = 0;
+  uint64_t vsyncAbs = 0, vsyncSeq = 0;
+  std::function<bool()> onVsyncIrq;
   std::vector<std::string> notes;
   bool verbose = false, allocFails = false;
   FakeSurface testBuf{0x900000000ull, 2136ull * 12800};
@@ -405,6 +410,10 @@ struct HostHw {
   void barrier() { if (traceClean) cleanEvents.emplace_back("barrier"); }
   uint32_t smmuRd(uint32_t off) { return smmu.rd(off); }
   void smmuWr(uint32_t off, uint32_t v) { smmu.wr(off, v); }
+  uint64_t lastVsyncAbs() const { return vsyncAbs; }
+  uint64_t lastVsyncSeq() const { return vsyncSeq; }
+  template <class Fn>
+  void withIntrLock(Fn &&fn) { fn(); }
   uint64_t nowUs() { return now; }
   void tick()   // one frame start: the DPU, then the interrupt when live
   {
@@ -417,6 +426,13 @@ struct HostHw {
         sticky |= bits;
         ++handled;
         ++gen;
+        if (bits & kVsyncIntf1) {
+          ++vsyncSeq;
+          vsyncAbs = now * 24;   // 24 MHz mach absolute ticks in host model
+          if (onVsyncIrq && onVsyncIrq()) {
+            dpu.wr(kMdp + kTopIntrEn, dpu.rd(kMdp + kTopIntrEn) & ~kVsyncIntf1);
+          }
+        }
       } else {
         ++strays;
       }
@@ -505,6 +521,7 @@ struct HostHw {
     return f->cleanable;
   }
   uint32_t surfaceCacheMode(void *cookie) { return static_cast<Cookie *>(cookie)->s->cacheMode; }
+  uint32_t surfaceMapCacheAttribute(void *cookie) { return static_cast<Cookie *>(cookie)->s->mapCacheAttr; }
   CleanPages surfaceAttributes(const uint64_t *pages, unsigned count)
   {
     if (traceClean) cleanEvents.emplace_back("check");
@@ -653,11 +670,12 @@ static void testTables()
     CHECK(!sm::mapSlot(t, 0, bad, 2, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
     std::vector<uint64_t> many(sm::kSlotPages, 0x8d0000000ull);
     CHECK(!sm::mapSlot(t, 0, many.data(), sm::kSlotPages - sm::kGuardPages + 1, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
+    CHECK(!sm::mapSlot(t, 0, many.data(), UINT32_MAX, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
     CHECK(sm::mapSlot(t, 0, many.data(), sm::kSlotPages - sm::kGuardPages, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
     CHECK(!sm::mapSlot(t, 0, many.data(), 4, 0x8c2001000ull, [&](const void *, size_t) {}, &why));
     CHECK(!sm::mapSlot(t, sm::kSlots, many.data(), 4, 0x8c2000000ull, [&](const void *, size_t) {}, &why));
   }
-  CHECK(sm::kTablePages == 66 && sm::slotIova(3) == 0x16000000u && sm::kSlotPages == 8192);
+  CHECK(sm::kTablePages == 130 && sm::slotIova(3) == 0x1c000000u && sm::kSlotPages == 16384);
   CHECK(sm::kTcrS1 == 0x00800020u && sm::tcr2S1(5) == 0x00038005u && sm::tcrS2(5) == 0x00050060u);
 }
 
@@ -1008,13 +1026,13 @@ static void testService()
   // E takes the least recently used window that is not on screen: B's (window 1). The TLB had B's translations of it.
   r.hw.advance(9000);
   q = req(&e);
-  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.slots.shown == 1 && b.refs == 0 && e.refs == 1 && r.f.st.evictions == 1);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.f.slots.shown == 1 && b.refs == 0 && e.refs == 1 && r.f.st.evictions == 1 && q.latched == 1);
   r.hw.advance(9000);
   CHECK(r.dpu.lastFetch[0] == e.pages[0] && r.dpu.lastFetch[3] == e.pages[(2135ull * 12800 + 12799) / 4096] + (2135ull * 12800 + 12799) % 4096);
   // E again: no flush, cleaned again.
   const unsigned flushes = r.dpu.flushWrites;
   q = req(&e);
-  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.dpu.flushWrites == flushes && e.cleans == 2 && r.f.st.reshows == 1);
+  CHECK(r.f.request(q) == kPianoDpuFlipShown && r.dpu.flushWrites == flushes && e.cleans == 2 && r.f.st.reshows == 1 && q.latched == 0);
   // Refusals: nothing written to the pipes.
   const size_t writes = r.dpu.writes.size();
   q = req(&a, 12800, 0x52476841);   // 'RGhA'
@@ -1040,7 +1058,7 @@ static void testService()
   FakeSurface small(0x920000000ull, 2135ull * 12800);
   q = req(&small);
   CHECK(r.f.request(q) == kPianoDpuFlipSize);
-  FakeSurface huge(0x930000000ull, 33ull << 20);
+  FakeSurface huge(0x930000000ull, sm::kSlotBytes + (1ull << 20));
   q = req(&huge);
   CHECK(r.f.request(q) == kPianoDpuFlipSize && huge.refs == 0);
   FakeSurface broken(0x940000000ull, 2136ull * 12800);
@@ -1182,6 +1200,30 @@ static void testConditionalClean()
   c.cacheMode = kSurfaceWriteCombined;
   CHECK(show(c) == kPianoDpuFlipLatch && r.f.st.cleanInits == 11 && r.f.st.cleanSkips == 14 && r.f.st.cleanFull == 5);
   CHECK(r.f.st.flips + r.f.st.reshows == r.f.st.cleanInits + r.f.st.cleanSkips + r.f.st.cleanFull);
+
+  // Policy 2 (pmap-WC): mode=0 & mapAttr=0 skips after 1-time epoch init when pages are WC,
+  // but Copyback mapAttr=0x300 or non-WC pages still force full cleans.
+  {
+    Rig r2;
+    r2.f.cfg.cleanSkip = 2;
+    CHECK(r2.ready());
+    const auto show2 = [&](FakeSurface &surface) {
+      auto q2 = req(&surface);
+      return r2.f.request(q2, true);
+    };
+    FakeSurface s0(0x920000000ull, allocation);
+    s0.cacheMode = 0;
+    s0.mapCacheAttr = 0;
+    CHECK(show2(s0) == kPianoDpuFlipShown && r2.f.st.cleanInits == 1);
+    CHECK(show2(s0) == kPianoDpuFlipShown && r2.f.st.cleanSkips == 1);
+    s0.mapCacheAttr = 0x300u;
+    CHECK(show2(s0) == kPianoDpuFlipShown && r2.f.st.cleanReasons[unsigned(CleanReason::mode)] == 1);
+    s0.mapCacheAttr = 0;
+    r2.hw.nonWcPage = s0.pages.back();
+    CHECK(show2(s0) == kPianoDpuFlipShown && r2.f.st.cleanReasons[unsigned(CleanReason::attributes)] == 1);
+    r2.hw.nonWcPage = 0;
+    CHECK(show2(s0) == kPianoDpuFlipShown && r2.f.st.cleanInits == 2);
+  }
 }
 
 static void testVariants()
@@ -1248,7 +1290,8 @@ static void testSafety()
     q = req(&a);
     CHECK(r.f.request(q) == kPianoDpuFlipOff);
     q = req(nullptr);
-    CHECK(r.f.request(q) == kPianoDpuFlipShown);
+    // Neither flush latched: a copy into the boot buffer cannot be reported as presented.
+    CHECK(r.f.request(q) == kPianoDpuFlipOff && q.latched == 0);
   }
   {   // a missed latch whose revert latches: translation as found, the surfaces let go
     Rig r;
@@ -1546,7 +1589,94 @@ int main(int argc, char **argv)
   testIrq();
   testSharedPrepare();
   testCheckSurface();
+  {
+    Rig r;
+    CHECK(r.ready());
+    FakeSurface surface(0x8d0000000ull, 2136ull * 12800);
+    auto q = req(&surface);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown);
+    const auto before = r.f.current;
+    const uint64_t length = surface.length;
+    q.size = 16;  // legacy/short ABI: result lies outside the caller's advertised buffer
+    q.result = 0xdecaf;
+    CHECK(r.f.request(q) == kPianoDpuFlipVersionMismatch && q.result == 0xdecaf);
+    q.size = offsetof(PianoDpuFlipRequest, result) + sizeof(q.result);
+    CHECK(r.f.request(q) == kPianoDpuFlipVersionMismatch && q.result == kPianoDpuFlipVersionMismatch);
+    q = req(&surface);
+    surface.length -= 4096;  // cached backing changed
+    CHECK(r.f.request(q) == kPianoDpuFlipSize && sameTarget(before, r.f.current));
+    surface.length = length;
+    q.offset = 4096;  // same buffer and geometry; rows no longer fit its backing
+    CHECK(r.f.request(q) == kPianoDpuFlipSize && sameTarget(before, r.f.current));
+    CHECK(r.f.toBoot(q) == kPianoDpuFlipShown);
+    r.f.revert("validation test cleanup");
+    CHECK(r.hw.liveCookies == 0);
+  }
+  {
+    VblankGate g;
+    CHECK(!g.wanted() && !g.enabled);
+    CHECK(g.beginFlip(0) && g.enabled && g.wanted());
+    CHECK(g.endFlip() && !g.enabled && !g.wanted());
+    CHECK(g.beginFlip(3) && g.enabled && g.idleLeft == 3);
+    CHECK(!g.endFlip() && g.enabled && g.idleLeft == 3);
+    CHECK(!g.onVsyncIrq() && g.enabled && g.idleLeft == 2);
+    CHECK(!g.onVsyncIrq() && g.enabled && g.idleLeft == 1);
+    CHECK(g.onVsyncIrq() && !g.enabled && g.idleLeft == 0);
+    CHECK(!g.onVsyncIrq() && !g.enabled);
+    CHECK(g.activity(2) && g.enabled && g.idleLeft == 2);
+    CHECK(!g.activity(1) && g.idleLeft == 2);
+    CHECK(g.beginFlip(4) == false && g.enabled && g.idleLeft == 4);
+    CHECK(!g.onVsyncIrq() && g.enabled && g.idleLeft == 4);
+    CHECK(!g.endFlip() && g.enabled);
+    CHECK(g.disable() && !g.enabled && g.idleLeft == 0);
+
+    Rig r;
+    CHECK(r.ready());
+    r.hw.onVsyncIrq = [&] { return r.f.vblank.onVsyncIrq(); };
+    r.f.vblankKeepFrames = 4;
+    FakeSurface a(0x8d0000000ull, 2136ull * 12800), b(0x8e0000000ull, 2136ull * 12800);
+    PianoDpuFlipRequest q = req(&a);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+    CHECK(q.latchTimeAbs == r.hw.vsyncAbs && q.latchTimeAbs != 0 && q.latchSeq == r.hw.vsyncSeq);
+    CHECK((r.dpu.en & kVsyncIntf1) != 0);
+    const uint64_t seq1 = q.latchSeq, ts1 = q.latchTimeAbs;
+    q = req(&b);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && q.latched == 1);
+    CHECK(q.latchSeq > seq1 && q.latchTimeAbs > ts1);
+    CHECK((r.dpu.en & kVsyncIntf1) != 0);
+    r.hw.advance(5 * 8333);
+    CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
+    q = req(&a);
+    CHECK(r.f.request(q) == kPianoDpuFlipShown && (r.dpu.en & kVsyncIntf1) != 0);
+    r.f.revert("vblank test");
+    CHECK((r.dpu.en & kVsyncIntf1) == 0 && !r.f.vblank.enabled);
+  }
   testCadence();
+  {
+    Rig r;
+    for (unsigned v = 0; v < 2; ++v)
+      r.dpu.regs[kMdp + kPipes[v].base + 0xa00] = pianodpu::scale::kQseed4Version;
+    CHECK(r.ready() && r.f.scaleReady);
+    auto makeScaled = [&](FakeSurface *surf, uint32_t w, uint32_t h) {
+      PianoDpuFlipRequest q = req(surf, uint64_t(w) * 4);
+      q.width = w;
+      q.height = h;
+      q.sourceWidth = w;
+      q.sourceHeight = h;
+      return q;
+    };
+    FakeSurface s3600(0x8d0000000ull, 2404ull * 3600 * 4);
+    auto q3600 = makeScaled(&s3600, 3600, 2404);
+    CHECK(r.f.request(q3600) == kPianoDpuFlipShown && r.f.st.flips == 1);
+    FakeSurface s3840(0x8f0000000ull, 2564ull * 3840 * 4);
+    auto q3840 = makeScaled(&s3840, 3840, 2564);
+    CHECK(r.f.request(q3840) == kPianoDpuFlipShown);
+    FakeSurface s4096(0x910000000ull, 2736ull * 4096 * 4);
+    auto q4096 = makeScaled(&s4096, 4096, 2736);
+    CHECK(r.f.request(q4096) == kPianoDpuFlipSize);
+    r.f.revert("2-pipe qseed4 cleanup");
+    CHECK(r.hw.liveCookies == 0);
+  }
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

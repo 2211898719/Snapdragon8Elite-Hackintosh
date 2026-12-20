@@ -220,12 +220,14 @@ class Monitor {
   void poll(const TsensIo &io)
   {
     ++polls_;
+    mappedMask_ = 0;
     for (unsigned c = 0; c < kControllers; ++c) {
       fresh_[c] = 0;
       if (!io.mapped(io.context, c)) {
         usable_[c] = 0;
         continue;
       }
+      mappedMask_ |= uint8_t(1u << c);
       for (unsigned s = 0; s < kMap[c].count; ++s) {
         int32_t deci = 0;
         bool valid = false;
@@ -303,6 +305,7 @@ class Monitor {
       if (fresh_[c] != (1u << kMap[c].count) - 1u) return false;
     return true;
   }
+  bool controllerMapped(unsigned c) const { return c < kControllers && (mappedMask_ & (1u << c)) != 0; }
   int32_t deci(unsigned c, unsigned s) const { return deci_[c][s]; }
   uint32_t raw(unsigned c, unsigned s) const { return raw_[c][s]; }
   uint16_t freshMask(unsigned c) const { return fresh_[c]; }
@@ -319,7 +322,121 @@ class Monitor {
   uint8_t age_[kControllers][kMaxSensors] = {};
   uint32_t raw_[kControllers][kMaxSensors] = {};
   uint16_t fresh_[kControllers] = {}, usable_[kControllers] = {}, seen_[kControllers] = {};
+  uint8_t mappedMask_ = 0;
   uint64_t polls_ = 0, reads_ = 0, invalidReads_ = 0, implausible_ = 0, staleUses_ = 0;
+};
+
+// ------------------------------------------------------------------------------------------------------------- GPU 8-sensor health
+// Clean-room per-sensor TSENS fault tolerance for gpuss0..7 (controller 2, sensors 1..8).
+// Transient channel glitches (VALID=0, raw 0xFFF, > 145 C spikes, or <= 0 C dead registers) are rejected per channel,
+// the last valid temperature is held for kGpuHoldMs before retiring the faulty channel, and a hard fail-safe fires
+// only when fewer than kGpuMinValidSensors channels remain valid.
+constexpr unsigned kGpuController = 2;
+constexpr unsigned kGpuSensorFirst = 1;
+constexpr unsigned kGpuSensorLast = 8;
+constexpr unsigned kGpuSensorCount = 8;
+constexpr uint32_t kGpuHoldMs = 2000u;
+constexpr uint8_t kGpuMinValidSensors = 4u;
+constexpr uint8_t kGpuSoftCapRetiredMin = 2u;
+constexpr int32_t kGpuSpreadSoftCapDeci = 350;   // > 35.0 C channel spread indicates a stuck-low blind spot
+constexpr int32_t kGpuMinValidDeci = 1;          // <= 0.0 C indicates a dead/unpowered register on this SoC
+constexpr int32_t kGpuMaxValidDeci = 1450;       // > 145.0 C is a bogus single-tick spike; 105/125 C trips pass cleanly
+constexpr uint32_t kGpuRawTempMask = 0xFFFu;
+
+inline bool isValidGpuSample(uint32_t raw, int32_t &deci)
+{
+  if (raw == 0xFFFFFFFFu) return false;
+  if ((raw & kStatusValid) == 0u) return false;
+  if ((raw & kGpuRawTempMask) == kGpuRawTempMask) return false;
+  int32_t d = 0;
+  if (!decodeStatus(raw, d)) return false;
+  if (d < kGpuMinValidDeci || d > kGpuMaxValidDeci) return false;
+  deci = d;
+  return true;
+}
+
+struct GpuHealth {
+  uint8_t freshMask = 0;
+  uint8_t heldMask = 0;
+  uint8_t validMask = 0;
+  uint8_t retiredMask = 0;
+  uint8_t freshCount = 0;
+  uint8_t heldCount = 0;
+  uint8_t validCount = 0;
+  uint8_t retiredCount = 0;
+  int32_t maxDeci = 0;
+  int32_t minDeci = 0;
+  int32_t spreadDeci = 0;
+  unsigned maxSensor = 0;
+
+  bool insufficientSensors() const { return validCount < kGpuMinValidSensors; }
+  bool blindSpot(bool gpuActive) const
+  {
+    return gpuActive && !insufficientSensors() &&
+           (retiredCount >= kGpuSoftCapRetiredMin || spreadDeci > kGpuSpreadSoftCapDeci);
+  }
+};
+
+class GpuTracker {
+ public:
+  void reset()
+  {
+    for (unsigned i = 0; i < kGpuSensorCount; ++i) {
+      everValid_[i] = false;
+      lastDeci_[i] = 0;
+      lastValidMs_[i] = 0;
+    }
+  }
+
+  GpuHealth update(const Monitor &m, uint64_t nowMs)
+  {
+    GpuHealth h{};
+    if (!m.controllerMapped(kGpuController)) {
+      h.retiredMask = 0xffu;
+      h.retiredCount = kGpuSensorCount;
+      return h;
+    }
+    for (unsigned i = 0; i < kGpuSensorCount; ++i) {
+      const unsigned s = kGpuSensorFirst + i;
+      const uint8_t bit = uint8_t(1u << i);
+      int32_t d = 0;
+      bool haveTemp = false;
+      if (m.fresh(kGpuController, s) && isValidGpuSample(m.raw(kGpuController, s), d)) {
+        everValid_[i] = true;
+        lastDeci_[i] = d;
+        lastValidMs_[i] = nowMs;
+        h.freshMask |= bit;
+        h.validMask |= bit;
+        ++h.freshCount;
+        ++h.validCount;
+        haveTemp = true;
+      } else if (everValid_[i] && nowMs >= lastValidMs_[i] && (nowMs - lastValidMs_[i]) < kGpuHoldMs) {
+        d = lastDeci_[i];
+        h.heldMask |= bit;
+        h.validMask |= bit;
+        ++h.heldCount;
+        ++h.validCount;
+        haveTemp = true;
+      } else {
+        h.retiredMask |= bit;
+        ++h.retiredCount;
+      }
+      if (haveTemp) {
+        if (h.validCount == 1u || d > h.maxDeci) {
+          h.maxDeci = d;
+          h.maxSensor = s;
+        }
+        if (h.validCount == 1u || d < h.minDeci) h.minDeci = d;
+      }
+    }
+    if (h.validCount > 0) h.spreadDeci = h.maxDeci - h.minDeci;
+    return h;
+  }
+
+ private:
+  bool everValid_[kGpuSensorCount] = {};
+  int32_t lastDeci_[kGpuSensorCount] = {};
+  uint64_t lastValidMs_[kGpuSensorCount] = {};
 };
 
 }  // namespace pianothermal

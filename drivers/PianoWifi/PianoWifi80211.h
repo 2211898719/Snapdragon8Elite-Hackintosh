@@ -42,6 +42,8 @@
 
 // The KPI's private poster (Unsupported.exports): kev_msg_post refuses Apple's vendor code, which the apple80211 events carry.
 extern "C" int piano_kev_post_msg(struct kev_msg *) __asm__("_kev_post_msg");
+// kpi_interface.h's KERNEL_PRIVATE setter (Private.exports).
+extern "C" errno_t ifnet_set_link_quality(ifnet_t interface, int quality);
 // IONetworkInterface::setInterfaceSubType(unsigned int), a non-virtual member exported by the 27.3 IONetworkingFamily and absent
 // from the SDK's header: called with the interface as its object (x0) and the subfamily (w1); true when it took the value
 // (the interface not yet attached to the network stack).
@@ -61,17 +63,20 @@ class IO80211Controller : public PianoWifiEthernet {
 };
 OSDefineMetaClassAndStructors(IO80211Controller, PianoWifiEthernet)
 
+class PianoWifiAwdlIf;
+
 class PianoWifi80211 : public IO80211Controller {
   OSDeclareDefaultStructors(PianoWifi80211)
 
   using State = pianowifi::a80211::State;
   using Seen = pianowifi::a80211::Seen;
   static constexpr unsigned kAttachTickMs = 200, kAttachTicks = 900;   // the ifnet waited for up to 180 s
-  static constexpr unsigned kScanDoneMs = 2000;   // a scan answered from the list completes after a short scan's time (sheng:
-                                                  // answered at once, the daemon asks again straight away)
   static constexpr unsigned kReportMs = 60000;
   static constexpr unsigned kAssociationTickMs = 250;
   static constexpr uint32_t kScanLinesMax = 400;   // two lines a scan: about 200 scans, the first half hour of a boot
+  static constexpr const char kNativeSandboxGrantProcesses[] =
+      "airportd,sharingd,wifip2pd,wifivelocityd,ControlCenter,SystemUIServer,WiFiAgent,System Settings,configd,symptomsd,"
+      "nesessionmanager,UserEventAgent,AirPlayXPCHelper,rapportd,nearbyd,mDNSResponder,identityservicesd";
 
   IOLock *fLock = nullptr;
   IOLock *fSyncLock = nullptr;   // serialize snapshot/event delivery, separate from request scratch
@@ -80,6 +85,8 @@ class PianoWifi80211 : public IO80211Controller {
   Seen *fSeen = nullptr;
   IONetworkInterface *fNetif = nullptr;   // PianoWifiEthernet's interface (owned there), seen in configureInterface
   IOService *fWifi = nullptr;             // PianoWifi, whose registry property piano-wifi-scan is the scan list
+  PianoWifiAwdlIf *fAwdlIf = nullptr;     // awdl0 BSD ifnet + IOUC service (piano-wifi-awdl=1 only)
+  volatile bool fAwdlEnabled = false;     // piano-wifi-awdl=1 active from pre-start (enables en0 802.11 identity too)
   interface_filter_t fFilter = nullptr;
   volatile bool fFilterGone = false, fStopping = false;
   thread_call_t fAttachCall = nullptr, fScanDoneCall = nullptr, fReportCall = nullptr, fAssociationCall = nullptr;
@@ -88,6 +95,7 @@ class PianoWifi80211 : public IO80211Controller {
   bool fSubtypeTaken = false, fRegistered = false, fSysctl = false;
   int fAirportdPid = 0;
   int fDriverAvailablePosted = -1;   // the last DRIVER_AVAILABLE value posted (-1: none yet); guarded by fSyncLock
+  int32_t fLinkQuality = 0;          // the last metric the interface took (0: none yet); guarded by fSyncLock
   // counters (under fLock)
   uint64_t fRequests = 0, fUnknown = 0, fEvents = 0, fEventErrors = 0, fListRefreshes = 0, fOtherIoctls = 0;
   uint64_t fReported = ~0ull;
@@ -125,9 +133,10 @@ class PianoWifi80211 : public IO80211Controller {
   errno_t apple80211(bool set, pianowifi::a80211::Req &rq, const pianowifi::a80211::UserIo *io = nullptr);
   void refreshScanLocked();
   void postEvent(uint32_t code, const pianowifi::a80211::LinkEvent &link = {});
-  void syncDriverAvailableLocked(bool force, const char *why);
+  bool takeDriverAvailableLocked(bool force, const char *why);
+  void syncDriverAvailable(bool force, const char *why);
   void waitAssociationOutcome();
-  void scanStarted();
+  void scanStarted(unsigned delayMs);
   void noteOtherIoctl(unsigned long cmd);
   void report(const char *why);
   void syncAssociation(bool emit = true, bool powerSetAccepted = false);
@@ -135,7 +144,7 @@ class PianoWifi80211 : public IO80211Controller {
   void setOverride(bool on, bool onInterface);
   void applyInterfaceBinding(bool on);
   void linkChanged(bool up) override;
-  errno_t mediaIoctl(struct ifmediareq *m);
+  errno_t mediaIoctl(unsigned long cmd, void *data);
   void applyMedium();
   void applyGrant(bool on);
 
@@ -191,6 +200,10 @@ class PianoWifi80211 : public IO80211Controller {
   uint32_t gapMode();
   void setGapMode(uint32_t mode, const char *why);
   void refreshRegulatoryCountry();
+  void countryChanged(bool force);
+  // The country generation (piano_wifi_country) COUNTRY_CODE_CHANGED was last posted for; guarded by fLock
+  uint32_t fCountryPosted = 0;
+  bool fCountryPostedValid = false;
 };
 
 // (A subclass of IOEthernetInterface named IO80211Interface was tried for wm2-diag's Rank 2 and cannot be built: the 27.3
@@ -339,6 +352,8 @@ void unregisterAcceptSysctl()
 }
 }  // namespace
 
+#include "PianoWifiAwdl.h"
+
 // Only with piano-wifi-apple80211=1; otherwise PianoWifiEthernet (the same match category, a lower score) starts instead.
 IOService *PianoWifi80211::probe(IOService *provider, SInt32 *score)
 {
@@ -369,6 +384,13 @@ bool PianoWifi80211::configureInterface(IONetworkInterface *netif)
   if (fState && (fState->sheng & pianowifi::a80211::kShengGrant)) applyGrant(true);
   if (fUcMode & pianowifi::a80211::kUcOffer) applyInterfaceBinding(true);
   else if (fState && (fState->sheng & pianowifi::a80211::kShengInterfaceBinding)) applyInterfaceBinding(true);
+  if (__atomic_load_n(&fAwdlEnabled, __ATOMIC_ACQUIRE)) {
+    setProperty("IOModel", "Qualcomm WCN7850 Wi-Fi");
+    setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
+    netif->setProperty("IOModel", "Qualcomm WCN7850 Wi-Fi");
+    netif->setProperty(kIOPrimaryInterface, true);
+    netif->setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
+  }
   // The production form of ADOPTION.md P0: the override is on both services before this interface registers, so CoreWiFi cannot
   // see the child before the controller's identity is there (the sysctl's late set is the A/B of the same thing).
   if (fUcMode & pianowifi::a80211::kUcOverride) setOverride(true, (fUcMode & pianowifi::a80211::kUcOverrideIf) != 0);
@@ -417,6 +439,13 @@ bool PianoWifi80211::start(IOService *provider)
   // synchronous registration in PianoWifiEthernet::start.
   if (fState->sheng & (kShengInterfaceBinding | kShengInterfaceUc)) uc |= kUcOffer | kUcControllerName | kUcOverride | kUcOverrideIf;
   fUcMode = uc;
+  uint32_t awdlArg = 0;
+  if (PE_parse_boot_argn("piano-wifi-awdl", &awdlArg, sizeof awdlArg) && awdlArg != 0) {
+    IOLockLock(fLock);
+    fState->awdlEnabled = true;
+    IOLockUnlock(fLock);
+    __atomic_store_n(&fAwdlEnabled, true, __ATOMIC_RELEASE);
+  }
   if (!IO80211Controller::start(provider)) return false;   // PianoWifiEthernet: the interface, its data path, the link down
   IOEthernetAddress mac = {};
   getHardwareAddress(&mac);
@@ -496,6 +525,44 @@ void PianoWifi80211::attachStep()
   }
   if (fUcMode & pianowifi::a80211::kUcOffer) applyInterfaceBinding(true);
   else if (shengMode() & pianowifi::a80211::kShengInterfaceBinding) applyInterfaceBinding(true);
+  if (__atomic_load_n(&fAwdlEnabled, __ATOMIC_ACQUIRE)) {
+    setProperty("IOClassNameOverride", pianowifi::awdl::kCtrlClassOverride);
+    setProperty("IOModel", "Qualcomm WCN7850 Wi-Fi");
+    setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
+    if (fNetif) {
+      fNetif->setProperty(kIOPrimaryInterface, true);
+      fNetif->setProperty("IOClassNameOverride", pianowifi::awdl::kEn0ClassOverride);
+      fNetif->setProperty("IOModel", "Qualcomm WCN7850 Wi-Fi");
+      fNetif->setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
+    }
+    refreshRegulatoryCountry();
+    if (!fAwdlIf) {
+      IOEthernetAddress mac = {};
+      (void)getHardwareAddress(&mac);
+      fAwdlIf = OSTypeAlloc(PianoWifiAwdlIf);
+      if (fAwdlIf && fAwdlIf->initWithPrimaryMac(mac.bytes)) {
+        fAwdlIf->setParentIfName(fIfName);
+        fAwdlIf->setCountryHint(fState->country);
+        if (fAwdlIf->attach(this)) {
+          if (fAwdlIf->start(this)) {
+            fAwdlIf->registerService(kIOServiceSynchronous);
+            note80211("%s: awdl0 registered as child of IO80211Controller (parent=%s, country=%s)",
+                      fIfName, fIfName, fState->country);
+          } else {
+            fAwdlIf->detach(this);
+            OSSafeReleaseNULL(fAwdlIf);
+          }
+        } else {
+          OSSafeReleaseNULL(fAwdlIf);
+        }
+      } else {
+        OSSafeReleaseNULL(fAwdlIf);
+      }
+    } else {
+      fAwdlIf->setParentIfName(fIfName);
+      fAwdlIf->setCountryHint(fState->country);
+    }
+  }
   noteIdentity("at the filter's attach");
   registerService();
   fRegistered = true;
@@ -525,12 +592,15 @@ errno_t PianoWifi80211::filterIoctl(void *cookie, ifnet_t, protocol_family_t, un
   if (!self || !arg) return EOPNOTSUPP;
   if (cmd == pianowifi::a80211::kSiocSA80211 || cmd == pianowifi::a80211::kSiocGA80211)
     return self->apple80211(cmd == pianowifi::a80211::kSiocSA80211, *static_cast<pianowifi::a80211::Req *>(arg));
-  // sheng bit 0x20: SIOCGIFMEDIA answered in the filter outright, their if_ioctl form (WifiNet.cpp:712-719), for the case the
-  // family's own answer (bit 0x1's selected medium) lags or never carries the 802.11 type.
-  if (cmd == SIOCGIFMEDIA && (self->shengMode() & pianowifi::a80211::kShengMediaFilter)) {
-    const errno_t e = self->mediaIoctl(static_cast<struct ifmediareq *>(arg));
+  // sheng bit 0x20 or piano-wifi-awdl=1: SIOCGIFMEDIA/SIOCGIFMEDIA64 answered in the filter outright so the primary Wi-Fi ifnet presents as IEEE 802.11 to wifip2pd/CoreWiFi.
+  bool isMedia64 = false;
+  if (pianowifi::awdl::isMediaGetIoctl(cmd, isMedia64) &&
+      ((self->shengMode() & pianowifi::a80211::kShengMediaFilter) ||
+       __atomic_load_n(&self->fAwdlEnabled, __ATOMIC_ACQUIRE))) {
+    const errno_t e = self->mediaIoctl(cmd, arg);
     static unsigned said;
-    if (said++ < 8) note80211("%s: SIOCGIFMEDIA answered in the filter (%d): IEEE 802.11 auto (sheng 0x20)", self->fIfName, e);
+    if (said++ < 8) note80211("%s: SIOCGIFMEDIA%s answered in the filter (%d): IEEE 802.11 auto",
+                              self->fIfName, isMedia64 ? "64" : "", e);
     return e ? e : EJUSTRETURN;
   }
   self->noteOtherIoctl(cmd);
@@ -684,6 +754,20 @@ errno_t PianoWifi80211::apple80211(bool set, pianowifi::a80211::Req &rq, const p
       }
     }
   }
+  if (a.effects & kDoSetCountry) {
+    // The firmware sets the country; the request returns once its regulatory event confirmed it (or with why not), outside
+    // every lock, and the front end then takes the new country and tells airportd (COUNTRY_CODE_CHANGED).
+    char was[3] = {};
+    IOLockLock(fLock);
+    memcpy(was, fState->country, sizeof was);
+    IOLockUnlock(fLock);
+    a.error = piano_wifi_set_country(a.country);
+    if (!a.error) countryChanged(true);
+    note80211("%s: PianoWifiCountryV1 SET51 %s (was %s) -> %d (%s)", fIfName, a.country, was, a.error,
+              !a.error ? "the firmware's regulatory event confirmed it" : a.error == EINVAL ? "the firmware refused it"
+              : a.error == ETIMEDOUT ? "no answer in time: the radio keeps its domain" : a.error == ENXIO ? "the radio is not up"
+              : "another change runs");
+  }
   if (a.effects & (kDoPowerChanged | kDoDisassociate)) {
     a.error = piano_wifi_user_control((a.effects & kDoDisassociate) ? PIANO_WIFI_USER_LEAVE :
                                      a.powerOn ? PIANO_WIFI_USER_ON : PIANO_WIFI_USER_OFF);
@@ -691,6 +775,11 @@ errno_t PianoWifi80211::apple80211(bool set, pianowifi::a80211::Req &rq, const p
     if (powerSetAccepted)
       note80211("PianoWifiPowerAckV2 SET19 %s accepted: coherent power notification", a.powerOn ? "on" : "off");
     syncAssociation(true, powerSetAccepted);
+    if (powerOnScanCacheEventRequired(powerSetAccepted, a.powerOn, networks)) {
+      postEvent(kEvScanCacheUpdated);
+      note80211("%s: PianoWifiPowerAckV2 scan cache updated BSD event %u posted after SET19 on (%u network(s))",
+                fIfName, unsigned(kEvScanCacheUpdated), unsigned(networks));
+    }
   }
   IOLockLock(fLock);
   const bool first = fSeen->first(type, set, length, a.error);
@@ -714,9 +803,7 @@ errno_t PianoWifi80211::apple80211(bool set, pianowifi::a80211::Req &rq, const p
       if (__atomic_exchange_n(&fAirportdPid, pid, __ATOMIC_ACQ_REL) != pid) {
         setProperty("piano-wifi-airportd-adopted", uint64_t(pid), 32);
         note80211("PianoWifiAirportdAvailabilityV1 adopted pid %d via GET19", pid);
-        IOLockLock(fSyncLock);
-        syncDriverAvailableLocked(true, "airportd adoption");   // a new airportd's device node starts unavailable
-        IOLockUnlock(fSyncLock);
+        syncDriverAvailable(true, "airportd adoption");   // a new airportd's device node starts unavailable
       }
     }
   }
@@ -753,7 +840,7 @@ errno_t PianoWifi80211::apple80211(bool set, pianowifi::a80211::Req &rq, const p
                   proc_selfpid(), unsigned(records), a.error);
     }
   }
-  if (a.effects & kDoScanStarted) scanStarted();
+  if (a.effects & kDoScanStarted) scanStarted(scanDoneDelayMs(type, scanType, networks));
   return a.error ? a.error : EJUSTRETURN;   // EJUSTRETURN: answered, nothing after this filter runs (ifnet_ioctl makes it 0)
 }
 
@@ -856,16 +943,26 @@ void PianoWifi80211::postEvent(uint32_t code, const pianowifi::a80211::LinkEvent
 }
 
 // DRIVER_AVAILABLE follows the controller's radio usability, once airportd has adopted the interface (before that no airportd
-// device node exists to take it). `force` posts the current value again (a new airportd PID). fSyncLock orders the posts.
-void PianoWifi80211::syncDriverAvailableLocked(bool force, const char *why)
+// device node exists to take it). `force` posts the current value again (a new airportd PID). State transition is ordered under
+// fSyncLock; kev_post_msg() always runs outside fSyncLock so BSD/XNU KPI calls never nest inside driver locks.
+bool PianoWifi80211::takeDriverAvailableLocked(bool force, const char *why)
 {
   const bool adopted = __atomic_load_n(&fAirportdPid, __ATOMIC_ACQUIRE) != 0;
   const bool usable = piano_wifi_assoc_radio_usable() != 0;
-  if (!pianowifi::a80211::driverAvailabilityEventRequired(adopted, fDriverAvailablePosted, usable, force)) return;
+  if (!pianowifi::a80211::driverAvailabilityEventRequired(adopted, fDriverAvailablePosted, usable, force)) return false;
   fDriverAvailablePosted = usable ? 1 : 0;
   const char *reason = force ? why : usable ? "the radio reached level 7" : "the radio went down";
   note80211("%s: PianoWifiDriverAvailableV1 %s: driver %savailable", fIfName, reason, usable ? "" : "not ");
-  postEvent(pianowifi::a80211::kEvDriverAvailable);
+  return true;
+}
+
+void PianoWifi80211::syncDriverAvailable(bool force, const char *why)
+{
+  if (!fSyncLock) return;
+  IOLockLock(fSyncLock);
+  const bool post = takeDriverAvailableLocked(force, why);
+  IOLockUnlock(fSyncLock);
+  if (post) postEvent(pianowifi::a80211::kEvDriverAvailable);
 }
 
 // ASSOCIATE returns when the join has an outcome (AUTOJOIN-ON.md, wifi-aj2 2026-11-20): airportd logs SET20's return as "Join
@@ -877,6 +974,7 @@ void PianoWifi80211::syncDriverAvailableLocked(bool force, const char *why)
 void PianoWifi80211::waitAssociationOutcome()
 {
   using namespace pianowifi::a80211;
+  const unsigned waitMs = piano_wifi_assoc_radio_usable() ? kAssociateWaitMs : 20000;
   struct piano_wifi_assoc_snapshot raw = {};
   if (piano_wifi_assoc_snapshot_v3(&raw) != 0 || raw.version != PIANO_WIFI_ASSOC_SNAPSHOT_VERSION) return;
   const uint32_t generation = raw.join_generation;
@@ -889,19 +987,19 @@ void PianoWifi80211::waitAssociationOutcome()
     if (piano_wifi_assoc_snapshot_v3(&raw) != 0 || raw.version != PIANO_WIFI_ASSOC_SNAPSHOT_VERSION) { outcome = "no snapshot"; break; }
     clock_get_uptime(&now);
     absolutetime_to_nanoseconds(now - start, &elapsedNs);
-    outcome = associateWaitOutcome(raw, generation, elapsedNs);
+    outcome = associateWaitOutcome(raw, generation, elapsedNs, waitMs);
   }
   note80211("%s: PianoWifiAssociateWaitV1 generation %u: %s after %llu ms", fIfName, unsigned(generation), outcome,
             (unsigned long long)(elapsedNs / 1000000ull));
 }
 
 // Coalesce scans on the pending timer and post one completion per accepted request.
-void PianoWifi80211::scanStarted()
+void PianoWifi80211::scanStarted(unsigned delayMs)
 {
   IOLockLock(fLock);
   const bool schedule = fScanCompletions.start();
   IOLockUnlock(fLock);
-  if (schedule) arm(fScanDoneCall, kScanDoneMs);
+  if (schedule) arm(fScanDoneCall, delayMs);
 }
 
 void PianoWifi80211::scanDoneTick(thread_call_param_t p, thread_call_param_t)
@@ -988,11 +1086,13 @@ void PianoWifi80211::setOverride(bool on, bool onInterface)
     // installs that property before this helper runs, and replacing it with the controller
     // class makes CoreWiFi log "not a valid 80211 interface" even though en0 is matched.
     if (onInterface) {
-      if (shengMode() & pianowifi::a80211::kShengInterfaceBinding)
-        fNetif->setProperty("IOClassNameOverride", "IO80211Interface");
+      if ((shengMode() & pianowifi::a80211::kShengInterfaceBinding) ||
+          __atomic_load_n(&fAwdlEnabled, __ATOMIC_ACQUIRE))
+        fNetif->setProperty("IOClassNameOverride", pianowifi::awdl::kEn0ClassOverride);
       else
-        fNetif->setProperty("IOClassNameOverride", "IO80211Controller");
-    } else if (!(shengMode() & pianowifi::a80211::kShengInterfaceBinding)) {
+        fNetif->setProperty("IOClassNameOverride", pianowifi::awdl::kCtrlClassOverride);
+    } else if (!(shengMode() & pianowifi::a80211::kShengInterfaceBinding) &&
+               !__atomic_load_n(&fAwdlEnabled, __ATOMIC_ACQUIRE)) {
       fNetif->removeProperty("IOClassNameOverride");
     }
   }
@@ -1011,13 +1111,13 @@ void PianoWifi80211::applyInterfaceBinding(bool on)
     setProperty("IO80211InterfaceRole", "Infrastructure");
     if (fIfName[0]) setProperty("IOInterfaceName", fIfName);
     setProperty("IOInterfaceNamePrefix", "en");
-    setProperty("NativeSandboxGrantProcess", "airportd");
+    setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
     if (fNetif) {
       fNetif->setProperty(kIOPrimaryInterface, true);
       fNetif->setProperty("IO80211InterfaceRole", "Infrastructure");
       fNetif->setProperty("IOInterfaceNamePrefix", "en");
       fNetif->setProperty("IOClassNameOverride", "IO80211Interface");
-      fNetif->setProperty("NativeSandboxGrantProcess", "airportd");
+      fNetif->setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
       if (fUcMode & pianowifi::a80211::kUcOffer)
         fNetif->setProperty("IOUserClientClass", "PianoWifi80211Uc");
     }
@@ -1065,13 +1165,31 @@ void PianoWifi80211::syncAssociation(bool emit, bool powerSetAccepted)
     IOLockUnlock(fSyncLock);
     return;
   }
+  uint32_t phyMode = 0;
+  uint16_t channelWidth = 0;
+  bool needPhy = false;
+  IOLockLock(fLock);
+  if (raw.associated && !raw.bandwidth_mhz) {
+    phyMode = fState->association.phyMode;
+    channelWidth = fState->association.channelWidth;
+    needPhy = fWifi && (!fState->association.associated ||
+                        fState->association.generation != raw.join_generation || !phyMode);
+  }
+  IOLockUnlock(fLock);
+  if (needPhy) {
+    if (OSObject *prop = fWifi->copyProperty("piano-wifi-phy-info")) {
+      if (OSNumber *num = OSDynamicCast(OSNumber, prop))
+        unpackPhyInfo(num->unsigned32BitValue(), phyMode, channelWidth);
+      OSSafeReleaseNULL(prop);
+    }
+  }
   Association old = {};
   bool powerChanged = false;
   bool changed = false, associatedChanged = false, authorizedChanged = false, resultChanged = false, bssidChanged = false,
        ssidChanged = false, stateChanged = false;
   IOLockLock(fLock);
   powerChanged = powerEventRequired(*fState, raw.power != 0, powerSetAccepted);
-  old = observeAssociation(*fState, raw, emit);
+  old = observeAssociation(*fState, raw, emit, phyMode, channelWidth);
   const Association next = fState->association;
   LinkEvent link = {};
   link.down = next.authorized ? 0 : 1;
@@ -1087,24 +1205,34 @@ void PianoWifi80211::syncAssociation(bool emit, bool powerSetAccepted)
   ssidChanged = old.ssidLength != next.ssidLength || memcmp(old.ssid, next.ssid, pianowifi::kSsidMax) != 0;
   changed = associatedChanged || authorizedChanged || resultChanged || old.generation != next.generation ||
             stateChanged || bssidChanged || ssidChanged ||
-            old.channel != next.channel || old.rssi != next.rssi;
+            old.channel != next.channel ||
+            old.phyKind != next.phyKind || old.bandwidthMhz != next.bandwidthMhz || old.rate != next.rate;
   IOLockUnlock(fLock);
   if (!emit) { IOLockUnlock(fSyncLock); return; }
+  const int32_t quality = linkQuality(next.authorized, next.rssi);
+  const bool updateLq = (quality != __atomic_load_n(&fLinkQuality, __ATOMIC_ACQUIRE));
+  ifnet_t lqIfp = updateLq && fNetif ? fNetif->getIfnet() : nullptr;
+  const bool postDriverAvail = takeDriverAvailableLocked(false, nullptr);
+  const auto events = changed ? associationEvents(old, next, raw.user_stop) : AssociationEvents{};
+  // Release fSyncLock before invoking BSD/ifnet/kev KPIs (4 Carbon r9.12 reboot fix).
+  IOLockUnlock(fSyncLock);
+  if (lqIfp && ifnet_set_link_quality(lqIfp, quality) == 0) {
+    __atomic_store_n(&fLinkQuality, quality, __ATOMIC_RELEASE);
+  }
   // The initial idle state has no authorization edge. Reconcile after BSD
   // publication and family enable as well as on subsequent link changes,
   // before airportd/configd receive the matching power/association events.
   syncRunning(next.authorized);
   if (powerChanged) postEvent(kEvPowerChanged);
-  syncDriverAvailableLocked(false, nullptr);
-  if (!changed) { IOLockUnlock(fSyncLock); return; }
+  if (postDriverAvail) postEvent(kEvDriverAvailable);
+  if (!changed) return;
   // Emit the association notice before the public link-up sequence, which
   // waits for AUTHORIZE so configd cannot start DHCP early.
-  const auto events = associationEvents(old, next, raw.user_stop);
   for (unsigned i = 0; i < events.count; ++i) postEvent(events.codes[i], link);
-  note80211("%s: association state %s (channel %u, rssi %d, rate %u; events emitted)", fIfName,
-            next.associated ? (next.authorized ? "authorized" : "associated") : "idle", unsigned(next.channel), int(next.rssi),
-            unsigned(next.rate));
-  IOLockUnlock(fSyncLock);
+  note80211("%s: association state %s (channel %u, %u MHz, phy %u, mcs %u, nss %u, rssi %d, rate %u; events emitted)",
+            fIfName, next.associated ? (next.authorized ? "authorized" : "associated") : "idle",
+            unsigned(next.channel), unsigned(next.bandwidthMhz), unsigned(next.phyKind), unsigned(next.mcs),
+            unsigned(next.nss), int(next.rssi), unsigned(next.rate));
 }
 
 void PianoWifi80211::associationTick(thread_call_param_t p, thread_call_param_t)
@@ -1113,20 +1241,23 @@ void PianoWifi80211::associationTick(thread_call_param_t p, thread_call_param_t)
   Tick tick(self);
   if (!tick.run) return;
   self->syncAssociation(true);
+  self->countryChanged(false);
   self->arm(self->fAssociationCall, kAssociationTickMs);
 }
 
-// sheng bit 0x20's answer, their if_ioctl form word for word (WifiNet.cpp:712-719): "the framework lists wireless interfaces
-// by this media type". ifm_name is the caller's; the five answer words are ours. ifm_count 1 with no list written is their
-// answer too (the reader takes the current word, not the list).
-errno_t PianoWifi80211::mediaIoctl(struct ifmediareq *m)
+// Answers SIOCGIFMEDIA / SIOCGIFMEDIA64 / SIOCGIFXMEDIA / SIOCGIFXMEDIA64 with exact arm64e
+// ifmediareq (44B, ulist @ +36) vs ifmediareq64 (48B, ulist @ +40) copyout handling.
+errno_t PianoWifi80211::mediaIoctl(unsigned long cmd, void *data)
 {
-  if (!m) return EINVAL;
-  m->ifm_current = IFM_IEEE80211 | IFM_AUTO;
-  m->ifm_mask = 0;
-  m->ifm_status = IFM_AVALID | (fLinkUp ? IFM_ACTIVE : 0);
-  m->ifm_active = IFM_IEEE80211 | IFM_AUTO;
-  m->ifm_count = 1;
+  uint64_t userList = 0u;
+  int32_t mediaWord = IFM_IEEE80211 | IFM_AUTO;
+  if (pianowifi::awdl::fillMediaIoctlReply(cmd, data, fLinkUp, mediaWord, userList, mediaWord) != 0) {
+    return EINVAL;
+  }
+  if (userList != 0u) {
+    const int err = copyout(&mediaWord, static_cast<user_addr_t>(userList), sizeof(mediaWord));
+    if (err != 0) return errno_t(err);
+  }
   return 0;
 }
 
@@ -1145,22 +1276,21 @@ void PianoWifi80211::applyMedium()
             on11 ? "IEEE 802.11 auto" : "Ethernet auto full duplex");
 }
 
-// sheng bit 0x10: their NativeSandboxGrantProcess on the interface (ShengEthernet.cpp:283), the kernel-side grant that stands
-// in for the sandbox's verdict when the named process opens the service's user client. Ours is exactly "airportd": our kernel's
-// native_sandbox_grant (the k27 IOUserClient patch) compares the whole property with one process name, so their
-// "airportd,sharingd,wifivelocityd" would never match here. The controller carries it too — it is the service our user client is
-// offered on, and what a lookup by IOInterfaceName (user-client mode 0x2) finds.
+// sheng bit 0x10: NativeSandboxGrantProcess on the interface and controller, the kernel-side grant that stands in for the
+// sandbox's verdict when any listed Wi-Fi or Continuity daemon opens the service's user client (the k27 IOUserClient
+// native_sandbox_grant patch parses comma-separated process names). The controller carries it too — it is the service our user
+// client is offered on, and what a lookup by IOInterfaceName (user-client mode 0x2) finds.
 void PianoWifi80211::applyGrant(bool on)
 {
   if (on) {
-    setProperty("NativeSandboxGrantProcess", "airportd");
-    if (fNetif) fNetif->setProperty("NativeSandboxGrantProcess", "airportd");
+    setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
+    if (fNetif) fNetif->setProperty("NativeSandboxGrantProcess", kNativeSandboxGrantProcesses);
   } else {
     removeProperty("NativeSandboxGrantProcess");
     if (fNetif) fNetif->removeProperty("NativeSandboxGrantProcess");
   }
-  note80211("%s: NativeSandboxGrantProcess %s (the kernel's native_sandbox_grant stands in for the sandbox verdict at the open)",
-            fIfName, on ? "= airportd" : "removed");
+  note80211("%s: NativeSandboxGrantProcess %s%s (the kernel's native_sandbox_grant stands in for the sandbox verdict at the open)",
+            fIfName, on ? "= " : "removed", on ? kNativeSandboxGrantProcesses : "");
 }
 
 void PianoWifi80211::setUcMode(uint32_t mode, const char *why)
@@ -1215,13 +1345,34 @@ void PianoWifi80211::setGapMode(uint32_t mode, const char *why)
 // service. XX remains the explicit fallback until that event has appeared.
 void PianoWifi80211::refreshRegulatoryCountry()
 {
-  OSObject *property = fWifi ? fWifi->copyProperty("piano-wifi-regulatory-country") : nullptr;
-  OSString *country = OSDynamicCast(OSString, property);
+  char text[3] = {};
+  if (piano_wifi_country(text, nullptr) || text[0] < 'A' || text[0] > 'Z' || text[1] < 'A' || text[1] > 'Z') return;
   IOLockLock(fLock);
-  pianowifi::a80211::setRegulatoryCountry(fState->country, country ? country->getCStringNoCopy() : nullptr,
-                                        country ? country->getLength() : 0);
+  fState->country[0] = text[0];
+  fState->country[1] = text[1];
+  fState->country[2] = 0;
   IOLockUnlock(fLock);
-  OSSafeReleaseNULL(property);
+  if (fAwdlIf) fAwdlIf->setCountryHint(text);
+}
+
+// The country of the firmware's domain changed (a SET 51 confirmed, `force`; or seen by the association tick: a radio
+// restart whose firmware kept another domain, an answer after its request's wait): GET 51 answers the new one, and airportd is
+// told once per change with COUNTRY_CODE_CHANGED (it clears its scan cache and reads the country again). The tick's first look
+// only takes the generation: the country airportd read at its start is no change.
+void PianoWifi80211::countryChanged(bool force)
+{
+  char text[3] = {};
+  uint32_t generation = 0;
+  if (piano_wifi_country(text, &generation)) return;
+  IOLockLock(fLock);
+  const bool post = (force || fCountryPostedValid) && generation != fCountryPosted;
+  fCountryPosted = generation;
+  fCountryPostedValid = true;
+  IOLockUnlock(fLock);
+  if (!post) return;
+  refreshRegulatoryCountry();
+  postEvent(pianowifi::a80211::kEvCountryCodeChanged);
+  note80211("%s: PianoWifiCountryV1 the regulatory domain is %s's now: COUNTRY_CODE_CHANGED posted", fIfName, text);
 }
 
 // Every open logged, whoever asks and whatever it asks for: that is the question wm3 answers.
@@ -1662,6 +1813,8 @@ void PianoWifi80211::report(const char *why)
   const uint32_t ends = fState->listEnds, networks = fState->scan.count, powerSets = fState->powerSets;
   const bool power = fState->power;
   const uint32_t accept = fState->accept, accepted = fState->acceptedUnknown, ucMode = fUcMode, ucClients = fUcClients;
+  const uint32_t vroleQueries = fState->virtualIfRoleQueries, vroleAnswered = fState->virtualIfRoleAnswered;
+  const uint32_t sheng = fState->sheng;
   const uint64_t ucOpens = fUcOpens, ucRefused = fUcRefused, ucSelectors = fUcSelectors, serial = fScanSerial;
   const uint64_t stamp = requests + events + other;
   const bool changed = stamp != fReported;
@@ -1688,6 +1841,37 @@ void PianoWifi80211::report(const char *why)
             fIfName, why, requests, unsigned(kinds), overflow ? " (the kind table is full)" : "", unknown, unsigned(accepted),
             unsigned(scans), serial, unsigned(results), unsigned(ends), unsigned(networks), power ? "on" : "off",
             unsigned(powerSets), events, eventErrors, other);
+  bool grantAirplay = false;
+  OSObject *grantProp = copyProperty("NativeSandboxGrantProcess");
+  if (!grantProp && fNetif) grantProp = fNetif->copyProperty("NativeSandboxGrantProcess");
+  if (OSString *grantStr = OSDynamicCast(OSString, grantProp)) {
+    const char *s = grantStr->getCStringNoCopy();
+    static constexpr char kNeedle[] = "AirPlayXPCHelper";
+    constexpr size_t kNeedleLen = sizeof(kNeedle) - 1;
+    while (s && *s) {
+      const char *tok = s;
+      while (*s && *s != ',') ++s;
+      if (size_t(s - tok) == kNeedleLen) {
+        bool eq = true;
+        for (size_t i = 0; i < kNeedleLen; ++i) {
+          if (tok[i] != kNeedle[i]) {
+            eq = false;
+            break;
+          }
+        }
+        if (eq) {
+          grantAirplay = true;
+          break;
+        }
+      }
+      if (*s == ',') ++s;
+    }
+  }
+  OSSafeReleaseNULL(grantProp);
+  note80211("%s (%s): PianoWifiP2pPrepV1 grant_airplay=%u sheng_grant=%u virtual_if_role_queries=%u answered=%u (en0 STA primary)",
+            fIfName, why, grantAirplay ? 1u : 0u,
+            (sheng & pianowifi::a80211::kShengGrant) ? 1u : 0u,
+            unsigned(vroleQueries), unsigned(vroleAnswered));
 }
 
 void PianoWifi80211::reportTick(thread_call_param_t p, thread_call_param_t)
@@ -1733,12 +1917,18 @@ void PianoWifi80211::stop(IOService *provider)
     if (!fFilterGone) note80211("the interface filter did not report its detach within 2 s");
   }
   if (fRegistered) report("at the stop");
+  if (fAwdlIf) {
+    fAwdlIf->stop(this);
+    fAwdlIf->detach(this);
+    OSSafeReleaseNULL(fAwdlIf);
+  }
   OSSafeReleaseNULL(fWifi);
   IO80211Controller::stop(provider);
 }
 
 void PianoWifi80211::free()
 {
+  OSSafeReleaseNULL(fAwdlIf);
   if (fAttachCall) thread_call_free(fAttachCall);
   if (fScanDoneCall) thread_call_free(fScanDoneCall);
   if (fReportCall) thread_call_free(fReportCall);

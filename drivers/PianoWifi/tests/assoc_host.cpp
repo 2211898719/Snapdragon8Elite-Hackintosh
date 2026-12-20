@@ -303,6 +303,17 @@ static void testVdev()
   const uint8_t *modeCmd = fixedOf(mode, modeLength, kWmiTagPdevSetHwModeCmd, &size);
   CHECK(modeCmd && size == 3 * 4);
   CHECK(modeCmd && wmiGet(modeCmd, 0) == kWmiPdevIdSoc && wmiGet(modeCmd, 1) == kWmiHwModeDbs && wmiGet(modeCmd, 2) == 0);
+  WmiWriter wMac;
+  uint8_t macCfg[64] = {};
+  const uint32_t macCfgLength = assocBuildPdevSetMacConfig(wMac, macCfg, sizeof macCfg, 0x12345678u, 0x00000001u);
+  CHECK(macCfgLength == 4 + 4 + 3 * 4 && commandOf(macCfg) == uint32_t(kWmiCmdPdevSetMacConfig));
+  const uint8_t *macCfgCmd = fixedOf(macCfg, macCfgLength, kWmiTagPdevSetMacConfigCmd, &size);
+  CHECK(macCfgCmd && size == 3 * 4);
+  CHECK(macCfgCmd && wmiGet(macCfgCmd, 0) == kWmiPdevIdSoc && wmiGet(macCfgCmd, 1) == 0x12345678u &&
+        wmiGet(macCfgCmd, 2) == 0x00000001u);
+  WmiWriter wMacSmall;
+  uint8_t macCfgTiny[12] = {};
+  CHECK(assocBuildPdevSetMacConfig(wMacSmall, macCfgTiny, sizeof macCfgTiny, 0x12345678u, 0x1u) == 0 && wMacSmall.overflow);
   PdevParam plan[kPdevParamCount];
   CHECK(pdevParamPlan(plan, kPdevParamCount, 0x3) == kPdevParamCount);
   CHECK(plan[0].param == kWmiPdevParamPmfQos && plan[5].param == kWmiPdevParamRxChainMask && plan[5].value == 0x3);

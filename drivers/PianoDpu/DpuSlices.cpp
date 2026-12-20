@@ -26,6 +26,7 @@
 //   "PianoDpuSwap"          no parameters: a frame was shown
 //   "PianoDpuMode"          p1 = configured fixed rate, p2 = optional unsigned * for the verified rate
 //                           returns Aborted for a verified restore or Offline if recovery failed
+//   "PianoDpuTelemetry"     p1 = PianoDpuTelemetry * filled from continuous non-blocking worker snapshots
 //   "PianoDpuColorMatrix"   p1 = the 72 bytes of an IOMFBColorFixedMatrix (9 uint64_t), p2 = its IOMFBColorMatrixFunction, p3 = the
 //                           call's third argument (logged)
 //   "PianoDpuGammaTable"    p1 = the table's 32-bit words, p2 = how many (fitted when piano-dpu-pcc=2 and 771 words)
@@ -41,6 +42,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLocks.h>
 #include <libkern/libkern.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
@@ -52,12 +54,15 @@
 #include <stdarg.h>
 #include <string.h>
 #include "DpuSliceArgs.h"
+#include "PianoDpuTelemetry.h"
 #include "DpuPcc.h"
 #include "DpuNightShift.h"
 #include "DpuPanel.h"
 #include "DpuBandwidth.h"
 #include "DpuModeSwitch.h"
 #include "DpuFlipKernel.h"
+#include "PianoDisplayFollow.h"
+#include "SleepScanout.h"
 
 using namespace pianodpu;
 using namespace pianodpu::slices;
@@ -71,6 +76,7 @@ volatile int32_t piano_dpu_slices_stage = 0;      // this file's breadcrumb: the
 bool dpuSlicesWanted();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
+void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout);
 
 namespace {
 
@@ -301,8 +307,12 @@ struct Shared {
   bool panelBusy = false, panelDone = false;
   IOReturn panelResult = kIOReturnNotReady;
   unsigned modeWant = 0, modeResultHz = 0;    // modeWant stays occupied until its caller consumes the result
-  bool modeReady = false, modeDone = false;
+  bool modeReady = false, modeDone = false, modeAbandoned = false;
   IOReturn modeResult = kIOReturnNotReady;
+  PianoDpuTelemetry tel{};
+  uint32_t telLastFrame[2] = {};
+  uint64_t telLastUs = 0;
+  bool telHavePrev = false;
 } gS;
 
 // The worker's own state (only it touches these).
@@ -317,6 +327,9 @@ pcc::Matrix gPccBase = pcc::identity(), gPccLast = pcc::identity();
 bool gPccLastValid;
 pcc::PanelPcc gNightShiftBase, gNightShiftLast;
 bool gDisplayOff;
+uint32_t gSleepFlags;
+bool gSleepScanoutStopped;
+bool gSleepExternalActive;
 refresh::Options gRefreshOptions;
 panel::Options gPanelOptions;
 // The worker fills the preallocated ring (gPanelTrace, allocated with the arguments), then publishes a separate copy.
@@ -333,8 +346,31 @@ void milliHz(uint64_t mhz, unsigned *whole, unsigned *frac)
   *frac = unsigned(mhz % 1000);
 }
 
+void updateSleepFlags()
+{
+  uint32_t f = 1u;
+  if (gA.panel) f |= (1u << 1);
+  if (gAsleep) f |= (1u << 2);
+  if (gEnginesStopped) f |= (1u << 3);
+  if (gPanelUnsafe) f |= (1u << 4);
+  if (gDisplayOff) f |= (1u << 5);
+  if (gSleepScanoutStopped) f |= (1u << 6);
+  if (gSleepExternalActive) f |= (1u << 7);
+  __atomic_store_n(&gSleepFlags, f, __ATOMIC_RELEASE);
+}
+
+void publishScanout(IOService *svc)
+{
+  updateSleepFlags();
+  if (!svc) return;
+  const bool active = panel::scanoutActive(gAsleep, gEnginesStopped, gPanelUnsafe,
+                                           gSleepScanoutStopped, gSleepExternalActive);
+  svc->setProperty("piano-display-scanout", active ? kOSBooleanTrue : kOSBooleanFalse);
+}
+
 void publish()
 {
+  publishScanout(gService);
   if (!gService) return;
   gService->setProperty("piano-dpu-refresh-hz", gHz, 32);
   if (gA.panel) gService->setProperty("piano-dpu-panel", gPanelUnsafe ? "fault" : gAsleep ? "asleep" : "awake");
@@ -602,6 +638,45 @@ void nightShiftUpdate(bool replay, const char *why)
   IOLockUnlock(flipLock);
 }
 
+void sampleTelemetry(bool resetWindow)
+{
+  if (!gLock || gAsleep || gEnginesStopped || gPanelUnsafe || gDisplayOff) return;
+  unsigned loads = 0;
+  const ClockGate clk = surveyClocks([](uint64_t pa) { return gIo.rd(pa); }, &loads, gA.ahbVote == 1);
+  if (!clk.readable) return;
+  const uint32_t ur = gIo.modeUnderruns();
+  if (ur) (void)gIo.clearModeUnderruns();
+  const Frames fr = readFrames(gIo);
+  IOLockLock(gLock);
+  gS.tel.version = kPianoDpuTelemetryVersion;
+  gS.tel.activeHz = gHz;
+  if (ur) {
+    ++gS.tel.underrunTotal;
+    gS.tel.lastUnderrunMask = ur;
+  }
+  if (resetWindow || !gS.telHavePrev || fr.us <= gS.telLastUs || fr.f[0] <= gS.telLastFrame[0]) {
+    gS.telLastFrame[0] = fr.f[0];
+    gS.telLastFrame[1] = fr.f[1];
+    gS.telLastUs = fr.us;
+    gS.telHavePrev = true;
+  } else if (fr.us - gS.telLastUs >= 1000000ull) {
+    const uint32_t df0 = fr.f[0] - gS.telLastFrame[0];
+    const uint32_t df1 = fr.f[1] - gS.telLastFrame[1];
+    const uint64_t du = fr.us - gS.telLastUs;
+    const uint64_t mhz = (uint64_t(df0) * 1000000000ull + du / 2) / du;
+    const int64_t diff = int64_t(df0) - int64_t(df1);
+    gS.tel.measuredMilliHz = mhz > UINT32_MAX ? UINT32_MAX : uint32_t(mhz);
+    gS.tel.intf1Frames = df0;
+    gS.tel.intf2Frames = df1;
+    gS.tel.sampleNs = du * 1000ull;
+    gS.tel.lockstep = df0 && df1 && diff >= -1 && diff <= 1;
+    gS.telLastFrame[0] = fr.f[0];
+    gS.telLastFrame[1] = fr.f[1];
+    gS.telLastUs = fr.us;
+  }
+  IOLockUnlock(gLock);
+}
+
 IOReturn doModeSwitch(unsigned hz)
 {
   if (gModeFailure != kIOReturnSuccess) return gModeFailure;
@@ -610,7 +685,7 @@ IOReturn doModeSwitch(unsigned hz)
   if (!flipLock) return kIOReturnNoResources;
   IOLockLock(flipLock);
   const modes::Options options{.db = refresh::Db(gA.refreshDb), .boe = gBoe, .hwGatedAhb = gA.ahbVote == 1,
-                               .panelUnavailable = panelUnavailable, .fixedHz = gA.modeHz};
+                               .panelUnavailable = panelUnavailable, .fixedHz = gA.modeHz, .dynamic120_60 = gA.dynRefresh};
   const auto r = modes::switchTo(gIo, hz, options, flipInvalidateCleanEpochs, [] {
     if (gA.nightShift) nightShiftUpdateLocked(true, "M3 mode switch");
   });
@@ -641,6 +716,19 @@ IOReturn doModeSwitch(unsigned hz)
   milliHz(r.rate.milliHz, &whole, &frac);
   note("mode: %u -> %u Hz verified, both links, %u.%03u Hz (%u/%u frames); switch %u",
        r.from, hz, whole, frac, r.rate.frames[0], r.rate.frames[1], gSwitches);
+  if (gLock) {
+    IOLockLock(gLock);
+    gS.tel.version = kPianoDpuTelemetryVersion;
+    gS.tel.activeHz = hz;
+    gS.tel.measuredMilliHz = r.rate.milliHz > UINT32_MAX ? UINT32_MAX : uint32_t(r.rate.milliHz);
+    gS.tel.intf1Frames = r.rate.frames[0];
+    gS.tel.intf2Frames = r.rate.frames[1];
+    gS.tel.sampleNs = r.rate.us * 1000ull;
+    gS.tel.lockstep = r.rate.lockstep;
+    gS.telHavePrev = false;
+    IOLockUnlock(gLock);
+  }
+  sampleTelemetry(true);
   publish();
   return kIOReturnSuccess;
 }
@@ -838,12 +926,15 @@ void panelStart()
 void serve()
 {
   uint64_t nextAlive = nowMs() + 600000;
+  uint64_t nextTelemetry = nowMs() + 5000;
   uint32_t publishedMatrices = 0, publishedCorrections = 0;
   for (;;) {
     IOLockLock(gLock);
     uint64_t due = nextAlive;
     const refresh::Policy::Decision d0 = gS.policy.decide(nowMs());
-    const bool autoRefresh = gA.refresh == kRefreshAuto && !gRefreshBroken && !gAsleep && !gPanelUnsafe;
+    const bool autoRefresh = gA.autoRefreshAllowed() && !gRefreshBroken && !gAsleep && !gPanelUnsafe;
+    const bool telemetryDue = gA.modesEnabled() && !gAsleep && !gEnginesStopped && !gPanelUnsafe && !gDisplayOff;
+    if (telemetryDue && nextTelemetry < due) due = nextTelemetry;
     if (autoRefresh && d0.nextMs && d0.nextMs < due) due = d0.nextMs;
     if (!gS.wake && !(autoRefresh && d0.hz != gHz)) {
       const uint64_t now = nowMs();
@@ -887,7 +978,10 @@ void serve()
     if (want >= 0 && gA.panel) panelOk = want ? panelWake() : gAsleep || panelSleep();
     if (colorDirty && gA.pcc) pccUpdate(false, "macOS's matrices");
     if (gA.nightShift) {
-      if (want >= 0) gDisplayOff = !want;
+      if (want >= 0) {
+        gDisplayOff = !want;
+        updateSleepFlags();
+      }
       if ((want != 1 || panelOk) && (want == 1 || modeSet || nightShiftDirty))
         nightShiftUpdate(want == 1 || modeSet, want == 1 ? "display wake" : modeSet ? "display mode set" : "colour update");
       if (nightMatrices != publishedMatrices) {
@@ -922,17 +1016,27 @@ void serve()
     if (mode) {
       const IOReturn result = doModeSwitch(mode);
       IOLockLock(gLock);
-      gS.modeResult = result;
-      gS.modeResultHz = result == kIOReturnSuccess || result == kIOReturnAborted ? gHz : 0;
-      gS.modeDone = true;
-      IOLockWakeup(gLock, &gS.modeDone, false);
+      if (gS.modeAbandoned) {
+        gS.modeWant = 0;
+        gS.modeDone = false;
+        gS.modeAbandoned = false;
+      } else {
+        gS.modeResult = result;
+        gS.modeResultHz = result == kIOReturnSuccess || result == kIOReturnAborted ? gHz : 0;
+        gS.modeDone = true;
+        IOLockWakeup(gLock, &gS.modeDone, false);
+      }
       IOLockUnlock(gLock);
     }
-    if (gA.refresh == kRefreshAuto && !gRefreshBroken && !gAsleep && !gPanelUnsafe && d.hz != gHz) {
+    if (gA.autoRefreshAllowed() && !gRefreshBroken && !gAsleep && !gPanelUnsafe && d.hz != gHz) {
       const bool ok = doSwitch(d.hz, d.hz == 60 ? "idle" : "swaps");
       IOLockLock(gLock);
       if (ok) gS.policy.applied(gHz, nowMs());
       IOLockUnlock(gLock);
+    }
+    if (gA.modesEnabled() && !gAsleep && !gEnginesStopped && !gPanelUnsafe && !gDisplayOff && nowMs() >= nextTelemetry) {
+      nextTelemetry = nowMs() + 5000;
+      sampleTelemetry(false);
     }
     if (nowMs() >= nextAlive) {
       nextAlive = nowMs() + 600000;
@@ -1035,7 +1139,7 @@ void worker(void *, wait_result_t)
   const char *refreshState = gRefreshBroken ? "off" : gA.refresh == kRefreshAuto ? "auto" : "fixed";
   char fixedRefresh[24];
   if (modeReady) {
-    snprintf(fixedRefresh, sizeof fixedRefresh, "M3 fixed %u Hz", gA.modeHz);
+    snprintf(fixedRefresh, sizeof fixedRefresh, gA.dynRefresh ? "M3 dynamic %u Hz" : "M3 fixed %u Hz", gA.modeHz);
     refreshState = fixedRefresh;
   }
   note("slices: serving (refresh %s, pcc %s, panel %s)", refreshState,
@@ -1043,6 +1147,8 @@ void worker(void *, wait_result_t)
   publish();
   IOLockLock(gLock);
   gS.panelGate.ready = gA.panel && !gPanelBroken;
+  gS.tel.version = kPianoDpuTelemetryVersion;
+  gS.tel.activeHz = gHz;
   gS.modeReady = modeReady;
   IOLockUnlock(gLock);
   serve();
@@ -1058,14 +1164,192 @@ bool dpuSlicesWanted()
   return gA.wanted();
 }
 
+namespace {
+IOService *gSleepSvc;
+IOMemoryMap *gSleepGcc, *gSleepDispcc, *gSleepIntf;
+bool gSleepOn;
+sleep_scanout::State gSleepState;
+IOLock *gSleepProbeLock;
+pianodisplay::Follow gDisplayFollow;
+uint32_t gWakePending, gDispOnPending, gDispOffPending;
+uint32_t gWakeSeq, gDispOnSeq, gDispOffSeq;
+
+IOMemoryMap *sleepMap(uint64_t phys, uint32_t size, bool ro)
+{
+  IODeviceMemory *m = IODeviceMemory::withRange(phys, size);
+  IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache | (ro ? kIOMapReadOnly : 0)) : nullptr;
+  if (m) m->release();
+  return map;
+}
+
+bool sleepClockOpen(const char **why)
+{
+  if (!gSleepGcc || !gSleepDispcc) {
+    if (why) *why = "unmapped";
+    return false;
+  }
+  const auto *gcc = reinterpret_cast<const volatile uint32_t *>(gSleepGcc->getVirtualAddress());
+  const auto *cc = reinterpret_cast<const volatile uint32_t *>(gSleepDispcc->getVirtualAddress());
+  const sleep_scanout::GateRegs gate{gcc[sleep_scanout::kGccDispAhbOff >> 2], cc[sleep_scanout::kDispccGdscOff >> 2],
+                                     cc[sleep_scanout::kDispccAhbOff >> 2], cc[sleep_scanout::kDispccMdpOff >> 2]};
+  return sleep_scanout::clockGateOpen(gate, why);
+}
+
+void sleepProbeEnqueue(uint32_t *pending)
+{
+  if (!gSleepProbeLock) return;
+  IOLockLock(gSleepProbeLock);
+  ++(*pending);
+  IOLockWakeup(gSleepProbeLock, &gSleepProbeLock, false);
+  IOLockUnlock(gSleepProbeLock);
+}
+
+void sleepProbeMeasure(const char *kind, uint32_t seq)
+{
+  if (!gSleepIntf) return;
+  auto *intf = reinterpret_cast<volatile uint32_t *>(gSleepIntf->getVirtualAddress());
+  const auto rd = [intf](uint32_t o) -> uint32_t { return intf[o >> 2]; };
+  const auto m = sleep_scanout::measureRateGate(rd, [](uint32_t ms) { IOSleep(ms); }, nowUs, sleepClockOpen, 200u);
+  char body[160];
+  sleep_scanout::formatRate(body, sizeof body, m);
+  note("display-scan (%s #%u): %s", kind, seq, body);
+}
+
+void sleepProbeLoop(void *, wait_result_t)
+{
+  for (;;) {
+    bool wake = false, dispOn = false, dispOff = false;
+    IOLockLock(gSleepProbeLock);
+    while (!gWakePending && !gDispOnPending && !gDispOffPending)
+      IOLockSleep(gSleepProbeLock, &gSleepProbeLock, THREAD_UNINT);
+    if (gWakePending) { gWakePending = 0; wake = true; }
+    if (gDispOnPending) { gDispOnPending = 0; dispOn = true; }
+    if (gDispOffPending) { gDispOffPending = 0; dispOff = true; }
+    IOLockUnlock(gSleepProbeLock);
+    if (wake) sleepProbeMeasure("wake", ++gWakeSeq);
+    if (dispOn) sleepProbeMeasure("display-on", ++gDispOnSeq);
+    if (dispOff) sleepProbeMeasure("display-off", ++gDispOffSeq);
+  }
+}
+
+bool propBool(IOService *svc, const char *key, bool *known = nullptr)
+{
+  OSObject *o = svc ? svc->copyProperty(key) : nullptr;
+  const OSBoolean *b = OSDynamicCast(OSBoolean, o);
+  if (known) *known = b != nullptr;
+  const bool v = b ? b->isTrue() : false;
+  OSSafeReleaseNULL(o);
+  return v;
+}
+
+sleep_scanout::DisplayPolicy readDisplayPolicy()
+{
+  sleep_scanout::DisplayPolicy pol{};
+  pol.panelAlreadyStopped = gAsleep && gEnginesStopped;
+  if (OSDictionary *m = IOService::serviceMatching("NativeGopDisplay")) {
+    if (OSIterator *it = IOService::getMatchingServices(m)) {
+      while (IOService *d = OSDynamicCast(IOService, it->getNextObject())) {
+        bool known = false;
+        const bool on = propBool(d, "piano-display-power", &known);
+        if (propBool(d, "piano-display-power-messages")) { pol.internalKnown = known; pol.internalOff = known && !on; }
+        else if (known && on) pol.externalActive = true;
+      }
+      it->release();
+    }
+    m->release();
+  }
+  if (OSDictionary *m = IOService::serviceMatching("PianoDp")) {
+    if (IOService *dp = IOService::copyMatchingService(m)) {
+      if (propBool(dp, "HPD") && propBool(dp, "AltMode")) pol.externalActive = true;
+      dp->release();
+    }
+    m->release();
+  }
+  return pol;
+}
+
+void sleepScanoutInit(IOService *dpu)
+{
+  if (!dpu || gSleepSvc || gA.level < 2) return;
+  uint32_t en = 1;
+  PE_parse_boot_argn("piano-dpu-sleep-scanout", &en, sizeof en);
+  gSleepOn = en != 0;
+  gSleepSvc = dpu;
+  gSleepGcc = sleepMap(sleep_scanout::kGccDispPage, sleep_scanout::kGccDispPageSize, true);
+  gSleepDispcc = sleepMap(sleep_scanout::kDispccPage, sleep_scanout::kDispccPageSize, true);
+  gSleepIntf = sleepMap(sleep_scanout::kIntfPage, sleep_scanout::kIntfPageSize, false);
+  dpu->setProperty("IOPlatformSleepAction", sleep_scanout::kPlatformActionPriority, 32);
+  dpu->setProperty("IOPlatformWakeAction", sleep_scanout::kPlatformActionPriority, 32);
+  gSleepProbeLock = IOLockAlloc();
+  if (gSleepProbeLock) {
+    thread_t t = nullptr;
+    if (kernel_thread_start(sleepProbeLoop, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
+    gDisplayFollow.start([](void *, int st) {
+      if (st == pianodisplay::kOn) sleepProbeEnqueue(&gDispOnPending);
+      else if (st == pianodisplay::kOff) sleepProbeEnqueue(&gDispOffPending);
+    }, nullptr);
+  }
+}
+
+void sleepScanoutPreSleep()
+{
+  if (!gSleepOn || !gSleepSvc) return;
+  const auto pol = readDisplayPolicy();
+  if (pol.internalKnown) gDisplayOff = pol.internalOff;
+  gSleepExternalActive = pol.externalActive;
+  const auto act = sleep_scanout::evaluatePolicy(pol);
+  if (act != sleep_scanout::PolicyAction::StopEngines) {
+    gSleepScanoutStopped = false;
+    publishScanout(gSleepSvc);
+    note("sleep scanout: %s (int=%u/%u ext=%u)", act == sleep_scanout::PolicyAction::AlreadyStopped ? "panel-asleep" : "kept-running",
+         unsigned(pol.internalKnown), unsigned(pol.internalOff), unsigned(pol.externalActive));
+    return;
+  }
+  if (!gSleepIntf) { gSleepScanoutStopped = false; publishScanout(gSleepSvc); return; }
+  const char *why = "closed";
+  const bool open = sleepClockOpen(&why);
+  auto *intf = reinterpret_cast<volatile uint32_t *>(gSleepIntf->getVirtualAddress());
+  flipPanelBegin();
+  const auto rd = [intf](uint32_t o) -> uint32_t { return intf[o >> 2]; };
+  const auto wr = [intf](uint32_t o, uint32_t v) { intf[o >> 2] = v; __asm__ volatile("dsb sy" ::: "memory"); };
+  const auto out = sleep_scanout::stop(rd, wr, [](uint32_t us) { IODelay(us); }, open, why, gSleepState);
+  if (!out.ok) flipPanelEnd(false);
+  gSleepScanoutStopped = gSleepState.stopped;
+  publishScanout(gSleepSvc);
+  note("sleep scanout: %s (wrote=%#x st=%#x/%#x f=%u/%u)", out.why, out.wroteMask, out.after.st[0], out.after.st[1], out.after.f[0], out.after.f[1]);
+}
+
+void sleepScanoutPostResume()
+{
+  if (!gSleepSvc) return;
+  if (gSleepOn) {
+    gSleepExternalActive = false;
+    if (gSleepState.stopped) {
+      if (auto *intf = gSleepIntf ? reinterpret_cast<volatile uint32_t *>(gSleepIntf->getVirtualAddress()) : nullptr) {
+        const auto rd = [intf](uint32_t o) -> uint32_t { return intf[o >> 2]; };
+        const auto wr = [intf](uint32_t o, uint32_t v) { intf[o >> 2] = v; __asm__ volatile("dsb sy" ::: "memory"); };
+        const auto out = sleep_scanout::start(rd, wr, [](uint32_t us) { IODelay(us); }, gSleepState);
+        note("sleep scanout: resume %s (wrote=%#x st=%#x/%#x f=%u/%u)", out.why, out.wroteMask, out.after.st[0], out.after.st[1], out.after.f[0], out.after.f[1]);
+      } else { gSleepState.stoppedMask = 0; gSleepState.stopped = false; }
+      flipPanelEnd(false);
+    }
+    gSleepScanoutStopped = gSleepState.stopped;
+    publishScanout(gSleepSvc);
+  }
+  sleepProbeEnqueue(&gWakePending);
+}
+}  // namespace
+
 void dpuSlicesStart(IOService *dpu)
 {
+  sleepScanoutInit(dpu);
   if (!dpuSlicesWanted() || gLock) return;
   note("slices: piano-dpu-refresh=%s pcc=%u panel=%u (B1c/B1d/B1e: these write; the survey above stays read only)%s",
        gA.refresh == kRefreshAuto ? "auto" : gA.refresh == kRefreshPlan ? "plan" : gA.refresh == 60 ? "60" : gA.refresh == 120 ? "120" : "0", gA.pcc,
        gA.panel, gA.level ? "" : ": piano-dpu=0, not started");
   if (!gA.level) return;
   gService = dpu;
+  updateSleepFlags();
   gLock = IOLockAlloc();
   thread_t t = nullptr;
   if (!gLock || kernel_thread_start(worker, nullptr, &t) != KERN_SUCCESS) {
@@ -1077,13 +1361,51 @@ void dpuSlicesStart(IOService *dpu)
   if (gA.level < 2) dpu->registerService();   // level 2 publishes the shared service in PianoDpu::start
 }
 
+void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout)
+{
+  const uint32_t f = __atomic_load_n(&gSleepFlags, __ATOMIC_ACQUIRE);
+  const bool st = (f & (1u << 0)) != 0;
+  const bool managed = (f & (1u << 1)) != 0;
+  const bool asleep = (f & (1u << 2)) != 0;
+  const bool stopped = (f & (1u << 3)) != 0;
+  const bool unsafe = (f & (1u << 4)) != 0;
+  const bool dispOff = (f & (1u << 5)) != 0;
+  const bool sleepStopped = (f & (1u << 6)) != 0;
+  const bool extActive = (f & (1u << 7)) != 0;
+  if (started) *started = st;
+  if (displayOff) *displayOff = dispOff || asleep;
+  if (panelManaged) *panelManaged = managed;
+  if (panelState) *panelState = unsafe ? "fault" : asleep ? "asleep" : managed ? "awake" : "unmanaged";
+  if (scanout) *scanout = panel::scanoutActive(asleep, stopped, unsafe, sleepStopped, extActive);
+}
+
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result)
 {
+  if (name && name->isEqualTo("IOPlatformSleepAction")) { sleepScanoutPreSleep(); *result = kIOReturnSuccess; return true; }
+  if (name && name->isEqualTo("IOPlatformWakeAction")) { sleepScanoutPostResume(); *result = kIOReturnSuccess; return true; }
+  if (name && name->isEqualTo("PianoDpuTelemetry")) {
+    if (!p1) {
+      *result = kIOReturnBadArgument;
+      return true;
+    }
+    if (!gLock) {
+      *result = kIOReturnNotReady;
+      return true;
+    }
+    IOLockLock(gLock);
+    auto *out = static_cast<PianoDpuTelemetry *>(p1);
+    *out = gS.tel;
+    out->version = kPianoDpuTelemetryVersion;
+    *result = gS.modeReady ? kIOReturnSuccess : kIOReturnNotReady;
+    IOLockUnlock(gLock);
+    return true;
+  }
   if (name && name->isEqualTo("PianoDpuMode")) {
     const uintptr_t hz = uintptr_t(p1);
-    if (!gA.modesEnabled() || hz != gA.modeHz) *result = kIOReturnUnsupported;
+    if (!gA.modesEnabled() || !gA.modeAllowed(hz)) *result = kIOReturnUnsupported;
     else if (!gLock) *result = kIOReturnNotReady;
     else {
+      bool timedOut = false;
       IOLockLock(gLock);
       if (!gS.modeReady) *result = kIOReturnNotReady;
       else if (gS.modeWant) *result = kIOReturnBusy;
@@ -1091,13 +1413,22 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
         gS.modeWant = unsigned(hz);
         gS.wake = true;
         IOLockWakeup(gLock, &gS, false);
-        while (!gS.modeDone) IOLockSleep(gLock, &gS.modeDone, THREAD_UNINT);
-        *result = gS.modeResult;
-        if (p2) *static_cast<unsigned *>(p2) = gS.modeResultHz;
-        gS.modeWant = 0;
-        gS.modeDone = false;
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(5000, kMillisecondScale, &deadline);
+        while (!gS.modeDone && IOLockSleepDeadline(gLock, &gS.modeDone, deadline, THREAD_UNINT) != THREAD_TIMED_OUT) {}
+        if (gS.modeDone) {
+          *result = gS.modeResult;
+          if (p2) *static_cast<unsigned *>(p2) = gS.modeResultHz;
+          gS.modeWant = 0;
+          gS.modeDone = false;
+        } else {
+          gS.modeAbandoned = true;
+          *result = kIOReturnTimeout;
+          timedOut = true;
+        }
       }
       IOLockUnlock(gLock);
+      if (timedOut) note("mode: %u Hz reply timed out after 5000 ms", unsigned(hz));
     }
     return true;
   }

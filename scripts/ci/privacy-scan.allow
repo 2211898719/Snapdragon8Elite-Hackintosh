@@ -3,5 +3,6 @@
 * 02:50:49:41:4[eE]:0[0-9]  # the synthetic, locally administered USB-network MACs (02 + ASCII "PIANO" + index)
 * aa:bb:cc:dd:ee:ff  # documentation example
 * 02:11:22:33:44:55  # documentation example
-package/PianoWifi/tests/*_host.cpp 3[cC]:52:[aA]1:10:20:([fF][eE]|30)  # host-test fixture BSSIDs, not a real station
+drivers/PianoWifi/tests/*_host.cpp 3[cC]:52:[aA]1:10:20:([fF][eE]|30)  # host-test fixture BSSIDs, not a real station
 docs/el1-native-plan.md /home/thin  # privacy-scan: ok. The VM era's squashfs roots folder name, not a person's home
+drivers/PianoWifi/WifiAwdlCore.h 00:25:00:[Ff][Ff]:94:73  # the fixed Apple AWDL protocol BSSID constant (docs/apple-ecosystem/wifi-p2p-awdl already references it), not a station MAC

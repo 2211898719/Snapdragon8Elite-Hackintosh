@@ -189,7 +189,8 @@ struct Config {
   bool lidWatch = false;       // piano-backlight-lid=1: the cover's hall sensor closed -> backlight off
   bool readFlags = false;      // piano-backlight-flags=1: the survey reads FLAG (0x0f), which clears its latched faults
   bool autoAllowed = false;    // piano-backlight-auto=1: ambient targets taken (automatic brightness)
-  bool android = false;        // use the bounded SDR range if both ICs support the reference mapping
+  bool android = false;        // use the calibrated SDR curve if both ICs support the reference mapping
+  bool fullRange = true;       // piano-backlight-full-range=1: allow 2047 full scale unless thermally capped
   unsigned errorLimit = 8;     // consecutive failed attempts before brightness control stops
 };
 
@@ -246,10 +247,11 @@ class Controller {
            compatible ? "supported" : "unsupported", p.reg[kRegCfg1], q.reg[kRegCfg1], p.reg[kRegEn] & kEnSinks,
            q.reg[kRegEn] & kEnSinks, p.reg[kRegIfs], q.reg[kRegIfs], p.reg[kRegOpt2] & 3, q.reg[kRegOpt2] & 3);
       if (compatible) {
-        ceiling_ = PA_SDR_MAX_CODE;
+        compatibleAndroid_ = true;
         if (cfg_.floor < PA_SDR_MIN_CODE) cfg_.floor = PA_SDR_MIN_CODE;
       }
     }
+    updateCeiling();
     steps_.build(cfg_.floor, exponential_, ceiling_);
     ambient_.configure(cfg_.autoAllowed, cfg_.floor, exponential_, int(steps_.count()) - 1, ceiling_);
     code_ = p.foundCode;
@@ -353,8 +355,12 @@ class Controller {
   void manualCode(uint16_t next, const char *source)
   {
     if (!control_ || next < cfg_.floor || next > ceiling_) return;
-    if (ambient_.automatic()) note("automatic brightness: off, a level was set by %s (piano-backlight-auto=1 as a property: on again)", source);
+    const bool wasAuto = ambient_.automatic();
+    if (wasAuto) note("automatic brightness: off, a level was set by %s (piano-backlight-auto=1 as a property: on again)", source);
     ambient_.manual();
+    if (!wasAuto && next == code_ && bothLit() && codesMatch(next) && wantLit() && !pwmWakePending_ &&
+        (!pwmFull_ || pwmInitChecked_) && !pending())
+      return;
     code_ = next;
     apply();
   }
@@ -429,7 +435,7 @@ class Controller {
     const uint32_t t = uint32_t(ambient_.lastTarget());
     summary_.minPermille = t < summary_.minPermille ? t : summary_.minPermille;
     summary_.maxPermille = t > summary_.maxPermille ? t : summary_.maxPermille;
-    if (next != code_ || pwmFull_) {
+    if (next != code_ || pending() || pwmWakePending_ || (pwmFull_ && !pwmInitChecked_)) {
       code_ = next;
       quiet_ = true;
       apply();
@@ -463,6 +469,26 @@ class Controller {
   uint16_t code() const { return code_; }
   uint16_t floor() const { return cfg_.floor; }
   uint16_t ceiling() const { return ceiling_; }
+  bool sdrModel() const { return cfg_.android && compatibleAndroid_; }
+  bool thermalCap() const { return thermalCap_; }
+  bool setThermalCap(bool capped)
+  {
+    if (thermalCap_ == capped) return false;
+    thermalCap_ = capped;
+    const uint16_t oldCeiling = ceiling_;
+    updateCeiling();
+    if (!control_ || ceiling_ == oldCeiling) return ceiling_ != oldCeiling;
+    steps_.build(cfg_.floor, exponential_, ceiling_);
+    ambient_.configure(cfg_.autoAllowed, cfg_.floor, exponential_, int(steps_.count()) - 1, ceiling_);
+    if (code_ > ceiling_) {
+      note("thermal safety cap: lowering backlight code %u -> %u", code_, ceiling_);
+      code_ = ceiling_;
+      apply();
+    } else if (!capped && oldCeiling < ceiling_) {
+      note("thermal safety cap cleared: ceiling restored %u -> %u", oldCeiling, ceiling_);
+    }
+    return true;
+  }
   // Boot selects the schema. A later failed PWM witness only disqualifies the luminance receipt.
   bool pwmQualified() const { return pwmQualified_; }
   bool exponential() const { return exponential_; }
@@ -475,6 +501,16 @@ class Controller {
   uint32_t writes() const { return writes_; }
 
  private:
+  void updateCeiling()
+  {
+    if (thermalCap_) {
+      ceiling_ = (cfg_.android && !compatibleAndroid_) ? kFullScale : uint16_t(PA_SDR_MAX_CODE);
+    } else if (cfg_.android && compatibleAndroid_) {
+      ceiling_ = cfg_.fullRange ? uint16_t(PA_HBM_MAX_CODE) : uint16_t(PA_SDR_MAX_CODE);
+    } else {
+      ceiling_ = kFullScale;
+    }
+  }
   uint16_t levelCode(uint32_t percent) const
   {
     const uint16_t code = codeForPercent(percent, cfg_.floor);
@@ -524,6 +560,7 @@ class Controller {
   {
     const unsigned check = ++pwmChecks_;
     bool valid = true, stable = true, full = true, mode = true, current = true;
+    char icLine[kIcs][256];
     for (unsigned i = 0; i < kIcs; ++i) {
       const IcState &s = ic_[i];
       uint8_t cfg1 = 0, en = 0, ifs = 0, opt2 = 0;
@@ -539,12 +576,17 @@ class Controller {
       full &= raw == kFullScale;
       mode &= cfg1 == kQualifiedPwmCfg1;
       current &= (en & kEnSinks) == kEnSinks && ifs == kQualifiedPwmIfs && (opt2 & 3) == 3;
-      note("PianoBacklightPWMV1 ic=%s cfg1=%02x pwm_raw=%04x duty_permille=%u stable=%u valid=%u context=%s check=%u pwm_again=%04x code=%u sinks=%02x ifs=%02x limit=%u",
-           kIcName[i], cfg1, raw, unsigned(raw) * 1000 / kFullScale, unsigned(same), unsigned(configRead && dutyRead),
-           context, check, again, s.code, en & kEnSinks, ifs, opt2 & 3);
+      snprintf(icLine[i], sizeof icLine[i],
+               "PianoBacklightPWMV1 ic=%s cfg1=%02x pwm_raw=%04x duty_permille=%u stable=%u valid=%u context=%s check=%u pwm_again=%04x code=%u sinks=%02x ifs=%02x limit=%u",
+               kIcName[i], cfg1, raw, unsigned(raw) * 1000 / kFullScale, unsigned(same), unsigned(configRead && dutyRead),
+               context, check, again, s.code, en & kEnSinks, ifs, opt2 & 3);
     }
     const char *reason = !valid ? "pwm-read" : !mode ? "mode" : !current ? "current"
                        : !stable ? "pwm-unstable" : !full ? "pwm-not-full" : nullptr;
+    const bool isBoot = context && context[0] == 'b' && context[1] == 'o' && context[2] == 'o' && context[3] == 't' && context[4] == '\0';
+    if (reason || isBoot) {
+      for (unsigned i = 0; i < kIcs; ++i) note("%s", icLine[i]);
+    }
     return pwmContract("exp-pwm-full", reason, context, check);
   }
   bool access(unsigned i, bool okay)
@@ -658,8 +700,16 @@ class Controller {
     }
     const bool good = want ? applyLit() : blank();
     if (pwmFull_ && want) {
-      pwmQualified_ = good && checkFullPwm(pwmWakePending_ ? "wake" : "apply");
-      if (good) pwmWakePending_ = false;
+      if (!good) {
+        pwmQualified_ = false;
+      } else if (!pwmInitChecked_ || pwmWakePending_) {
+        pwmContractOk_ = checkFullPwm(pwmWakePending_ ? "wake" : "apply");
+        pwmQualified_ = pwmContractOk_;
+        pwmInitChecked_ = true;
+        pwmWakePending_ = false;
+      } else {
+        pwmQualified_ = pwmContractOk_;
+      }
     }
     if (good) {
       failedAttempts_ = 0;
@@ -759,13 +809,13 @@ class Controller {
   Summary summary_;
   bool quiet_ = false;
   LogLimit limit_{24, 10000};
-  bool controlled_ = false, control_ = false, exponential_ = false, armed_ = false, displayOn_ = true, asleep_ = false;
+  bool controlled_ = false, control_ = false, exponential_ = false, compatibleAndroid_ = false, thermalCap_ = false, armed_ = false, displayOn_ = true, asleep_ = false;
   bool rawSeen_ = false, rawOn_ = false;
   uint32_t rawSystem_ = 0, rawApi_ = 0;
   int lid_ = -1;
   uint16_t code_ = 0, ceiling_ = kFullScale, matchedCode_ = kFullScale + 1;
   uint32_t errors_ = 0, failedAttempts_ = 0, writes_ = 0;
-  bool pwmFull_ = false, pwmQualified_ = true, pwmWakePending_ = false;
+  bool pwmFull_ = false, pwmQualified_ = true, pwmWakePending_ = false, pwmInitChecked_ = false, pwmContractOk_ = true;
   unsigned pwmChecks_ = 0;
 };
 

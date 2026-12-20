@@ -434,6 +434,7 @@ struct PointerConfig {
   // Asked before a tap is sent (the tap's duration in ms); true drops it. The kext's: a finger on the touch screen meanwhile.
   bool (*tapVeto)(void *context, uint32_t tapMs) = nullptr;
   void *tapVetoContext = nullptr;
+  uint32_t pauseGapMs = 60;
 };
 enum class Swipe : uint8_t { none, up, down, left, right };
 inline const char *swipeName(Swipe s)
@@ -479,6 +480,8 @@ class Pointer {
   // three-finger swipe (gestures on) is left for takeSwipe().
   unsigned touch(const uint8_t *tp, uint64_t ms, uint8_t out[2][kPointerBytes])
   {
+    const bool paused = cfg_.pauseGapMs && fingers_ && (ms - atMs_ > cfg_.pauseGapMs);
+    atMs_ = ms;
     const uint8_t count = tp[26];
     if (!count && continuation_) {
       continuation_ = false;
@@ -500,9 +503,15 @@ class Pointer {
         for (unsigned i = 0; i < fingers_; ++i) palmFollowed = palmFollowed || contacts_[i] == p[1];
         continue;
       }
-      ids[seen] = p[1];
-      xs[seen] = cfg_.invertX ? int32_t(kTouchXMax) - int32_t(le16(p + 4)) : int32_t(le16(p + 4));
-      ys[seen] = cfg_.invertY ? int32_t(kTouchYMax) - int32_t(le16(p + 6)) : int32_t(le16(p + 6));
+      unsigned at = seen;
+      for (; at && ids[at - 1] > p[1]; --at) {
+        ids[at] = ids[at - 1];
+        xs[at] = xs[at - 1];
+        ys[at] = ys[at - 1];
+      }
+      ids[at] = p[1];
+      xs[at] = cfg_.invertX ? int32_t(kTouchXMax) - int32_t(le16(p + 4)) : int32_t(le16(p + 4));
+      ys[at] = cfg_.invertY ? int32_t(kTouchYMax) - int32_t(le16(p + 6)) : int32_t(le16(p + 6));
       ++seen;
     }
     // A resting thumb: in the bottom fifth while another contact is above it; left out of everything below.
@@ -559,8 +568,10 @@ class Pointer {
     uint8_t buttons = press ? pressButton_ : 0;
     if (tp[1] & 2) buttons |= 2;
     const bool threeSwipe = fingers >= 3;
-    // A finger that came, went or changed places starts from where it is: no jump.
-    if (fingers != fingers_) {
+    bool same = fingers == fingers_;
+    for (unsigned f = 0; same && f < fingers; ++f) same = ids[f] == contacts_[f];
+    // A finger that came, went, swapped IDs, or paused starts from where it is: no jump.
+    if (fingers != fingers_ || !same || paused) {
       moveX_ = moveY_ = scrollX_ = scrollY_ = 0;
       lockX_ = lockY_ = 0;
       lock_ = 0;
@@ -717,7 +728,7 @@ class Pointer {
   bool gestureDone_ = false, ignored_ = false, typed_ = false, swipeDone_ = false, palm_ = false;
   int32_t x_ = 0, y_ = 0, moveX_ = 0, moveY_ = 0, scrollX_ = 0, scrollY_ = 0, swipeX0_ = 0, swipeY0_ = 0;
   uint32_t travel_ = 0, lockX_ = 0, lockY_ = 0;
-  uint64_t downMs_ = 0, lastKeyMs_ = 0, settleUntil_ = 0;
+  uint64_t downMs_ = 0, lastKeyMs_ = 0, settleUntil_ = 0, atMs_ = 0;
   uint32_t taps_ = 0, gestures_ = 0, continuations_ = 0, swipes_ = 0, vetoes_ = 0;
   Swipe pendingSwipe_ = Swipe::none;
   Gesture g_ = {};
@@ -750,7 +761,7 @@ class Backlight {
   }
   int tick(uint64_t ms)
   {
-    if (!idleMs_ || level_ > 100 || !level_ || shown_ <= 0 || ms - lastInputMs_ < idleMs_) return -1;
+    if (!idleMs_ || level_ > 100 || !level_ || shown_ <= 0 || ms <= lastInputMs_ || ms - lastInputMs_ < idleMs_) return -1;
     return show(0);
   }
   int consumer(uint16_t usage, uint64_t ms)

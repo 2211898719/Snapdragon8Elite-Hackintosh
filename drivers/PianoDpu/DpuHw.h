@@ -35,7 +35,7 @@ constexpr uint64_t kSplash = 0xfc800000, kSplashBytes = 0x2b00000;
 constexpr uint32_t kPanelWidth = 3200, kPanelHeight = 2136, kSplashStride = 12800;
 // XNU's whole DRAM window (dts/piano.dts memory@8c0000000, 13 GiB): every IOSurface lives above 4 GiB, so a 32-bit DPU fetch
 // address (below) can reach a surface only through an SMMU translation.
-constexpr uint64_t kXnuDramBase = 0x8c0000000ull, kXnuDramEnd = 0xc00000000ull;
+constexpr uint64_t kXnuDramBase = 0x8c0000000ull, kXnuDramEnd = 0xe00000000ull;
 
 // The DPU's SMMU streams: DT iommus = <&apps_smmu 0x800 0x2> (so 0x800 and 0x802); the stock overlay adds 0x801 (secure bank).
 constexpr uint16_t kStreamDpu = 0x800, kStreamDpuMask = 0x2, kStreamDpuSecure = 0x801;

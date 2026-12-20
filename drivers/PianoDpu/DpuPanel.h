@@ -26,6 +26,12 @@
 //     finish still owns the command. A stopped-host wake can abort it with a controller reset before restoring those words.
 // A DCS short write without a parameter: data type 0x05, header word = last-command flag (bit 31) | type << 16 | command.
 #pragma once
+#include <stddef.h>
+#ifdef KERNEL
+#include <libkern/libkern.h>
+#else
+#include <stdio.h>
+#endif
 #include "DpuPanelTrace.h"
 
 namespace pianodpu {
@@ -732,6 +738,71 @@ Result panelOn(Io &io, const LivePath &p, const Options &o, bool enginesStopped,
   r.scanoutRestored = true;
   r.ok = true;
   return finish("ok");
+}
+
+// True while the display timing engine is actively scanning out (stopped when panel sleep or s2idle scanout stop quiesced INTF1/2 without fault).
+inline bool scanoutActive(bool asleep, bool enginesStopped, bool panelUnsafe, bool sleepStopped = false, bool externalActive = false)
+{
+  if (externalActive) return true;
+  return !((asleep && enginesStopped && !panelUnsafe) || sleepStopped);
+}
+
+struct SleepStatus {
+  uint32_t gccDispAhb = 0;
+  uint32_t mdssGdsc = 0;
+  uint32_t mdssAhb = 0;
+  uint32_t mdssMdp = 0;
+  uint32_t intfEn[2] = {0, 0};
+  uint32_t intfStatus[2] = {0, 0};
+  bool gccOk = false;
+  bool dispccRead = false;
+  bool gdscPowered = false;
+  bool intfRead = false;
+};
+
+template <class Load>
+SleepStatus readSleepStatus(Load load)
+{
+  SleepStatus st;
+  st.gccDispAhb = load(kGcc + kGccDispAhb);
+  st.gccOk = st.gccDispAhb != 0xffffffffu && (branchOn(st.gccDispAhb) || branchHwGated(st.gccDispAhb));
+  if (!st.gccOk) return st;
+  st.mdssGdsc = load(kDispCc + kCcMdssGdsc);
+  st.mdssAhb = load(kDispCc + kCcAhb);
+  st.mdssMdp = load(kDispCc + kCcMdp);
+  st.dispccRead = true;
+  st.gdscPowered = st.mdssGdsc != 0xffffffffu && gdscOn(st.mdssGdsc);
+  const bool ahbOk = st.mdssAhb != 0xffffffffu && (branchOn(st.mdssAhb) || branchHwGated(st.mdssAhb));
+  const bool mdpOk = st.mdssMdp != 0xffffffffu && (branchOn(st.mdssMdp) || branchHwGated(st.mdssMdp));
+  if (!st.gdscPowered || !ahbOk || !mdpOk) return st;
+  st.intfRead = true;
+  st.intfEn[0] = load(intfReg(1, kIntfEn));
+  st.intfStatus[0] = load(intfReg(1, kIntfStatus));
+  st.intfEn[1] = load(intfReg(2, kIntfEn));
+  st.intfStatus[1] = load(intfReg(2, kIntfStatus));
+  return st;
+}
+
+inline void formatSleepStatus(char *buf, size_t bufSize, unsigned seq, const char *displayPower,
+                              const char *panelState, const char *scanoutState, const SleepStatus &st)
+{
+  if (!buf || !bufSize) return;
+  if (!st.gccOk) {
+    snprintf(buf, bufSize,
+             "sleep #%u entry: display-power=%s panel=%s scanout=%s mdss-gdsc=unreadable(gcc=%#x) intf1=not-read intf2=not-read",
+             seq, displayPower, panelState, scanoutState, st.gccDispAhb);
+  } else if (!st.intfRead) {
+    snprintf(buf, bufSize,
+             "sleep #%u entry: display-power=%s panel=%s scanout=%s mdss-gdsc=%s(%#x,ahb=%#x,mdp=%#x) intf1=not-read intf2=not-read",
+             seq, displayPower, panelState, scanoutState, st.gdscPowered ? "on" : "off",
+             st.mdssGdsc, st.mdssAhb, st.mdssMdp);
+  } else {
+    snprintf(buf, bufSize,
+             "sleep #%u entry: display-power=%s panel=%s scanout=%s mdss-gdsc=on(%#x) intf1=%s(%#x,%#x) intf2=%s(%#x,%#x)",
+             seq, displayPower, panelState, scanoutState, st.mdssGdsc,
+             (st.intfEn[0] & 1u) ? "on" : "off", st.intfEn[0], st.intfStatus[0],
+             (st.intfEn[1] & 1u) ? "on" : "off", st.intfEn[1], st.intfStatus[1]);
+  }
 }
 
 }  // namespace panel

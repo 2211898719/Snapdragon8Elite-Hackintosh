@@ -263,6 +263,103 @@ inline void safeOff(const Hw &hw, PowerState &p, const Options &opt)
   }
 }
 
+// POLL_CFG_GDSCR bits at GDSCR + 0x4 per Linux drivers/clk/qcom/gdsc.c and gcc-sm8750.c.
+constexpr uint32_t kGdscCfgOff = 0x4, kGdscPowerDownComplete = 1u << 15, kGdscPowerUpComplete = 1u << 16;
+
+struct PcieSleepState {
+  bool parfPoweredDown = false;
+  bool votesCleared = false;
+  bool clocksOff = false;
+  bool gdscCollapsed = false;
+  bool clkRefCleared = false;
+  int voteLock = 0;
+  uint32_t vote8After = 0, vote0After = 0;
+  uint32_t collapseAfter = 0, gdscAfter = 0, phyGdscAfter = 0, gdscCfgAfter = 0, phyGdscCfgAfter = 0, clkrefAfter = 0;
+  bool ok() const { return votesCleared && clocksOff && gdscCollapsed && clkRefCleared; }
+};
+
+inline bool gdscCfgOn(const Hw &hw, uint32_t gdsc)
+{
+  return (detail::rd(hw, kWinGcc, gdsc + kGdscCfgOff) & kGdscPowerUpComplete) != 0;
+}
+
+// Poll POLL_CFG_GDSCR (+4) per Linux drivers/clk/qcom/gdsc.c (gdsc_poll_status, 10 ms bound).
+inline bool gdscWaitOff(const Hw &hw, uint32_t gdsc)
+{
+  using namespace detail;
+  for (unsigned i = 0; i <= 1000; ++i) {
+    const uint32_t cfg = rd(hw, kWinGcc, gdsc + kGdscCfgOff);
+    const uint32_t raw = rd(hw, kWinGcc, gdsc);
+    if ((cfg & kGdscPowerDownComplete) || (!(cfg & kGdscPowerUpComplete) && !gdscOn(raw))) return true;
+    if (i < 1000) hw.udelay(hw.ctx, 10);   // Linux drivers/clk/qcom/gdsc.c (gdsc_poll_status)
+  }
+  return false;
+}
+
+// Power down the SM8750 PCIe0 root complex and QMP PHY after WLAN_EN=0, PERST#=0, and SN4 withdrawal,
+// following Linux drivers/pci/controller/dwc/pcie-qcom.c (qcom_pcie_deinit_2_7_0) and gcc-sm8750.c.
+// Only this driver's PCIe0 vote bits (kGccVote8/kGccVote0) and collapse bits (kGccCollapse) are modified;
+// GCC_APCS_CLOCK_BRANCH_ENA_VOTE_2 (PCIE_RSCC) is never touched.
+inline PcieSleepState pciePowerDown(const Hw &hw)
+{
+  using namespace detail;
+  PcieSleepState s;
+  if (!hwUsable(hw)) return s;
+
+  // Acquire the shared GCC vote lock before mutating PARF/PIPE mux so a busy lock touches nothing.
+  s.voteLock = hw.vote_lock ? hw.vote_lock(hw.ctx, 1) : 0;
+  if (s.voteLock) return s;
+
+  const uint32_t prevVote8 = rd(hw, kWinGcc, kGccVote8) & kVote8Bits;
+  const uint32_t prevVote0 = rd(hw, kWinGcc, kGccVote0) & kVote0Bits;
+  const uint32_t prevMux = rd(hw, kWinGcc, kGccPcie0PipeMux);
+  const bool cfgVote = (prevVote8 & (1u << kBranches[kCfgAhb].bit)) != 0;
+  if (gdscCfgOn(hw, kGccPcie0Gdsc) && cfgVote) {
+    setBits(hw, kWinParf, kParfPhyCtrl, kParfPhyTestPwrDown, "PARF PHY control: test power-down on");
+    s.parfPoweredDown = true;
+  }
+
+  if ((prevMux & 3u) != kPipeMuxTcxo)
+    wr(hw, kWinGcc, kGccPcie0PipeMux, (prevMux & ~3u) | kPipeMuxTcxo, "GCC pcie0 pipe mux: TCXO");
+  if (prevVote8) clearBits(hw, kWinGcc, kGccVote8, kVote8Bits, "GCC branch votes VOTE_1 cleared (PCIe0)");
+  if (prevVote0) clearBits(hw, kWinGcc, kGccVote0, kVote0Bits, "GCC branch votes VOTE cleared (PCIe0 NoC, rchng)");
+  if (hw.vote_lock) hw.vote_lock(hw.ctx, 0);
+
+  s.vote8After = rd(hw, kWinGcc, kGccVote8);
+  s.vote0After = rd(hw, kWinGcc, kGccVote0);
+  s.votesCleared = (s.vote8After & kVote8Bits) == 0 && (s.vote0After & kVote0Bits) == 0;
+  if (!s.votesCleared) return s;
+
+  // All PCIe0 branches in Linux drivers/clk/qcom/gcc-sm8750.c are BRANCH_HALT_VOTED (mstr_axi and pipe are
+  // BRANCH_HALT_SKIP); per Linux drivers/clk/qcom/clk-branch.c (clk_branch_wait), disable waits 10 us
+  // without polling CLK_OFF == 1 so HWCG/shared voters never abort PCIe0 GDSC collapse.
+  if (prevVote8 || prevVote0) hw.udelay(hw.ctx, 10);
+  s.clocksOff = true;
+
+  s.voteLock = hw.vote_lock ? hw.vote_lock(hw.ctx, 1) : 0;
+  if (s.voteLock) return s;
+  const uint32_t collapseBits = kCollapsePcie0 | kCollapsePcie0Phy;
+  if ((rd(hw, kWinGcc, kGccCollapse) & collapseBits) != collapseBits)
+    setBits(hw, kWinGcc, kGccCollapse, collapseBits, "GCC collapse vote: collapse PCIe0 and its PHY");
+  if (hw.vote_lock) hw.vote_lock(hw.ctx, 0);
+
+  s.collapseAfter = rd(hw, kWinGcc, kGccCollapse);
+  const bool collapsed = gdscWaitOff(hw, kGccPcie0Gdsc) && gdscWaitOff(hw, kGccPcie0PhyGdsc);
+  s.gdscAfter = rd(hw, kWinGcc, kGccPcie0Gdsc);
+  s.phyGdscAfter = rd(hw, kWinGcc, kGccPcie0PhyGdsc);
+  s.gdscCfgAfter = rd(hw, kWinGcc, kGccPcie0Gdsc + kGdscCfgOff);
+  s.phyGdscCfgAfter = rd(hw, kWinGcc, kGccPcie0PhyGdsc + kGdscCfgOff);
+  s.gdscCollapsed = collapsed && !gdscCfgOn(hw, kGccPcie0Gdsc) && !gdscCfgOn(hw, kGccPcie0PhyGdsc);
+  if (!s.gdscCollapsed) return s;
+
+  const uint32_t clkrefOff = uint32_t(kTcsrPcie0ClkRef & 0xfff);
+  if (rd(hw, kWinTcsr, clkrefOff) & kTcsrClkRefEnable)
+    clearBits(hw, kWinTcsr, clkrefOff, kTcsrClkRefEnable, "TCSR pcie0 clkref disable");
+  s.clkrefAfter = rd(hw, kWinTcsr, clkrefOff);
+  s.clkRefCleared = (s.clkrefAfter & kTcsrClkRefEnable) == 0;
+  return s;
+}
+
 inline bool wifiOffPins(const Hw &hw)
 {
   if (!hw.read) return false;
