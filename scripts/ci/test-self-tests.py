@@ -24,16 +24,16 @@ spec.loader.exec_module(self_tests)
 
 class SuiteTests(unittest.TestCase):
     def test_python_host_runner_is_discovered(self):
-        runner = 'package/Example/tests/run-example-host.py'
+        runner = 'drivers/Example/tests/run-example-host.py'
         with patch.object(self_tests, 'tracked', return_value=[runner]):
             tests, unrunnable = self_tests.collect(['Example'], {})
         self.assertEqual(tests, [('py', runner, None)])
         self.assertEqual(unrunnable, [])
 
     def test_suite_member_needs_no_standalone_build_line(self):
-        runner = 'package/Example/tests/run-example-host.sh'
-        member = 'package/Example/tests/covered_host.c'
-        unregistered = 'package/Example/tests/new_host.c'
+        runner = 'drivers/Example/tests/run-example-host.sh'
+        member = 'drivers/Example/tests/covered_host.c'
+        unregistered = 'drivers/Example/tests/new_host.c'
         with (
             patch.object(self_tests, 'tracked', return_value=[runner, member, unregistered]),
             patch.object(self_tests, 'build_line', return_value=None),
@@ -198,7 +198,7 @@ class SchedulingTests(unittest.TestCase):
             'drivers/PianoCamera/tests/run-camera-host.sh',
             'tooling/k27/test-cs-native4k.sh',
         ]
-        fast = ['package/Example/test-fast.py', 'scripts/ci/test-fast.py']
+        fast = ['drivers/Example/test-fast.py', 'scripts/ci/test-fast.py']
         tracked = sorted(priority + fast)
         started = []
 

@@ -11,8 +11,8 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoTorch; O=$D/out/native-kexts/PianoTorch
-INC=(-I "$P" -I "$D/package/PianoPower")
+P=$D/drivers/PianoTorch; O=$D/out/native-kexts/PianoTorch
+INC=(-I "$P" -I "$D/drivers/PianoPower")
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "${INC[@]}" "$P/tests/torch_host.cpp" -o "$O/host-tests/torch_host"
 "$O/host-tests/torch_host" || { echo "Error: PianoTorch host tests failed" >&2; exit 1; }

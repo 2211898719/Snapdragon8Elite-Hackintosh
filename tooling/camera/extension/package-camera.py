@@ -216,7 +216,7 @@ def main():
     if package.exists():
         raise SystemExit("Package destination already exists")
     with tempfile.TemporaryDirectory(prefix=".camera-", dir=package.parent) as temp:
-        working = Path(temp) / "package"
+        working = Path(temp) / "drivers"
         build_package(working, "1.1", args.build)
         manifest = package_record(working)
         (working / "cdhashes.json").write_text(json.dumps(manifest, indent=2) + "\n")

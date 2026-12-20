@@ -12,8 +12,8 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoDp; O=$D/out/native-kexts/PianoDp
-INC=(-I "$P" -I "$D/package/PianoDpu" -I "$D/package/PianoUsbHost" -I "$D/package/PianoDwc3")
+P=$D/drivers/PianoDp; O=$D/out/native-kexts/PianoDp
+INC=(-I "$P" -I "$D/drivers/PianoDpu" -I "$D/drivers/PianoUsbHost" -I "$D/drivers/PianoDwc3")
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "${INC[@]}" "$P/tests/dp_host.cpp" -o "$O/host-tests/dp_host"
 "$O/host-tests/dp_host" || { echo "Error: PianoDp host tests failed" >&2; exit 1; }

@@ -10,7 +10,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 R=${UNIXNU_RESEARCH:-$HOME/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research}
 SRC=${DARWINBOOT:-$R/DarwinBoot}
-PIN=$(python3 - "$D/unixnu.lock" <<'PY'
+PIN=$(python3 - "$D/configs/unixnu.lock" <<'PY'
 import sys
 try:
     import tomllib

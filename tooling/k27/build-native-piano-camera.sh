@@ -11,16 +11,16 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoCamera; O=$D/out/native-kexts/PianoCamera; G=$O/gen
-INC=(-I "$P" -I "$D/package/PianoPower" -I "$D/package/PianoKeyboard")
+P=$D/drivers/PianoCamera; O=$D/out/native-kexts/PianoCamera; G=$O/gen
+INC=(-I "$P" -I "$D/drivers/PianoPower" -I "$D/drivers/PianoKeyboard")
 mkdir -p "$O/host-tests" "$G"
 # The tables: the tool's own test, then data/camera as pinned (a changed or truncated table stops the build), then the header.
-"$D/package/include/tests/run.sh"   # the shared protocols (PianoMmVotes.h: the MXC/MMCX/MM1 votes this kext shares with PianoVideo)
+"$D/drivers/include/tests/run.sh"   # the shared protocols (PianoMmVotes.h: the MXC/MMCX/MM1 votes this kext shares with PianoVideo)
 python3 "$D/tooling/camera/sensor-tables.py" --self-test
 python3 "$D/tooling/camera/sensor-tables.py" check "$D/data/camera" || { echo "Error: data/camera does not match its MANIFEST" >&2; exit 1; }
 python3 "$D/tooling/camera/sensor-tables.py" header "$D/data/camera" "$G/CameraTables.h"
 # (-O1: level 3's model writes whole 16 MiB frames)
-"${CXX:-c++}" -std=c++20 -O1 -Wall -Wextra -Werror "${INC[@]}" -I "$D/package/include" -I "$G" "$P/tests/camera_host.cpp" \
+"${CXX:-c++}" -std=c++20 -O1 -Wall -Wextra -Werror "${INC[@]}" -I "$D/drivers/include" -I "$G" "$P/tests/camera_host.cpp" \
   -o "$O/host-tests/camera_host"
 PIANO_CAMERA_MANIFEST="$D/data/camera/MANIFEST" "$O/host-tests/camera_host" || { echo "Error: PianoCamera host tests failed" >&2; exit 1; }
 # The survey headers hold no store: no str instruction and no assignment through a volatile pointer (level 1's only store is the SPMI

@@ -17,7 +17,7 @@ KERNEL = 'kernel-k27-native.macho'
 BINARIES = (KERNEL, 'kernel-k273-native.macho', 'piano-kexts.tar.gz')
 SKILL = 'skills/install-piano-macos/SKILL.md'
 RECIPES = (
-    'unixnu.lock', 'feeds.toml', 'board.toml', 'patches/example.patch', 'configs/example.toml',
+    'configs/unixnu.lock', 'configs/feeds.toml', 'configs/board.toml', 'patches/example.patch', 'configs/example.toml',
     'tooling/ci/example.sh', 'tooling/k27/fetch-k27-tree.sh', 'tooling/k27/build-native-image.sh',
     'tooling/k27/kext/example.json', 'tooling/k273/example.sh', 'tooling/kc/example.py',
     'scripts/fetch-pins.py', 'docs/ci.md',

@@ -27,7 +27,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
 HID=$K/out/x12377/inc-hid
-P=$D/package/PianoTouch; O=$D/out/native-kexts/PianoTouch
+P=$D/drivers/PianoTouch; O=$D/out/native-kexts/PianoTouch
 [ -f "$HID/IOKit/hid/IOHIDDevice.h" ] || { echo "Error: no IOKit/hid headers at $HID" >&2; exit 1; }
 mkdir -p "$O/host-tests" "$O/gen" "$O/firmware" "$D/out/k27/kext"
 FW_DIR=${PIANO_TOUCH_FW_DIR:-$D/../xiaomipad-8pro-mainline/firmware/novatek/piano}
@@ -62,10 +62,10 @@ python3 "$D/tooling/k27/gen-touch-calibration.py" --out "$O/gen/PianoTouchCalibr
 python3 "$P/tests/calibration_gen_test.py" >&2 || { echo "Error: calibration generator tests failed" >&2; exit 1; }
 python3 "$D/tooling/k27/gen-touch-calibration.py" --out "$O/host-tests/SyntheticCalibration.h" --name kSynthetic --invert-y none \
   "$P/tests/synthetic-calibration.json" 2> /dev/null
-"$D/package/common/tests/run.sh" >&2   # PianoIrq.h: the TLMM INTR_CFG encoding and the guards the frame loop uses
+"$D/drivers/common/tests/run.sh" >&2   # PianoIrq.h: the TLMM INTR_CFG encoding and the guards the frame loop uses
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$P/tests/geni_spi_host.c" "$P/GeniSpi.c" -o "$O/host-tests/geni_spi_host"
 "$O/host-tests/geni_spi_host" >&2 || { echo "Error: GeniSpi host tests failed" >&2; exit 1; }
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/PianoDwc3" -I "$O/host-tests" -I "$O/gen" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/PianoDwc3" -I "$O/host-tests" -I "$O/gen" \
   -DPIANO_TOUCH_SYNTHETIC_HEADER='"SyntheticCalibration.h"' -DPIANO_TOUCH_UNIT_HEADER='"PianoTouchCalibration.h"' \
   "$P/tests/touch_host.cpp" -o "$O/host-tests/touch_host"
 "$O/host-tests/touch_host" ${STAGED[@]+"${STAGED[@]}"} >&2 || { echo "Error: PianoTouch host tests failed" >&2; exit 1; }
@@ -87,7 +87,7 @@ if [ -f "$KERNEL" ] && [ "$("$NM" "$KERNEL" 2>/dev/null | grep -c ' _piano_cpuid
 if [ "$HOLD" = 1 ]; then echo "PianoTouch: CPU latency hold compiled in ($(basename "$KERNEL") exports piano_cpuidle_latency_hold)" >&2
 else echo "PianoTouch: no CPU latency hold ($(basename "$KERNEL") has no piano_cpuidle_latency_hold; K27_KERNEL=... a 0061+ kernel)" >&2; fi
 python3 "$D/tooling/k27/build-native-kext.py" PianoTouch "$P/PianoTouch.cpp" "$P/GeniSpi.c" "$D/tooling/k27/NativeKextGlue.cpp" "$GEN" \
-  -I "$P" -I "$O/gen" -I "$D/package/PianoDwc3" -I "$HID" -I "$K/out/x12377/inc-gfx" -I "$K/out/x12377/storage-abi/include" \
+  -I "$P" -I "$O/gen" -I "$D/drivers/PianoDwc3" -I "$HID" -I "$K/out/x12377/inc-gfx" -I "$K/out/x12377/storage-abi/include" \
   -D U:TARGET_OS_OSX -D TARGET_OS_OSX=1 -D PIANO_TOUCH_LATENCY_HOLD=$HOLD --obj "${K27_OBJ:-k27-native-obj}" >&2
 # IOHIDDevice's symbols come from IOHIDFamily, the GCC lock word from PianoA830 (both libraries of the descriptor), resolved by the KC link.
 [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "$KERNEL" --library-prefix __ZN11IOHIDDevice \

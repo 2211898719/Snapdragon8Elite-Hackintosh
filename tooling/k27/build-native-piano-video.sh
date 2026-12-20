@@ -18,17 +18,17 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoVideo; O=$D/out/native-kexts/PianoVideo
+P=$D/drivers/PianoVideo; O=$D/out/native-kexts/PianoVideo
 mkdir -p "$O/host-tests" "$O/gen"
-"$D/package/include/tests/run.sh"   # PianoScmLock.h (the secure-call lock around every SCM request and the PAS 9 sequence, docs/scm-lock.md), PianoMmVotes.h (the shared MXC/MMCX/MM1 votes)
-python3 "$D/package/common/tests/run-firmware-tests.py"   # the shared firmware loader (docs/kc-space.md §6)
+"$D/drivers/include/tests/run.sh"   # PianoScmLock.h (the secure-call lock around every SCM request and the PAS 9 sequence, docs/scm-lock.md), PianoMmVotes.h (the shared MXC/MMCX/MM1 votes)
+python3 "$D/drivers/common/tests/run-firmware-tests.py"   # the shared firmware loader (docs/kc-space.md §6)
 # The copies stay byte for byte their originals (but for their provenance lines), which their owners never have to change.
 for f in FatVolume.c FatVolume.h QcomMdt.c QcomMdt.h; do
-  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/package/PianoPower/$f") > /dev/null \
+  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
     || { echo "Error: package/PianoVideo/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
 done
 for f in Sm8750Scm.c Sm8750Scm.h; do
-  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/package/PianoPower/$f") > /dev/null \
+  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
     || { echo "Error: package/PianoVideo/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
 done
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/video_host.cpp" -o "$O/host-tests/video_host"
@@ -46,7 +46,7 @@ python3 "$P/tests/hevc_files_host.py" --host "$O/host-tests/hevc_host" "$P/tests
 python3 "$P/tests/fixture_host.py" || { echo "Error: PianoVideo own AVC fixture/golden check failed" >&2; exit 1; }
 # E1 (piano-video-enc=1): the encoder geometry/sizes/layout/script and the HFI encode transaction against a scripted peer, then the
 # host stream checker against ffmpeg's own encode of the same pattern (skipped without ffmpeg).
-"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/enc_host.cpp" -o "$O/host-tests/enc_host"
+"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/enc_host.cpp" -o "$O/host-tests/enc_host"
 "$O/host-tests/enc_host" || { echo "Error: PianoVideo E1 encoder tests failed" >&2; exit 1; }
 python3 "$P/tests/enc_stream_check.py" --self-test --pattern-tool "$O/host-tests/enc_host" \
   || { echo "Error: PianoVideo E1 stream checker self-test failed" >&2; exit 1; }
@@ -63,7 +63,7 @@ xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations 
   -o "$O/host-tests/vt_serializer_host"
 "$O/host-tests/vt_serializer_host" || { echo "Error: PianoVideo real CoreMedia HEVC serializer test failed" >&2; exit 1; }
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/QcomMdt.c" -o "$O/host-tests/QcomMdt.o"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/bringup_host.cpp" "$O/host-tests/QcomMdt.o" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/bringup_host.cpp" "$O/host-tests/QcomMdt.o" \
   -o "$O/host-tests/bringup_host"
 FW=${PIANO_VIDEO_FW:-$D/../xiaomipad-8pro-mainline/firmware/qcom/sm8750/vpu35_4v.mbn}
 [ -f "$FW" ] || FW=$HOME/Downloads/XiaomiPad8Pro-Ubuntu/xiaomipad-8pro-mainline/firmware/qcom/sm8750/vpu35_4v.mbn   # a worktree
@@ -73,8 +73,8 @@ VIDEO_HOST_FW=$([ -f "$FW" ] && echo "$FW" || true) "$O/host-tests/bringup_host"
 python3 "$D/tooling/persist/firmware.py" stage --kext PianoVideo --header "$O/gen/PianoVideoFirmwarePins.h" \
   --source "$O/gen/PianoVideoFirmware.c" "$FW=2409160:95c5882f9b66b93ad2635604b7db563cc310481e017fa6b82e0ce6cbb9eae01b"
 python3 "$D/tooling/k27/build-native-kext.py" PianoVideo "$P/PianoVideo.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
-  "$P/PianoVideoExtraRam.cpp" "$P/FatVolume.c" "$P/QcomMdt.c" "$P/Sm8750Scm.c" "$P/vt/PianoVideoVTParavirt.cpp" "$P/vt/PianoVideoVTHost.cpp" "$D/package/common/PianoFirmware.cpp" "$D/package/common/PianoFirmwareCore.c" \
-  "$D/package/common/PianoFirmwareZlib.c" "$O/gen/PianoVideoFirmware.c" -I "$P" -I "$D/package/common" -I "$O/gen" \
+  "$P/PianoVideoExtraRam.cpp" "$P/FatVolume.c" "$P/QcomMdt.c" "$P/Sm8750Scm.c" "$P/vt/PianoVideoVTParavirt.cpp" "$P/vt/PianoVideoVTHost.cpp" "$D/drivers/common/PianoFirmware.cpp" "$D/drivers/common/PianoFirmwareCore.c" \
+  "$D/drivers/common/PianoFirmwareZlib.c" "$O/gen/PianoVideoFirmware.c" -I "$P" -I "$D/drivers/common" -I "$O/gen" \
   --obj "${K27_OBJ:-k27-native-obj}"
 # PianoVideoVTParavirt owns two Apple-named IOService classes.  As with the audited accelerator, move its
 # compiler-generated class initializer out of __mod_init_func and export it for preModLoad/postModLoad.

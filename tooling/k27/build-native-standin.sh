@@ -7,7 +7,9 @@
 # section 9); the one class here with an object (matched on IOResources), still no hardware.
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-python3 "$D/tooling/k27/build-native-kext.py" ARMPlatformStandIn "$D/package/ARMPlatformStandIn/ARMPlatformStandIn.cpp" \
-  "$D/package/ARMPlatformStandIn/UsbCableKeys.cpp" "$D/package/PianoUsbHostStandIn/PianoUsbHostStandIn.cpp" \
-  "$D/package/ARMPlatformStandIn/DiagnosticDataStandIn.cpp" \
+python3 "$D/tooling/k27/build-native-kext.py" ARMPlatformStandIn "$D/drivers/ARMPlatformStandIn/ARMPlatformStandIn.cpp" \
+  "$D/drivers/ARMPlatformStandIn/UsbCableKeys.cpp" "$D/drivers/PianoUsbHostStandIn/PianoUsbHostStandIn.cpp" \
+  "$D/drivers/ARMPlatformStandIn/DiagnosticDataStandIn.cpp" \
+  "$D/drivers/ARMPlatformStandIn/KeyStoreStandIn.cpp" \
+  "$D/drivers/ARMPlatformStandIn/SepManagerStandIn.cpp" \
   "$D/tooling/k27/NativeKextGlue.cpp" --obj "${K27_OBJ:-k27-native-obj}"

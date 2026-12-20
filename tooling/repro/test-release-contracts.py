@@ -21,8 +21,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 USERLAND = ROOT / 'configs/userland.toml'
-LOCK = ROOT / 'unixnu.lock'
-BOOTARGS_HEADER = 'package/include/PianoBootArgs.h'
+LOCK = ROOT / 'configs/unixnu.lock'
+BOOTARGS_HEADER = 'drivers/include/PianoBootArgs.h'
 LIBEXEC = '/usr/local/libexec/'
 USB_READER = LIBEXEC + 'piano-usbnet-address'
 USB_HELPER = LIBEXEC + 'piano-bootargs.sh'

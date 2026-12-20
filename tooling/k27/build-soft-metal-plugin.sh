@@ -7,7 +7,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 SDK=$(xcrun --sdk macosx --show-sdk-path)
-P=$D/package/NativeSoftMetal
+P=$D/drivers/NativeSoftMetal
 O=$D/out/soft-metal
 B=$O/NativeSoftMetal.bundle/Contents
 rm -rf "$O/NativeSoftMetal.bundle"

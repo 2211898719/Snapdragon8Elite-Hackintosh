@@ -37,7 +37,7 @@ XNU_URL=https://github.com/apple-oss-distributions/xnu.git;                XNU_C
 DISPATCH_URL=https://github.com/apple-oss-distributions/libdispatch.git;   DISPATCH_COMMIT=701f4d1a24ae9c6863901bbbb22624b7d1b87321   # libdispatch-1542.100.32
 PLATFORM_URL=https://github.com/apple-oss-distributions/libplatform.git;   PLATFORM_COMMIT=b7ed7cf5cf7dd12b98672435db2225a860f199d8   # libplatform-375.120.2
 AVAIL_URL=https://github.com/apple-oss-distributions/AvailabilityVersions.git; AVAIL_COMMIT=149b1777f3e8c2133042d8e188f72e3adf6a7110 # AvailabilityVersions-157.2
-pin() { python3 -c 'import tomllib,sys;print(tomllib.load(open(sys.argv[1],"rb"))["pin"][sys.argv[2]][sys.argv[3]])' "$D/unixnu.lock" "$1" "$2"; }
+pin() { python3 -c 'import tomllib,sys;print(tomllib.load(open(sys.argv[1],"rb"))["pin"][sys.argv[2]][sys.argv[3]])' "$D/configs/unixnu.lock" "$1" "$2"; }
 fetch() {   # fetch URL COMMIT DIR: DIR's HEAD at COMMIT (one commit deep)
   [ "$(git -C "$3" rev-parse HEAD 2>/dev/null)" = "$2" ] && return 0
   rm -rf "$3"; git init -q "$3"; git -C "$3" remote add origin "$1"

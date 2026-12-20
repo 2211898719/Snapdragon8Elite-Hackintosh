@@ -11,16 +11,16 @@
 #                for the tests, default cc/c++)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-P=$D/package/PianoPower
+P=$D/drivers/PianoPower
 T=$D/out/native-kexts/PianoPower/host-tests; mkdir -p "$T"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$D/package/include" "$P/tests/observe_host.cpp" -o "$T/observe_host"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$D/drivers/include" "$P/tests/observe_host.cpp" -o "$T/observe_host"
 "$T/observe_host" || { echo "Error: read-only ADSP observation host tests failed" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "$P/tests/trace_host.cpp" -o "$T/trace_host"
 "$T/trace_host" || { echo "Error: ADSP trace decoding host tests failed" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/pon_history_host.cpp" -o "$T/pon_history_host"
 "$T/pon_history_host" > "$T/pon-history-fixture.txt"
 tail -1 "$T/pon-history-fixture.txt"
-"$D/package/include/tests/run.sh"   # PianoScmLock.h: the secure-call lock around every SCM request and PAS sequence (docs/scm-lock.md)
+"$D/drivers/include/tests/run.sh"   # PianoScmLock.h: the secure-call lock around every SCM request and PAS sequence (docs/scm-lock.md)
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/PianoMca.c" -o "$T/PianoMca.o"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/ChargePolicy.c" -o "$T/ChargePolicy.o"   # the charging policy (charging-policy.md)
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/policy_host.cpp" "$T/ChargePolicy.o" -o "$T/policy_host"
@@ -29,17 +29,17 @@ tail -1 "$T/pon-history-fixture.txt"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/ChargeMipps.c" -o "$T/ChargeMipps.o"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/mipps_host.cpp" "$T/ChargeMipps.o" -o "$T/mipps_host"
 "$T/mipps_host" | tail -1 || { echo "Error: PianoPower MiPPS host tests failed" >&2; exit 1; }
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/mipps_mca_host.cpp" "$T/ChargeMipps.o" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/mipps_mca_host.cpp" "$T/ChargeMipps.o" \
   "$T/PianoMca.o" -o "$T/mipps_mca_host"
 "$T/mipps_mca_host" | tail -1 || { echo "Error: PianoPower MiPPS transport host tests failed" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/contract_host.cpp" -o "$T/contract_host"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/contract_link_host.cpp" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/contract_link_host.cpp" \
   "$T/ChargePolicy.o" "$T/PianoMca.o" -o "$T/contract_link_host"
 "$T/contract_link_host"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/pdo_firmware_host.cpp" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/pdo_firmware_host.cpp" \
   "$T/ChargePolicy.o" "$T/PianoMca.o" -o "$T/pdo_firmware_host"   # piano-power-pdo-mca: the firmware's source list
 "$T/pdo_firmware_host" || { echo "Error: PianoPower firmware PDO list host tests failed" >&2; exit 1; }
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/fastcharge_host.cpp" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/fastcharge_host.cpp" \
   "$T/ChargePolicy.o" "$T/PianoMca.o" -o "$T/fastcharge_host"   # charge/pd1: the buck fast-charge set
 "$T/fastcharge_host" || { echo "Error: PianoPower fast-charge host tests failed" >&2; exit 1; }
 "$T/contract_host" || { echo "Error: PianoPower contract host tests failed" >&2; exit 1; }
@@ -47,23 +47,23 @@ tail -1 "$T/pon-history-fixture.txt"
 "$T/contract_init_host" || { echo "Error: PianoPower cold UCSI host tests failed" >&2; exit 1; }
 "$T/policy_host" || { echo "Error: PianoPower charging-policy host tests failed" >&2; exit 1; }
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/QcomQrtr.c" -o "$T/QcomQrtr.o"   # the QMI helpers Servreg.h uses
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$D/package/include" -c "$P/QrtrPorts.c" -o "$T/QrtrPorts.o"
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$D/drivers/include" -c "$P/QrtrPorts.c" -o "$T/QrtrPorts.o"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/QcomGlink.c" -o "$T/QcomGlink.o"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$P/tests/glink_return_host.c" "$T/QcomGlink.o" -o "$T/glink_return_host"
 "$T/glink_return_host" || { echo "Error: GLINK receive-return host tests failed" >&2; exit 1; }
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/power_host.cpp" "$T/PianoMca.o" "$T/ChargePolicy.o" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/power_host.cpp" "$T/PianoMca.o" "$T/ChargePolicy.o" \
   "$T/QcomQrtr.o" -o "$T/power_host"
 "$T/power_host" || { echo "Error: PianoPower host tests failed" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/cp_driver_host.cpp" -o "$T/cp_driver_host"   # the SC8541 driver (ChargePump.h)
 "$T/cp_driver_host"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -I "$P" "$P/tests/cp_driver_host.cpp" -o "$T/cp_driver_host_san"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$P" -c "$P/ChargePumpSession.c" -o "$T/ChargePumpSession.o"   # the pump session
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/cp_session_host.cpp" "$T/ChargePumpSession.o" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/cp_session_host.cpp" "$T/ChargePumpSession.o" \
   "$T/ChargePolicy.o" -o "$T/cp_session_host"
 "$T/cp_session_host"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -I "$P" -c "$P/ChargePumpSession.c" -o "$T/ChargePumpSession_san.o"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -I "$P" -c "$P/ChargePolicy.c" -o "$T/ChargePolicy_san.o"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -I "$P" -I "$D/package/include" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -I "$P" -I "$D/drivers/include" \
   "$P/tests/cp_session_host.cpp" "$T/ChargePumpSession_san.o" "$T/ChargePolicy_san.o" -o "$T/cp_session_host_san"
 "$T/cp_session_host_san"
 "$T/cp_driver_host_san"
@@ -72,19 +72,19 @@ tail -1 "$T/pon-history-fixture.txt"
 bash "$P/tests/run-battery-health-host.sh"
 # The DSP client contract (package/include/PianoAdspContract.h): the QRTR port table against the router codec, the health pieces and
 # the quiet flag (QrtrPorts.c, AdspHealth.h), the charger codec's "configured", GLINK's late registration (QcomGlink.c).
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/ports_host.cpp" "$T/QrtrPorts.o" "$T/QcomQrtr.o" \
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/ports_host.cpp" "$T/QrtrPorts.o" "$T/QcomQrtr.o" \
   "$T/PianoMca.o" "$T/QcomGlink.o" -o "$T/ports_host"
 "$T/ports_host" || { echo "Error: PianoPower client-contract host tests failed" >&2; exit 1; }
 # The USB-C port events' read-only fan-out (PortEvents.c, the contract's "USB-C port events"; PianoDp's D2): registration, delivery,
 # and the charger codec's side of the hook.
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -DPIANO_PORT_EVENTS_TEST -I "$D/package/include" -c "$P/PortEvents.c" -o "$T/PortEvents.o"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/port_events_host.cpp" "$T/PortEvents.o" \
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -DPIANO_PORT_EVENTS_TEST -I "$D/drivers/include" -c "$P/PortEvents.c" -o "$T/PortEvents.o"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/port_events_host.cpp" "$T/PortEvents.o" \
   "$T/PianoMca.o" -o "$T/port_events_host"
 "$T/port_events_host" || { echo "Error: PianoPower port-event host tests failed" >&2; exit 1; }
 # The USB-C relay (package/include/PianoUsbcContract.h, UsbcRelay.c): the requests a client may send, the queue, the ready transitions,
 # whose a received message is, and PianoPower's order of the relay and the charger codec.
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$D/package/include" -c "$P/UsbcRelay.c" -o "$T/UsbcRelay.o"
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/usbc_host.cpp" "$T/UsbcRelay.o" "$T/PianoMca.o" \
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -I "$D/drivers/include" -c "$P/UsbcRelay.c" -o "$T/UsbcRelay.o"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/usbc_host.cpp" "$T/UsbcRelay.o" "$T/PianoMca.o" \
   -o "$T/usbc_host"
 "$T/usbc_host" || { echo "Error: PianoPower USB-C relay host tests failed" >&2; exit 1; }
 # The kernel's calendar uses the same arithmetic: k27 0060 adds PmicRtc.h unchanged as osfmk/arm64/piano_rtc.h.
@@ -108,8 +108,8 @@ if [ "${PIANO_POWER_MIPPS:-1}" != 0 ] && [ -f "$MIPPS_KEYS" ]; then
     --source "$O/gen/PianoPowerFirmware.c" "$O/mipps/mipps-keys.bin"
   rm -rf "${O:?}/mipps"
   printf '#pragma once\n#define PIANO_POWER_MIPPS_FILE 1\n' > "$O/gen/PianoPowerMippsFile.h"
-  MIPPS_SRC=("$D/package/common/PianoFirmware.cpp" "$D/package/common/PianoFirmwareCore.c" "$D/package/common/PianoFirmwareZlib.c" \
-             "$O/gen/PianoPowerFirmware.c" -I "$D/package/common")
+  MIPPS_SRC=("$D/drivers/common/PianoFirmware.cpp" "$D/drivers/common/PianoFirmwareCore.c" "$D/drivers/common/PianoFirmwareZlib.c" \
+             "$O/gen/PianoPowerFirmware.c" -I "$D/drivers/common")
   echo "PianoPower: MiPPS's private key file pinned and staged (private: this unit's kext, never published)" >&2
 else
   printf '#pragma once\n#define PIANO_POWER_MIPPS_FILE 0\n' > "$O/gen/PianoPowerMippsFile.h"

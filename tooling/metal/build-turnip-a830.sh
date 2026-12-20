@@ -60,8 +60,8 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 ABI=${PIANO_A830_ABI:-}
 if [ -z "$ABI" ]; then
   ABI=$A/NativeAdrenoABI.h
-  [ -f "$D/package/PianoA830/NativeAdrenoABI.h" ] && ABI=$D/package/PianoA830/NativeAdrenoABI.h
-  [ -f "$D/package/PianoA830/adreno830/NativeAdrenoABI.h" ] && ABI=$D/package/PianoA830/adreno830/NativeAdrenoABI.h
+  [ -f "$D/drivers/PianoA830/NativeAdrenoABI.h" ] && ABI=$D/drivers/PianoA830/NativeAdrenoABI.h
+  [ -f "$D/drivers/PianoA830/adreno830/NativeAdrenoABI.h" ] && ABI=$D/drivers/PianoA830/adreno830/NativeAdrenoABI.h
 fi
 [ -f "$ABI" ] || { echo "no NativeAdrenoABI.h at $ABI (ADRENO830_TREE or PIANO_A830_ABI)" >&2; exit 1; }
 grep -Eq 'NativeAdrenoAbiVersion *= *2,' "$ABI" || { echo "$ABI is not ABI version 2" >&2; exit 1; }

@@ -81,12 +81,12 @@ def pinned_sha(value, label):
 
 
 def validate_lock(contents):
-    lock = parse_manifest(contents, 'unixnu.lock')
+    lock = parse_manifest(contents, 'configs/unixnu.lock')
     # Check source lines as well as decoded strings to cover comments and TOML escapes.
     for lineno, line in enumerate(contents.splitlines(), 1):
         check_lock_references(line, f'unixnu.lock:{lineno}')
     for value in lock_text(lock):
-        check_lock_references(value, 'unixnu.lock')
+        check_lock_references(value, 'configs/unixnu.lock')
     for section in ('source', 'pin'):
         entries = lock.get(section)
         if not isinstance(entries, dict) or not entries:
@@ -111,9 +111,9 @@ def validate_lock(contents):
 
 
 def validate_manifests(root):
-    lock = validate_lock(read(root, 'unixnu.lock'))
-    board = parse_manifest(read(root, 'board.toml'), 'board.toml')
-    feeds = parse_manifest(read(root, 'feeds.toml'), 'feeds.toml')
+    lock = validate_lock(read(root, 'configs/unixnu.lock'))
+    board = parse_manifest(read(root, 'configs/board.toml'), 'configs/board.toml')
+    feeds = parse_manifest(read(root, 'configs/feeds.toml'), 'configs/feeds.toml')
     sources = feeds.get('source')
     if not isinstance(sources, list) or not sources or not all(isinstance(s, dict) for s in sources):
         raise ValueError('feeds.toml: expected [[source]] entries')
@@ -414,10 +414,10 @@ class Regressions(unittest.TestCase):
         self.write(COMPILER, '# stub compiler\n')
         wrapper = KEXT_TOOLS / 'build-native-example.sh'
         self.write(wrapper,
-                   'P=$D/package/Example\n'
+                   'P=$D/drivers/Example\n'
                    'python3 "$D/tooling/k27/build-native-kext.py" Example "$P/Example.cpp"\n')
         (self.root / wrapper).chmod(0o755)
-        package = Path('package/Example')
+        package = Path('drivers/Example')
         self.write(package / 'UPSTREAM', 'Example source provenance\n')
         self.write(package / 'LICENSE', 'Example license\n')
         source = package / 'Example.cpp'

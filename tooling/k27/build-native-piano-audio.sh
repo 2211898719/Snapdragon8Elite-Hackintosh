@@ -40,19 +40,19 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoAudio; O=$D/out/native-kexts/PianoAudio
+P=$D/drivers/PianoAudio; O=$D/out/native-kexts/PianoAudio
 bash "$P/tests/run-audio-host.sh" --out "$O/host-tests"
 # The copies stay byte for byte their originals (but for their provenance lines), which their owners never have to change.
 for f in FatVolume.c FatVolume.h; do
-  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/package/PianoPower/$f") > /dev/null \
+  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
     || { echo "Error: package/PianoAudio/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
 done
-diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianoaudio/namespace pianousb/') <(tail -n +2 "$D/package/PianoDwc3/SmmuStream.h") \
+diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianoaudio/namespace pianousb/') <(tail -n +2 "$D/drivers/PianoDwc3/SmmuStream.h") \
   > /dev/null || { echo "Error: package/PianoAudio/SmmuStream.h has drifted from package/PianoDwc3/SmmuStream.h" >&2; exit 1; }
 diff <(tail -n +4 "$P/BitI2c.h" | sed 's/namespace pianoaudio/namespace pianokeyboard/; s/PIANO_AUDIO_BIT_I2C_H/PIANO_KEYBOARD_BIT_I2C_H/') \
-  <(tail -n +2 "$D/package/PianoKeyboard/BitI2c.h") > /dev/null \
+  <(tail -n +2 "$D/drivers/PianoKeyboard/BitI2c.h") > /dev/null \
   || { echo "Error: package/PianoAudio/BitI2c.h has drifted from package/PianoKeyboard/BitI2c.h" >&2; exit 1; }
-python3 "$D/package/common/tests/run-firmware-tests.py"   # the shared run-time firmware loader (docs/kc-space.md 6)
+python3 "$D/drivers/common/tests/run-firmware-tests.py"   # the shared run-time firmware loader (docs/kc-space.md 6)
 python3 -I "$D/tooling/audio/spk-prot-extract.py" --self-test    # the private files' tools, on synthetic data
 python3 -I "$D/tooling/audio/spk-dolby-extract.py" --self-test
 # The preset's pin. The pin's path is PianoAudio/<the file's name>: a copy under another name is staged through fs19xx.fsm.
@@ -112,8 +112,8 @@ rm -rf "$O/preset" "$O/spk"
 python3 "$D/tooling/k27/build-native-kext.py" PianoAudio "$P/PianoAudio.cpp" "$P/AudioDsp.cpp" "$P/AudioBoard.cpp" "$P/PianoAudioDevice.cpp" "$P/PianoAudioTap.cpp" \
   "$D/tooling/k27/NativeKextGlue.cpp" "$P/PianoGpr.c" "$P/PianoAudioReach.c" "$P/AudioSequence.c" "$P/Fs19xx.c" "$P/AudioSha256.c" \
   "$P/AudioSafety.c" "$P/AudioDspLink.c" "$P/AudioPcm.c" "$P/AudioAmps.c" "$P/AudioSession.c" "$P/AudioPreset.c" "$P/FatVolume.c" \
-  "$P/AudioLive.c" "$P/AudioSpkProt.c" "$P/AudioVa.c" "$D/package/common/PianoFirmware.cpp" "$D/package/common/PianoFirmwareCore.c" "$D/package/common/PianoFirmwareZlib.c" \
-  "$O/gen/PianoAudioFirmware.c" -I "$P" -I "$D/package/common" -I "$O/gen" \
+  "$P/AudioLive.c" "$P/AudioSpkProt.c" "$P/AudioVa.c" "$D/drivers/common/PianoFirmware.cpp" "$D/drivers/common/PianoFirmwareCore.c" "$D/drivers/common/PianoFirmwareZlib.c" \
+  "$O/gen/PianoAudioFirmware.c" -I "$P" -I "$D/drivers/common" -I "$O/gen" \
   --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
 # PianoPower's client functions and NativeUfs's partition reader come from those kexts (listed before PianoAudio, named as libraries

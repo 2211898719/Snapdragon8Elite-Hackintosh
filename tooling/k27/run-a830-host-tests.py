@@ -185,7 +185,7 @@ def firmware_kit(out, override):
     name = 'AdrenoFirmware'
     files = ('AdrenoHfiVotes.c', 'AdrenoHfiVotes.h')
     if override is None:
-        pin = load_manifest(REPO / 'unixnu.lock')['pin'][name]['commit']
+        pin = load_manifest(REPO / 'configs/unixnu.lock')['pin'][name]['commit']
         research = Path(os.environ.get('UNIXNU_RESEARCH', REPO / 'unixnu-research'))
         legacy = Path.home() / 'Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research'
         for root in (research, legacy):

@@ -399,7 +399,7 @@ def tiny_adt():
 
 
 def test_userland_visibility():
-    patch, = (DEVICE / 'patches/k27').glob('0076-*.patch')
+    patch, = (DEVICE / 'k27/patches/k27').glob('0076-*.patch')
     text = patch.read_bytes()
     assert b'sysctl_io_string(req, PE_boot_args(), 0, 0, NULL)' in text
     assert b'SYSCTL_PROC(_kern, OID_AUTO, piano_bootargs,' in text

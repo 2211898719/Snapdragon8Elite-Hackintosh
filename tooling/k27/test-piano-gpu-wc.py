@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PATCH = ROOT / 'patches/k27/0077-k27-gpu-tier-normal-write-combining.patch'
+PATCH = ROOT / 'k27/patches/k27/0077-k27-gpu-tier-normal-write-combining.patch'
 HEADER = 'pmap_piano_gpu_wc.h'
 WINDOW = 0x8C0000000
 SLAB = 2 << 20
@@ -93,7 +93,7 @@ def main():
     assert 'piano_gpu_wc_mode(PE_boot_args())' in pmap
     header = ''.join(line[1:] for line in header.splitlines(keepends=True) if line.startswith('+'))
     bounds = re.findall(r'{(0x\w+)ULL, (0x\w+)ULL}', header)
-    shared = (ROOT / 'package/include/PianoExtraRam.h').read_text()
+    shared = (ROOT / 'drivers/include/PianoExtraRam.h').read_text()
     assert bounds == re.findall(r'{(0x\w+)ull, (0x\w+)ull, Region1, UseGpu,', shared)
     with tempfile.TemporaryDirectory(prefix='piano-gpu-wc-') as scratch:
         scratch = Path(scratch)

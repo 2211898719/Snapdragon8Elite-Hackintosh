@@ -48,7 +48,7 @@ ESTIMATED_SECONDS = {
     CAMERA_HOST_TESTS: 220,
     'tooling/k27/test-cs-native4k.sh': 210,
 }
-SANITIZED_SHELL_SUITES = {'package/common/tests/run.sh', 'package/include/tests/run.sh'}
+SANITIZED_SHELL_SUITES = {'drivers/common/tests/run.sh', 'drivers/include/tests/run.sh'}
 TIMEOUT = int(os.environ.get('SELFTEST_TIMEOUT', '600'))
 PY_RE = re.compile(r'(^|/)(test[-_][^/]*\.py|run-[^/]*(?:tests?|-host)\.py)$')
 SH_RE = re.compile(r'(^|/)(test-[^/]*\.sh|run-tests\.sh|run-[^/]*-host\.sh|tests/run\.sh)$')
@@ -92,7 +92,7 @@ def build_line(path):
 def collect(only, skips):
     tests, unrunnable = [], []
     for p in tracked():
-        if not p.startswith(('package/', 'tooling/', 'firmware/', 'scripts/')):
+        if not p.startswith(('drivers/', 'tooling/', 'firmware/', 'scripts/')):
             continue
         if only and not any(pattern in p for pattern in only):
             continue

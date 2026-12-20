@@ -394,7 +394,7 @@ class Scripts(unittest.TestCase):
                                      capture_output=True, text=True, timeout=30)
             self.assertEqual(unknown.returncode, 2, unknown.stderr)
             self.assertIn('unknown pin(s)', unknown.stderr)
-        pins = repo_manifest.load_manifest(D / 'unixnu.lock')['pin']
+        pins = repo_manifest.load_manifest(D / 'configs/unixnu.lock')['pin']
         expected_checkouts = {'UniXNU': 'UniXNU', 'Mu-Silicium': 'Mu-Silicium-piano',
                               'piano-uefi': 'piano-uefi-UniXNU-piano'}
         for name, checkout in expected_checkouts.items():

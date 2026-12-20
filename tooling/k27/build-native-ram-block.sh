@@ -5,6 +5,6 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-python3 "$D/tooling/k27/build-native-kext.py" NativeRamBlock "$D/package/NativeRamBlock/NativeRamBlock.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
-  -I "$D/package/NativeRamBlock" -I "$K/out/x12377/storage-abi/include" -I "$K/out/x12377/xnu-m/osfmk" \
+python3 "$D/tooling/k27/build-native-kext.py" NativeRamBlock "$D/drivers/NativeRamBlock/NativeRamBlock.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
+  -I "$D/drivers/NativeRamBlock" -I "$K/out/x12377/storage-abi/include" -I "$K/out/x12377/xnu-m/osfmk" \
   -D U:TARGET_OS_OSX -D TARGET_OS_OSX=1 --obj "${K27_OBJ:-k27-native-obj}"

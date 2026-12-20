@@ -21,7 +21,7 @@
 #                the compile recipes), K27_OBJ (default k27-native-obj), CXX (host compiler for the test, default c++)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-P=$D/package/PianoXhciHost; O=$D/out/native-kexts/PianoXhciHost
+P=$D/drivers/PianoXhciHost; O=$D/out/native-kexts/PianoXhciHost
 KC=${KC_BASE:-$D/out/inputs/k273/kc/kc273-mac17j.bin}
 mkdir -p "$O/host-tests"
 python3 "$D/tooling/k27/xhci-abi.py" self-test

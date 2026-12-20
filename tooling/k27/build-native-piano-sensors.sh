@@ -11,25 +11,25 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoSensors; O=$D/out/native-kexts/PianoSensors
+P=$D/drivers/PianoSensors; O=$D/out/native-kexts/PianoSensors
 mkdir -p "$O"
 python3 "$P/tests/run-host-tests.py" > "$O/host-tests.log" 2>&1 \
   || { tail -20 "$O/host-tests.log" >&2; echo "Error: PianoSensors host tests failed" >&2; exit 1; }
 tail -1 "$O/host-tests.log"
-python3 "$D/package/PianoAuto/tests/run-host-tests.py" --only c --only kernel > "$O/host-tests-auto.log" 2>&1 \
+python3 "$D/drivers/PianoAuto/tests/run-host-tests.py" --only c --only kernel > "$O/host-tests-auto.log" 2>&1 \
   || { tail -20 "$O/host-tests-auto.log" >&2; echo "Error: PianoAuto host tests failed" >&2; exit 1; }
 tail -1 "$O/host-tests-auto.log"
 # The copies stay byte for byte their originals (but for their provenance lines), which their owners never have to change.
 for f in FatVolume.c FatVolume.h; do
-  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/package/PianoPower/$f") > /dev/null \
+  diff <(tail -n +4 "$P/$f") <(tail -n +2 "$D/drivers/PianoPower/$f") > /dev/null \
     || { echo "Error: package/PianoSensors/$f has drifted from package/PianoPower/$f" >&2; exit 1; }
 done
-diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianosensors/namespace pianousb/') <(tail -n +2 "$D/package/PianoDwc3/SmmuStream.h") \
+diff <(tail -n +4 "$P/SmmuStream.h" | sed 's/namespace pianosensors/namespace pianousb/') <(tail -n +2 "$D/drivers/PianoDwc3/SmmuStream.h") \
   > /dev/null || { echo "Error: package/PianoSensors/SmmuStream.h has drifted from package/PianoDwc3/SmmuStream.h" >&2; exit 1; }
 python3 "$D/tooling/k27/build-native-kext.py" PianoSensors "$P/PianoSensors.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
   "$P/SensorsRpc.c" "$P/SensorsArena.c" "$P/SensorsPack.c" "$P/SensorsSsc.c" "$P/SensorsPb.c" "$P/SensorsClient.c" "$P/SensorsGuard.c" \
   "$P/SensorsPolicy.c" "$P/SensorsFixed.c" "$P/SensorsOrient.c" "$P/SensorsLoad.c" "$P/FatVolume.c" "$P/SensorsStream.c" "$P/SensorsAddon.c" \
-  "$D/package/PianoAuto/AutoStream.c" "$D/package/PianoAuto/AutoLight.c" -I "$P" -I "$D/package/PianoAuto" \
+  "$D/drivers/PianoAuto/AutoStream.c" "$D/drivers/PianoAuto/AutoLight.c" -I "$P" -I "$D/drivers/PianoAuto" \
   --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
 # PianoPower's client contract (PianoAdspContract.h) and NativeUfs's partition reader come from those kexts (libraries in

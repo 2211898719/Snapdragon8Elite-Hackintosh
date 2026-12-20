@@ -16,14 +16,14 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoThermal; O=$D/out/native-kexts/PianoThermal
+P=$D/drivers/PianoThermal; O=$D/out/native-kexts/PianoThermal
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/thermal_host.cpp" -o "$O/host-tests/thermal_host"
 "$O/host-tests/thermal_host" || { echo "Error: PianoThermal host tests failed" >&2; exit 1; }
-"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/adc_host.cpp" -o "$O/host-tests/adc_host"
+"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/adc_host.cpp" -o "$O/host-tests/adc_host"
 "$O/host-tests/adc_host" || { echo "Error: PianoThermal ADC host tests failed" >&2; exit 1; }
 # piano-thermal-irq (TsensIrq.h, PianoThermalIrq.cpp): PianoIrq.h's guards, then the uplow interrupt against a controller model
-"$D/package/common/tests/run.sh" >&2
+"$D/drivers/common/tests/run.sh" >&2
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/uplow_host.cpp" -o "$O/host-tests/uplow_host"
 "$O/host-tests/uplow_host" || { echo "Error: PianoThermal uplow interrupt host tests failed" >&2; exit 1; }
 DTB=${PIANO_DTB:-$D/out/inputs/piano-boot.dtb}

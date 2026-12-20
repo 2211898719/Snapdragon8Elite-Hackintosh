@@ -4,5 +4,5 @@
 # tooling/k27/kext/PianoUsbHostStandIn.json. Linked only with PIANO_USBHOST_STACK=1 (tooling/k27/build-native-image.sh).
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-python3 "$D/tooling/k27/build-native-kext.py" PianoUsbHostStandIn "$D/package/PianoUsbHostStandIn/PianoUsbHostStandIn.cpp" \
+python3 "$D/tooling/k27/build-native-kext.py" PianoUsbHostStandIn "$D/drivers/PianoUsbHostStandIn/PianoUsbHostStandIn.cpp" \
   "$D/tooling/k27/NativeKextGlue.cpp" --obj "${K27_OBJ:-k27-native-obj}"

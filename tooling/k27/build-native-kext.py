@@ -57,7 +57,7 @@ for source in args.sources:
     for include in args.includes:
         command += ['-I', include]
     # The headers several drivers share (PianoPowerContract.h: the power contract, docs/power.md §4), after the driver's own.
-    command += ['-I', str(PIANO / 'package/include')]
+    command += ['-I', str(PIANO / 'drivers/include')]
     # The kext's name, for the shared protocols that tag their holder with it (PianoSpmi.h: the SPMI lock's owner word).
     command += [f'-DPIANO_KEXT_NAME="{args.name}"']
     for define in args.defines:

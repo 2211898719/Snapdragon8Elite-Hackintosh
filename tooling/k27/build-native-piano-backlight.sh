@@ -9,7 +9,7 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoBacklight; O=$D/out/native-kexts/PianoBacklight
+P=$D/drivers/PianoBacklight; O=$D/out/native-kexts/PianoBacklight
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/backlight_host.cpp" -o "$O/host-tests/backlight_host"
 "$O/host-tests/backlight_host" || { echo "Error: PianoBacklight host tests failed" >&2; exit 1; }

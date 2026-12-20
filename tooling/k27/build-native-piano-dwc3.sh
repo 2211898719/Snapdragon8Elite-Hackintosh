@@ -15,11 +15,11 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 HID=$K/out/x12377/inc-hid NET=$K/out/x12377/inc-net-piano
 [ -f "$HID/IOKit/hid/IOHIDDevice.h" ] || { echo "Error: no IOKit/hid headers at $HID" >&2; exit 1; }
 [ -f "$NET/IOKit/network/IOEthernetController.h" ] || { echo "Error: no IOKit/network headers at $NET" >&2; exit 1; }
-"$D/package/common/tests/run.sh"      # PianoIrq.h: the interrupt helpers' facts and state machines
-"$D/package/PianoDwc3/tests/run.sh"   # host tests: gadget core (+ NCM), NTB16, TX FIFO plan, SMMU planner, input parser, wait tiers
-python3 "$D/tooling/k27/build-native-kext.py" PianoDwc3 "$D/package/PianoDwc3/PianoDwc3.cpp" "$D/package/PianoDwc3/PianoUsbNet.cpp" \
+"$D/drivers/common/tests/run.sh"      # PianoIrq.h: the interrupt helpers' facts and state machines
+"$D/drivers/PianoDwc3/tests/run.sh"   # host tests: gadget core (+ NCM), NTB16, TX FIFO plan, SMMU planner, input parser, wait tiers
+python3 "$D/tooling/k27/build-native-kext.py" PianoDwc3 "$D/drivers/PianoDwc3/PianoDwc3.cpp" "$D/drivers/PianoDwc3/PianoUsbNet.cpp" \
   "$D/tooling/k27/NativeKextGlue.cpp" \
-  -I "$D/package/PianoDwc3" -I "$D/package/PianoKeyboard" -I "$D/package/PianoBacklight" -I "$D/package/PianoBluetooth" -I "$D/package/PianoPower" \
+  -I "$D/drivers/PianoDwc3" -I "$D/drivers/PianoKeyboard" -I "$D/drivers/PianoBacklight" -I "$D/drivers/PianoBluetooth" -I "$D/drivers/PianoPower" \
   -I "$HID" -I "$NET" -I "$K/out/x12377/inc-gfx" -I "$K/out/x12377/storage-abi/include" \
   -D U:TARGET_OS_OSX -D TARGET_OS_OSX=1 --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}

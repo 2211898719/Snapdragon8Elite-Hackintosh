@@ -13,7 +13,7 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
 KC_BASE=${KC_BASE:-$K/out/kc/kc27.bin}
 export PATH="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}:$PATH"
-P=$D/package/NativeGopDisplay; O=$D/out/native-kexts/NativeGopDisplay
+P=$D/drivers/NativeGopDisplay; O=$D/out/native-kexts/NativeGopDisplay
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/gop_host.cpp" -o "$O/host-tests/gop_host"
 "$O/host-tests/gop_host" || { echo "Error: NativeGopDisplay host tests failed" >&2; exit 1; }
@@ -44,5 +44,5 @@ if [ ! -f "$CACHE/IOMobileFramebufferABI.h" ] || [ ! -f "$CACHE/abi" ]; then
     echo $ABI > "$CACHE/abi"
   fi
 fi
-python3 "$D/tooling/k27/build-native-kext.py" NativeGopDisplay "$D/package/NativeGopDisplay/NativeGopDisplay.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
+python3 "$D/tooling/k27/build-native-kext.py" NativeGopDisplay "$D/drivers/NativeGopDisplay/NativeGopDisplay.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
   -I "$CACHE" -D "NATIVE_GOP_IOMFB_ABI=$(cat "$CACHE/abi")" --obj "${K27_OBJ:-k27-native-obj}"

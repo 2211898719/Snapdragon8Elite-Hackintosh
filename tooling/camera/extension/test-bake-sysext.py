@@ -40,7 +40,7 @@ def archive(value):
 
 
 def fixture(root):
-    capture, package = root / 'capture', root / 'package'
+    capture, package = root / 'capture', root / 'drivers'
     capture.mkdir()
     bundle = package / bake.ORIGIN.removeprefix('/Applications/')
     (bundle / 'Contents/MacOS').mkdir(parents=True)

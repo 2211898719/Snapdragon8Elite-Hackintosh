@@ -16,7 +16,7 @@
 #   environment: CC (default xcrun clang), PIANO_MICNS_WAV (optional: a recording, mono 16-bit 24/48 kHz, through micns_host --wav)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-P=$D/package/PianoMicNS; R=$P/third_party/rnnoise; A=$D/package/PianoAudio
+P=$D/drivers/PianoMicNS; R=$P/third_party/rnnoise; A=$D/drivers/PianoAudio
 O=$D/out/piano-micns; T=$O/host-tests; B=$O/PianoMicNS.driver
 CC=${CC:-xcrun clang}
 rm -rf "$O"; mkdir -p "$T" "$O/obj"

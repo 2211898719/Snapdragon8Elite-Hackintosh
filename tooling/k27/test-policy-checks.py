@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE.parents[1] / 'patches/k27'
+PATCHES = HERE.parents[1] / 'k27/patches/k27'
 
 
 class PolicyChecks(unittest.TestCase):
@@ -38,7 +38,7 @@ class PolicyChecks(unittest.TestCase):
             for name in ('test-piano-pm.sh', 'check-policy-header.py'):
                 shutil.copyfile(HERE / name, k27 / name)
             shutil.copytree(HERE / 'piano-pm', k27 / 'piano-pm')
-            patches = root / 'patches/k27'
+            patches = root / 'k27/patches/k27'
             patches.mkdir(parents=True)
             for prefix in ('0061', '0064'):
                 patch, = PATCHES.glob(f'{prefix}-*.patch')

@@ -10,7 +10,7 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 DEST=${1:?usage: fetch-k27-tree.sh DEST [LOCK]}
-LOCK=${2:-$D/unixnu.lock}
+LOCK=${2:-$D/configs/unixnu.lock}
 pins=$(python3 - "$D/scripts" "$LOCK" <<'PY'
 import sys
 

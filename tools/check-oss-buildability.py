@@ -96,6 +96,37 @@ def check_clean_tree(tree_root: Path) -> list[str]:
         if "'darwin'" not in ptxt or "tu-darwin-abi-dir" not in ptxt:
             errors.append("Mesa patch missing hard anchor 'darwin' / 'tu-darwin-abi-dir' (meson.options)")
 
+
+    # 3b. No HTML anti-bot/Anubis pollution in any .patch file
+    for pfile in sorted(tree_root.rglob("*.patch")):
+        pt = pfile.read_text(errors="replace").lower()
+        if "<!doctype html" in pt or "making sure you" in pt:
+            errors.append(f"HTML anti-bot pollution in patch: {pfile.relative_to(tree_root).as_posix()}")
+
+    # 3c. No stale pre-monorepo paths ($D/package/, root unixnu.lock/board.toml, $D/patches/k27) in tooling/ & scripts/
+    stale_re = re.compile(r'\$D/package/|["\x27]package/|\$D/unixnu\.lock|\$D/board\.toml|\$D/patches/k27')
+    for base_name in ("tooling", "scripts"):
+        bdir = tree_root / base_name
+        if not bdir.is_dir():
+            continue
+        for sf in sorted(bdir.rglob("*")):
+            if not sf.is_file() or sf.suffix in (".pyc", ".png", ".jpg", ".webp"):
+                continue
+            for ln, line in enumerate(sf.read_text(errors="replace").splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                if stale_re.search(line):
+                    errors.append(f"STALE monorepo path: {sf.relative_to(tree_root).as_posix()}:{ln}")
+                    break
+
+    # 3d. build-native-standin.sh must compile KeyStoreStandIn.cpp and SepManagerStandIn.cpp
+    standin_sh = tree_root / "tooling/k27/build-native-standin.sh"
+    if standin_sh.is_file():
+        stxt = standin_sh.read_text(errors="replace")
+        for req_cpp in ("KeyStoreStandIn.cpp", "SepManagerStandIn.cpp"):
+            if req_cpp not in stxt:
+                errors.append(f"build-native-standin.sh missing {req_cpp}")
+
     # 4. Forbidden binaries, >2 MiB files, and leaks across the entire clean export
     for path in sorted(tree_root.rglob("*")):
         if not path.is_file():

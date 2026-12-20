@@ -22,7 +22,7 @@ done
 # changes, so EDK II rebuilds it only then); the shared checkout itself stays the pin of unixnu.lock.
 if [ -d "$R/DarwinBoot/.git" ]; then
   db=$D/out/deps/DarwinBoot
-  pin=$(python3 -I -B - "$D/scripts" "$D/unixnu.lock" <<'PY'
+  pin=$(python3 -I -B - "$D/scripts" "$D/configs/unixnu.lock" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[1])

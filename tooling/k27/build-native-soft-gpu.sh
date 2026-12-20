@@ -11,7 +11,7 @@ GFX=$D/out/k27/inc-gfx   # IOKit/graphics alone, so no other Kernel.framework he
 mkdir -p "$GFX/IOKit"
 ln -sfn "$SDK/System/Library/Frameworks/Kernel.framework/Headers/IOKit/graphics" "$GFX/IOKit/graphics"
 [ -f "$GFX/IOKit/graphics/IOAccelerator.h" ] || { echo "no IOKit/graphics/IOAccelerator.h in $SDK" >&2; exit 1; }
-python3 "$D/tooling/k27/build-native-kext.py" NativeSoftGpu "$D/package/NativeSoftGpu/NativeSoftGpu.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
+python3 "$D/tooling/k27/build-native-kext.py" NativeSoftGpu "$D/drivers/NativeSoftGpu/NativeSoftGpu.cpp" "$D/tooling/k27/NativeKextGlue.cpp" \
   -I "$GFX" --obj "${K27_OBJ:-k27-native-obj}"
 mkdir -p "$D/out/k27/kext"
 sed "s#@OUT@#$D/out#" "$D/tooling/k27/kext/NativeSoftGpu.json" > "$D/out/k27/kext/NativeSoftGpu.json"

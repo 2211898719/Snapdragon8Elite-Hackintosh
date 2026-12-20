@@ -7,10 +7,10 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
-P=$D/package/PianoIR; O=$D/out/native-kexts/PianoIR
-INC=(-I "$P" -I "$D/package/PianoTouch" -I "$D/package/PianoDwc3" -I "$D/package/include")
+P=$D/drivers/PianoIR; O=$D/out/native-kexts/PianoIR
+INC=(-I "$P" -I "$D/drivers/PianoTouch" -I "$D/drivers/PianoDwc3" -I "$D/drivers/include")
 bash "$P/tests/run-ir-host.sh" --out "$O/host-tests" || { echo "Error: PianoIR host tests failed" >&2; exit 1; }
-python3 "$D/tooling/k27/build-native-kext.py" PianoIR "$P/PianoIR.cpp" "$D/package/PianoTouch/GeniSpi.c" "$D/tooling/k27/NativeKextGlue.cpp" \
+python3 "$D/tooling/k27/build-native-kext.py" PianoIR "$P/PianoIR.cpp" "$D/drivers/PianoTouch/GeniSpi.c" "$D/tooling/k27/NativeKextGlue.cpp" \
   "${INC[@]}" --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
 if [ -f "$KERNEL" ] || [ -n "${K27_KERNEL:-}" ]; then

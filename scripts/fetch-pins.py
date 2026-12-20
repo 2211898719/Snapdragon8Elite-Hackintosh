@@ -163,7 +163,7 @@ def main():
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--verify", action="store_true", help="fetch each pinned commit without a checkout (blobs left out)")
     mode.add_argument("--outdated", action="store_true", help="report pins behind their upstream branch")
-    ap.add_argument("--lock", default=os.path.join(REPO, "unixnu.lock"))
+    ap.add_argument("--lock", default=os.path.join(REPO, "configs/unixnu.lock"))
     args = ap.parse_args()
     root = os.environ.get("UNIXNU_RESEARCH", os.path.join(os.getcwd(), "unixnu-research"))
     try:

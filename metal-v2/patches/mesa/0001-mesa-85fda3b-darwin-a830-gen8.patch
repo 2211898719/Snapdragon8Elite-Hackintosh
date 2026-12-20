@@ -1287,20 +1287,10 @@ index d748039..49d291b 100644
  tu_autotune::end_renderpass(struct tu_cmd_buffer *cmd, struct tu_cs *cs, rp_ctx_t rp_ctx)
  {
 diff --git a/src/freedreno/vulkan/tu_builtin_cache.cc b/src/freedreno/vulkan/tu_builtin_cache.cc
-index bd4f05a..1251f35 100644
---- a/src/freedreno/vulkan/tu_builtin_cache.cc
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_builtin_cache.cc
-@@ -1,81 +1,259 @@
--<!doctype html><html lang="en"><head><title>Making sure you&#39;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.27.0"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
--        body,
--        html {
--            height: 100%;
--            display: flex;
--            justify-content: center;
--            align-items: center;
--            margin-left: auto;
--            margin-right: auto;
--        }
+@@ -0,0 +1,259 @@
 +/* SPDX-License-Identifier: MIT */
 +/* Driver-owned, build-time embedded builtin variants. This is not a general
 + * untrusted shader import API. Pack generation must use this exact compiler
@@ -1314,32 +1304,15 @@ index bd4f05a..1251f35 100644
 +#include "ir3/ir3_shader.h"
 +#include "util/blob.h"
 +#include "util/mesa-blake3.h"
- 
--        .centered-div {
--            text-align: center;
--        }
++
 +#ifdef TU_BUILTIN_PACK_HEADER
 +#include TU_BUILTIN_PACK_HEADER
 +#endif
- 
--        #status {
--            font-variant-numeric: tabular-nums;
--        }
++
 +static constexpr unsigned variant_count = GLOBAL_SH_COUNT + 2;
 +static constexpr size_t max_pack_size = 4 * 1024 * 1024;
 +static constexpr size_t max_variant_size = 256 * 1024;
- 
--        #progress {
--            display: none;
--            width: 90%;
--            width: min(20rem, 90%);
--            height: 2rem;
--            border-radius: 1rem;
--            overflow: hidden;
--            margin: 1rem 0 2rem;
--            outline-offset: 2px;
--            outline: #b16286 solid 4px;
--        }
++
 +static void
 +identity(struct tu_device *dev, struct blob *out)
 +{
@@ -1364,27 +1337,13 @@ index bd4f05a..1251f35 100644
 +   blob_write_uint32(out, o->bindless_fb_read_slot);
 +   blob_write_uint64(out, o->uche_trap_base);
 +}
- 
--        .bar-inner {
--            background-color: #b16286;
--            height: 100%;
--            width: 0;
--            transition: width 0.25s ease-in;
--        }
--    	</style><script id="anubis_version" type="application/json">"v1.27.0"
--</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":2},"challenge":{"issuedAt":"2026-12-20T07:23:45.032187672Z","metadata":{"User-Agent":"Mozilla/5.0","X-Real-Ip":"216.227.169.73"},"id":"01a29255-c808-72c5-94fc-ee0a2c47f2c1","method":"fast","randomData":"34fe4169a7d7edfccb6b0e45baf8ac2eb7613e5d04a10404fe9c3b5989261deb78b811a56dd381067a0a5c1975b20c8757a843b67341faf4e0df3749d38a3d68","policyRuleHash":"ac980f49c4d35fab","difficulty":2,"spent":false}}
--</script><script id="anubis_base_prefix" type="application/json">""
--</script><script id="anubis_public_url" type="application/json">""
--</script></head><body id="top"><script type="ignore"><a href="/.within.website/x/cmd/anubis/api/honeypot/3a7d284f-acd6-4d5c-a7e6-6054d3594f32/init">Don't click me</a></script><main><h1 id="title" class="centered-div">Making sure you&#39;re not a bot!</h1><div class="centered-div"><img id="image" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.27.0"> <img style="display:none;" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/happy.webp?cacheBuster=v1.27.0"><p id="status">Loading...</p><p id="anubis-script-error" style="display:none;">Anubis could not load its JavaScript. The server may be overloaded. Please reload the page to try again.</p><script id="anubis-main" defer type="module" src="/.within.website/x/cmd/anubis/static/js/main.mjs?cacheBuster=v1.27.0"></script><script>/*
--@licstart  The following is the entire license notice for the
--JavaScript code in this page.
++
 +static bool
 +available(const struct blob_reader *in, size_t bytes)
 +{
 +   return !in->overrun && bytes <= (size_t)(in->end - in->current);
 +}
- 
--Copyright (c) 2026 Xe Iaso <xe.iaso@techaro.lol>
++
 +/* Read only after bounding the record and every allocation. Unlike the
 + * general IR3 disk-cache reader, failure is checked before dereferencing an
 + * allocation, and no allocation size is taken from an unchecked short blob. */
@@ -1462,13 +1421,7 @@ index bd4f05a..1251f35 100644
 +   }
 +   return v;
 +}
- 
--Permission is hereby granted, free of charge, to any person obtaining a copy
--of this software and associated documentation files (the "Software"), to deal
--in the Software without restriction, including without limitation the rights
--to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
--copies of the Software, and to permit persons to whom the Software is
--furnished to do so, subject to the following conditions:
++
 +static bool
 +decode(struct tu_device *dev, const void *data, size_t size, void *owner,
 +       struct ir3_shader_variant **variants)
@@ -1510,9 +1463,7 @@ index bd4f05a..1251f35 100644
 +   return words <= ARRAY_SIZE(((struct tu6_global *)0)->shaders) &&
 +          !in.overrun && in.current == in.end;
 +}
- 
--The above copyright notice and this permission notice shall be included in
--all copies or substantial portions of the Software.
++
 +VkResult
 +tu_builtin_pack_load(struct tu_device *dev)
 +{
@@ -1530,14 +1481,7 @@ index bd4f05a..1251f35 100644
 +#endif
 +   return VK_SUCCESS;
 +}
- 
--THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
--IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
--FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
--AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
--LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
--OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
--THE SOFTWARE.
++
 +/* Explicit offline tool interfaces. They never load a pack into a running
 + * device, replace a shader, submit commands, or change Vulkan feature reports. */
 +extern "C" __attribute__((visibility("default"))) VkResult
@@ -1591,24 +1535,7 @@ index bd4f05a..1251f35 100644
 +   blob_finish(&out);
 +   return result;
 +}
- 
--@licend  The above is the entire license notice
--for the JavaScript code in this page.
--
--## Rationale
--
--This script catches `main.mjs` failing to load and re-injects it with
--jittered exponential backoff.
--
--Without this any failures loading `main.mjs` leaves the challenge page
--sitting on the "Loading..." message forever with no error messaging
--outside of the browser console, which is unavailable on mobile browsers.
--
--Disable loading this script at your peril. You have been warned.
--*/
--(()=>{var f=(e,t=750,n=1e4)=>Math.random()*Math.min(n,t*Math.pow(e,2));var d=(e,t={},n=[])=>{let s=typeof e=="function"?e(t):Object.assign(document.createElement(e),t);return Array.isArray(n)||(n=[n]),s.append(...n),s};var i=e=>document.getElementById(e);var _=e=>e.map(i);(()=>{let e=i("anubis-main");if(!e){console.debug("can't find anubis main.mjs element via ID `anubis-main`, bailing");return}let t=e.getAttribute("src");if(!t){console.debug("can't find src attribute of script element `anubis-main`, bailing");return}let n=t.indexOf("?")===-1?"?":"&",s=4,E=750,A=1e4,c=1e4,a=0,l=0,u=()=>window.__anubisBooted===!0,p=()=>{let r=_(["anubis-script-error","status","progress"]);if(r.filter(D=>D==null).length!==0){console.debug("missing one of the following elements: anubis-script-error, status, progress. cannot proceed, bailing.");return}let[o,M,T]=r;o.style.display="block",M.style.display="none",T.style.display="none"},m=r=>()=>{if(u()||r!==l)return;if(l++,a++,a>s){p();return}let o=f(a,E,A);setTimeout(y,o)},y=()=>{if(u())return;let r=m(l),o=d("script",{async:!0,type:"module",src:t+n+"anubisRetry="+a,onerror:r});document.head.appendChild(o),setTimeout(r,c)},b=m(0);e.onerror=b,setTimeout(b,c)})();})();
--</script><div id="progress" role="progressbar" aria-labelledby="status"><div class="bar-inner"></div></div><details><p>You are seeing this because the administrator of this website has set up Anubis to protect the server against the scourge of AI companies aggressively scraping websites. This can and does cause downtime for the websites, which makes their resources inaccessible for everyone.</p><p>Anubis is a compromise. Anubis uses a Proof-of-Work scheme in the vein of Hashcash, a proposed proof-of-work scheme for reducing email spam. The idea is that at individual scales the additional load is ignorable, but at mass scraper levels it adds up and makes scraping much more expensive.</p><p>Ultimately, this is a placeholder solution so that more time can be spent on fingerprinting and identifying headless browsers (EG: via how they do font rendering) so that the challenge proof of work page doesn&#39;t need to be presented to users that are much more likely to be legitimate.</p><p>Please note that Anubis requires the use of modern JavaScript features that plugins like JShelter will disable. Please disable JShelter or other such plugins for this domain.</p></details><noscript><p>Sadly, you must enable JavaScript to get past this challenge. This is required because AI companies have changed the social contract around how website hosting works. A no-JS solution is a work-in-progress.</p></noscript><div id="testarea"></div></div><footer><div class="centered-div"><p>Protected by <a href="https://github.com/TecharoHQ/anubis">Anubis</a> From <a href="https://techaro.lol">Techaro</a>. Made with ❤️ in 🇨🇦.</p><p>Mascot design by <a href="https://bsky.app/profile/celphase.bsky.social">CELPHASE</a>.</p><p>This website is running Anubis version <code>v1.27.0</code>.</p></div></footer></main></body></html>
-\ No newline at end of file
++
 +extern "C" __attribute__((visibility("default"))) VkResult
 +tu_validate_builtin_shader_pack(VkDevice handle, size_t size, const void *data)
 +{
@@ -1624,92 +1551,10 @@ index bd4f05a..1251f35 100644
 +   return valid ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
 +}
 diff --git a/src/freedreno/vulkan/tu_builtin_cache.h b/src/freedreno/vulkan/tu_builtin_cache.h
-index 4755982..74e97e6 100644
---- a/src/freedreno/vulkan/tu_builtin_cache.h
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_builtin_cache.h
-@@ -1,81 +1,8 @@
--<!doctype html><html lang="en"><head><title>Making sure you&#39;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.27.0"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
--        body,
--        html {
--            height: 100%;
--            display: flex;
--            justify-content: center;
--            align-items: center;
--            margin-left: auto;
--            margin-right: auto;
--        }
--
--        .centered-div {
--            text-align: center;
--        }
--
--        #status {
--            font-variant-numeric: tabular-nums;
--        }
--
--        #progress {
--            display: none;
--            width: 90%;
--            width: min(20rem, 90%);
--            height: 2rem;
--            border-radius: 1rem;
--            overflow: hidden;
--            margin: 1rem 0 2rem;
--            outline-offset: 2px;
--            outline: #b16286 solid 4px;
--        }
--
--        .bar-inner {
--            background-color: #b16286;
--            height: 100%;
--            width: 0;
--            transition: width 0.25s ease-in;
--        }
--    	</style><script id="anubis_version" type="application/json">"v1.27.0"
--</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":2},"challenge":{"issuedAt":"2026-12-20T07:23:44.41577213Z","metadata":{"User-Agent":"Mozilla/5.0","X-Real-Ip":"216.227.169.73"},"id":"01a29255-c59f-7bb9-a9c6-154b7ea85f5d","method":"fast","randomData":"ef216044a6b6af0fba873dba6eb58a2917bfc313acbe091a776a3358877741ab0f0073ca08a124d07120b5da67ab3ccb35e0bbbe761fb34a02ebb202fb99f8d0","policyRuleHash":"ac980f49c4d35fab","difficulty":2,"spent":false}}
--</script><script id="anubis_base_prefix" type="application/json">""
--</script><script id="anubis_public_url" type="application/json">""
--</script></head><body id="top"><script type="ignore"><a href="/.within.website/x/cmd/anubis/api/honeypot/181599b0-89a3-48a6-ba48-3151e7c478f8/init">Don't click me</a></script><main><h1 id="title" class="centered-div">Making sure you&#39;re not a bot!</h1><div class="centered-div"><img id="image" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.27.0"> <img style="display:none;" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/happy.webp?cacheBuster=v1.27.0"><p id="status">Loading...</p><p id="anubis-script-error" style="display:none;">Anubis could not load its JavaScript. The server may be overloaded. Please reload the page to try again.</p><script id="anubis-main" defer type="module" src="/.within.website/x/cmd/anubis/static/js/main.mjs?cacheBuster=v1.27.0"></script><script>/*
--@licstart  The following is the entire license notice for the
--JavaScript code in this page.
--
--Copyright (c) 2026 Xe Iaso <xe.iaso@techaro.lol>
--
--Permission is hereby granted, free of charge, to any person obtaining a copy
--of this software and associated documentation files (the "Software"), to deal
--in the Software without restriction, including without limitation the rights
--to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
--copies of the Software, and to permit persons to whom the Software is
--furnished to do so, subject to the following conditions:
--
--The above copyright notice and this permission notice shall be included in
--all copies or substantial portions of the Software.
--
--THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
--IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
--FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
--AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
--LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
--OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
--THE SOFTWARE.
--
--@licend  The above is the entire license notice
--for the JavaScript code in this page.
--
--## Rationale
--
--This script catches `main.mjs` failing to load and re-injects it with
--jittered exponential backoff.
--
--Without this any failures loading `main.mjs` leaves the challenge page
--sitting on the "Loading..." message forever with no error messaging
--outside of the browser console, which is unavailable on mobile browsers.
--
--Disable loading this script at your peril. You have been warned.
--*/
--(()=>{var f=(e,t=750,n=1e4)=>Math.random()*Math.min(n,t*Math.pow(e,2));var d=(e,t={},n=[])=>{let s=typeof e=="function"?e(t):Object.assign(document.createElement(e),t);return Array.isArray(n)||(n=[n]),s.append(...n),s};var i=e=>document.getElementById(e);var _=e=>e.map(i);(()=>{let e=i("anubis-main");if(!e){console.debug("can't find anubis main.mjs element via ID `anubis-main`, bailing");return}let t=e.getAttribute("src");if(!t){console.debug("can't find src attribute of script element `anubis-main`, bailing");return}let n=t.indexOf("?")===-1?"?":"&",s=4,E=750,A=1e4,c=1e4,a=0,l=0,u=()=>window.__anubisBooted===!0,p=()=>{let r=_(["anubis-script-error","status","progress"]);if(r.filter(D=>D==null).length!==0){console.debug("missing one of the following elements: anubis-script-error, status, progress. cannot proceed, bailing.");return}let[o,M,T]=r;o.style.display="block",M.style.display="none",T.style.display="none"},m=r=>()=>{if(u()||r!==l)return;if(l++,a++,a>s){p();return}let o=f(a,E,A);setTimeout(y,o)},y=()=>{if(u())return;let r=m(l),o=d("script",{async:!0,type:"module",src:t+n+"anubisRetry="+a,onerror:r});document.head.appendChild(o),setTimeout(r,c)},b=m(0);e.onerror=b,setTimeout(b,c)})();})();
--</script><div id="progress" role="progressbar" aria-labelledby="status"><div class="bar-inner"></div></div><details><p>You are seeing this because the administrator of this website has set up Anubis to protect the server against the scourge of AI companies aggressively scraping websites. This can and does cause downtime for the websites, which makes their resources inaccessible for everyone.</p><p>Anubis is a compromise. Anubis uses a Proof-of-Work scheme in the vein of Hashcash, a proposed proof-of-work scheme for reducing email spam. The idea is that at individual scales the additional load is ignorable, but at mass scraper levels it adds up and makes scraping much more expensive.</p><p>Ultimately, this is a placeholder solution so that more time can be spent on fingerprinting and identifying headless browsers (EG: via how they do font rendering) so that the challenge proof of work page doesn&#39;t need to be presented to users that are much more likely to be legitimate.</p><p>Please note that Anubis requires the use of modern JavaScript features that plugins like JShelter will disable. Please disable JShelter or other such plugins for this domain.</p></details><noscript><p>Sadly, you must enable JavaScript to get past this challenge. This is required because AI companies have changed the social contract around how website hosting works. A no-JS solution is a work-in-progress.</p></noscript><div id="testarea"></div></div><footer><div class="centered-div"><p>Protected by <a href="https://github.com/TecharoHQ/anubis">Anubis</a> From <a href="https://techaro.lol">Techaro</a>. Made with ❤️ in 🇨🇦.</p><p>Mascot design by <a href="https://bsky.app/profile/celphase.bsky.social">CELPHASE</a>.</p><p>This website is running Anubis version <code>v1.27.0</code>.</p></div></footer></main></body></html>
-\ No newline at end of file
+@@ -0,0 +1,8 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef TU_BUILTIN_CACHE_H
 +#define TU_BUILTIN_CACHE_H
@@ -2881,92 +2726,10 @@ index ab27798..9c545c6 100644
     return VK_ERROR_INCOMPATIBLE_DRIVER;
  #endif
 diff --git a/src/freedreno/vulkan/tu_knl_darwin_virtgpu.h b/src/freedreno/vulkan/tu_knl_darwin_virtgpu.h
-index 443f280..fce1206 100644
---- a/src/freedreno/vulkan/tu_knl_darwin_virtgpu.h
+new file mode 100644
+--- /dev/null
 +++ b/src/freedreno/vulkan/tu_knl_darwin_virtgpu.h
-@@ -1,81 +1,27 @@
--<!doctype html><html lang="en"><head><title>Making sure you&#39;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.27.0"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
--        body,
--        html {
--            height: 100%;
--            display: flex;
--            justify-content: center;
--            align-items: center;
--            margin-left: auto;
--            margin-right: auto;
--        }
--
--        .centered-div {
--            text-align: center;
--        }
--
--        #status {
--            font-variant-numeric: tabular-nums;
--        }
--
--        #progress {
--            display: none;
--            width: 90%;
--            width: min(20rem, 90%);
--            height: 2rem;
--            border-radius: 1rem;
--            overflow: hidden;
--            margin: 1rem 0 2rem;
--            outline-offset: 2px;
--            outline: #b16286 solid 4px;
--        }
--
--        .bar-inner {
--            background-color: #b16286;
--            height: 100%;
--            width: 0;
--            transition: width 0.25s ease-in;
--        }
--    	</style><script id="anubis_version" type="application/json">"v1.27.0"
--</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":2},"challenge":{"issuedAt":"2026-12-20T07:23:44.560071812Z","metadata":{"User-Agent":"Mozilla/5.0","X-Real-Ip":"216.227.169.73"},"id":"01a29255-c630-7103-987c-e998b8f95b49","method":"fast","randomData":"444f1e0d0461828a83175ac10ad0f4337792aefd81e54255e0ac5efc12ab357eb44ea26c406fc0cb95a6e80b05ceced9047f4647002765c66358a82d65394cdc","policyRuleHash":"ac980f49c4d35fab","difficulty":2,"spent":false}}
--</script><script id="anubis_base_prefix" type="application/json">""
--</script><script id="anubis_public_url" type="application/json">""
--</script></head><body id="top"><script type="ignore"><a href="/.within.website/x/cmd/anubis/api/honeypot/02013206-49ac-4875-871b-ce4ccb1cb294/init">Don't click me</a></script><main><h1 id="title" class="centered-div">Making sure you&#39;re not a bot!</h1><div class="centered-div"><img id="image" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.27.0"> <img style="display:none;" style="width:100%;max-width:256px;" src="/.within.website/x/cmd/anubis/static/img/happy.webp?cacheBuster=v1.27.0"><p id="status">Loading...</p><p id="anubis-script-error" style="display:none;">Anubis could not load its JavaScript. The server may be overloaded. Please reload the page to try again.</p><script id="anubis-main" defer type="module" src="/.within.website/x/cmd/anubis/static/js/main.mjs?cacheBuster=v1.27.0"></script><script>/*
--@licstart  The following is the entire license notice for the
--JavaScript code in this page.
--
--Copyright (c) 2026 Xe Iaso <xe.iaso@techaro.lol>
--
--Permission is hereby granted, free of charge, to any person obtaining a copy
--of this software and associated documentation files (the "Software"), to deal
--in the Software without restriction, including without limitation the rights
--to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
--copies of the Software, and to permit persons to whom the Software is
--furnished to do so, subject to the following conditions:
--
--The above copyright notice and this permission notice shall be included in
--all copies or substantial portions of the Software.
--
--THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
--IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
--FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
--AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
--LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
--OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
--THE SOFTWARE.
--
--@licend  The above is the entire license notice
--for the JavaScript code in this page.
--
--## Rationale
--
--This script catches `main.mjs` failing to load and re-injects it with
--jittered exponential backoff.
--
--Without this any failures loading `main.mjs` leaves the challenge page
--sitting on the "Loading..." message forever with no error messaging
--outside of the browser console, which is unavailable on mobile browsers.
--
--Disable loading this script at your peril. You have been warned.
--*/
--(()=>{var f=(e,t=750,n=1e4)=>Math.random()*Math.min(n,t*Math.pow(e,2));var d=(e,t={},n=[])=>{let s=typeof e=="function"?e(t):Object.assign(document.createElement(e),t);return Array.isArray(n)||(n=[n]),s.append(...n),s};var i=e=>document.getElementById(e);var _=e=>e.map(i);(()=>{let e=i("anubis-main");if(!e){console.debug("can't find anubis main.mjs element via ID `anubis-main`, bailing");return}let t=e.getAttribute("src");if(!t){console.debug("can't find src attribute of script element `anubis-main`, bailing");return}let n=t.indexOf("?")===-1?"?":"&",s=4,E=750,A=1e4,c=1e4,a=0,l=0,u=()=>window.__anubisBooted===!0,p=()=>{let r=_(["anubis-script-error","status","progress"]);if(r.filter(D=>D==null).length!==0){console.debug("missing one of the following elements: anubis-script-error, status, progress. cannot proceed, bailing.");return}let[o,M,T]=r;o.style.display="block",M.style.display="none",T.style.display="none"},m=r=>()=>{if(u()||r!==l)return;if(l++,a++,a>s){p();return}let o=f(a,E,A);setTimeout(y,o)},y=()=>{if(u())return;let r=m(l),o=d("script",{async:!0,type:"module",src:t+n+"anubisRetry="+a,onerror:r});document.head.appendChild(o),setTimeout(r,c)},b=m(0);e.onerror=b,setTimeout(b,c)})();})();
--</script><div id="progress" role="progressbar" aria-labelledby="status"><div class="bar-inner"></div></div><details><p>You are seeing this because the administrator of this website has set up Anubis to protect the server against the scourge of AI companies aggressively scraping websites. This can and does cause downtime for the websites, which makes their resources inaccessible for everyone.</p><p>Anubis is a compromise. Anubis uses a Proof-of-Work scheme in the vein of Hashcash, a proposed proof-of-work scheme for reducing email spam. The idea is that at individual scales the additional load is ignorable, but at mass scraper levels it adds up and makes scraping much more expensive.</p><p>Ultimately, this is a placeholder solution so that more time can be spent on fingerprinting and identifying headless browsers (EG: via how they do font rendering) so that the challenge proof of work page doesn&#39;t need to be presented to users that are much more likely to be legitimate.</p><p>Please note that Anubis requires the use of modern JavaScript features that plugins like JShelter will disable. Please disable JShelter or other such plugins for this domain.</p></details><noscript><p>Sadly, you must enable JavaScript to get past this challenge. This is required because AI companies have changed the social contract around how website hosting works. A no-JS solution is a work-in-progress.</p></noscript><div id="testarea"></div></div><footer><div class="centered-div"><p>Protected by <a href="https://github.com/TecharoHQ/anubis">Anubis</a> From <a href="https://techaro.lol">Techaro</a>. Made with ❤️ in 🇨🇦.</p><p>Mascot design by <a href="https://bsky.app/profile/celphase.bsky.social">CELPHASE</a>.</p><p>This website is running Anubis version <code>v1.27.0</code>.</p></div></footer></main></body></html>
-\ No newline at end of file
+@@ -0,0 +1,27 @@
 +/*
 + * Turnip's Darwin backend over the guest's virtio GPU (tu_knl_darwin_virtgpu.cc): the NativeAdreno ABI methods tu_knl_darwin.cc
 + * calls, served by a DRM native context (NativeAdreno's virtgpu methods) in the msm protocol of the host's drm2kgsl.

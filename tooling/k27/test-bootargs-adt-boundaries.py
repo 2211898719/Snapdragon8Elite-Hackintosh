@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PATCHES = ROOT / 'patches/k27'
+PATCHES = ROOT / 'k27/patches/k27'
 OPT_IN = 'piano-long-boot-args=1'
 USB_SHELL = 'piano-usb-shell=1'
 SELECTOR = 'piano-boot-args=ram'
@@ -230,7 +230,7 @@ class PatchGuards(unittest.TestCase):
                 dest = root / relative
                 dest.parent.mkdir(parents=True)
                 shutil.copyfile(ROOT / relative, dest)
-            patch_dir = root / 'patches/k27'
+            patch_dir = root / 'k27/patches/k27'
             patch_dir.mkdir(parents=True)
             for number in ('0076', '0077'):
                 path, = PATCHES.glob(f'{number}-*.patch')

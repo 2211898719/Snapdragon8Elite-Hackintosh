@@ -19,7 +19,7 @@ def main():
     scratch = Path(sys.argv[1]).resolve()
     unixnu = scratch / 'UniXNU'
     kits = unixnu / 'kits'
-    lock = ROOT / 'unixnu.lock'
+    lock = ROOT / 'configs/unixnu.lock'
     pins = load_manifest(lock)['pin']
     fetch = subprocess.run([sys.executable, ROOT / 'scripts/fetch-pins.py', '--only', ','.join(KITS)],
                            env=dict(os.environ, UNIXNU_RESEARCH=str(kits), GIT_TERMINAL_PROMPT='0'))

@@ -111,7 +111,7 @@ def main():
                     '-o', str(dtb), str(DEVICE / 'dts/piano.dts')], check=True)
     if a.psci_method:
         subprocess.run(['fdtput', '-t', 's', str(dtb), '/psci', 'method', a.psci_method], check=True)
-    board = load_toml(DEVICE / 'board.toml')
+    board = load_toml(DEVICE / 'configs/board.toml')
     board.pop('adt', None)
     board.get('payload', {}).pop('adt', None)
     identity = a.identity if a.identity.is_absolute() else DEVICE / a.identity

@@ -41,14 +41,14 @@ class FetchTreeTests(unittest.TestCase):
             (repo / 'scripts').mkdir()
             for name in ('fetch-pins.py', 'repo_manifest.py'):
                 shutil.copyfile(ROOT / 'scripts' / name, repo / 'scripts' / name)
-            patches = repo / 'patches/k27-tree'
+            patches = repo / 'k27/patches/k27-tree'
             patches.mkdir(parents=True)
             (patches / '0001-fixture.patch').write_text(git('format-patch', '-1', '--stdout'))
             lock = root / 'fixture.lock'
 
             def pin(result):
                 lock.write_text(f'[pin."k27"]\ngit = {json.dumps(str(upstream))}\ncommit = "{base}"\n'
-                                f'patches = "patches/k27-tree"\ntree = "{result}"\n')
+                                f'patches = "k27/patches/k27-tree"\ntree = "{result}"\n')
 
             dest = root / 'destination parent/k27 tree'
             tools = root / 'bin'

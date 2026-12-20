@@ -6,10 +6,10 @@
 #   environment: CC / CXX (host compilers for the tests), MACOSX_MIN (deployment target, default 14.0)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-P=$D/package/PianoAuto; S=$D/package/PianoSensors; O=$D/out/piano-rotated
+P=$D/drivers/PianoAuto; S=$D/drivers/PianoSensors; O=$D/out/piano-rotated
 python3 "$P/tests/run-host-tests.py" >&2
 mkdir -p "$O"
-xcrun clang -arch arm64 -mmacosx-version-min="${MACOSX_MIN:-14.0}" -fobjc-arc -O2 -Wall -Wextra -Werror -I "$P" -I "$S" -I "$D/package/include" \
+xcrun clang -arch arm64 -mmacosx-version-min="${MACOSX_MIN:-14.0}" -fobjc-arc -O2 -Wall -Wextra -Werror -I "$P" -I "$S" -I "$D/drivers/include" \
   "$P/daemon/piano-rotated.m" "$P/AutoRotate.c" "$S/SensorsPolicy.c" "$S/SensorsOrient.c" "$S/SensorsFixed.c" \
   -framework Foundation -framework CoreGraphics -framework IOKit -o "$O/piano-rotated"
 cp "$P/daemon/com.unixnu.piano-rotated.plist" "$P/daemon/install-piano-rotated.sh" "$O/"

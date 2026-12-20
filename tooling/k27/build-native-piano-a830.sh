@@ -16,12 +16,12 @@
 #                SDK whose Kernel.framework has IOKit/graphics/IOAccelerator.h), PIANO_GPU_FW (the firmware source directory)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-P=$D/package/PianoA830; A=$P/adreno830; B=$P/board; K=$P/kits
+P=$D/drivers/PianoA830; A=$P/adreno830; B=$P/board; K=$P/kits
 O=$D/out/native-kexts/PianoA830
 . "$D/tooling/k27/k27-tree.sh"; K27=$PIANO_K27_TREE
 mkdir -p "$O" "$D/out/k27/kext"
 python3 "$D/tooling/k27/gen-piano-gpu-inputs.py" --check
-"$D/package/include/tests/run.sh" >&2   # PianoScmLock.h: the secure-call lock the board takes (docs/scm-lock.md)
+"$D/drivers/include/tests/run.sh" >&2   # PianoScmLock.h: the secure-call lock the board takes (docs/scm-lock.md)
 python3 "$D/tooling/k27/stage-piano-gpu-firmware.py" ${PIANO_GPU_NO_FIRMWARE:+--no-firmware}
 # PIANO_A830_HOST_TESTS: 1 always, 0 never, auto (default) when the driver sources, the kits or the test runner changed since the last
 # pass (out/native-kexts/PianoA830/host-tests/stamp): the image build links PianoA830 every time.
