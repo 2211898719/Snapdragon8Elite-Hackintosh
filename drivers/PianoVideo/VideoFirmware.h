@@ -3,16 +3,17 @@
 // and a secure-world model; tooling/k27/build-native-piano-video.sh also parses the owner's own file when it is on this Mac).
 //
 // Where the file comes from (docs/drivers/video.md section 12.2): the owner's vpu35_4v.mbn through the shared run-time firmware
-// loader (package/include/PianoFirmware.h, docs/kc-space.md §6) against the pin PianoVideo/vpu35_4v.mbn the build writes: from a
+// loader (drivers/include/PianoFirmware.h, docs/kc-space.md §6) against the pin PianoVideo/vpu35_4v.mbn the build writes: from a
 // RAM image's addon or the installed system's ESP (EFI/UniXNU/firmware/PianoVideo/vpu35_4v.mbn), staged by the build into the
 // ignored out/firmware/PianoVideo/ and placed by build-ram-images.py / build-esp.py; never in this repository. Not from odm_a: that
 // is a logical partition inside "super" (LP metadata) holding an EROFS image, which nothing native reads.
 //
 // The sequence (Linux iris_firmware.c iris_fw_load and drivers/soc/qcom/mdt_loader.c qcom_mdt_load as the specification):
-//   30 the file (the owner's fwRead)          31 the pin once more (the loader checked it): 2 409 160 bytes and its SHA-256
+//   30 the file (the owner's fwRead)          31 the pin once more (the loader checked it): one of the two verified
+//      vpu35_4v.mbn pins, 2 409 160 or 2 413 256 bytes and its SHA-256 (VideoHw.h kFirmwarePins)
 //   32 the image: an ELF with a hash segment, every loadable segment inside the 8 MiB carveout (relocatable: the span; fixed: the
 //      addresses)                              33 the metadata (headers + hash segment) in contiguous memory, cleaned to the PoC
-//   then, holding the kernel-wide secure-call lock once (package/include/PianoScmLock.h, tag VIDE) across all of it:
+//   then, holding the kernel-wide secure-call lock once (drivers/include/PianoScmLock.h, tag VIDE) across all of it:
 //   34 PAS init_image(9, metadata)  35 PAS mem_setup(9, 0x9c300000, span) (relocatable images)  36 the segments into the carveout
 //   (write-combined mapping, 8-byte stores, the memory-only tails zeroed)  37 PAS auth_and_reset(9)  38 MP_VIDEO_VAR (0x42000c08)
 //   with the content-protection ranges of iris_platform_vpu3x.c tz_cp_config_vpu3.
@@ -110,9 +111,9 @@ class Firmware {
   O &ops;
   FwState &st;
   int stopAt = 0;
-  // The pin (the kernel never changes it; the host tests point it at their synthetic image's own size and SHA-256).
-  uint64_t pinBytes = kFirmwareBytes;
-  const uint8_t *pinSha = kFirmwareSha256;
+  // The pins (the kernel never changes them; the host tests point them at their synthetic image's own size and SHA-256).
+  const FirmwarePin *pins = kFirmwarePins;
+  unsigned pinCount = kFirmwarePinCount;
 
   int fail(int stepNo, int error)
   {
@@ -148,12 +149,18 @@ class Firmware {
     auto &hw = ops.hw;
     hw.stage(kStepFwPin, "the pin: size and SHA-256");
     hw.sha256(bytes, size, st.sha);
-    const bool match = size == pinBytes && samePin(st.sha, pinSha);
-    st.pinOk = match ? 1 : -1;
+    int matched = -1;
+    for (unsigned i = 0; i < pinCount; ++i)
+      if (size == pins[i].bytes && samePin(st.sha, pins[i].sha256)) {
+        matched = static_cast<int>(i);
+        break;
+      }
+    st.pinOk = matched >= 0 ? 1 : -1;
     hw.note("firmware: %llu bytes, sha256 %02x%02x%02x%02x%02x%02x%02x%02x...: %s", (unsigned long long)size, st.sha[0], st.sha[1],
             st.sha[2], st.sha[3], st.sha[4], st.sha[5], st.sha[6], st.sha[7],
-            match ? "the pinned vpu35_4v.mbn (OS3.0.303.0)" : "NOT the pinned file (2409160 bytes, sha256 95c5882f...): refused");
-    if (!match) return fail(kStepFwPin, kErrFwPin);
+            matched >= 0 ? "the pinned vpu35_4v.mbn (a verified variant)"
+                         : "NOT the pinned file (2409160 bytes sha256 95c5882f... or 2413256 bytes sha256 299d8d85...): refused");
+    if (matched < 0) return fail(kStepFwPin, kErrFwPin);
     if (stopAt == kStepFwPin) return fail(kStepFwPin, kErrStopped);
     hw.stage(kStepFwParse, "the image's headers");
     MemFile f = {bytes, size};

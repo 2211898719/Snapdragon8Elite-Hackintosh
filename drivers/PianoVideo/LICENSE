@@ -53,7 +53,7 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------------------------------------------------------
-Sm8750Scm.c and Sm8750Scm.h are taken unchanged from Adreno830 (through package/PianoPower; UPSTREAM) under the MIT License;
+Sm8750Scm.c and Sm8750Scm.h are taken unchanged from Adreno830 (through drivers/PianoPower; UPSTREAM) under the MIT License;
 their SPDX header says so:
 
 MIT License

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo levels 2-4 (the ladder's V1-V3, docs/drivers/video.md sections 8 and 12) as one portable sequence over the owner's Hw:
 //   piano-video=2  V1: N power cycles (piano-video-cycles, default 1; the test plan's 20): on (VideoPower.h), the level 1 readout
 //                  with the gate open and its verdict, hold (piano-video-hold-ms), off; every cycle must pass
@@ -27,7 +28,7 @@
 #include "VideoSmmu.h"
 #include "VideoArena.h"
 #include "VideoSession.h"
-#include "VideoEncode.h"
+#include "VideoZeroCopy.h"
 
 namespace pianovideo {
 
@@ -40,10 +41,11 @@ struct Options {
   bool unload = false;                    // piano-video-unload (V3)
   int stop = 0;                           // piano-video-stop
   uint32_t mmcxFloor = kMmcxDisplayFloor; // piano-video-mmcx-floor
+  bool multiSession = false;
 };
 
-// V3's memory, the owner's: the UC region (kUcBytes) as 4 KiB physical pages and a write-combined CPU view; one zeroed scratch page;
-// the table's four contiguous 4 KiB pages and their cacheable CPU view.
+// V3's memory, the owner's: the UC region (kUcBytes) as 4 KiB physical pages and a cacheable coherent CPU view; one zeroed scratch
+// page; the table's contiguous 4 KiB pages and their cacheable CPU view.
 struct Dma {
   volatile uint32_t *uc = nullptr;
   uint64_t pages[vsmmu::kUcPages] = {};
@@ -52,7 +54,7 @@ struct Dma {
   uint64_t tablesPa = 0;
   void *owner = nullptr;   // the Hw's bookkeeping
   bool session = false;
-  uint32_t arenaBytes = session::kAvcArenaBytes;
+  uint32_t arenaBytes = 0;
   volatile uint8_t *arena = nullptr;
   uint64_t *arenaPages = nullptr; // CPU metadata owned with the prepared buffers, not KC static __DATA
 };
@@ -95,6 +97,7 @@ class Bringup {
   vsmmu::Plan plan;
   vsmmu::Routed routed;
   vsmmu::Tables tables;
+  zerocopy::Slots extSlots;
   Dma dma;
   bool dmaHeld = false;
   hfi::Mem mem;
@@ -103,18 +106,21 @@ class Bringup {
   IdleClock idle;
   Report rep;
   Options opt;
+  caps::CodecId codec = caps::CodecId::Avc;
   uint32_t avcWidth = 0, avcHeight = 0; // selected before DMA preparation; zero preserves the legacy qualification
-  bool hevc = false;
   uint32_t bitdepth = 8;
-  // E1 (piano-video-enc=1): an encoder session's buffers replace the decoder layout while encoder is set; cleared after it.
-  bool encoder = false;
-  enc::Geometry encGeometry;
+  uint32_t minDpb = 0;
   unsigned doorbells = 0, txEvents = 0, rxEvents = 0, dbgChecks = 0, dbgErrors = 0, msgDrops = 0, watchdogSamples = 0;
   uint32_t watchdogSeen = 0;
   int teardownRc = kOk;
   int quarantineReason = kOk; // native safety latch; dependencies live until boot reset
   bool firstHfi = false;
+  bool residentCollapsed = false;
+  bool customLayout = false;
   session::Layout layout;
+  session::IovaAllocator iovaAllocator;
+  hfi::DemuxRouter rxRouter;
+  unsigned activeSessions = 0;
   session::Result v4;
   unsigned lifecycleEvent = 0;
   void phase(const char *name, int rc) { hw.note("V3 lifecycle %u %s result %d", ++lifecycleEvent, name, rc); }
@@ -192,7 +198,17 @@ class Bringup {
   {
     // Native sessions retain binary TX/RX history and parsed error evidence.
     // The ladder's duplicate packet dump must not serialize first-picture work.
-    if (opt.level == 6 && hfi::validFraming(buf, bytes)) return;
+    if (opt.level == 6 && bytes >= kHfiHeaderBytes && !(bytes & 3) && buf[0] == bytes &&
+        buf[7] && buf[7] <= (bytes-kHfiHeaderBytes)/kHfiPacketBytes) {
+      uint32_t at=kHfiHeaderBytes;
+      unsigned n=0;
+      for (;n<buf[7] && at<=bytes && bytes-at>=kHfiPacketBytes;++n) {
+        const uint32_t size=buf[at/4];
+        if (size<kHfiPacketBytes || (size&3) || size>bytes-at) break;
+        at+=size;
+      }
+      if (n==buf[7] && at==bytes) return; // malformed diagnostics still get the original dump
+    }
     if (bytes < kHfiHeaderBytes) {
       hw.note("V3 %s %u short header bytes %u word0 %08x", direction, seq, bytes, bytes >= 4 ? buf[0] : 0);
       return;
@@ -400,6 +416,7 @@ class Bringup {
       }
       rc = firmware.load();
       if (rc) {
+        pst.pasUnloaded = true;
         failureRaw(firmware.st.failedStep, rc);
         off();
         return rc;
@@ -408,6 +425,7 @@ class Bringup {
       hw.note("V2: cycle %u: the firmware is authenticated; CTRL_STATUS %08x (no HFI yet), tz cpu status %08x", c, status, tz);
       hw.sleepMs(opt.holdMs);
       const int un = firmware.unload();
+      pst.pasUnloaded = true;
       if (un) failureRaw(kStepPasShutdown, un);
       const int offRc = off();
       if (un) return fail(kStepPasShutdown, un);
@@ -423,7 +441,19 @@ class Bringup {
   // ----------------------------------------------------------------------------------------------------------------- V3
   // Domain lifetime: resume a collapsed firmware for PAS shutdown, stop DMA, detach with the c5 dependencies still held,
   // synchronize, then drop power and free memory. A failure retains DMA (and any available dependencies), never reports unloaded.
-  int teardown()
+  template<class F, class T>
+  T withSmmuLock(F operation, T busy)
+  {
+#ifdef KERNEL
+    Sm8750AppsSmmuGuard guard(kDrv2Tag);
+    if (!guard.held) return busy;
+#else
+    (void)busy;
+#endif
+    return operation();
+  }
+
+  int teardown(bool smmuLockHeld = false)
   {
     // A native firmware/session failure is not an ordinary idle transition.
     // Do not touch failed hardware again (including diagnostic MMIO), collapse
@@ -448,17 +478,20 @@ class Bringup {
     coreTrace("before-teardown");
     if (opt.level == 6 && watchdogSeen) {
       quarantineReason = kErrWatchdog;
-      return teardown();
+      return teardown(smmuLockHeld);
     }
     queueTrace("before-teardown");
     sfrTrace("before-teardown");
     if (routed.bank) faultRc = checkFault();
     if (opt.level == 6 && faultRc) {
       quarantineReason = faultRc;
-      return teardown(); // the guard above logs without further hardware access
+      return teardown(smmuLockHeld); // the guard above logs without further hardware access
     }
     if (!un && hadPas) {
-      if (domainPowerReady()) un = firmware.unload();
+      if (domainPowerReady()) {
+        un = firmware.unload();
+        pst.pasUnloaded = true;
+      }
       else un = kErrScm;
     }
     hw.note("V3 teardown PAS %s result %d loaded %u init %u", hadPas ? "performed" : "skipped-never-started", un,
@@ -468,13 +501,15 @@ class Bringup {
     bool detached = !touched;
     if (!un && touched && domainPowerReady()) {
       hw.stage(kStepSmmuTeardown, "video routes invalid, legal S1 release while power/NoC held");
-      detached = vsmmu::teardown(plan, ops, routed);
+      auto detach = [&] { return vsmmu::teardown(plan, ops, routed); };
+      detached = smmuLockHeld ? detach() : withSmmuLock(detach, false);
       bankTrace("released");
     }
     phase("domain-release", detached ? kOk : kErrSmmu);
     // No TLB operation after off(). Do not withdraw the buses after an unconfirmed detach or quiesce.
     if (!un && detached) {
       offRc = off();
+      if (!offRc) residentCollapsed = false;
       if (opt.level == 6 && !offRc && pst.offWarnings) offRc = kErrOffCheck;
       phase("power-off", offRc);
       hw.note("V3 teardown power result %d warnings %u rails %u bus %u controller %u codec %u", offRc, pst.offWarnings,
@@ -492,7 +527,7 @@ class Bringup {
     phase("release-end", teardownRc);
     return teardownRc;
   }
-  int v3fail(int stepNo, int rc)
+  int v3fail(int stepNo, int rc, bool smmuLockHeld = false)
   {
     failureRaw(stepNo, rc);
     coreTrace("failure");
@@ -505,7 +540,7 @@ class Bringup {
             unsigned(rep.version), rc, stepNo);
     hw.note("V3 version error %d stage %d received %u (see CTRL/RX/SFR evidence)", rc, stepNo, unsigned(rep.version));
     if (opt.level == 6) quarantineReason = rc;
-    teardown();
+    teardown(smmuLockHeld);
     hw.note("V3 outcome first-HFI %s first-error %d stage %d teardown %d dma-held %u", firstHfi ? "PASS" : "FAIL", rc, stepNo,
             teardownRc, unsigned(dmaHeld));
     if (opt.level == 5)
@@ -522,9 +557,9 @@ class Bringup {
   }
   bool prepareLayout()
   {
-    if (encoder) return enc::buildLayout(layout, encGeometry);
-    return hevc ? layout.initHevc(avcWidth, avcHeight, bitdepth) :
-           avcWidth ? layout.init(avcWidth, avcHeight) : layout.init();
+    if (customLayout) return layout.bytes != 0 && layout.arenaBytes() != 0;
+    if (!avcWidth) return layout.init();
+    return layout.initCodec(codec, avcWidth, avcHeight, bitdepth, minDpb);
   }
   bool mapArena()
   {
@@ -543,47 +578,258 @@ class Bringup {
     }
     return true;
   }
+  bool configureExternalBuffers(uint32_t bufferBytes, uint32_t base = vsmmu::kZeroCopyBase,
+                                uint32_t size = vsmmu::kZeroCopyBytes)
+  {
+    if (!extSlots.configure(bufferBytes, base, size)) return false;
+    hw.note("zc: window [%08x,%08x) stride %u slots %u frameBytes %u",
+            extSlots.window.base, extSlots.window.base + extSlots.window.size,
+            extSlots.window.stride, extSlots.window.count, bufferBytes);
+    return true;
+  }
+  int tryExternalBufferHit(const void *md, uint64_t offset, uint32_t bytes, uint32_t *outIova, int *outSlot,
+                             uint32_t sessionId = 0)
+  {
+    if (quarantineReason) return quarantineReason;
+    if (!outIova || !outSlot || opt.level != 6 || !firstHfi || !dmaHeld)
+      return kErrArgument;
+    uint32_t iova = 0;
+    const int slot = extSlots.tryHit(md, offset, bytes, &iova, sessionId);
+    if (slot == -2) return 1;
+    if (slot < 0) return kErrNoMemory;
+    *outIova = iova;
+    *outSlot = slot;
+    return kOk;
+  }
+  template <class ReleaseFn>
+  int importExternalBuffer(const void *md, uint64_t offset, uint32_t bytes, const uint64_t *pages,
+                           unsigned pageCount, void *handle, uint32_t *outIova, int *outSlot,
+                           ReleaseFn &&releaseHandle, bool *handleOwned = nullptr, uint32_t sessionId = 0)
+  {
+    if (handleOwned) *handleOwned = false;
+    if (quarantineReason) return quarantineReason;
+    if (opt.level != 6 || !firstHfi || !dmaHeld || !domainPowerReady() ||
+        !md || !bytes || (bytes & 4095u) || !pages || !pageCount ||
+        uint64_t(pageCount) * 4096ull != bytes || !outIova || !outSlot)
+      return kErrArgument;
+    for (unsigned i = 0; i < pageCount; ++i)
+      if ((pages[i] & 4095ull) || !managedPage(pages[i])) return kErrArgument;
+    const auto res = extSlots.planBind(md, bytes, sessionId);
+    if (res.status == zerocopy::ReserveStatus::Full) return kErrNoMemory;
+    if (res.status == zerocopy::ReserveStatus::Busy) return 1;
+    if (res.status == zerocopy::ReserveStatus::Invalid || res.slot < 0)
+      return kErrArgument;
+    if (res.status == zerocopy::ReserveStatus::Evict) {
+      // Unbind invariant: firmware no longer holds evicted slot -> unmap -> barrier -> bank tlbSync -> release.
+      vsmmu::unmap(tables, res.evictedIova, res.evictedPages);
+      hw.barrier();
+      if (!vsmmu::tlbSync(ops, plan.cb())) {
+        ++extSlots.tlbFailures;
+        quarantineReason = kErrSmmu;
+        return kErrSmmu;
+      }
+      extSlots.clearSlot(unsigned(res.slot));
+      ++extSlots.evictions;
+      ++extSlots.restored;
+      if (res.evictedHandle) releaseHandle(res.evictedHandle);
+    }
+    const uint32_t slotIova = extSlots.window.slotIova(unsigned(res.slot));
+    bool mappedOk = true;
+    unsigned mappedCount = 0;
+    for (; mappedCount < pageCount; ++mappedCount) {
+      if (!vsmmu::map(tables, slotIova + 4096u * mappedCount, pages[mappedCount])) {
+        mappedOk = false;
+        break;
+      }
+    }
+    if (!mappedOk && !mappedCount) return kErrNoMemory;
+    bool walkOk = mappedOk;
+    for (unsigned i = 0; walkOk && i < pageCount; ++i)
+      if (vsmmu::walk(tables, slotIova + 4096u * i) != pages[i]) walkOk = false;
+    hw.barrier();
+    if (!mappedOk || !walkOk || !vsmmu::tlbSync(ops, plan.cb())) {
+      // PTEs were written before map/walk/TLB sync failed; keep descriptor pinned under quarantine.
+      if (mappedOk && walkOk) ++extSlots.tlbFailures;
+      extSlots.commit(unsigned(res.slot), md, offset, bytes, mappedCount, handle, sessionId);
+      if (handleOwned) *handleOwned = true;
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    extSlots.commit(unsigned(res.slot), md, offset, bytes, pageCount, handle, sessionId);
+    if (handleOwned) *handleOwned = true;
+    *outIova = slotIova;
+    *outSlot = res.slot;
+    return kOk;
+  }
+  bool releaseExternalBufferInFlight(int slot)
+  {
+    return slot >= 0 && extSlots.releaseInFlight(unsigned(slot));
+  }
+  template <class ReleaseFn>
+  int unbindExternalBuffer(int slot, ReleaseFn &&releaseHandle)
+  {
+    if (slot < 0 || !extSlots.canUnbind(unsigned(slot))) return kErrArgument;
+    const auto e = extSlots.entries[slot];
+    vsmmu::unmap(tables, e.iova, e.pages);
+    hw.barrier();
+    if (domainPowerReady() && !vsmmu::tlbSync(ops, plan.cb())) {
+      ++extSlots.tlbFailures;
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    extSlots.clearSlot(unsigned(slot));
+    ++extSlots.restored;
+    if (e.handle) releaseHandle(e.handle);
+    return kOk;
+  }
+  template <class ReleaseFn>
+  int unbindAllExternalBuffers(ReleaseFn &&releaseHandle, bool firmwareQuiesced)
+  {
+    const unsigned active = extSlots.activeCount();
+    if (!active) {
+      extSlots.reset();
+      return kOk;
+    }
+    if (quarantineReason && pst.on) {
+      extSlots.leaked += active;
+      return quarantineReason;
+    }
+    if (!firmwareQuiesced && extSlots.anyInFlight()) return kErrArgument;
+    if (firmwareQuiesced) extSlots.markAllIdle();
+    for (unsigned i = 0; i < extSlots.window.count && i < zerocopy::kMaxSlots; ++i) {
+      const auto &e = extSlots.entries[i];
+      if (e.active) vsmmu::unmap(tables, e.iova, e.pages);
+    }
+    hw.barrier();
+    if (domainPowerReady() && !vsmmu::tlbSync(ops, plan.cb())) {
+      ++extSlots.tlbFailures;
+      extSlots.leaked += active;
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    for (unsigned i = 0; i < extSlots.window.count && i < zerocopy::kMaxSlots; ++i) {
+      void *h = extSlots.entries[i].active ? extSlots.entries[i].handle : nullptr;
+      if (extSlots.entries[i].active) extSlots.clearSlot(i);
+      if (h) releaseHandle(h);
+    }
+    extSlots.restored += active;
+    extSlots.reset();
+    return kOk;
+  }
+  template <class ReleaseFn>
+  int unbindSessionExternalBuffers(uint32_t sessionId, ReleaseFn &&releaseHandle, bool firmwareQuiesced)
+  {
+    if (!sessionId) return unbindAllExternalBuffers(releaseHandle, firmwareQuiesced);
+    const unsigned active = extSlots.activeCountForSession(sessionId);
+    if (!active) return kOk;
+    if (quarantineReason && pst.on) {
+      extSlots.leaked += active;
+      return quarantineReason;
+    }
+    if (!firmwareQuiesced && extSlots.anyInFlightForSession(sessionId)) return kErrArgument;
+    if (firmwareQuiesced) extSlots.markSessionIdle(sessionId);
+    for (unsigned i = 0; i < extSlots.window.count && i < zerocopy::kMaxSlots; ++i) {
+      const auto &e = extSlots.entries[i];
+      if (e.active && e.sessionId == sessionId) vsmmu::unmap(tables, e.iova, e.pages);
+    }
+    hw.barrier();
+    if (domainPowerReady() && !vsmmu::tlbSync(ops, plan.cb())) {
+      ++extSlots.tlbFailures;
+      extSlots.leaked += active;
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    for (unsigned i = 0; i < extSlots.window.count && i < zerocopy::kMaxSlots; ++i) {
+      const auto &e = extSlots.entries[i];
+      if (!e.active || e.sessionId != sessionId) continue;
+      void *h = e.handle;
+      extSlots.clearSlot(i);
+      if (h) releaseHandle(h);
+    }
+    extSlots.restored += active;
+    if (extSlots.activeCount() == 0) extSlots.reset();
+    return kOk;
+  }
+  int mapSessionArena(uint32_t base, const session::Layout &l, const uint64_t *pages, uint32_t backingBytes)
+  {
+    if (quarantineReason) return quarantineReason;
+    if (!domainPowerReady() || !pages || !backingBytes) return kErrArgument;
+    if (!session::buildArenaAt(tables, base, l, pages, backingBytes)) return kErrSmmu;
+    hw.barrier();
+    if (!vsmmu::tlbSync(ops, plan.cb())) return kErrSmmu;
+    return checkFault();
+  }
+  int unmapSessionArena(uint32_t base, uint32_t backingBytes)
+  {
+    if (!base || !backingBytes) return kOk;
+    session::clearArenaAt(tables, base, backingBytes);
+    hw.barrier();
+    if (domainPowerReady() && !vsmmu::tlbSync(ops, plan.cb())) {
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    return kOk;
+  }
+  int updateOpp(unsigned idx)
+  {
+    return power.setOpp(idx);
+  }
   int prepareResidentSession()
   {
-    if (opt.level != 6 || !firstHfi || !fst.loaded || !dmaHeld || !domainPowerReady()) return kErrHfi;
+    if (opt.level != 6 || !firstHfi || !fst.loaded || !dmaHeld) return kErrHfi;
+    if (residentCollapsed) {
+      if (const int rc = resumeResident()) return rc;
+    }
+    if (!domainPowerReady()) return kErrHfi;
     watchdogSeen |= ops.rd(kIris + kWrapperIntrStatus) & (1u << 3);
     ++watchdogSamples;
     if (watchdogSeen) return kErrWatchdog;
     if (const int rc = checkFault()) return rc;
-    if (!prepareLayout() || !layout.arenaBytes() || layout.arenaBytes() > dma.arenaBytes) return kErrNoMemory;
+    if (!prepareLayout() || !layout.arenaBytes()) return kErrNoMemory;
+    if (!hw.dmaAllocArena(dma, layout.arenaBytes())) return kErrNoMemory;
     // The previous CLOSE ack fences arena DMA. Keep the live UC/queues
     // intact and synchronize changed arena leaves before the next OPEN.
-    if (!mapArena()) return kErrSmmu;
-    hw.cleanToPoc(tables.cpu, tables.pageCount * 4096);
-    if (!vsmmu::tlbSync(ops, plan.cb()) || !vsmmu::globalSync(ops)) return kErrSmmu;
+    if (!mapArena()) { session::clearArena(tables); hw.barrier(); hw.dmaFreeArena(dma); return kErrSmmu; }
+    hw.barrier();
+    // Stage-1 arena PTE updates invalidate only this context bank (Linux arm_smmu_tlb_sync_context).
+    if (!vsmmu::tlbSync(ops, plan.cb())) return kErrSmmu;
     return checkFault();
+  }
+  int releaseResidentSession()
+  {
+    if (!dma.arena) return kOk;
+    session::clearArena(tables);
+    hw.barrier();
+    if (!vsmmu::tlbSync(ops, plan.cb())) {
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    hw.dmaFreeArena(dma);
+    return kOk;
   }
   int smmuSetup()
   {
-    hw.stage(kStepSmmuPlan, "SMMU: two free groups and a free bank for 0x1940/0x1947");
-    plan = vsmmu::plan([this](uint32_t off) { return ops.rd(kSmmu + off); });
-    hw.note("smmu: idr0 %08x idr1 %08x idr2 %08x scr0 %08x: %u groups (%u free), %u banks; groups %d/%d bank %d PASize %u%s%s", plan.idr0,
-            plan.idr1, plan.idr2, plan.scr0, plan.groups, plan.freeGroups, plan.banks, int(plan.group[0]), int(plan.group[1]),
-            int(plan.bank), plan.pasize, plan.error ? ": " : "", plan.error ? plan.error : "");
-    if (plan.error) return smmuFail(kStepSmmuPlan, kErrSmmu);
-    bankTrace("planned");
     hw.stage(kStepSmmuTables, "the UC region's memory and our table");
     dma.session = opt.level >= 5;
-    if (dma.session && !prepareLayout()) return smmuFail(kStepSmmuTables, kErrNoMemory);
+    const bool singleArena = dma.session && !opt.multiSession;
+    if (singleArena && !prepareLayout()) return smmuFail(kStepSmmuTables, kErrNoMemory);
     if (!dmaHeld) {
-      dma.arenaBytes = layout.arenaBytes();
+      dma.arenaBytes = singleArena ? layout.arenaBytes() : 0u;
       if (!hw.dmaAlloc(dma)) return smmuFail(kStepSmmuTables, kErrNoMemory);
       dmaHeld = true;
+    } else if (singleArena && !dma.arena) {
+      if (!hw.dmaAllocArena(dma, layout.arenaBytes())) return smmuFail(kStepSmmuTables, kErrNoMemory);
     }
     tables.cpu = dma.tables;
     tables.pa = dma.tablesPa;
-    tables.pageCount = dma.session ? vsmmu::sessionTablePages(dma.arenaBytes) : vsmmu::kTablePages;
+    tables.pageCount = dma.session ? vsmmu::kMaxSessionTablePages : vsmmu::kTablePages;
+    if (dma.session && !iovaAllocator.initialized) iovaAllocator.init(false);
     if (!vsmmu::build(tables, dma.pages, vsmmu::kUcPages, dma.scratch)) {
       hw.note("smmu: a page of the UC region or the table is not a 4 KiB page of XNU's RAM");
       return smmuFail(kStepSmmuTables, kErrSmmu);
     }
-    if (dma.session && !mapArena()) return smmuFail(kStepSmmuTables, kErrSmmu);
-    hw.cleanToPoc(tables.cpu, tables.pageCount * 4096);
+    if (singleArena && !mapArena()) return smmuFail(kStepSmmuTables, kErrSmmu);
+    hw.barrier();
     for (unsigned i = 0; i < vsmmu::kWindowPages; ++i) {   // the self-check: every page of the window as the SMMU will walk it
       const uint64_t want = i < vsmmu::kUcPages ? dma.pages[i] : dma.scratch;
       if (vsmmu::walk(tables, kIovaBase + 4096 * i + 0x10) != want + 0x10) {
@@ -620,9 +866,16 @@ class Bringup {
     return kOk;
   }
 
+  // The caller holds the Apps SMMU lock through bank selection, apply and partial rollback.
   int smmuApply()
   {
     if (!domainPowerReady()) return smmuFail(kStepSmmuRoute, kErrSmmu);
+    hw.stage(kStepSmmuPlan, "SMMU: two free groups and a free bank for 0x1940/0x1947");
+    plan = vsmmu::plan([this](uint32_t off) { return ops.rd(kSmmu + off); });
+    hw.note("smmu: idr0 %08x idr1 %08x idr2 %08x scr0 %08x: %u groups (%u free), %u banks; groups %d/%d bank %d PASize %u%s%s", plan.idr0,
+            plan.idr1, plan.idr2, plan.scr0, plan.groups, plan.freeGroups, plan.banks, int(plan.group[0]), int(plan.group[1]),
+            int(plan.bank), plan.pasize, plan.error ? ": " : "", plan.error ? plan.error : "");
+    if (plan.error) return smmuFail(kStepSmmuPlan, kErrSmmu);
     hw.stage(kStepSmmuRoute, "SMMU: the bank, then the two streams through it");
     bankTrace("before-apply");
     if (const char *why = vsmmu::apply(plan, tables.pa, ops, routed)) {
@@ -665,7 +918,8 @@ class Bringup {
       ++dbgChecks;
       const int rc = hfi::read(mem, hfi::kDbgq, rx, sizeof rx, &bytes, [this] { hw.barrier(); });
       if (rc == 1) return;
-      hw.note("V3 DBG read result %d bytes %u size %u level %08x", rc, bytes, bytes >= 4 ? rx[0] : 0, bytes >= 8 ? rx[1] : 0);
+      if (opt.level != 6 || rc)
+        hw.note("V3 DBG read result %d bytes %u size %u level %08x", rc, bytes, bytes >= 4 ? rx[0] : 0, bytes >= 8 ? rx[1] : 0);
       if (rc || !hfi::debugText(rx, bytes, line, sizeof line)) { ++dbgErrors; continue; }
       ++rep.debugLines;
       if (rep.debugLines <= 32 || rep.debugLines % 64 == 0) hw.note("fw: %s", line);
@@ -847,6 +1101,51 @@ class Bringup {
     hw.note("V3 resume ping PASS cycle %u version %u", rep.resumesOk + 1, unsigned(r.version));
     return kOk;
   }
+  // Linux iris_vpu_prepare_pc + SET_REMOTE_STATE(0) + iris_vpu_power_off: collapse idle resident VPU on system sleep.
+  template <class ReleaseFn>
+  int suspendResident(ReleaseFn &&releaseHandle)
+  {
+    if (opt.level != 6 || !firstHfi || !fst.loaded || residentCollapsed || quarantineReason) return kOk;
+    if (extSlots.activeCount() != 0) {
+      // Never unmap L1[1] or power off VPU while firmware still holds an external buffer.
+      if (extSlots.anyInFlight()) return kErrPc;
+      const int zcRc = unbindAllExternalBuffers(releaseHandle, false);
+      if (zcRc != kOk) return zcRc;
+    }
+    const int rc = collapse();
+    if (rc == kOk) {
+      residentCollapsed = true;
+      return kOk;
+    }
+    // Busy (!WFI / !IDLE -> kErrPc) before SET_REMOTE_STATE/off leaves power untouched (Linux -EAGAIN).
+    if (rc == kErrPc) return rc;
+    quarantineReason = rc;
+    return rc;
+  }
+  int suspendResident() { return suspendResident([](void *) {}); }
+  int resumeResident()
+  {
+    if (!residentCollapsed) return kOk;
+    if (quarantineReason) return quarantineReason;
+    if (extSlots.activeCount() != 0) {
+      quarantineReason = kErrSmmu;
+      return kErrSmmu;
+    }
+    const int rc = resume(false);
+    if (rc == kOk) {
+      // Invalidate context-bank TLB on wake so no stale L1[1] mappings survive power collapse.
+      hw.barrier();
+      if (!vsmmu::tlbSync(ops, plan.cb())) {
+        ++extSlots.tlbFailures;
+        quarantineReason = kErrSmmu;
+        return kErrSmmu;
+      }
+      residentCollapsed = false;
+      return kOk;
+    }
+    quarantineReason = rc;
+    return rc;
+  }
   void waitIdle()
   {
     hw.stage(kStepIdle, "idle: the collapse delay after the last activity");
@@ -855,6 +1154,34 @@ class Bringup {
       const uint64_t ms = (left + 999) / 1000;
       hw.sleepMs(uint32_t(ms > 100 ? 100 : ms));
     }
+  }
+
+  __attribute__((noinline)) int v3Level5()
+  {
+    auto *test = new session::SelfTest<Bringup<Hw>>(*this, layout);
+    if (!test) return v3fail(60, kErrNoMemory);
+    int rc = test->run();
+    int outerStep = 0;
+    v4 = test->r;
+    delete test;
+    if (rc) {
+      failureRaw(60 + int(v4.failedStage), rc);
+      queueTrace("V4-error"); bankTrace("V4-error"); coreTrace("V4-error"); sfrTrace("V4-error");
+    } else {
+      waitIdle();
+      rc = collapse();
+      if (rc) outerStep = kStepPcPrep;
+      else { rc = resume(false); if (rc) outerStep = kStepResume; }
+    }
+    const int un = teardown();
+    if (!rc && un) { rc = un; outerStep = kStepUnload; }
+    hw.note("V4 outcome first-error %d stage %u decoded %u checksum %s close %d teardown %d dma-held %u",
+            rc, rc ? (v4.error ? v4.failedStage : unsigned(outerStep)) : 0u, v4.decoded, v4.checksum ? "PASS" : "FAIL", v4.close,
+            teardownRc, unsigned(dmaHeld));
+    hw.note("V4 complete ETB %u EBD %u PSC %u RELEASE_DONE %u drain-ack %u LAST %u STOP %u/%u CLOSE %u watchdog %u fault-bits %08x",
+            v4.etb,v4.ebd,v4.psc,v4.releases,unsigned(v4.drainAck),unsigned(v4.last),unsigned(v4.stopRaw),unsigned(v4.stopInput),
+            unsigned(v4.closed),unsigned(watchdogSeen != 0),rep.fsr);
+    return rc ? fail(v4.error ? 60 + int(v4.failedStage) : outerStep, rc) : kOk;
   }
 
   int v3()
@@ -874,10 +1201,20 @@ class Bringup {
     powerTrace();
     if (rc) return v3fail(pst.failedStep, rc);
     coreTrace("after-power");
-    rc = smmuApply();
-    phase("S1-apply", rc);
-    if (rc) return v3fail(rep.failedStep, rc);
-    if ((rc = firmware.load())) return v3fail(fst.failedStep, rc);
+    // A bank found before DMA or power setup could already be owned by another driver.
+    bool entered = false;
+    rc = withSmmuLock([&] {
+      entered = true;
+      const int applyRc = smmuApply();
+      phase("S1-apply", applyRc);
+      return applyRc ? v3fail(rep.failedStep, applyRc, true) : kOk;
+    }, int(kErrSmmu));
+    if (!entered) hw.note("smmu: Apps SMMU busy");
+    if (rc) return entered ? rc : v3fail(kStepSmmuPlan, rc);
+    if ((rc = firmware.load())) {
+      pst.pasUnloaded = true;
+      return v3fail(fst.failedStep, rc);
+    }
     coreTrace("after-PAS");
     if ((rc = bootCore())) return v3fail(kStepCtrlStatus, rc);
     if (opt.stop == kStepHwMode) return v3fail(kStepHwMode, kErrStopped);
@@ -887,11 +1224,13 @@ class Bringup {
         (rc = send(hfi::interframePowerCollapse(tx, ids), "INTRA_FRAME_POWER_COLLAPSE")))
       return v3fail(kStepHfiSend, rc);
     hw.stage(kStepHfiWait, "the answers (1 s)");
-    hfi::Reply r;
-    if ((rc = waitFor(true, true, r, kHfiResponseMs))) return v3fail(kStepHfiWait, rc);
+    auto *r = new hfi::Reply();
+    if (!r) return v3fail(kStepHfiWait, kErrNoMemory);
+    if ((rc = waitFor(true, true, *r, kHfiResponseMs))) { delete r; return v3fail(kStepHfiWait, rc); }
     rep.handshakeUs = hw.nowUs() - t0;
-    hw.note("hfi: INIT answered with success after %llu us (%u messages, %u packets)", (unsigned long long)rep.handshakeUs, r.headers,
-            r.packets);
+    hw.note("hfi: INIT answered with success after %llu us (%u messages, %u packets)", (unsigned long long)rep.handshakeUs, r->headers,
+            r->packets);
+    delete r;
     if ((rc = checkFault())) return v3fail(kStepHfiWait, rc);
     if (opt.stop == kStepHfiWait) return v3fail(kStepHfiWait, kErrStopped);
     firstHfi = true;
@@ -901,30 +1240,7 @@ class Bringup {
       hw.note("V5 native core ready INIT/version 1 exclusive 1 no-autonomous-ETB 1");
       return kOk;
     }
-    if (opt.level == 5) {
-      session::SelfTest<Bringup<Hw>> test(*this, layout);
-      rc = test.run();
-      int outerStep = 0;
-      v4 = test.r;
-      if (rc) {
-        failureRaw(60 + int(v4.failedStage), rc);
-        queueTrace("V4-error"); bankTrace("V4-error"); coreTrace("V4-error"); sfrTrace("V4-error");
-      } else {
-        waitIdle();
-        rc = collapse();
-        if (rc) outerStep = kStepPcPrep;
-        else { rc = resume(false); if (rc) outerStep = kStepResume; }
-      }
-      const int un = teardown();
-      if (!rc && un) { rc = un; outerStep = kStepUnload; }
-      hw.note("V4 outcome first-error %d stage %u decoded %u checksum %s close %d teardown %d dma-held %u",
-              rc, rc ? (v4.error ? v4.failedStage : unsigned(outerStep)) : 0u, v4.decoded, v4.checksum ? "PASS" : "FAIL", v4.close,
-              teardownRc, unsigned(dmaHeld));
-      hw.note("V4 complete ETB %u EBD %u PSC %u RELEASE_DONE %u drain-ack %u LAST %u STOP %u/%u CLOSE %u watchdog %u fault-bits %08x",
-              v4.etb,v4.ebd,v4.psc,v4.releases,unsigned(v4.drainAck),unsigned(v4.last),unsigned(v4.stopRaw),unsigned(v4.stopInput),
-              unsigned(v4.closed),unsigned(watchdogSeen != 0),rep.fsr);
-      return rc ? fail(v4.error ? 60 + int(v4.failedStage) : outerStep, rc) : kOk;
-    }
+    if (opt.level == 5) return v3Level5();
     waitIdle();
     if ((rc = collapse())) return v3fail(kStepPcPrep, rc);
     for (unsigned i = 1; i <= opt.resumes; ++i) {

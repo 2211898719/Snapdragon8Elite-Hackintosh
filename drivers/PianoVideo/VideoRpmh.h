@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo V1: the rails (MXC, MMCX) and the video bus (BCM MM1) by RPMh, from apps DRV-2, under PianoA830's DRV-2 owner word.
 // Portable (host tests in tests/bringup_host.cpp against a cmd-db image and a DRV-2 model).
 //
@@ -16,7 +17,7 @@
 // - the votes this driver holds (docs/drivers/video.md section 12.1): MXC at svs and MMCX at max(low_svs, the display's floor)
 //   while the core is powered; MXC back to 0 at power-off, MMCX never below the floor (the boot framebuffer's display needs NOM_L1
 //   and a DRV-2 vote replaces the DRV's earlier one); MM1 on while powered, off after. Only what changes is sent. Since 2026-11-12
-//   these needs go through the shared multimedia-vote helper (package/include/PianoMmVotes.h): the vote is the maximum of every
+//   these needs go through the shared multimedia-vote helper (drivers/include/PianoMmVotes.h): the vote is the maximum of every
 //   client's need (PianoCamera's level 3 is the other client) with the highest floor any client declares; alone, the same commands.
 // The Hw adds to VideoOps.h's: bool drv2Take(uint32_t *waits) (the owner word; false after 2 s), void drv2Give(), and the shared
 // votes' words: volatile uint32_t *mmWords(), volatile uint32_t *mmLock().
@@ -24,6 +25,7 @@
 #include <stdint.h>
 #include <PianoMmVotes.h>
 #include "VideoOps.h"
+
 
 namespace pianovideo {
 namespace rpmh {
@@ -269,7 +271,7 @@ inline Resources resources(const uint8_t *db, uint32_t bytes)
   return r;
 }
 
-// The votes go through the shared multimedia-vote helper (package/include/PianoMmVotes.h, PianoA830's words): the video core is
+// The votes go through the shared multimedia-vote helper (drivers/include/PianoMmVotes.h, PianoA830's words): the video core is
 // one client; PianoCamera's level 3 is another; the display's floor is the highest MMCX floor any client declares. With PianoVideo
 // alone the commands are exactly those this file sent before the helper (railsUp: MXC svs and MMCX max(low_svs, floor) in one TCS,
 // only what changes; railsDown: MXC 0, MMCX to the floor, only what changes and only for what was sent; bus: MM1 on/off when it
@@ -337,6 +339,23 @@ int mmUpdate(O &ops, const Resources &res, Votes &v, uint32_t mask, const uint32
   v.mm.ops = nullptr;
   if (!rc && !v.mm.count) ++v.unchanged;
   return rc ? kErrRpmh : kOk;
+}
+
+// Vote explicit MXC and MMCX corners for the active video OPP (clamped with display/peer floors via PianoMmVotes).
+template <class O>
+int railsVote(O &ops, const Resources &res, Votes &v, uint32_t mxcVlvl, uint32_t mmcxVlvl)
+{
+  if (res.error) return kErrRpmh;
+  const uint32_t safeMmcx = mmcxVlvl < kMmcxNeed ? kMmcxNeed : mmcxVlvl;
+  const uint32_t need[PIANO_MM_RESOURCES] = {mxcVlvl, safeMmcx, 0};
+  const int rc = mmUpdate(ops, res, v, 1u << PIANO_MM_MXC | 1u << PIANO_MM_MMCX, need);
+  const PianoMmVotes &m = v.mm;
+  if (m.count)
+    ops.hw.note("rpmh: rails opp: mxc.lvl hlvl %u (vlvl %#x), mmcx.lvl hlvl %u (vlvl %#x, floor %#x; others mxc %#x mmcx %#x): %u "
+                "command(s), TCS %d, %s after %u ms",
+                m.level[PIANO_MM_MXC], m.vote[PIANO_MM_MXC], m.level[PIANO_MM_MMCX], m.vote[PIANO_MM_MMCX], v.floorVlvl,
+                m.others[PIANO_MM_MXC], m.others[PIANO_MM_MMCX], m.count, int(v.last.tcs), rc ? "FAILED" : "completed", v.last.polls);
+  return rc;
 }
 
 // The rails for a powered core: MXC to svs, MMCX to max(low_svs, floor), one TCS, only what changes. 0 or kErrRpmh.

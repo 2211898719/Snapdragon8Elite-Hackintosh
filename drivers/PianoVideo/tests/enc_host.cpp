@@ -1,595 +1,949 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Copyright (c) 2026 Leo Zhang.
-// E1 host tests: the encoder geometry, the VPU35 size table, the arena layout, the property script in Linux iris_venc's order,
-// the Annex B scan, the test pattern, and the HFI transaction against a scripted encoder firmware peer (success, session error,
-// missing LAST, missing CLOSE ack, system error, export truncation, a malformed bitstream, a wrong buffer address, SMMU fault,
-// watchdog).
-//   enc_host                       run the tests
-//   enc_host --pattern FILE W H N  write N frames of the test pattern as packed NV12 (W x H) for tests/enc_stream_check.py
-#include <cstdio>
-#include <cstdlib>
+// Copyright (c) 2026 OnePlus Pad 2 Pro macOS Port Contributors.
+// Host ASan+UBSan unit tests for SM8750 Iris VPU 3.5 H.264 encoder geometry,
+// 256 MiB SMMU arena layout, and scripted HFI Gen2 EncSession state machine.
+#include <cassert>
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
-#include <algorithm>
-#include <charconv>
+#include <functional>
 #include <string>
 #include <vector>
-#include "VideoBringup.h"
-#include "VideoEncodeSession.h"
+#include "VideoArena.h"
+#include "VideoEncGeometry.h"
+#include "VideoEncSession.h"
+
 using namespace pianovideo;
-using namespace pianovideo::enc;
-static unsigned failures = 0;
-#define CHECK(x)                                                                                                                           \
-  do {                                                                                                                                     \
-    if (!(x)) {                                                                                                                            \
-      std::printf("FAIL line %u: %s\n", __LINE__, #x);                                                                                     \
-      ++failures;                                                                                                                          \
-    }                                                                                                                                      \
-  } while (0)
+using namespace pianovideo::session;
 
-#include "VideoEncodePeer.h"
-using namespace encfixture;
+namespace {
 
-static std::vector<uint32_t> types(const Peer &p)
+void testGeometryAndArena()
 {
-  std::vector<uint32_t> t;
-  for (const auto &s : p.sent) t.push_back(s.type);
-  return t;
-}
-static unsigned indexOf(const Peer &p, uint32_t type, uint32_t port, unsigned from = 0)
-{
-  for (unsigned i = from; i < p.sent.size(); ++i)
-    if (p.sent[i].type == type && p.sent[i].port == port) return i;
-  return ~0u;
-}
-static unsigned bufferIndex(const Peer &p, uint32_t bufType)
-{
-  for (unsigned i = 0; i < p.sent.size(); ++i)
-    if (p.sent[i].type == Buffers && p.sent[i].v0 == bufType) return i;
-  return ~0u;
-}
+  // Reject invalid dimensions (too small, too large, odd).
+  EncGeometry g;
+  assert(!g.configure(0, 0));
+  assert(!g.configure(126, 128));
+  assert(!g.configure(128, 126));
+  assert(!g.configure(129, 128));
+  assert(!g.configure(128, 129));
+  assert(!g.configure(3842, 2160));
+  assert(!g.configure(3840, 2162));
 
-struct Run {
-  Peer peer;
-  session::Layout layout;
-  std::vector<uint8_t> stream;
-  EncodeSelfTest<Peer> t;
-  int rc = 0;
-  Run(uint32_t w, uint32_t h, uint32_t cap = 256 * 1024) : stream(cap + 1, 0xa5), t(peer, layout)
-  {
-    CHECK(t.g.configure(w, h));
-    CHECK(buildLayout(layout, t.g));
-    peer.bind(t.g, layout);
-    t.stream = stream.data();
-    t.streamCap = cap;
+  struct Case {
+    uint32_t w, h;
+    bool stage1, cq;
+    uint32_t maxArenaMiB;
+  };
+  const Case cases[] = {
+    {128, 128, false, false, 16},
+    {320, 240, false, false, 16},
+    {1280, 720, false, false, 28},
+    {1920, 1080, false, false, 56},
+    {1920, 1080, true, false, 48},
+    {3840, 2160, false, false, 212},
+    {3840, 2160, true, false, 180},
+    {3840, 2160, true, true, 210},
+  };
+  // Verify Arena ceiling enforcement: 4K Stage 2 + CQ exceeds 256 MiB and must be rejected.
+  assert(g.configure(3840, 2160, false, true));
+  { Layout over; assert(!populateEncLayout(over, g)); }
+
+  // Backing SMMU tables for the dynamic per-session arena up to 256 MiB (kAvcArenaBytes).
+  const unsigned arenaPages = kAvcArenaBytes / 4096;
+  const unsigned tablePages = vsmmu::tablePagesForRange(kIovaBase, uint64_t(kArenaBase) + kAvcArenaBytes);
+  std::vector<uint64_t> tableMem(tablePages * 512, 0);
+  std::vector<uint64_t> ucPages(vsmmu::kUcPages);
+  std::vector<uint64_t> backingPages(arenaPages);
+  const uint64_t basePa = kXnuDramBase + (16ull << 20);
+  for (unsigned i = 0; i < vsmmu::kUcPages; ++i) ucPages[i] = basePa + 4096ull * i;
+  const uint64_t scratchPa = basePa + (16ull << 20);
+  const uint64_t tablePa = basePa + (32ull << 20);
+  for (unsigned i = 0; i < arenaPages; ++i) backingPages[i] = basePa + (64ull << 20) + 4096ull * i;
+
+  for (const auto &c : cases) {
+    assert(g.configure(c.w, c.h, c.stage1, c.cq));
+    // Four-pipe AVC LINE from linux-sm8750 hfi_buffer_line_enc_vpu33.
+    if (c.w == 1920) assert(g.line == 984576);
+    if (c.w == 3840) assert(g.line == 1422080);
+    Layout layout;
+    assert(populateEncLayout(layout, g));
+    assert(layout.used == 14);
+    assert(layout.bytes <= kAvcArenaBytes);
+    assert(layout.bytes <= c.maxArenaMiB * 1024u * 1024u);
+    assert(layout.arenaBytes() >= layout.bytes && layout.arenaBytes() <= kAvcArenaBytes &&
+           (layout.arenaBytes() & 0x1fffffu) == 0);
+
+    // Verify all 14 slots: ARP(0), BIN/COMV/NON_COMV/LINE/DPB(1), 4xRAW(2), 4xBS(1), 16 KiB aligned + guards.
+    assert(layout.find(Arp, 0) && layout.find(Arp, 0)->port == 0 && layout.find(Arp, 0)->capacity == EncGeometry::kArpBytes);
+    assert(layout.find(Bin, 0) && layout.find(Bin, 0)->port == 1);
+    assert(layout.find(Comv, 0) && layout.find(Comv, 0)->port == 1);
+    assert(layout.find(NonComv, 0) && layout.find(NonComv, 0)->port == 1);
+    assert(layout.find(Line, 0) && layout.find(Line, 0)->port == 1);
+    assert(layout.find(Dpb, 0) && layout.find(Dpb, 0)->port == 1);
+    for (unsigned i = 0; i < 4; ++i) {
+      assert(layout.find(Raw, i) && layout.find(Raw, i)->port == 2);
+      assert(layout.find(Bitstream, i) && layout.find(Bitstream, i)->port == 1);
+    }
+    for (unsigned i = 0; i < layout.used; ++i) {
+      assert((layout.buf[i].off & 16383u) == 0);
+      const uint32_t guardPage = (layout.buf[i].off + ((layout.buf[i].capacity + 16383u) & ~16383u)) / 4096;
+      assert(!layout.mapped(guardPage));
+    }
+
+    // Build real ARM64 stage-1 SMMU tables for the 4K8 VBR layout and walk every mapped/guard page.
+    if (c.w == 3840 && c.h == 2160 && !c.stage1 && !c.cq) {
+      vsmmu::Tables t;
+      t.cpu = tableMem.data();
+      t.pa = tablePa;
+      t.pageCount = tablePages;
+      assert(vsmmu::build(t, ucPages.data(), vsmmu::kUcPages, scratchPa));
+      assert(buildArena(t, layout, backingPages.data(), kAvcArenaBytes));
+      const Buffer *arp = layout.find(Arp, 0);
+      assert(vsmmu::walk(t, arp->iova()) == backingPages[arp->off / 4096]);
+      const uint32_t arpGuard = arp->off + ((arp->capacity + 16383u) & ~16383u);
+      assert(vsmmu::walk(t, kArenaBase + arpGuard) == 0);
+    }
+
+    // Verify HEVC 8-bit Main (LCU=32) fits inside the same 256 MiB SMMU arena.
+    assert(g.configure(c.w, c.h, c.stage1, c.cq, true));
+    assert(g.hevc && g.codedWidth == ((c.w + 31u) & ~31u) && g.codedHeight == ((c.h + 31u) & ~31u));
+    Layout hLayout;
+    assert(populateEncLayout(hLayout, g));
+    assert(hLayout.used == 14 && hLayout.bytes <= kAvcArenaBytes &&
+           hLayout.arenaBytes() >= hLayout.bytes && hLayout.arenaBytes() <= kAvcArenaBytes &&
+           (hLayout.arenaBytes() & 0x1fffffu) == 0);
+    if (c.w == 3840 && c.h == 2160 && !c.stage1 && !c.cq) {
+      vsmmu::Tables t;
+      t.cpu = tableMem.data(); t.pa = tablePa; t.pageCount = tablePages;
+      assert(vsmmu::build(t, ucPages.data(), vsmmu::kUcPages, scratchPa));
+      assert(buildArena(t, hLayout, backingPages.data(), kAvcArenaBytes));
+      std::printf("enc_host: HEVC 4K8 S2 arena %.2f MiB (bin=%u comv=%u nonComv=%u line=%u dpb=%u)\n",
+                  double(hLayout.bytes) / (1024.0 * 1024.0), g.bin, g.comv, g.nonComv, g.line, g.dpb);
+    }
   }
-  int go() { return rc = t.run(); }
+  assert(g.configure(3840, 2160, false, true, true));
+  { Layout over; assert(!populateEncLayout(over, g)); }
+
+  // HEVC 10-bit Main10 (P010 + TP10/QC10C DPB): 4K uses RAW=2 slots to fit inside the 256 MiB arena.
+  assert(!g.configure(1920, 1080, false, false, false, 10)); // H.264 10-bit unsupported
+  const struct { uint32_t w, h; bool s1, cq; unsigned wantRaw; } cases10[] = {
+    {128, 128, false, false, 4},
+    {1280, 720, false, false, 4},
+    {1920, 1080, false, false, 4},
+    {3840, 2160, false, false, 2},
+    {3840, 2160, true, false, 2},
+    {3840, 2160, true, true, 2},
+  };
+  for (const auto &c : cases10) {
+    assert(g.configure(c.w, c.h, c.s1, c.cq, true, 10));
+    assert(g.hevc && g.bitDepth == 10 && g.inputSlots == c.wantRaw && g.stride == ((c.w * 2u + 255u) & ~255u));
+    Layout l10;
+    assert(populateEncLayout(l10, g));
+    assert(l10.used == 6 + c.wantRaw + 4 && l10.bytes <= kAvcArenaBytes &&
+           l10.arenaBytes() >= l10.bytes && l10.arenaBytes() <= kAvcArenaBytes &&
+           (l10.arenaBytes() & 0x1fffffu) == 0);
+    if (c.w == 3840 && c.h == 2160 && !c.s1 && !c.cq) {
+      vsmmu::Tables t;
+      t.cpu = tableMem.data(); t.pa = tablePa; t.pageCount = tablePages;
+      assert(vsmmu::build(t, ucPages.data(), vsmmu::kUcPages, scratchPa));
+      assert(buildArena(t, l10, backingPages.data(), kAvcArenaBytes));
+      std::printf("enc_host: HEVC10 4K10 S2 (RAW=%u) arena %.2f MiB (raw=%u bin=%u dpb=%u)\n",
+                  g.inputSlots, double(l10.bytes) / (1024.0 * 1024.0), g.raw, g.bin, g.dpb);
+    }
+  }
+  std::printf("enc_host: geometry & 256 MiB SMMU arena PASS (%zu AVC+HEVC + 6 HEVC10 configs)\n", sizeof(cases) / sizeof(cases[0]));
+}
+
+struct RecordedPkt {
+  uint32_t session = 0, type = 0, flags = 0, payloadInfo = 0, port = 0;
+  std::vector<uint32_t> words;
 };
 
-static void bootGateTests()
+template <bool WithInvalidate>
+struct MockHw {
+  uint64_t now = 0;
+  unsigned cleans = 0, invalidates = 0, barriers = 0;
+  std::vector<std::string> notes;
+  uint64_t nowUs() const { return now; }
+  std::function<void(uint32_t)> onSleep;
+  std::function<void(const std::string &)> onNote;
+  void sleepMs(uint32_t ms) {
+    now += uint64_t(ms) * 1000ull;
+    if (onSleep) onSleep(ms);
+  }
+  void barrier() { ++barriers; }
+  void cleanToPoc(const void *, uint64_t) { ++cleans; }
+  void note(const char *fmt, ...)
+  {
+    char buf[480];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    notes.emplace_back(buf);
+    if (onNote) onNote(notes.back());
+  }
+};
+
+struct MockHwCached : MockHw<true> {
+  void invalidateFromPoc(const void *, uint64_t) { ++invalidates; }
+};
+
+template <class HwT>
+struct MockOwner {
+  HwT hw;
+  struct Ops {
+    uint32_t intrStatus = 0;
+    uint32_t rd(uint64_t) const { return intrStatus; }
+  } ops;
+  struct Dma {
+    volatile uint8_t *arena = nullptr;
+  } dma;
+  std::vector<uint32_t> ucBuf;
+  std::vector<uint8_t> arenaBuf;
+  hfi::Mem mem;
+  hfi::Ids ids;
+  uint32_t tx[hfi::kBufferWords] = {};
+  uint32_t rx[hfi::kBufferWords] = {};
+  uint32_t watchdogSeen = 0;
+  int faultRc = 0;
+  std::vector<RecordedPkt> seen;
+
+  // Scripted firmware responses.
+  uint32_t bsHeld[4] = {};
+  bool bsAvail[4] = {};
+  unsigned bsNext = 0;
+  bool autoRespondStart = true;
+  bool autoRespondStop = true;
+  bool autoRespondClose = true;
+  bool autoRespondRaw = true;
+  bool failStopOnce = false;
+  bool injectZeroLenOnce = false;
+  bool injectSessionError = false;
+  bool injectBadBsOffset = false;
+  uint32_t encSessionId = 0;
+
+  MockOwner() : ucBuf(kUcBytes / 4, 0), arenaBuf(16u << 20, 0)
+  {
+    mem.uc = ucBuf.data();
+    mem.iova = kIovaBase;
+    hfi::initQueues(mem);
+    dma.arena = arenaBuf.data();
+  }
+
+  int checkFault() const { return faultRc; }
+
+  void pushMsg(uint32_t sid, uint32_t type, uint32_t flags, uint32_t port,
+               uint32_t payloadInfo, const uint32_t *words, unsigned nWords)
+  {
+    uint32_t pkt[64] = {};
+    hfi::Ids fwIds;
+    hfi::begin(pkt, sid, fwIds);
+    hfi::add(pkt, type, flags, payloadInfo, words, nWords, fwIds, port);
+    assert(hfi::write(mem, hfi::kMsgq, pkt, pkt[0], [] {}) == 0);
+  }
+
+  void ring()
+  {
+    // Consume every command written to CMDQ and simulate Iris VPU 3.5 firmware behavior.
+    for (;;) {
+      uint32_t pkt[hfi::kBufferWords] = {};
+      uint32_t bytes = 0;
+      const int rc = hfi::read(mem, hfi::kCmdq, pkt, sizeof pkt, &bytes, [] {});
+      if (rc == 1) break;
+      assert(rc == 0);
+      const uint32_t sid = pkt[1], count = pkt[7];
+      uint32_t at = kHfiHeaderBytes;
+      for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t *p = pkt + at / 4;
+        const uint32_t sz = p[0], type = p[1], flags = p[2], pinfo = p[3], port = p[4];
+        RecordedPkt rec{sid, type, flags, pinfo, port, {}};
+        const unsigned wcnt = (sz - kHfiPacketBytes) / 4;
+        rec.words.assign(p + 8, p + 8 + wcnt);
+        seen.push_back(rec);
+
+        if (type == enc_hfi::kCmdOpen && wcnt >= 1) {
+          encSessionId = rec.words[0];
+        } else if (type == enc_hfi::kCmdBuffer && wcnt >= 16) {
+          assert(pinfo == enc_hfi::kPayloadBuffer && enc_hfi::kPayloadBuffer == 5);
+          assert(wcnt == 16 && rec.words[4] == 0); // addr_offset == 0
+          const uint32_t btype = rec.words[0], idx = rec.words[1];
+          if (btype == Bitstream && port == enc_hfi::kPortBitstream && idx < 4) {
+            bsAvail[idx] = true;
+            bsHeld[idx] = rec.words[2];
+          } else if (btype == Raw && port == enc_hfi::kPortRaw && autoRespondRaw) {
+            if (injectSessionError) {
+              pushMsg(encSessionId, 0x04000001u, enc_hfi::kFwError, enc_hfi::kPortRaw, enc_hfi::kPayloadNone, nullptr, 0);
+            } else {
+              // Emit EBD for RAW input immediately (16-word HFI Gen2 hfi_buffer).
+              uint32_t ebd[16];
+              memcpy(ebd, rec.words.data(), sizeof ebd);
+              ebd[7] = 0; // data_size = 0
+              pushMsg(encSessionId, enc_hfi::kCmdBuffer, enc_hfi::kFwSuccess, enc_hfi::kPortRaw, enc_hfi::kPayloadBuffer, ebd, 16);
+
+              // Find an available BITSTREAM buffer and emit FBD with synthetic Annex-B payload.
+              unsigned chosen = 4;
+              for (unsigned k = 0; k < 4; ++k) {
+                const unsigned cand = (bsNext + k) % 4;
+                if (bsAvail[cand]) { chosen = cand; bsNext = (cand + 1) % 4; break; }
+              }
+              if (chosen < 4) {
+                bsAvail[chosen] = false;
+                uint32_t fbd[16] = {};
+                fbd[0] = Bitstream;
+                fbd[1] = chosen;
+                fbd[2] = bsHeld[chosen];
+                fbd[5] = 245760; // buffer_size
+                fbd[6] = injectBadBsOffset ? 0x0fffffffu : 0u; // data_offset
+                fbd[7] = injectZeroLenOnce ? 0u : 64u;         // data_size
+                injectZeroLenOnce = false;
+                fbd[8] = rec.words[8]; // ts_lo
+                fbd[9] = rec.words[9]; // ts_hi
+                fbd[10] = 1;           // flags
+                if (fbd[7] == 64u && fbd[6] == 0u) {
+                  const uint32_t off = bsHeld[chosen] - kArenaBase;
+                  for (uint32_t b = 0; b < 64; ++b) arenaBuf[off + b] = uint8_t(0xa0 + (b & 0x1f));
+                }
+                pushMsg(encSessionId, enc_hfi::kCmdBuffer, enc_hfi::kFwSuccess, enc_hfi::kPortBitstream, enc_hfi::kPayloadBuffer, fbd, 16);
+              }
+            }
+          }
+        } else if (type == enc_hfi::kCmdStart && autoRespondStart) {
+          assert(flags & kHfiHostResponse);
+          pushMsg(sid, type, enc_hfi::kFwSuccess, port, enc_hfi::kPayloadNone, nullptr, 0);
+        } else if (type == enc_hfi::kCmdStop && autoRespondStop) {
+          const uint32_t stFlags = failStopOnce ? enc_hfi::kFwError : enc_hfi::kFwSuccess;
+          failStopOnce = false;
+          pushMsg(encSessionId, enc_hfi::kCmdStop, stFlags, port, enc_hfi::kPayloadNone, nullptr, 0);
+        } else if (type == enc_hfi::kCmdClose && autoRespondClose) {
+          pushMsg(encSessionId, enc_hfi::kCmdClose, enc_hfi::kFwSuccess, enc_hfi::kPortNone, enc_hfi::kPayloadNone, nullptr, 0);
+        }
+        at += sz;
+      }
+    }
+  }
+};
+
+template <class HwT>
+void testScriptedEncodeSession(bool expectInvalidate)
 {
-  CHECK(!bootEnabled("") && !bootEnabled("piano-video=6 piano-video-enc=0"));
-  CHECK(bootEnabled("piano-video=6\tpiano-video-enc=1 piano-video-enc-delay=120"));
-  CHECK(!bootEnabled("piano-video-enc") && !bootEnabled("piano-video-enc="));
-  CHECK(!bootEnabled("piano-video-enc=2") && !bootEnabled("piano-video-enc=10"));
-  CHECK(!bootEnabled("xpiano-video-enc=1 piano-video-enc-delay=1"));
-  CHECK(!bootEnabled("piano-video-enc=0 piano-video-enc=1"));
-  CHECK(!bootEnabled("piano-video-enc=1 piano-video-enc=0"));
-  CHECK(!bootEnabled("piano-video-enc=1 piano-video-enc=1"));
+  MockOwner<HwT> owner;
+  Layout layout;
+  EncSession<MockOwner<HwT>> enc(owner, layout);
+
+  EncParams p;
+  p.width = 320;
+  p.height = 240;
+  p.fps = 30;
+  p.bitrate = 4000000;
+  p.profile = 4;
+  p.level = 9;
+  p.rateControl = 0;
+  p.gopFrames = 59;
+  p.cabac = 1;
+  p.stage1 = false;
+
+  assert(enc.start(0x56360001u, p) == 0);
+  assert(enc.stats.opened && enc.stats.started);
+  assert(enc.stats.bsQueued == 4);
+
+  // Verify protocol invariants: OPEN -> CODEC=2, NO DEC_DEFAULT_HEADER (0x03000168), NO SUBSCRIBE_MODE (0x0100000b),
+  // ARP(9), COMV_BUFFER_COUNT=4, START(2), START(1).
+  bool sawCodec2 = false, sawArp = false, sawComvCnt = false, sawStartRaw = false, sawStartBs = false;
+  for (const auto &pkt : owner.seen) {
+    assert(pkt.type != 0x03000168u); // DEC_DEFAULT_HEADER forbidden on encoder
+    assert(pkt.type != 0x0100000bu); // SUBSCRIBE_MODE not used on encoder
+    if (pkt.type == enc_hfi::kPropCodec && pkt.words.size() == 1 && pkt.words[0] == enc_hfi::kCodecEncodeAvc)
+      sawCodec2 = true;
+    if (pkt.type == enc_hfi::kCmdBuffer && pkt.words.size() >= 10 && pkt.words[0] == Arp && pkt.port == 0)
+      sawArp = true;
+    if (pkt.type == enc_hfi::kPropComvBufCount && pkt.words.size() == 1 && pkt.words[0] == 4)
+      sawComvCnt = true;
+    if (pkt.type == enc_hfi::kCmdStart && pkt.port == enc_hfi::kPortRaw) sawStartRaw = true;
+    if (pkt.type == enc_hfi::kCmdStart && pkt.port == enc_hfi::kPortBitstream) sawStartBs = true;
+  }
+  assert(sawCodec2 && sawArp && sawComvCnt && sawStartRaw && sawStartBs);
+
+  // Test 60-frame continuous encode including dynamic bitrate, dynamic GOP, forced IDR, and zero-length recycle.
+  owner.injectZeroLenOnce = true;
+  unsigned delivered = 0;
+  for (unsigned f = 0; f < 60; ++f) {
+    uint32_t idx = 0, cap = 0;
+    uint8_t *dst = nullptr;
+    assert(enc.acquireInput(idx, dst, cap) == 0);
+    assert(cap >= enc.geom.raw);
+    memset(dst, int(0x10 + (f & 0x3f)), enc.geom.raw);
+    const bool forceIdr = (f == 15);
+    const uint32_t dynBr = (f == 20) ? 6000000u : 0u;
+    const int32_t dynGop = (f == 25) ? 29 : -1;
+    assert(enc.submitInput(idx, 1000 + f, forceIdr, dynBr, dynGop) == 0);
+    assert(enc.pump() == 0);
+    EncOutput out;
+    while (enc.popOutput(out)) {
+      assert(out.bytes == 64);
+      assert(out.index < 4);
+      assert(enc.releaseOutput(out.index) == 0);
+      ++delivered;
+    }
+  }
+  assert(delivered == 59); // frame 0 was zero-length recycled; frames 1..59 produced 59 outputs
+  assert(enc.stats.rawQueued == 60 && enc.stats.rawDone == 60);
+  assert(owner.hw.barriers >= 60 + 59);
+  (void)expectInvalidate;
+
+  // Verify dynamic controls were transmitted.
+  bool sawSyncReq = false, sawDynBr = false, sawDynGop = false;
+  for (const auto &pkt : owner.seen) {
+    if (pkt.type == enc_hfi::kPropRequestSyncFrame && pkt.port == enc_hfi::kPortRaw && pkt.words[0] == 2) sawSyncReq = true;
+    if (pkt.type == enc_hfi::kPropTotalBitrate && pkt.words[0] == 6000000u) sawDynBr = true;
+    if (pkt.type == enc_hfi::kPropMaxGopFrames && pkt.words[0] == 29u) sawDynGop = true;
+  }
+  assert(sawSyncReq && sawDynBr && sawDynGop);
+
+  // Verify clean shutdown order: STOP(Port 2) -> STOP(Port 1) -> CLOSE(Port 0).
+  const size_t beforeStop = owner.seen.size();
+  assert(enc.shutdown() == 0);
+  assert(enc.stats.stopRawAck && enc.stats.stopBsAck && enc.stats.closeAck);
+  assert(owner.seen.size() == beforeStop + 3);
+  assert(owner.seen[beforeStop + 0].type == enc_hfi::kCmdStop && owner.seen[beforeStop + 0].port == enc_hfi::kPortRaw);
+  assert(owner.seen[beforeStop + 1].type == enc_hfi::kCmdStop && owner.seen[beforeStop + 1].port == enc_hfi::kPortBitstream);
+  assert(owner.seen[beforeStop + 2].type == enc_hfi::kCmdClose && owner.seen[beforeStop + 2].port == enc_hfi::kPortNone);
 }
 
-static void geometryTests()
+void testScriptedHevcSession()
 {
-  const struct {
-    uint32_t width, height, stride, yRows, uvRows, yBytes, uvBytes, rawBytes, bitstreamBytes, codedHeight, vpssBytes, guardedBytes;
-    uint32_t bin, comv, nonComv, line, dpb;
-  } cases[] = {
-      {320, 240, 384, 256, 128, 98304, 49152, 147456, 245760, 240, 131072, 9732096,
-       5969408, 41472, 274176, 619776, 626688},
-      {640, 480, 640, 480, 240, 307200, 153600, 462848, 921600, 480, 0, 32980992,
-       23787008, 147456, 313856, 700928, 1921024},
-      {1280, 720, 1280, 736, 368, 942080, 471040, 1413120, 708608, 720, 1449984, 27557888,
-       9563648, 436224, 392448, 834048, 5804032},
-      {1920, 1080, 1920, 1088, 544, 2088960, 1044480, 3133440, 1568768, 1088, 0, 56180736,
-       21661184, 983040, 542720, 984576, 12636160},
+  MockOwner<MockHwCached> owner;
+  Layout layout;
+  EncSession<MockOwner<MockHwCached>> enc(owner, layout);
+
+  EncParams p;
+  p.hevc = true;
+  p.width = 320;
+  p.height = 240;
+  p.fps = 30;
+  p.bitrate = 4000000;
+  p.profile = 0; // HEVC Main (8-bit)
+  p.level = 4;   // HEVC Level 3.1 (PianoVideoHEVC.h level(93))
+  p.tier = 0;    // Main tier
+  p.rateControl = 0;
+  p.gopFrames = 59;
+  p.stage1 = false;
+
+  assert(enc.start(0x56360010u, p) == 0);
+  assert(enc.stats.opened && enc.stats.started && enc.geom.hevc);
+
+  // HEVC invariants: CODEC=4, PROFILE=0, LEVEL=5, TIER=0, and NO CABAC_SESSION.
+  bool sawCodec4 = false, sawTier0 = false, sawCabac = false;
+  for (const auto &pkt : owner.seen) {
+    assert(pkt.type != 0x03000168u && pkt.type != 0x0100000bu);
+    if (pkt.type == enc_hfi::kPropCodec && pkt.words.size() == 1 && pkt.words[0] == enc_hfi::kCodecEncodeHevc)
+      sawCodec4 = true;
+    if (pkt.type == enc_hfi::kPropTier && pkt.port == enc_hfi::kPortBitstream &&
+        pkt.words.size() == 1 && pkt.words[0] == 0)
+      sawTier0 = true;
+    if (pkt.type == enc_hfi::kPropCabacSession) sawCabac = true;
+  }
+  assert(sawCodec4 && sawTier0 && !sawCabac);
+
+  uint32_t idx = 0, cap = 0; uint8_t *dst = nullptr;
+  assert(enc.acquireInput(idx, dst, cap) == 0);
+  memset(dst, 0x33, enc.geom.raw);
+  assert(enc.submitInput(idx, 2000, true) == 0);
+  assert(enc.pump() == 0);
+  EncOutput out;
+  assert(enc.popOutput(out) && out.bytes == 64 && out.token == 2000);
+  assert(enc.releaseOutput(out.index) == 0);
+  assert(enc.shutdown() == 0);
+  assert(enc.stats.stopRawAck && enc.stats.stopBsAck && enc.stats.closeAck);
+  std::printf("enc_host: scripted HEVC session (CODEC=4, TIER=0, no CABAC) PASS\n");
+}
+
+void testScriptedHevc10Session()
+{
+  MockOwner<MockHwCached> owner;
+  Layout layout;
+  EncSession<MockOwner<MockHwCached>> enc(owner, layout);
+
+  EncParams p;
+  p.hevc = true;
+  p.bitDepth = 10;
+  p.width = 320;
+  p.height = 240;
+  p.fps = 30;
+  p.bitrate = 6000000;
+  p.profile = 2; // HEVC Main10
+  p.level = 4;   // HEVC Level 3.1
+  p.tier = 0;
+  p.qpValid = true;
+  p.minQp = 18;
+  p.maxQp = 42;
+
+  assert(enc.start(0x56360011u, p) == 0);
+  assert(enc.stats.opened && enc.stats.started && enc.geom.bitDepth == 10);
+
+  bool sawDbgCfg = false, sawDbgLvl = false, sawOpen = false;
+  bool sawCodec4 = false, sawP010 = false, sawProfile2 = false, sawBitDepth = false, sawPxStride = false, sawCabac = false;
+  bool sawMinQp10 = false, sawMaxQp10 = false;
+  const uint32_t wantYPlane = ((enc.geom.stride / 2u) << 16) | enc.geom.scanlines;
+  const uint32_t wantMinQp = 30u | (30u << 8) | (30u << 16) | (0x7u << 24); // 18 + 12 (10-bit wire offset)
+  const uint32_t wantMaxQp = 54u | (54u << 8) | (54u << 16) | (0x7u << 24); // 42 + 12 (10-bit wire offset)
+  for (const auto &pkt : owner.seen) {
+    if (pkt.type == enc_hfi::kPropDebugConfig && pkt.session == 0 && pkt.port == enc_hfi::kPortNone &&
+        pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 &&
+        pkt.words[0] == enc_hfi::kDebugConfigDefault && !sawOpen)
+      sawDbgCfg = true;
+    if (pkt.type == enc_hfi::kPropDebugLogLevel && pkt.session == 0 && pkt.port == enc_hfi::kPortNone &&
+        pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 &&
+        pkt.words[0] == enc_hfi::kDebugLogErrFatalHigh && !sawOpen)
+      sawDbgLvl = true;
+    if (pkt.type == enc_hfi::kCmdOpen) sawOpen = true;
+    if (pkt.type == enc_hfi::kPropCodec && pkt.words.size() == 1 && pkt.words[0] == enc_hfi::kCodecEncodeHevc) sawCodec4 = true;
+    if (pkt.type == enc_hfi::kPropColorFormat && pkt.port == enc_hfi::kPortRaw &&
+        pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 &&
+        pkt.words[0] == enc_hfi::kColorFmtP010)
+      sawP010 = true;
+    if (pkt.type == enc_hfi::kPropProfile && pkt.port == enc_hfi::kPortBitstream &&
+        pkt.payloadInfo == enc_hfi::kPayloadU32Enum && pkt.words.size() == 1 && pkt.words[0] == 2)
+      sawProfile2 = true;
+    if (pkt.type == enc_hfi::kPropBitDepth) sawBitDepth = true;
+    if (pkt.type == enc_hfi::kPropLinearStrideScanline && pkt.port == enc_hfi::kPortRaw &&
+        pkt.payloadInfo == enc_hfi::kPayload64Packed && pkt.words.size() == 2 && pkt.words[0] == wantYPlane)
+      sawPxStride = true;
+    if (pkt.type == enc_hfi::kPropCabacSession) sawCabac = true;
+    if (pkt.type == enc_hfi::kPropMinQpPacked && pkt.port == enc_hfi::kPortBitstream &&
+        pkt.words.size() == 1 && pkt.words[0] == wantMinQp)
+      sawMinQp10 = true;
+    if (pkt.type == enc_hfi::kPropMaxQpPacked && pkt.port == enc_hfi::kPortBitstream &&
+        pkt.words.size() == 1 && pkt.words[0] == wantMaxQp)
+      sawMaxQp10 = true;
+  }
+  // HFI_PROP_LUMA_CHROMA_BIT_DEPTH (kPropBitDepth) is decoder-only and must NOT be sent by encoder.
+  assert(sawDbgCfg && sawDbgLvl && sawOpen);
+  assert(sawCodec4 && sawP010 && sawProfile2 && !sawBitDepth && sawPxStride && !sawCabac && sawMinQp10 && sawMaxQp10);
+
+  // Verify exact SM8750 Iris VPU 3.5 10-bit BITSTREAM, NON_COMV (+8192 B HDR10 LUT), LINE & DPB sizing.
+  EncGeometry g1080_8, g1080, g4k;
+  assert(g1080_8.configure(1920, 1080, false, false, true, 8));
+  assert(g1080_8.nonComv == 345600u);
+  assert(g1080.configure(1920, 1080, false, false, true, 10));
+  assert(g1080.bitstream == 1961984u && g1080.nonComv == 353792u && g1080.line == 998144u && g1080.dpb == 16879616u);
+  assert(g4k.configure(3840, 2160, false, false, true, 10));
+  assert(g4k.bitstream == 7835648u && g4k.nonComv == 551168u && g4k.line == 1448448u && g4k.dpb == 67407872u);
+  Layout l4k;
+  assert(populateEncLayout(l4k, g4k) && l4k.arenaBytes() <= kAvcArenaBytes);
+
+  uint32_t idx = 0, cap = 0; uint8_t *dst = nullptr;
+  assert(enc.acquireInput(idx, dst, cap) == 0);
+  memset(dst, 0x44, enc.geom.raw);
+  assert(enc.submitInput(idx, 2010, true) == 0);
+  assert(enc.pump() == 0);
+  EncOutput out;
+  assert(enc.popOutput(out) && out.bytes == 64 && out.token == 2010);
+  assert(enc.releaseOutput(out.index) == 0);
+  assert(enc.shutdown() == 0);
+  assert(enc.stats.stopRawAck && enc.stats.stopBsAck && enc.stats.closeAck);
+  std::printf("enc_host: scripted HEVC10 session (P010=3, Main10=2, HDR10 LUT +8K, Q2 dbg, +12 QP) PASS\n");
+}
+
+void testVgaPrepare()
+{
+  using namespace enc_hfi;
+  constexpr uint32_t sid = 301;
+  enum Result { Accept, Reject, Missing };
+  struct Case { uint32_t lastPort, flags; Result result; };
+  const Case cases[] = {
+    {kPortRaw, kFwSuccess, Accept}, {kPortBitstream, kFwSuccess, Accept},
+    {kPortRaw, 0, Reject}, {kPortBitstream, kFwError, Reject},
+    {kPortRaw, kFwError | kFwSuccess, Reject},
+    {kPortRaw, 0, Missing}, {kPortBitstream, 0, Missing},
   };
-  Geometry g;
-  CHECK(kInternalCount == 4);
-  // Layouts: no overlap, guards between buffers, inside the AVC arena, every byte of every buffer mapped.
   for (const auto &c : cases) {
-    CHECK(g.configure(c.width, c.height));
-    CHECK(g.stride == c.stride && g.scanlines == c.yRows && g.uvScanlines == c.uvRows);
-    CHECK(g.uvOffset == c.yBytes && g.stride * g.uvScanlines == c.uvBytes);
-    CHECK(g.rawBytes == c.rawBytes && g.bitstreamBytes == c.bitstreamBytes);
-    CHECK(g.codedWidth == c.width && g.codedHeight == c.codedHeight && g.internal.vpss == c.vpssBytes);
-    const Script in = inputConfig(g), out = outputConfig(g, Settings{});
-    CHECK(in.p[1].v[0] == (c.width << 16 | c.height));
-    CHECK(in.p[3].v[0] == (c.stride << 16 | c.yRows) && in.p[3].v[1] == (c.stride << 16 | c.uvRows));
-    CHECK(out.p[0].id == PropBitstreamResolution && out.p[0].v[0] == (c.width << 16 | c.codedHeight));
-    CHECK(out.p[1].id == PropCrop && out.p[1].payload == Payload64Packed && out.p[1].words == 2);
-    CHECK(out.p[1].v[0] == 0 && out.p[1].v[1] == c.codedHeight - c.height);
-
-    session::Layout l;
-    CHECK(buildLayout(l, g));
-    CHECK(l.used == 14u + (c.vpssBytes ? 1u : 0u) && l.bytes == c.guardedBytes && l.arenaBytes() == 256u * 1024 * 1024);
-    for (unsigned i = 0; i < 4; ++i) {
-      const auto *raw = l.find(BufRaw, i), *bits = l.find(BufBitstream, i);
-      CHECK(raw && raw->capacity == c.rawBytes && raw->port == PortRaw);
-      CHECK(bits && bits->capacity == c.bitstreamBytes && bits->port == PortBitstream);
-    }
-    for (unsigned i = 0; i < l.used; ++i) {
-      const auto &b = l.buf[i];
-      CHECK(!(b.off & 16383) && b.capacity == b.size);
-      for (uint32_t at = 0; at < b.capacity; at += 4096) CHECK(l.mapped((b.off + at) / 4096));
-      for (uint32_t at = (b.capacity + 4095) & ~4095u; at < ((b.capacity + 16383) & ~16383u) + 16384; at += 4096)
-        CHECK(!l.mapped((b.off + at) / 4096));
-      for (unsigned j = i + 1; j < l.used; ++j) CHECK(l.buf[j].off >= b.off + b.capacity);
-    }
-    const auto *vpss = l.find(BufVpss, 0);
-    CHECK(bool(vpss) == (g.stride != g.codedWidth || g.scanlines != g.codedHeight));
-    CHECK(c.vpssBytes ? vpss && vpss->capacity == c.vpssBytes && vpss->port == PortRaw : !vpss);
-    const auto *arp = l.find(9, 0);
-    CHECK(arp && arp->capacity == 204800 && arp->port == 0);
-    const struct { uint32_t type, bytes; } internals[] = {
-        {BufBin, c.bin}, {BufComv, c.comv}, {BufNonComv, c.nonComv}, {BufLine, c.line}, {BufDpb, c.dpb},
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<decltype(owner)> enc(owner, layout);
+    EncParams p;
+    p.width = 640; p.height = 480; p.bitrate = 6000000; p.level = 9;
+    owner.autoRespondStart = false;
+    auto reply = [&](uint32_t session, uint32_t port, uint32_t flags) {
+      owner.pushMsg(session, kCmdStart, flags, port, kPayloadNone, nullptr, 0);
     };
-    for (const auto &internal : internals) {
-      const auto *b = l.find(internal.type, 0);
-      CHECK(b && b->capacity == internal.bytes && b->port == PortBitstream);
-    }
-    CHECK(!l.find(BufRaw, 4) && !l.find(BufBitstream, 4));
-  }
-
-  const uint32_t invalid[][2] = {
-      {0, 0}, {0, 480}, {640, 0}, {641, 480}, {640, 481}, {800, 600}, {320, 480}, {1920, 1088},
-      {1922, 1080}, {1920, 1082}, {3840, 2160}, {65536 + 640, 480}, {640, 65536 + 480},
-      {UINT32_MAX, 480}, {640, UINT32_MAX}, {0xffffff80, 0xffffffe0},
-  };
-  session::Layout rejected;
-  for (const auto &size : invalid) {
-    CHECK(g.configure(1920, 1080) && buildLayout(rejected, g));
-    CHECK(!g.configure(size[0], size[1]));
-    CHECK(!g.width && !g.height && !g.stride && !g.scanlines && !g.uvScanlines && !g.uvOffset);
-    CHECK(!g.rawBytes && !g.bitstreamBytes && !g.codedResolution() && !g.codedCrop() && !g.internal.bin);
-    CHECK(!buildLayout(rejected, g) && !rejected.used && !rejected.bytes);
-  }
-  for (uint32_t capacity : {0u, 256u * 1024 * 1024, UINT32_MAX}) {
-    CHECK(g.configure(640, 480));
-    g.rawBytes = capacity;
-    CHECK(!buildLayout(rejected, g) && !rejected.used && !rejected.bytes);
-  }
-
-  // The scripts: Linux's order and ports.
-  CHECK(g.configure(640, 480));
-  const Script in = inputConfig(g), out = outputConfig(g, Settings{}), caps = capabilities(Settings{});
-  CHECK(in.n == 5 && in.p[0].id == PropColorFormat && in.p[1].id == PropRawResolution && in.p[1].v[0] == (640u << 16 | 480u));
-  CHECK(in.p[3].id == PropStride && in.p[3].words == 2 && in.p[3].v[0] == (640u << 16 | 480u) && in.p[3].v[1] == (640u << 16 | 240u));
-  CHECK(in.p[4].v[0] == 0x14000003);
-  for (unsigned i = 0; i < in.n; ++i) CHECK(in.p[i].port == PortRaw);
-  CHECK(out.n == 3 && out.p[2].id == PropFrameRate && out.p[2].payload == PayloadQ16 && out.p[2].v[0] == (30u << 16));
-  for (unsigned i = 0; i < out.n; ++i) CHECK(out.p[i].port == PortBitstream);
-  CHECK(caps.n == 16 && caps.p[0].id == PropProfile && caps.p[0].v[0] == 4 && caps.p[1].v[0] == 14 && caps.p[4].port == PortNone);
-  CHECK(caps.p[6].id == PropTotalBitrate && caps.p[6].port == PortRaw && caps.p[14].id == PropRequestSyncFrame);
-}
-
-static void residentArenaTests()
-{
-  TestHw hw;
-  Bringup<TestHw> core(hw);
-  core.avcWidth = 1920;
-  core.avcHeight = 1088;
-  std::vector<uint64_t> words(vsmmu::kSessionTablePages * 512), uc(vsmmu::kUcPages);
-  std::vector<uint64_t> pages(session::kAvcArenaBytes / 4096);
-  for (unsigned i = 0; i < uc.size(); ++i) uc[i] = kXnuDramBase + i * 4096ull;
-  vsmmu::Tables tables{words.data(), kXnuDramBase + 0x2000000, vsmmu::kSessionTablePages};
-  for (uint64_t base : {kXnuDramBase + 0x10000000, kExtraArenaBase}) {
-    for (unsigned i = 0; i < pages.size(); ++i)
-      pages[i] = base + (base == kExtraArenaBase ? i : (i * 7907u) % pages.size()) * 4096ull;
-    CHECK(vsmmu::build(tables, uc.data(), unsigned(uc.size()), kXnuDramBase + 0x3000000));
-    core.hevc = false;
-    core.bitdepth = 8;
-    core.encoder = bootEnabled("piano-video=6 piano-video-enc=0");
-    CHECK(core.prepareLayout() && !core.layout.hevc && core.layout.used > 10);
-    CHECK(!core.layout.find(9, 0) && hw.log.find("E1") == std::string::npos);
-    CHECK(session::buildArena(tables, core.layout, pages.data(), session::kAvcArenaBytes));
-    const auto avcLeaves = words;
-
-    for (const auto &size : kInternal) {
-      core.encoder = bootEnabled("piano-video=6 piano-video-enc=1");
-      CHECK(core.encGeometry.configure(size.width, size.height));
-      CHECK(core.prepareLayout() && core.layout.used == (size.vpss ? 15u : 14u));
-      CHECK(session::buildArena(tables, core.layout, pages.data(), session::kAvcArenaBytes));
-      const auto *arp = core.layout.find(9, 0);
-      if (arp) {
-        for (unsigned i = 0; i < 50; ++i)
-          CHECK(vsmmu::walk(tables, arp->iova() + i * 4096) == pages[arp->off / 4096 + i]);
-        for (unsigned i = 50; i < 56; ++i)
-          CHECK(!vsmmu::walk(tables, arp->iova() + i * 4096));
-      } else {
-        CHECK(arp);
+    unsigned polls = 0;
+    owner.hw.onSleep = [&](uint32_t ms) {
+      if (ms != kPollSleepMs) return;
+      ++polls;
+      assert(!enc.stats.started && enc.stats.bsQueued == 0);
+      if (polls == 1) {
+        reply(sid + 1, c.lastPort, kFwError);
+        reply(sid + 1, c.lastPort, kFwSuccess);
+        reply(sid, kPortNone, kFwSuccess);
+        const auto first = c.lastPort == kPortRaw ? kPortBitstream : kPortRaw;
+        reply(sid, first, kFwSuccess);
+        reply(sid, first, kFwSuccess);
+        if (c.result == Missing) owner.hw.now += kCmdWaitMs * 500;
       }
-      CHECK(vsmmu::walk(tables, kIovaBase) == uc[0]);
-      CHECK(words != avcLeaves);
-
-      core.encoder = false;
-      core.hevc = true;
-      core.bitdepth = 10;
-      CHECK(core.prepareLayout() && core.layout.hevc && core.layout.arenaBytes() == 188 * 1024 * 1024);
-      CHECK(session::buildArena(tables, core.layout, pages.data(), session::kAvcArenaBytes));
-      core.hevc = false;
-      core.bitdepth = 8;
-      CHECK(core.prepareLayout() && !core.layout.find(9, 0));
-      CHECK(session::buildArena(tables, core.layout, pages.data(), session::kAvcArenaBytes));
-      CHECK(words == avcLeaves);
-    }
-  }
-}
-
-static void scanTests()
-{
-  const uint8_t s[] = {0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 9};
-  bool bad = true;
-  Nal n[8];
-  CHECK(scanAnnexB(s, sizeof s, n, 8, &bad) == 3 && !bad);
-  CHECK(n[0].type == 7 && n[0].offset == 4 && n[0].size == 3);
-  CHECK(n[1].type == 8 && n[1].offset == 10 && n[1].size == 2);
-  CHECK(n[2].type == 5 && n[2].offset == 16 && n[2].size == 4 && n[2].offset + n[2].size == sizeof s);
-  const FrameNals f = classify(s, sizeof s);
-  CHECK(f.sps == 1 && f.pps == 1 && f.idr == 1 && !f.slice && !f.bad);
-  const uint8_t junk[] = {1, 2, 3};
-  CHECK(scanAnnexB(junk, 3, n, 8, &bad) == 0 && bad);
-  const uint8_t empty[] = {0, 0, 1, 0, 0, 1, 0x41};
-  CHECK(scanAnnexB(empty, sizeof empty, n, 8, &bad) == 0 && bad);
-  CHECK(scanAnnexB(nullptr, 0, nullptr, 0, &bad) == 0 && !bad);
-  CHECK(scanAnnexB(s, sizeof s, nullptr, 0, &bad) == 3 && !bad);
-  for (unsigned cap : {1u, 2u, 3u}) {
-    std::vector<Nal> limited(cap);
-    CHECK(scanAnnexB(s, sizeof s, limited.data(), cap, &bad) == 3 && !bad);
-    CHECK(limited.back().offset == n[cap - 1].offset);
-  }
-  for (const std::vector<uint8_t> &prefix : {std::vector<uint8_t>{0}, {0, 0}, {0, 0, 1}, {0, 0, 0, 1}}) {
-    CHECK(scanAnnexB(prefix.data(), uint32_t(prefix.size()), n, 8, &bad) == 0 && bad);
-  }
-  const uint8_t emptyTail[] = {0, 0, 1, 0x67, 0, 0, 0, 1};
-  CHECK(scanAnnexB(emptyTail, sizeof emptyTail, n, 1, &bad) == 1 && bad);
-  CHECK(classify(emptyTail, sizeof emptyTail).bad);
-  const uint8_t escaped[] = {0, 0, 0, 1, 0x65, 0, 0, 3, 1};
-  CHECK(scanAnnexB(escaped, sizeof escaped, n, 8, &bad) == 1 && !bad && n[0].size == 5);
-}
-
-static void settingsAndReopenTests()
-{
-  Peer peer;
-  Geometry g;
-  session::Layout layout;
-  CHECK(g.configure(320, 240) && buildLayout(layout, g));
-  peer.bind(g, layout);
-  const Settings invalid[] = {
-      {.fps = 0}, {.fps = 61}, {.fps = 65536}, {.fps = UINT32_MAX},
-      {.bitrate = 0}, {.bitrate = 99999}, {.bitrate = 40000001}, {.bitrate = UINT32_MAX},
-      {.gop = 0}, {.gop = 301}, {.gop = UINT32_MAX},
-      {.frames = 0}, {.frames = 1}, {.frames = 121}, {.frames = UINT32_MAX},
-  };
-  CHECK(admitted(Settings{}));
-  for (const auto &settings : invalid) {
-    EncodeSelfTest<Peer> t(peer, layout);
-    t.g = g;
-    t.set = settings;
-    CHECK(!admitted(settings));
-    CHECK(t.run() == kErrArgument && t.r.failedStage == Prepared && !t.r.etb && peer.sent.empty());
-  }
-
-  std::vector<uint8_t> stream(128 * 1024);
-  const Settings supported[] = {{.fps = 1, .bitrate = 100000, .gop = 1, .frames = 6},
-                                {.fps = 60, .bitrate = 40000000, .gop = 300, .frames = 120}};
-  for (unsigned run = 0; run < 2; ++run) {
-    const auto &settings = supported[run];
-    CHECK(buildLayout(layout, g));  // Native reopen rebuilds layout ownership and uses a fresh transaction.
-    for (unsigned i = 0; i < layout.used; ++i) CHECK(!layout.buf[i].queued && !layout.buf[i].pendingRelease);
-    EncodeSelfTest<Peer> t(peer, layout);
-    t.g = g;
-    t.set = settings;
-    t.sessionId += run;
-    t.stream = stream.data();
-    t.streamCap = uint32_t(stream.size());
-    peer.fps = settings.fps;
-    const unsigned from = unsigned(peer.sent.size()), patternsBefore = peer.patternOk;
-    CHECK(admitted(settings) && t.run() == 0 && t.r.pass());
-    CHECK(t.r.etb == settings.frames && t.r.ebd == settings.frames && t.r.fbd == settings.frames);
-    CHECK(t.r.ftb == settings.frames + 4 && t.r.empty == 4 && t.r.drainAck && t.r.last);
-    CHECK(t.r.stopBitstream && t.r.stopRaw && t.r.closed && t.frames[0].offset == 0);
-    CHECK(t.r.sps == 1 && t.r.pps == 1 && t.r.idr == 1 && t.r.slices == settings.frames - 1);
-    CHECK(t.r.streamBytes == 3031 + (settings.frames - 1) * 805);
-    for (unsigned f = 0; f < settings.frames; ++f) {
-      CHECK(t.frames[f].ebdUs > t.frames[f].etbUs && t.frames[f].fbdUs > t.frames[f].etbUs);
-      CHECK(t.frames[f].offset == (f ? 3031 + (f - 1) * 805 : 0));
-    }
-    CHECK(peer.patternOk - patternsBefore == settings.frames && !peer.patternBad);
-    CHECK(!peer.activeSid && peer.bitstreamQueue.empty() && peer.rawPending.empty());
-    CHECK(peer.mem.ld(hfi::qhdr(hfi::kMsgq) + hfi::kQRead) == peer.mem.ld(hfi::qhdr(hfi::kMsgq) + hfi::kQWrite));
-    for (unsigned i = 0; i < layout.used; ++i) CHECK(!layout.buf[i].queued);
-
-    const struct { uint32_t id, port, payload, value; unsigned count; } wire[] = {
-        {0x0300010c, 1, 8, settings.fps * 65536, 1},      // Q16 fps
-        {0x0300013b, 2, 1, settings.bitrate, 2},          // RAW target bitrate in bits/s
-        {0x0300012a, 1, 9, 0, 2},                       // BITSTREAM VBR_CFR
-        {0x03000146, 2, 1, settings.gop, 2},              // RAW GOP length
+      if (polls == 3 && c.result != Missing) reply(sid, c.lastPort, c.flags);
     };
-    for (const auto &p : wire) {
-      unsigned count = 0;
-      for (unsigned i = from; i < peer.sent.size(); ++i) {
-        const auto &s = peer.sent[i];
-        if (s.type != p.id) continue;
-        CHECK(s.port == p.port && s.payload == p.payload && s.words == 1 && s.v0 == p.value);
-        ++count;
+    const int rc = enc.start(sid, p);
+    assert(polls >= 3);
+    unsigned outputBuffers = 0, lineBuffers = 0;
+    for (const auto &pkt : owner.seen) {
+      if (pkt.type != kCmdBuffer) continue;
+      if (pkt.words[0] == Bitstream) ++outputBuffers;
+      if (pkt.words[0] == Line) {
+        ++lineBuffers;
+        assert(pkt.port == kPortBitstream && pkt.words[5] == 700928);
       }
-      CHECK(count == p.count);
+    }
+    assert(lineBuffers == 1);
+    if (c.result == Accept) {
+      assert(rc == 0 && enc.stats.started && outputBuffers == 4);
+    } else {
+      assert(rc == (c.result == Reject ? kErrHfi : kErrHfiTimeout));
+      assert(!enc.stats.started && !outputBuffers && enc.shutdown() == rc);
+      assert(enc.stats.errorType == kCmdStart && enc.stats.errorPort == c.lastPort);
+      assert(enc.stats.errorFlags == c.flags);
+      if (c.result == Missing) {
+        const auto deadline = kCmdWaitMs * 1000;
+        assert(owner.hw.now >= deadline && owner.hw.now <= deadline + 3000);
+      }
     }
   }
-  const std::vector<uint32_t> epochs = {0x56340e01, 0x56340e02};
-  CHECK(peer.openedSessions == epochs && peer.closedSessions == epochs);
-  CHECK(peer.arpPackets.size() == epochs.size() && peer.arpPackets[0][1] == epochs[0] && peer.arpPackets[1][1] == epochs[1]);
 }
 
-static void timestampTests()
+void testDebugSnapshots()
 {
-  CHECK(frameNs(0, 30) == 0 && frameNs(1, 30) == 33333333 && frameNs(2, 30) == 66666666 && frameNs(3, 30) == 100000000);
-  CHECK(frameNs(1, 60) == 16666666 && frameNs(2, 60) == 33333333 && frameNs(3, 60) == 50000000);
-  CHECK(frameNs(119, 30) == 3966666666 && frameNs(119, 60) == 1983333333 && frameNs(119, 1) == 119000000000);
-  for (uint32_t fps = 1; fps <= 60; ++fps) {
-    for (unsigned f = 0; f < 120; ++f) {
-      const uint64_t timestamp = frameNs(f, fps);
-      CHECK(frameIndex(timestamp, fps) == f);
-      CHECK(frameIndex(timestamp + 1, fps) == kMaxFrames);
-      if (timestamp) CHECK(frameIndex(timestamp - 1, fps) == kMaxFrames);
-    }
-    CHECK(frameIndex(frameNs(120, fps), fps) == kMaxFrames && frameIndex(UINT64_MAX, fps) == kMaxFrames);
+  MockOwner<MockHw<false>> owner;
+  Layout layout;
+  EncSession<decltype(owner)> enc(owner, layout);
+  auto enqueue = [&](const std::string &msg) {
+    std::vector<uint32_t> pkt((17 + msg.size() + 4) / 4);
+    pkt[0] = uint32_t(pkt.size() * 4);
+    pkt[1] = 2;
+    std::memcpy(reinterpret_cast<char *>(pkt.data()) + 17, msg.c_str(), msg.size() + 1);
+    assert(hfi::write(owner.mem, hfi::kDbgq, pkt.data(), pkt[0], [] {}) == 0);
+  };
+  const auto qh = hfi::qhdr(hfi::kDbgq);
+  owner.mem.st(qh + hfi::kQRead, kHfiQueueBytes / 4 - 5);
+  owner.mem.st(qh + hfi::kQWrite, kHfiQueueBytes / 4 - 5);
+  for (unsigned i = 0; i < 24; ++i) enqueue("backlog");
+  enqueue(std::string(800, 'x') + "rejection detail");
+  // An incomplete record at the snapshot boundary must not discard later publications.
+  const uint32_t incomplete = 0;
+  assert(hfi::write(owner.mem, hfi::kDbgq, &incomplete, sizeof incomplete, [] {}) == 0);
+  const auto initialEnd = owner.mem.ld(qh + hfi::kQWrite);
+  uint32_t trailingEnd = 0;
+  unsigned sleeps = 0, emitted = 0;
+  bool sawDetail = false, sawLate = false;
+  owner.hw.onNote = [&](const std::string &note) {
+    if (note.find("fw-dbg") == std::string::npos) return;
+    assert(++emitted < 256); // An unbounded drain would chase this producer forever.
+    sawDetail |= note.find("rejection detail") != std::string::npos;
+    sawLate |= note.find("late diagnostic") != std::string::npos;
+    enqueue("still publishing");
+  };
+  owner.hw.onSleep = [&](uint32_t ms) {
+    assert(++sleeps == 1 && ms == 2 && sawDetail);
+    assert(owner.mem.ld(qh + hfi::kQRead) == initialEnd);
+    enqueue("late diagnostic");
+    trailingEnd = owner.mem.ld(qh + hfi::kQWrite);
+  };
+  enc.dumpFwDiag();
+  assert(sleeps == 1 && sawLate && owner.mem.ld(qh + hfi::kQRead) == trailingEnd);
+  assert(trailingEnd != owner.mem.ld(qh + hfi::kQWrite));
+}
+
+void testSubpacketSizeWraparound()
+{
+  MockOwner<MockHw<false>> owner;
+  Layout layout;
+  EncSession<decltype(owner)> enc(owner, layout);
+  enc.sessionId = 1;
+
+  uint32_t msg[(kHfiHeaderBytes + kHfiPacketBytes) / 4] = {};
+  hfi::Ids fwIds;
+  hfi::begin(msg, enc.sessionId, fwIds);
+  hfi::add(msg, enc_hfi::kCmdStart, enc_hfi::kFwSuccess, enc_hfi::kPayloadNone,
+           nullptr, 0, fwIds, enc_hfi::kPortRaw);
+  // At the first subpacket, the old offset + size check wrapped to zero.
+  msg[kHfiHeaderBytes / 4] = UINT32_MAX - kHfiHeaderBytes + 1;
+  assert(hfi::write(owner.mem, hfi::kMsgq, msg, msg[0], [] {}) == 0);
+  assert(enc.pump() == kErrHfi);
+  assert(!enc.stats.startRawAck);
+  std::printf("enc_host: HFI subpacket size wraparound rejected\n");
+}
+
+void testSubpacketCountUnderrun()
+{
+  MockOwner<MockHw<false>> owner;
+  Layout layout;
+  EncSession<decltype(owner)> enc(owner, layout);
+  enc.sessionId = 1;
+
+  uint32_t msg[(kHfiHeaderBytes + 2 * kHfiPacketBytes) / 4] = {};
+  hfi::Ids fwIds;
+  hfi::begin(msg, enc.sessionId, fwIds);
+  hfi::add(msg, enc_hfi::kCmdStart, enc_hfi::kFwSuccess, enc_hfi::kPayloadNone,
+           nullptr, 0, fwIds, enc_hfi::kPortRaw);
+  hfi::add(msg, enc_hfi::kCmdStart, enc_hfi::kFwSuccess, enc_hfi::kPayloadNone,
+           nullptr, 0, fwIds, enc_hfi::kPortBitstream);
+  --msg[7]; // The header advertises one START reply, but the bytes include both.
+  assert(hfi::write(owner.mem, hfi::kMsgq, msg, msg[0], [] {}) == 0);
+  assert(enc.pump() == kErrHfi);
+  assert(!enc.stats.startRawAck && !enc.stats.startBsAck);
+}
+
+void testBackpressureAndErrorPaths()
+{
+  // 1. Backpressure when all 4 RAW slots are occupied + abortInput releases slot.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360002u, p) == 0);
+    uint32_t ids[4], cap = 0; uint8_t *cpu = nullptr;
+    for (unsigned i = 0; i < 4; ++i) assert(enc.acquireInput(ids[i], cpu, cap) == 0);
+    uint32_t extra = 0;
+    assert(enc.acquireInput(extra, cpu, cap) == 1); // backpressure
+    enc.abortInput(ids[2]);
+    assert(enc.acquireInput(extra, cpu, cap) == 0 && extra == ids[2]);
+    for (unsigned i = 0; i < 4; ++i) enc.abortInput(ids[i]);
+    assert(enc.shutdown() == 0);
   }
-  CHECK(frameIndex(0, 0) == kMaxFrames && frameIndex(0, UINT32_MAX) == kMaxFrames);
-}
 
-static void outputBoundsTests()
-{
-  constexpr uint32_t firstBytes = 3031, totalBytes = firstBytes + 805;
-  std::vector<uint8_t> complete;
-  for (uint32_t cap : {totalBytes, 0u, 2u, firstBytes - 1, firstBytes, totalBytes - 1}) {
-    Run r(320, 240, cap);
-    r.t.set.frames = 2;
-    CHECK(r.go() == 0 && r.t.r.closed && r.t.r.last && r.t.r.empty == 4);
-    CHECK(r.t.r.fbd == 2 && r.t.r.streamBytes == cap && !r.t.r.badNal);
-    CHECK(r.t.r.truncated == (cap < totalBytes) && r.t.r.pass() == (cap == totalBytes));
-    CHECK(r.t.frames[0].bytes == firstBytes && r.t.frames[1].bytes == 805);
-    CHECK(r.t.frames[0].nals.idr == (cap >= firstBytes ? 1u : 0u));
-    CHECK(r.t.frames[1].nals.slice == (cap == totalBytes ? 1u : 0u));
-    CHECK(r.stream[cap] == 0xa5);
-    if (cap == totalBytes) complete = r.stream;
-    else CHECK(!std::memcmp(r.stream.data(), complete.data(), cap));
+  // 2. Firmware session error fails closed and drains Q2 (DBG) + SFR diagnostics.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360003u, p) == 0);
+    // Seed a firmware debug queue message (16B hfi_debug_header + 1B tag + ASCII) and SFR string.
+    uint32_t dbgPkt[16] = {};
+    const char *dbgMsg = "unsupported prop 0x0300010f";
+    const uint32_t dbgSize = uint32_t((17u + std::strlen(dbgMsg) + 4u) & ~3u);
+    dbgPkt[0] = dbgSize;
+    dbgPkt[1] = 0x2u; // error debug level
+    std::memcpy(reinterpret_cast<uint8_t *>(dbgPkt) + 17, dbgMsg, std::strlen(dbgMsg));
+    assert(hfi::write(owner.mem, hfi::kDbgq, dbgPkt, dbgSize, [] {}) == 0);
+    const char *sfrMsg = "VENC_ERR_PROP";
+    owner.mem.st(kSfrOffset, uint32_t(std::strlen(sfrMsg)));
+    std::memcpy(const_cast<uint8_t *>(reinterpret_cast<const volatile uint8_t *>(owner.mem.uc)) + kSfrOffset + 4,
+                sfrMsg, std::strlen(sfrMsg) + 1);
+
+    owner.injectSessionError = true;
+    uint32_t idx = 0, cap = 0; uint8_t *cpu = nullptr;
+    assert(enc.acquireInput(idx, cpu, cap) == 0);
+    assert(enc.submitInput(idx, 42) == 0);
+    assert(enc.pump() == kErrHfi);
+    assert(enc.stats.error == kErrHfi);
+    bool sawDbgNote = false, sawSfrNote = false;
+    for (const auto &line : owner.hw.notes) {
+      if (line.find("V11 enc fw-dbg") != std::string::npos && line.find(dbgMsg) != std::string::npos) sawDbgNote = true;
+      if (line.find("V11 enc SFR") != std::string::npos && line.find(sfrMsg) != std::string::npos) sawSfrNote = true;
+    }
+    assert(sawDbgNote && sawSfrNote);
+  }
+
+  // 3. Out-of-bounds FBD offset rejected before memory access.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360004u, p) == 0);
+    owner.injectBadBsOffset = true;
+    uint32_t idx = 0, cap = 0; uint8_t *cpu = nullptr;
+    assert(enc.acquireInput(idx, cpu, cap) == 0);
+    assert(enc.submitInput(idx, 43) == 0);
+    assert(enc.pump() == kErrHfi);
+  }
+
+  // 4. Watchdog interrupt fails closed.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360005u, p) == 0);
+    owner.ops.intrStatus = 1u << 3;
+    assert(enc.pump() == kErrWatchdog);
+  }
+
+  // 5. Shutdown STOP timeout fails closed.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360006u, p) == 0);
+    owner.autoRespondStop = false;
+    assert(enc.shutdown() == kErrHfiTimeout);
+  }
+
+  // 6. Idle 0-frame session (rawQueued == 0) tolerates STOP error and finishes CLOSE cleanly (no global quarantine).
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360007u, p) == 0);
+    assert(enc.stats.rawQueued == 0);
+    owner.failStopOnce = true;
+    assert(enc.shutdown() == 0);
+    assert(enc.stats.stopRawAck && enc.stats.stopBsAck && enc.stats.closeAck && enc.stats.error == 0);
+  }
+
+  // 7. Software progress deadline in pump(): idle stays UINT64_MAX; silent firmware stall fails closed at 5 s.
+  {
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360008u, p) == 0);
+    assert(enc.deadlineUs() == UINT64_MAX);
+    owner.hw.now += 10000000ull;
+    assert(enc.pump() == 0);
+
+    uint32_t idx = 0, cap = 0; uint8_t *cpu = nullptr;
+    owner.autoRespondRaw = false;
+    assert(enc.acquireInput(idx, cpu, cap) == 0);
+    assert(enc.submitInput(idx, 55, false, 0, -1, 0x16020901u) == 0);
+    bool sawColorProp = false;
+    for (const auto &pkt : owner.seen) {
+      if (pkt.type == enc_hfi::kPropSignalColorInfo && pkt.words.size() == 1 && pkt.words[0] == 0x16020901u)
+        sawColorProp = true;
+    }
+    assert(sawColorProp);
+    // Firmware silent: input slot is held and pendingOutputs == 1.
+    const uint64_t dl = enc.deadlineUs();
+    assert(dl != UINT64_MAX && dl == owner.hw.now + enc_hfi::kProgressTimeoutMs * 1000ull);
+    owner.hw.now = dl - 1;
+    assert(enc.pump() == 0);
+    owner.hw.now = dl;
+    assert(enc.pump() == kErrHfiTimeout);
+    assert(enc.stats.error == kErrHfiTimeout);
   }
   {
-    Run r(320, 240, 245760 + 805 - 4);
-    r.t.set.frames = 2;
-    r.peer.firstOutput = OutputReply::AtCapacity;
-    CHECK(r.go() == 0 && r.t.r.pass());
-    CHECK(r.t.frames[0].bytes == 245760 - 4 && r.t.frames[1].offset == r.t.frames[0].bytes);
-    CHECK(r.t.frames[0].nals.idr == 1 && r.stream[4] == 0x67 && r.stream[245760 - 5] == 0x80);
-    CHECK(r.t.r.streamBytes == r.t.streamCap && r.stream.back() == 0xa5);
+    // Completing rawDone + bsDone returns deadlineUs() to UINT64_MAX.
+    MockOwner<MockHw<false>> owner;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    EncParams p; p.width = 320; p.height = 240;
+    assert(enc.start(0x56360009u, p) == 0);
+    uint32_t idx = 0, cap = 0; uint8_t *cpu = nullptr;
+    assert(enc.acquireInput(idx, cpu, cap) == 0);
+    assert(enc.submitInput(idx, 56) == 0);
+    assert(enc.pump() == 0);
+    assert(enc.deadlineUs() == UINT64_MAX);
   }
-  for (auto mode : {OutputReply::Empty, OutputReply::WrongIova, OutputReply::BadCapacity,
-                    OutputReply::BadOffset, OutputReply::BadLength, OutputReply::Wraparound, OutputReply::BadTimestamp}) {
-    Run r(320, 240);
-    r.peer.firstOutput = mode;
-    CHECK(r.go() == kErrHfi && r.t.r.failedStage == Frames && !r.t.r.pass());
-    CHECK(r.t.r.closed && !r.t.r.last && r.t.r.etb == 1 && r.t.r.ebd == 1);
-    CHECK(r.t.r.fbd == 0 && r.t.r.ftb == 4 && r.t.r.streamBytes == 0 && r.stream[0] == 0xa5);
-  }
+  std::printf("enc_host: backpressure & fail-closed error paths PASS\n");
 }
 
-static void patternTests()
+void testV11DecodeToEncodeDynamicArenaLifecycle()
 {
-  Geometry g;
-  CHECK(g.configure(320, 240));
-  std::vector<uint8_t> a(g.rawBytes, 0xee), b(g.rawBytes, 0xee);
-  pattern(g, 0, [&](uint32_t at, uint8_t v) { a[at] = v; });
-  pattern(g, 1, [&](uint32_t at, uint8_t v) { b[at] = v; });
-  CHECK(a != b);
-  CHECK(a[0] == 16 && a[320] == 0 && a[g.uvOffset] == 96 && a[g.uvOffset + 1] == 96);   // padding 0; Cb/Cr interleaved
-  unsigned outside = 0;
-  for (uint32_t at = g.uvOffset + g.stride * g.uvScanlines; at < g.rawBytes; ++at) outside += a[at] != 0xee;
-  CHECK(outside == 0);   // nothing written past the UV plane
-}
+  // Regression for v0.6.1 V11 dynamic session arena + L1[1] zero-copy lifecycle:
+  // 5 consecutive decode sessions (1080p60 HEVC, 4K60 HEVC10, 4K30 AV1, 8K30 HEVC, 8K30 HEVC10)
+  // allocating/unmapping/releasing dynamic arenas and L1[1] slots -> immediate 1080p30 H.264 encode
+  // -> immediate 1080p30 H.264 loopback decode on the same resident SMMU table pool.
+  const uint64_t basePa = kXnuDramBase + (16ull << 20);
+  std::vector<uint64_t> tableBuf(vsmmu::kMaxSessionTablePages * 512, 0);
+  vsmmu::Tables t{tableBuf.data(), basePa + (32ull << 20), vsmmu::kMaxSessionTablePages, 0};
+  std::vector<uint64_t> ucPages(vsmmu::kUcPages);
+  for (unsigned i = 0; i < vsmmu::kUcPages; ++i) ucPages[i] = basePa + 4096ull * i;
+  assert(vsmmu::build(t, ucPages.data(), vsmmu::kUcPages, basePa + (16ull << 20)));
 
-static void capabilityWireTests(const Peer &p, unsigned first, Stage stage)
-{
-  const struct { uint32_t id, port, payload, value; } expected[] = {
-      {0x03000107, 1, 9, 4}, {0x03000108, 1, 9, 14}, {0x03000123, 2, 1, 64}, {0x03000123, 1, 1, 64},
-      {0x0300010a, 0, 1, 2}, {0x03000149, 1, 9, 2}, {0x0300013b, 2, 1, 2000000}, {0x0300012a, 1, 9, 0},
-      {0x03000146, 2, 1, 9}, {0x03000121, 1, 1, 1}, {0x03000129, 1, 10, 0x00060600}, {0x0300014c, 2, 9, 0},
-      {0x03000131, 1, 1, 0}, {0x03000147, 1, 1, 0}, {0x03000145, 2, 9, 1}, {0x0300012b, 1, 1, 0},
+  struct DecSpec { caps::CodecId codec; uint32_t w, h, depth; };
+  const DecSpec decSpecs[] = {
+    {caps::CodecId::Hevc, 1920, 1080, 8},
+    {caps::CodecId::Hevc, 3840, 2160, 10},
+    {caps::CodecId::Av1,  3840, 2160, 8},
+    {caps::CodecId::Hevc, 7680, 4320, 8},
+    {caps::CodecId::Hevc, 7680, 4320, 10},
   };
-  for (const auto &want : expected) {
-    CHECK(first < p.sent.size());
-    if (first >= p.sent.size()) return;
-    const auto &got = p.sent[first++];
-    CHECK(got.type == want.id && got.port == want.port && got.payload == want.payload && got.v0 == want.value);
-    CHECK(got.stage == int(stage) && got.flags == 0 && got.words == 1);
+  for (unsigned s = 0; s < sizeof(decSpecs) / sizeof(decSpecs[0]); ++s) {
+    Layout decLayout;
+    assert(decLayout.initCodec(decSpecs[s].codec, decSpecs[s].w, decSpecs[s].h, decSpecs[s].depth));
+    const uint32_t span = decLayout.arenaBytes();
+    assert(span != 0 && span <= kArenaBytes);
+    std::vector<uint64_t> arenaPages(span / 4096u);
+    for (size_t i = 0; i < arenaPages.size(); ++i) arenaPages[i] = basePa + (64ull << 20) + 4096ull * i;
+    assert(buildArena(t, decLayout, arenaPages.data(), span));
+    const uint32_t zcIova = vsmmu::kZeroCopyBase + (s * 4u) * 4096u;
+    for (unsigned p = 0; p < 4u; ++p) assert(vsmmu::map(t, zcIova + 4096u * p, basePa + (48ull << 20) + 4096ull * p));
+    for (unsigned p = 0; p < 4u; ++p) assert(vsmmu::walk(t, zcIova + 4096u * p) == basePa + (48ull << 20) + 4096ull * p);
+    vsmmu::unmap(t, zcIova, 4u);
+    for (unsigned p = 0; p < 4u; ++p) assert(vsmmu::walk(t, zcIova + 4096u * p) == 0);
+    clearArena(t);
+    assert(vsmmu::walk(t, kArenaBase) == 0);
   }
+
+  EncGeometry eg;
+  assert(eg.configure(1920, 1080, false, false));
+  Layout encLayout;
+  assert(populateEncLayout(encLayout, eg));
+  const uint32_t encSpan = encLayout.arenaBytes();
+  assert(encSpan != 0 && encSpan <= kAvcArenaBytes);
+  std::vector<uint64_t> encPages(encSpan / 4096u);
+  for (size_t i = 0; i < encPages.size(); ++i) encPages[i] = basePa + (64ull << 20) + 4096ull * i;
+  assert(buildArena(t, encLayout, encPages.data(), encSpan));
+  for (unsigned i = 0; i < encLayout.used; ++i) {
+    const Buffer &b = encLayout.buf[i];
+    assert(vsmmu::walk(t, b.iova()) == encPages[b.off / 4096u]);
+  }
+  assert(vsmmu::walk(t, kIovaBase) == ucPages[0]);
+  clearArena(t);
+  assert(vsmmu::walk(t, kArenaBase) == 0);
+
+  Layout lbLayout;
+  assert(lbLayout.initCodec(caps::CodecId::Avc, 1920, 1080, 8));
+  const uint32_t lbSpan = lbLayout.arenaBytes();
+  std::vector<uint64_t> lbPages(lbSpan / 4096u);
+  for (size_t i = 0; i < lbPages.size(); ++i) lbPages[i] = basePa + (64ull << 20) + 4096ull * i;
+  assert(buildArena(t, lbLayout, lbPages.data(), lbSpan));
+  assert(vsmmu::walk(t, kIovaBase) == ucPages[0]);
+  clearArena(t);
+  std::printf("enc_host: V11 5x decode->encode->loopback dynamic arena lifecycle PASS\n");
 }
 
-static void sessionTests()
-{
-  {  // success, 640x480 (no VPSS)
-    Run r(640, 480);
-    r.peer.rawBatch = 4;
-    r.peer.reorderFirstBatch = true;
-    r.peer.zeroRawTimestamps = true;
-    CHECK(r.go() == 0 && r.t.r.pass());
-    const auto &p = r.peer;
-    CHECK(p.patternOk == 10 && !p.patternBad);
-    CHECK(r.t.r.etb == 10 && r.t.r.ebd == 10 && r.t.r.fbd == 10 && r.t.r.idr == 1 && r.t.r.sps == 1 && r.t.r.slices == 9);
-    CHECK(r.t.r.drainAck && r.t.r.last && r.t.r.stopBitstream && r.t.r.stopRaw && r.t.r.closed && !r.t.r.truncated);
-    CHECK(r.t.frames[0].picture == PictureIdr && r.t.frames[1].picture == PictureP);
-    CHECK(p.rawSlots == 0xf && p.bitstreamSlots == 0xf && p.peakRaw == 4 && p.peakBitstream == 4);
-    CHECK(r.t.r.ftb == 14 && r.t.r.empty == 4);
-    for (unsigned f = 0; f < 10; ++f)
-      CHECK(r.t.frames[f].ebdUs > r.t.frames[f].etbUs && r.t.frames[f].fbdUs > r.t.frames[f].etbUs);
-    CHECK(r.t.frames[2].ebdUs < r.t.frames[1].ebdUs && r.t.frames[2].fbdUs < r.t.frames[1].fbdUs);
-    CHECK(r.t.frames[2].offset == r.t.frames[0].bytes && r.t.frames[1].offset == r.t.frames[2].offset + r.t.frames[2].bytes);
-    const auto t = types(p);
-    CHECK(t.size() > 50 && t[0] == Open && t[1] == PropCodec && p.sent[1].v0 == CodecEncodeAvc && p.sent[1].payload == PayloadEnum);
-    CHECK(t[2] == PropColorFormat && t[6] == PropColorInfo);
-    capabilityWireTests(p, 7, InputConfig);
-    capabilityWireTests(p, 28, OutputConfig);
-    const unsigned startRaw = indexOf(p, 0x01000005, 2), startBits = indexOf(p, 0x01000005, 1);
-    CHECK(startRaw == 24 && t[25] == PropBitstreamResolution && startBits == 50);
-    const auto *arp = r.layout.find(9, 0);
-    const unsigned arpAt = bufferIndex(p, 9);
-    CHECK(arp && !arp->queued && p.arp.empty() && p.internals.empty());
-    CHECK(arpAt == 23 && p.arpPackets.size() == 1 && p.sent[arpAt].stage == InputConfig);
-    if (arp && !p.arpPackets.empty()) {
-      const std::vector<uint32_t> expected = {
-          128, r.t.sessionId, 23, 0, 0, 0, 0, 1,
-          96, 0x01000009, 1, 5, 0, 23, 0, 0,
-          9, 0, arp->iova(), 0, 0, 204800, 0, 0, 0, 0, 0x00000200, 0, 0, 0, 0, 0,
-      };
-      CHECK(p.arpPackets[0] == expected && !(arp->iova() & 16383));
-    }
-    CHECK(bufferIndex(p, BufVpss) == ~0u);
-    const unsigned bin = bufferIndex(p, BufBin), comv = bufferIndex(p, BufComv), dpb = bufferIndex(p, BufDpb);
-    CHECK(bin > startRaw && bin < comv && comv < dpb && dpb < startBits && p.sent[comv - 1].type == PropComvCount);
-    const auto &count = p.sent[comv - 1];
-    CHECK(count.type == 0x03000193 && count.port == 1 && count.flags == 0 && count.payload == 1 && count.words == 1 && count.v0 == 4);
-    CHECK(bufferIndex(p, BufBitstream) == startBits + 1 && bufferIndex(p, BufRaw) > startBits);
-    const unsigned drain = indexOf(p, Drain, PortRaw), stop1 = indexOf(p, Stop, PortBitstream), stop2 = indexOf(p, Stop, PortRaw);
-    CHECK(drain != ~0u && drain < stop1 && stop1 < stop2 && t.back() == Close);
-    // The export is the whole stream in output order and starts with the SPS.
-    CHECK(r.t.r.streamBytes > 3000 && r.stream[4] == 0x67);
-    CHECK(r.peer.hw.log.find("E1 result PASS") != std::string::npos);
-  }
-  for (const auto &size : {kInternal[0], kInternal[2], kInternal[3]}) {
-    Run r(size.width, size.height);
-    r.t.set.frames = 2;
-    CHECK(r.go() == 0 && r.t.r.pass());
-    const unsigned vpss = bufferIndex(r.peer, BufVpss);
-    if (size.vpss)
-      CHECK(vpss != ~0u && r.peer.sent[vpss].port == PortRaw && bufferIndex(r.peer, 9) < vpss &&
-            vpss < indexOf(r.peer, Start, PortRaw));
-    else
-      CHECK(vpss == ~0u);
-  }
-  {  // a failed ring write leaves ARP host-owned and no port started
-    Run r(640, 480);
-    r.peer.rejectArp = true;
-    CHECK(r.go() == kErrHfi && r.t.r.failedStage == InputConfig && r.t.r.closed);
-    CHECK(r.peer.arpPackets.empty() && !r.layout.find(9, 0)->queued);
-    CHECK(indexOf(r.peer, Start, PortRaw) == ~0u && indexOf(r.peer, Stop, PortRaw) == ~0u);
-  }
-  {  // match the stage-5 failure trace: both STOPs return scratch and CLOSE fences ARP
-    Run r(640, 480);
-    r.peer.errorBitstreamStart = true;
-    r.peer.reportArpOnStop = true;
-    CHECK(r.go() == kErrHfi && r.t.r.failedStage == OutputStart && r.t.r.errorPort == 1);
-    CHECK(r.t.r.stopBitstream && r.t.r.stopRaw && r.t.r.closed && !r.t.r.close && !r.t.r.etb);
-    CHECK(r.peer.arpPackets.size() == 1 && !r.layout.find(9, 0)->queued && r.peer.arp.empty());
-  }
-  {  // a session error on a property stops at that stage; cleanup still STOPs/CLOSEs
-    Run r(640, 480);
-    r.peer.sessionErrorOnProp = true;
-    r.peer.sessionErrorProp = PropTotalBitrate;
-    CHECK(r.go() != 0 && !r.t.r.pass() && r.t.r.failedStage <= InputStart && r.t.r.closed);
-    CHECK(!r.t.r.etb && r.peer.hw.log.find("E1 result FAIL") != std::string::npos);
-  }
-  {  // no LAST after DRAIN: a bounded timeout, not a hang
-    Run r(640, 480);
-    r.peer.dropLast = true;
-    CHECK(r.go() == kErrHfiTimeout && r.t.r.failedStage == Draining && r.t.r.fbd == 10 && !r.t.r.last);
-  }
-  for (bool errorAck : {false, true}) {
-    Run r(640, 480);
-    r.peer.dropCloseAck = !errorAck;
-    r.peer.errorCloseAck = errorAck;
-    CHECK(r.go() != 0 && !r.t.r.closed && r.t.r.close == kErrHfiTimeout && !r.t.r.pass());
-    CHECK(r.t.r.stopBitstream && r.t.r.stopRaw && r.layout.find(9, 0)->queued && !r.peer.arp.empty());
-  }
-  {  // a system error is fatal at once
-    Run r(640, 480);
-    r.peer.systemError = true;
-    CHECK(r.go() == kErrSysError && !r.t.r.pass());
-    CHECK(indexOf(r.peer, Stop, PortRaw) == ~0u && indexOf(r.peer, Close, PortNone) == ~0u);
-  }
-  {  // a bitstream that is not Annex B fails the NAL gate
-    Run r(640, 480);
-    r.peer.badBitstream = true;
-    r.go();
-    CHECK(r.t.r.badNal > 0 && !r.t.r.pass());
-  }
-  {  // a different slot cannot return this input credit with the original IOVA
-    Run r(640, 480);
-    r.peer.rawBatch = 4;
-    r.peer.wrongRawIndex = true;
-    CHECK(r.go() == kErrHfi && r.t.r.failedStage == Frames && r.t.r.closed);
-    CHECK(r.t.r.etb == 4 && r.t.r.ebd == 3 && !r.t.frames[0].ebdUs && r.t.frames[1].ebdUs);
-  }
-  {  // an SMMU fault during frame submission leaves the DMA state held for quarantine
-    Run r(640, 480);
-    r.peer.faultOnRaw = true;
-    CHECK(r.go() == kErrFault && !r.t.r.pass());
-    CHECK(r.t.r.etb == 1 && r.t.r.fbd == 0 && r.peer.sent.back().v0 == BufRaw);
-    CHECK(indexOf(r.peer, Stop, PortBitstream) == ~0u && indexOf(r.peer, Close, PortNone) == ~0u);
-    CHECK(r.layout.find(9, 0)->queued && !r.peer.arp.empty());
-  }
-  {  // a watchdog during shutdown prevents the second STOP and CLOSE
-    Run r(640, 480);
-    r.peer.watchdogOnStop = true;
-    CHECK(r.go() == kErrWatchdog && !r.t.r.pass());
-    CHECK(r.peer.sent.back().type == Stop && r.peer.sent.back().port == PortBitstream);
-    CHECK(!r.t.r.stopRaw && !r.t.r.closed);
-    CHECK(r.layout.find(9, 0)->queued && !r.peer.arp.empty());
-  }
-}
+} // namespace
 
-static int writePattern(const char *file, uint32_t w, uint32_t h, unsigned n)
+int main()
 {
-  Geometry g;
-  if (!g.configure(w, h) || !n || n > kMaxFrames) return 2;
-  FILE *f = std::fopen(file, "wb");
-  if (!f) return 2;
-  std::vector<uint8_t> nv12(g.rawBytes), packed(w * h * 3 / 2);
-  for (unsigned k = 0; k < n; ++k) {
-    pattern(g, k, [&](uint32_t at, uint8_t v) { nv12[at] = v; });
-    for (uint32_t y = 0; y < h; ++y) std::memcpy(&packed[y * w], &nv12[y * g.stride], w);
-    for (uint32_t y = 0; y < h / 2; ++y) std::memcpy(&packed[w * h + y * w], &nv12[g.uvOffset + y * g.stride], w);
-    if (std::fwrite(packed.data(), 1, packed.size(), f) != packed.size()) {
-      std::fclose(f);
-      return 2;
-    }
+  testGeometryAndArena();
+  testScriptedEncodeSession<MockHw<false>>(false);
+  testScriptedEncodeSession<MockHwCached>(true);
+  testScriptedHevcSession();
+  testScriptedHevc10Session();
+  testVgaPrepare();
+  testDebugSnapshots();
+  testSubpacketSizeWraparound();
+  testSubpacketCountUnderrun();
+  testBackpressureAndErrorPaths();
+  testV11DecodeToEncodeDynamicArenaLifecycle();
+  {
+    MockOwner<MockHw<false>> owner;
+    owner.dma.arena = nullptr;
+    Layout layout;
+    EncSession<MockOwner<MockHw<false>>> enc(owner, layout);
+    enc.arena = owner.arenaBuf.data();
+    EncParams p{};
+    p.width = 320; p.height = 240; p.fps = 30; p.bitrate = 4000000;
+    p.profile = 4; p.level = 9; p.gopFrames = 59; p.cabac = 1;
+    assert(enc.start(0x5636e001u, p) == 0);
+    uint32_t idx = 0, cap = 0; uint8_t *dst = nullptr;
+    assert(enc.acquireInput(idx, dst, cap) == 0 && dst >= owner.arenaBuf.data());
+    assert(enc.submitInput(idx, 9001) == 0);
+    assert(enc.pump() == 0);
+    EncOutput out;
+    assert(enc.popOutput(out) && enc.releaseOutput(out.index) == 0);
+    assert(enc.shutdown() == 0);
+    // Null arena fails closed instead of dereferencing nullptr.
+    enc.arena = nullptr;
+    assert(enc.acquireInput(idx, dst, cap) == kErrNoMemory);
+    std::printf("enc_host: multi-session EncSession::arena PASS\n");
   }
-  return std::fclose(f) ? 2 : 0;
-}
-
-int main(int argc, char **argv)
-{
-  if (argc == 6 && !std::strcmp(argv[1], "--pattern")) {
-    uint32_t args[3];
-    for (unsigned i = 0; i < 3; ++i) {
-      const char *begin = argv[3 + i], *end = begin + std::strlen(begin);
-      const auto parsed = std::from_chars(begin, end, args[i]);
-      if (parsed.ec != std::errc{} || parsed.ptr != end) return 2;
-    }
-    return writePattern(argv[2], args[0], args[1], args[2]);
-  }
-  bootGateTests();
-  geometryTests();
-  residentArenaTests();
-  scanTests();
-  patternTests();
-  timestampTests();
-  settingsAndReopenTests();
-  outputBoundsTests();
-  sessionTests();
-  if (failures) {
-    std::printf("enc_host: %u FAILED\n", failures);
-    return 1;
-  }
-  std::printf("enc_host: all E1 encoder checks passed\n");
+  std::printf("enc_host: ALL PASS\n");
   return 0;
 }

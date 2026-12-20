@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* package/PianoPower/QcomMdt.h of this repository, copied byte for byte but for this line (UPSTREAM has its sha256):
+/* drivers/PianoPower/QcomMdt.h of this repository, copied byte for byte but for this line (UPSTREAM has its sha256):
  * PianoPower is not modified, so level 3's PAS 9 load carries its own copy. */
 /* Qualcomm signed firmware images (.mbn, an ELF32 or ELF64 whose program headers carry the segment types in p_flags) as the peripheral
  * authentication service takes them: the metadata handed to the secure world (the ELF and program headers followed by the hash

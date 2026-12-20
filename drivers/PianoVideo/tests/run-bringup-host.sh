@@ -3,54 +3,75 @@
 set -euo pipefail
 
 CDPATH='' cd -- "$(dirname -- "$0")/../../.."
-# shellcheck source=scripts/ci/host-test-jobs.sh
 source scripts/ci/host-test-jobs.sh
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/piano-video-host.XXXXXX")
 trap 'rm -r -- "$build_dir"' EXIT
 
 checks=(-O1 -g -Wall -Wextra -Werror '-fsanitize=address,undefined' -fno-sanitize-recover=all)
-export ASAN_OPTIONS="${ASAN_OPTIONS:-halt_on_error=1}"
+host_cflags=()
+host_libs=()
+if [ "$(uname -s)" != Darwin ]; then
+  host_cflags=(-I out/linux-host-include)
+  host_libs=(-lcrypto)
+fi
+export ASAN_OPTIONS="${ASAN_OPTIONS:-halt_on_error=1:detect_leaks=0}"
 export UBSAN_OPTIONS="halt_on_error=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
 
 run_video_test() {
   local test=$1
   case $test in
     bringup_host)
-      "${CC:-cc}" -std=c11 "${checks[@]}" -c package/PianoVideo/QcomMdt.c -o "$build_dir/QcomMdt.o"
-      "${CXX:-c++}" -std=c++20 "${checks[@]}" -I package/PianoVideo -I package/include \
-        package/PianoVideo/tests/bringup_host.cpp "$build_dir/QcomMdt.o" -o "$build_dir/bringup_host"
-      # The model uses a synthetic image. The native build can also check the optional vpu35_4v.mbn.
+      "${CC:-cc}" -std=c11 "${checks[@]}" -c drivers/PianoVideo/QcomMdt.c -o "$build_dir/QcomMdt.o"
+      "${CXX:-c++}" -std=c++20 "${checks[@]}" "${host_cflags[@]}" -I drivers/PianoVideo -I drivers/PianoVideo/vt -I drivers/include \
+        drivers/PianoVideo/tests/bringup_host.cpp "$build_dir/QcomMdt.o" "${host_libs[@]}" -o "$build_dir/bringup_host"
       VIDEO_HOST_FW='' "$build_dir/bringup_host"
       ;;
+    vt_enc_host_session)
+      local stubs="$build_dir/enc_stubs"
+      mkdir -p "$stubs/IOKit" "$stubs/kern" "$stubs/pexpert"
+      for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOUserClient.h IOKit/IOMemoryDescriptor.h kern/task.h kern/thread.h kern/clock.h pexpert/pexpert.h; do
+        echo '#include "EncHostFixture.h"' > "$stubs/$h"
+      done
+      "${CXX:-c++}" -std=c++20 "${checks[@]}" "${host_cflags[@]}" -I "$stubs" -I drivers/PianoVideo/tests \
+        -I drivers/PianoVideo -I drivers/PianoVideo/vt -I drivers/include \
+        drivers/PianoVideo/tests/vt_enc_host_session.cpp drivers/PianoVideo/vt/PianoVideoVTEncHost.cpp \
+        -lpthread "${host_libs[@]}" -o "$build_dir/vt_enc_host_session"
+      "$build_dir/vt_enc_host_session"
+      ;;
     fixture_host)
-      python3 package/PianoVideo/tests/fixture_host.py
+      python3 drivers/PianoVideo/tests/fixture_host.py
+      ;;
+    enc_stream_check)
+      python3 drivers/PianoVideo/tests/enc_stream_check.py --self-test
       ;;
     vt_serializer_host)
       "${CXX:-c++}" -std=c++20 "${checks[@]}" -Wno-deprecated-declarations \
-        package/PianoVideo/tests/vt_serializer_host.mm -framework CoreFoundation -framework CoreMedia \
+        drivers/PianoVideo/tests/vt_serializer_host.mm -framework CoreFoundation -framework CoreMedia \
         -framework CoreVideo -framework VideoToolbox -o "$build_dir/vt_serializer_host"
       "$build_dir/vt_serializer_host"
       ;;
+    vt_enc_serializer_host)
+      "${CXX:-c++}" -std=c++20 "${checks[@]}" -Wno-deprecated-declarations \
+        drivers/PianoVideo/tests/vt_enc_serializer_host.mm -framework CoreFoundation -framework CoreMedia \
+        -framework CoreVideo -framework VideoToolbox -o "$build_dir/vt_enc_serializer_host"
+      "$build_dir/vt_enc_serializer_host"
+      ;;
     *)
-      "${CXX:-c++}" -std=c++20 "${checks[@]}" -I package/PianoVideo -I package/PianoVideo/vt -I package/include \
-        "package/PianoVideo/tests/$test.cpp" -o "$build_dir/$test"
+      "${CXX:-c++}" -std=c++20 "${checks[@]}" "${host_cflags[@]}" -I drivers/PianoVideo -I drivers/PianoVideo/vt -I drivers/include \
+        "drivers/PianoVideo/tests/$test.cpp" "${host_libs[@]}" -o "$build_dir/$test"
       "$build_dir/$test"
-      case $test in
-        enc_host)
-          python3 package/PianoVideo/tests/enc_stream_check.py --self-test --pattern-tool "$build_dir/enc_host"
-          ;;
-        hevc_host)
-          python3 package/PianoVideo/tests/hevc_files_host.py --host "$build_dir/hevc_host" \
-            package/PianoVideo/tests/fixtures/v9/main10-1080.mp4 package/PianoVideo/tests/fixtures/v9/main8-1080.mp4
-          ;;
-      esac
+      if [ "$test" = hevc_host ]; then
+        python3 drivers/PianoVideo/tests/hevc_files_host.py --host "$build_dir/hevc_host" \
+          drivers/PianoVideo/tests/fixtures/v9/main10-1080.mp4 drivers/PianoVideo/tests/fixtures/v9/main8-1080.mp4
+      fi
       ;;
   esac
 }
 
-tests=(bringup_host stream_host session_host video_host geometry_host hevc_host enc_host fixture_host
-       vt_host vt_surface_host vt_sync_host vt_contract_host vt_cancel_host video_vt_cancel_e1_handoff_host)
+tests=(bringup_host direct_host stream_host session_host video_host geometry_host hevc_host hevc_random_access_host
+       enc_host vt_enc_host vt_enc_host_session vt_encode_e2_contract_host enc_stream_check fixture_host
+       vt_host vt_surface_host vt_sync_host vt_contract_host vt_cancel_host)
 if [ "$(uname -s)" = Darwin ]; then
-  tests+=(vt_serializer_host)
+  tests+=(vt_serializer_host vt_enc_serializer_host)
 fi
 run_host_jobs "$build_dir" run_video_test "${tests[@]}"

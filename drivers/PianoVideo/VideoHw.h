@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PianoVideo: the hardware facts of piano's video core (SM8750 Iris, VPU 3.5, "qcom,sm8750-iris"), each with its source. Every
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
+// PianoVideo: the hardware facts of SM8750's video core (SM8750 Iris, VPU 3.5, "qcom,sm8750-iris"), each with its source. Every
 // number here is a fact read from a source, never code: the piano boot DT (out/inputs/piano-boot.dtb, "DT"), the Linux iris driver,
 // SM8750 clock controllers and SCM driver in the Ubuntu piano kernel (unixnu-research/ubuntu-ref/kernel, GPL-2.0, read as the
 // specification only: "iris", "videocc", "gcc", "scm"), the Venus driver of the same tree for the wrapper's version word ("venus",
@@ -14,16 +15,12 @@ namespace pianovideo {
 constexpr uint64_t kIris = 0x0aa00000;        // DT video-codec@aa00000 (len 0xf0000), compatible qcom,sm8750-iris, status okay
 constexpr uint32_t kIrisBytes = 0xf0000;
 constexpr unsigned kIrisSpi = 174;            // DT interrupts <0 0xae 4>: SPI 174 level high = GIC INTID 206
-constexpr uint64_t kVideoCc = 0x0aaf0000;     // DT clock-controller@aaf0000 (qcom,sm8750-videocc, len 0x10000); its own power
+constexpr uint32_t kIrisIntid = kIrisSpi + 32;
+constexpr uint64_t kVideoCc = 0x0aaf0000;     // DT clock-controller@aaf0000 (qcom,piano-videocc, len 0x10000); its own power
 constexpr uint32_t kVideoCcBytes = 0x10000;   // domains are MMCX and MXC (DT power-domains, required-opps low_svs)
 constexpr uint64_t kGcc = 0x00100000;         // GCC (DpuHw.h, the same SoC block)
 constexpr uint64_t kSmmu = 0x15000000, kSmmuBytes = 0x100000;   // apps SMMU (qcom,sm8750-smmu-500, dma-coherent in the DT)
-// The firmware carveout: DT reserved-memory video@9c300000, 8 MiB, no-map; the node's memory-region. Outside XNU's DRAM window
-// (0x8c0000000..0xc00000000, dts/piano.dts): XNU never allocates it.
 constexpr uint64_t kCarveout = 0x9c300000, kCarveoutBytes = 0x800000;
-// This range is the DT's video@9c300000 reservation.  Keep the owner and extent
-// explicit: it is adjacent to camera-2 below and cvp above, and neither belongs
-// to the ADSP or to XNU's allocator.
 static_assert(kCarveout == 0x9c300000 && kCarveoutBytes == 0x800000, "video carveout contract changed");
 
 // The video core's SMMU streams: DT iommus = <&apps_smmu 0x1940 0>, <&apps_smmu 0x1947 0> (one Linux domain for both). The survey
@@ -62,14 +59,70 @@ constexpr uint64_t kXoHz = 19200000;          // bi_tcxo (PLL0's and the RCGs' X
 //   240 MHz svs / low_svs_d1, 338 svs / low_svs, 420 svs_l1 / svs, 444 svs_l1 / svs_l1, 533.333 svs_l1 / nom, 570 nom / nom_l1,
 //   630 nom / turbo. 240 MHz = PLL0's 720 MHz through the mvs0 divider of 3 (inferred from the two tables).
 constexpr uint32_t kOppMHz[7] = {240, 338, 420, 444, 533, 570, 630};
+struct OppPoint {
+  uint32_t mhz;
+  uint32_t pllL;
+  uint32_t pllAlpha;
+  uint32_t mxcVlvl;
+  uint32_t mmcxVlvl;
+};
+constexpr OppPoint kOppTable[7] = {
+    {240, 0x25, 0x8000, 0x80, 0x38},
+    {338, 0x34, 0xd000, 0x80, 0x40},
+    {420, 0x41, 0xa000, 0xc0, 0x80},
+    {444, 0x45, 0x6000, 0xc0, 0xc0},
+    {533, 0x53, 0x5555, 0xc0, 0x100},
+    {570, 0x59, 0x1000, 0x100, 0x140},
+    {630, 0x62, 0x7000, 0x100, 0x180},
+};
 
 // ------------------------------------------------------------------------------------------------------------- the core
 // iris_vpu_register_defines.h / iris_vpu_common.c / iris_vpu3x.c, offsets from kIris. Regions: VCODEC 0x00000 (the codec, MVS0
 // domain), CPU (CPU_CS / CPU_IC) 0xa0000, WRAPPER 0xb0000, WRAPPER_TZ 0xc0000, AON 0xe0000 (these four: the controller, MVS0C).
 constexpr uint32_t kVcodecIdleStatus = 0x70;  // VCODEC_SS_IDLE_STATUSN + 4 x pipe (4 VPP pipes on SM8750); bit 22 idle
 constexpr unsigned kVppPipes = 4;
+
+// Upstream Linux iris_vpu3x_vpu4x_calculate_frequency() (iris_vpu_common.c:457-494) for 4 VPP pipes, stage 2.
+inline uint64_t irisCalcFreqHz(uint32_t codedW, uint32_t codedH, uint32_t fps, uint32_t peakAuBytes,
+                               bool isEncode = false)
+{
+  const uint64_t f = fps ? fps : 30ull;
+  const uint64_t mbpf = ((uint64_t(codedW) + 15ull) / 16ull) * ((uint64_t(codedH) + 15ull) / 16ull);
+  const uint64_t mbps = mbpf * f;
+  uint64_t vppCycles = (mbps * 200ull) / kVppPipes;
+  if (isEncode) vppCycles = (vppCycles * 3ull) / 2ull;
+  const uint64_t fwVppCycles = f * 66234ull;
+  const uint64_t vppExtra = (vppCycles / 20ull) > fwVppCycles ? (vppCycles / 20ull) : fwVppCycles;
+  vppCycles += vppExtra;
+  if (kVppPipes > 1u) vppCycles += vppCycles / 17ull;
+  vppCycles += vppCycles / 20ull;
+  const uint64_t vspCycles = (((f * uint64_t(peakAuBytes) * 8ull) / 2ull) * 21ull) / 20ull;
+  const uint64_t fwCycles = f * 489583ull;
+  uint64_t maxHz = vppCycles > vspCycles ? vppCycles : vspCycles;
+  if (fwCycles > maxHz) maxHz = fwCycles;
+  return maxHz;
+}
+
+inline unsigned selectOppForLoad(unsigned activeCount, uint64_t totalFreqHz, uint64_t totalPixelsPerSec,
+                                 uint64_t maxSessionPixels)
+{
+  if (!activeCount) return 0u;
+  const uint64_t reqHz = totalFreqHz + (totalFreqHz * 15ull) / 100ull;
+  unsigned opp = 0u;
+  while (opp < 6u && uint64_t(kOppMHz[opp]) * 1000000ull < reqHz) ++opp;
+  constexpr uint64_t k1080pPixels = 1920ull * 1088ull;
+  constexpr uint64_t k4kPixels = 3840ull * 2160ull;
+  constexpr uint64_t k4kMaxPixels = 4096ull * 2304ull;
+  constexpr uint64_t k4k30Budget = 3840ull * 2176ull * 30ull;
+  unsigned floorOpp = 0u;
+  if (maxSessionPixels > k4kMaxPixels || activeCount >= 3u || totalPixelsPerSec > 2ull * k4k30Budget) floorOpp = 6u;
+  else if (maxSessionPixels >= k4kPixels || activeCount >= 2u || totalPixelsPerSec > k4k30Budget) floorOpp = 4u;
+  else if (maxSessionPixels > k1080pPixels) floorOpp = 2u;
+  return opp > floorOpp ? opp : floorOpp;
+}
 constexpr uint32_t kAonNocResetReq = 0x1f000, kAonNocResetAck = 0x1f004;   // AON_WRAPPER_MVP_NOC_RESET_REQ/ACK (codec space)
 constexpr uint32_t kCpuCsA2hSoftIntClr = 0xa001c;   // write-to-clear: never loaded by the survey
+constexpr uint32_t kClearXtensa2HostIntr = 1u << 0; // CLEAR_XTENSA2HOST_INTR (iris_vpu_register_defines.h)
 constexpr uint32_t kCtrlInit = 0xa0048;       // CTRL_INIT: bit 0 written by the host to start the firmware's HFI
 constexpr uint32_t kCtrlStatus = 0xa004c;     // CTRL_STATUS: bit 0 init done, 7:1 error (0x4: bad UC region), bit 8 PC_READY, bit 30
                                               // idle message
@@ -85,6 +138,8 @@ constexpr uint32_t kWrapperHwVersion = 0xb0000;   // venus WRAPPER_HW_VERSION at
                                                   // major 30:28 (mask 0x78000000), minor 27:16, step 15:0
 constexpr uint32_t kWrapperIntrStatus = 0xb000c;  // bit 2 A2H (a message), bit 3 A2H watchdog
 constexpr uint32_t kWrapperIntrMask = 0xb0010;    // bit 2 / bit 3 masked when set
+constexpr uint32_t kWrapperIntrA2hCpu = 1u << 2;  // WRAPPER_INTR_STATUS_A2H_BMSK / WRAPPER_INTR_MASK_A2HCPU_BMSK
+constexpr uint32_t kWrapperIntrA2hWd = 1u << 3;   // WRAPPER_INTR_STATUS_A2HWD_BMSK / WRAPPER_INTR_MASK_A2HWD_BMSK
 constexpr uint32_t kDebugBridgeLpiCtl = 0xb0054, kDebugBridgeLpiStatus = 0xb0058;
 constexpr uint32_t kCpuNocLpiCtl = 0xb005c, kCpuNocLpiStatus = 0xb0060;   // status: bit 0 done, 1 deny, 2 active
 constexpr uint32_t kWrapperSpare0 = 0xb0078;      // VPU 3.5 boot register (the host writes 1 before CTRL_INIT)
@@ -101,7 +156,7 @@ constexpr uint32_t kAonVideoCtlNocLpiCtl = 0xe002c, kAonVideoCtlNocLpiStatus = 0
 // entry (iris_platform_vpu3x.c, one for VPU 3.x) the SCM call MP_VIDEO_VAR (service 0x0c, command 0x08: SMC 0x42000c08, the SiP
 // owner and the SMC64 yielding convention of Sm8750Scm's other calls) with the content-protection ranges below; suspend/resume is
 // SET_REMOTE_STATE (service 1, command 0x0a) with (0|1, 0); unload is PAS shutdown(9).
-// Every one of these calls (from level 3; level 1 makes none) holds the kernel-wide secure-call lock (package/include/PianoScmLock.h,
+// Every one of these calls (from level 3; level 1 makes none) holds the kernel-wide secure-call lock (drivers/include/PianoScmLock.h,
 // docs/scm-lock.md, tag PianoScmTagVideo): around each request through the Sm8750Scm ops, and once from init_image through
 // auth_and_reset and MP_VIDEO_VAR. PianoVideo.json names PianoA830 (the word's owner) as a library from then on.
 constexpr uint32_t kPasId = 9;
@@ -113,10 +168,8 @@ constexpr uint32_t kCpStart = 0, kCpSize = 0x25800000, kCpNonPixelStart = 0x0100
 constexpr uint32_t kScmMpVideoVar = 0x42000c08;
 // The device address limit (iris_platform_vpu3x.c sm8750_data.dma_mask = 0xe0000000 - 1): every IOVA the core is given lies below.
 constexpr uint64_t kIovaLimit = 0xe0000000;
-// The firmware file (DT firmware-name; pin: 2409160 bytes, signed ELF32, from the stock odm_a firmware/vpu35_4v.mbn of
-// OS3.0.303.0.WPYCNXM, sha256 95c5882f...). Read at run time from the owner's tablet; never in this repository.
 constexpr const char *kFirmwareName = "qcom/sm8750/vpu35_4v.mbn";
-constexpr uint32_t kFirmwareBytes = 2409160;
+
 
 // --------------------------------------------------------------------------------------------------------- HFI (level 4 = V3)
 // iris_hfi_queue.h: one queue table (a 288-byte table header, then three 56-byte queue headers: command, message, debug; 456
@@ -223,14 +276,23 @@ constexpr uint32_t kBcmMm1On = 0x60000001, kBcmMm1Off = 0x40000000;
 constexpr uint32_t kDrv2Tag = 0x56494445;                           // "VIDE": PianoVideo in sm8750_rpmh_drv2_owner
 
 // ------------------------------------------------------------------------------------------------- the firmware file (V2)
-// Read at run time through the shared firmware loader (package/include/PianoFirmware.h, docs/kc-space.md §6) against the pin the
-// build writes (tooling/persist/firmware.py stage: PianoVideoFirmwarePins.h): from the boot's addon (a RAM image carries the staged
-// file) or the ESP's EFI/UniXNU/firmware/PianoVideo/vpu35_4v.mbn (build-esp.py places it). The staged copy lives only in the
-// ignored out/firmware/PianoVideo/; never in this repository; never disassembled. The pin's values are these:
+// The pins of vpu35_4v.mbn: both verified variants of the owner's signed ELF32 file (never committed here), read at run time
+// from the owner's tablet. 2409160 bytes is the stock odm_a firmware/vpu35_4v.mbn of OS3.0.303.0.WPYCNXM (xiaomipad-8pro-
+// mainline firmware/piano-iris.json); 2413256 bytes is the newer mainline file whose pin matches the collection the device
+// build stages (verified on the tablet). The build stages whichever of the two the host's copy is
+// (tooling/k27/build-native-piano-video.sh); the pin is never optional.
+struct FirmwarePin {
+  uint32_t bytes;
+  uint8_t sha256[32];
+};
 constexpr const char *kFirmwarePinPath = "PianoVideo/vpu35_4v.mbn";   // below EFI/UniXNU/firmware
-constexpr uint8_t kFirmwareSha256[32] = {   // xiaomipad-8pro-mainline firmware/piano-iris.json
-    0x95, 0xc5, 0x88, 0x2f, 0x9b, 0x66, 0xb9, 0x3a, 0xd2, 0x63, 0x56, 0x04, 0xb7, 0xdb, 0x56, 0x3c,
-    0xc3, 0x10, 0x48, 0x1e, 0x01, 0x7f, 0xa6, 0xb8, 0x2e, 0x0c, 0xe6, 0xcb, 0xb9, 0xea, 0xe0, 0x1b};
+constexpr FirmwarePin kFirmwarePins[] = {
+    {2409160, {0x95, 0xc5, 0x88, 0x2f, 0x9b, 0x66, 0xb9, 0x3a, 0xd2, 0x63, 0x56, 0x04, 0xb7, 0xdb, 0x56, 0x3c,
+               0xc3, 0x10, 0x48, 0x1e, 0x01, 0x7f, 0xa6, 0xb8, 0x2e, 0x0c, 0xe6, 0xcb, 0xb9, 0xea, 0xe0, 0x1b}},
+    {2413256, {0x29, 0x9d, 0x8d, 0x85, 0xe9, 0x11, 0xff, 0x85, 0xe0, 0xa6, 0x2f, 0x85, 0xbd, 0xd3, 0x37, 0x79,
+               0xfc, 0x17, 0xa4, 0xaf, 0x58, 0xda, 0x29, 0x1f, 0xd2, 0x39, 0x58, 0xfa, 0xef, 0x3f, 0x44, 0x69}},
+};
+constexpr unsigned kFirmwarePinCount = sizeof kFirmwarePins / sizeof kFirmwarePins[0];
 constexpr uint32_t kScmPilShutdownCmd = 0x06;                       // QCOM_SCM_PIL_PAS_SHUTDOWN
 constexpr uint32_t kScmMpVideoVarArgs = 4;                          // QCOM_SCM_ARGS(4, VAL, VAL, VAL, VAL)
 constexpr uint32_t kRemoteStateSuspend = 0, kRemoteStateResume = 1; // iris_set_hw_state: qcom_scm_set_remote_state(resume, 0)
@@ -239,16 +301,15 @@ constexpr uint32_t kRemoteStateSuspend = 0, kRemoteStateResume = 1; // iris_set_
 // The streams' own stage-1 bank: IOVAs from 0x80000000 (above the content-protection range MP_VIDEO_VAR declares, below the core's
 // 0xe0000000 limit); the UC region (queue table + three queues + the SFR) at its start, 1 MiB aligned, declared 4 MiB
 // (ALIGN(SFR + queues, 1 MiB) as iris_vpu_setup_ucregion_memory_map computes it).
-constexpr uint64_t kXnuDramBase = 0x8c0000000ull, kXnuDramEnd = 0xc00000000ull;   // dts/piano.dts memory@8c0000000 (DpuHw.h)
-// RAM16G R3 (docs/extra-ram.md): the region0 run the arena may also come from, the disabled modem's memory (package/include/
-// PianoExtraRam.h kAllowed "modem", firmware/patches/darwinboot/region0-allow.json; PianoVideo.cpp asserts they agree). Only the
-// session arena: the UC region, scratch and tables stay XNU pages. The stream's bank translates (VideoSmmu.h), so any PA below the
-// bank's output size works; the CPU view is the same write-combined one the XNU-backed arena has.
-constexpr uint64_t kExtraArenaBase = 0x89e00000ull, kExtraArenaEnd = 0x9b000000ull;
-constexpr bool arenaPagePa(uint64_t pa)
-{
-  return !(pa & 4095) && ((pa >= kXnuDramBase && pa < kXnuDramEnd) || (pa >= kExtraArenaBase && pa < kExtraArenaEnd));
-}
+#ifdef KERNEL
+bool managedPage(uint64_t pa);
+uint64_t dramEnd();
+#else
+// Physical address space of the upstream host tests' simulated allocator.
+constexpr uint64_t kXnuDramBase = 35ull << 30, kXnuDramEnd = 48ull << 30;
+inline uint64_t dramEnd() { return 48ull << 30; }
+inline bool managedPage(uint64_t pa) { return pa >= (35ull << 30) && pa < dramEnd(); }
+#endif
 constexpr uint32_t kIovaBase = 0x80000000u;
 constexpr uint32_t kQueueTableBytes = 456;                          // 288 + 3 x 56
 constexpr uint32_t kQueueAreaBytes = (kQueueTableBytes + 3 * kHfiQueueBytes + 4095) & ~4095u;   // 0x301000

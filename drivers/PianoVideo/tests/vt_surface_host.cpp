@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
-// c++ -std=c++20 -Wall -Wextra -Werror -I ../vt vt_surface_host.cpp -o /tmp/vt_surface_host && /tmp/vt_surface_host
 #include "PianoVideoVTSurface.h"
 #include <cassert>
 #include <cstdio>
@@ -51,21 +51,26 @@ static void copyTest(bool ten) {
       if(ten)memcpy(r+2*x,&value,2);else r[x]=uint8_t(x+3*y+71*p);
     }
   }
-  assert(vtsurface::copy(l,src.size(),src.data(),s,dst.data()));
+  struct LinearWindow {
+    std::vector<uint8_t> &buf;
+    bool operator()(uint64_t offset,uint8_t *&va,uint64_t &len) const {
+      if(offset>=buf.size())return false;
+      va=buf.data()+offset;
+      len=buf.size()-offset;
+      return true;
+    }
+  } linear{dst};
+  struct NoopPublisher {
+    void clean(const uint8_t *,uint64_t) const {}
+    void finish() const {}
+  } noop;
+  assert(vtsurface::copyAndPublishSegments(l,src.size(),src.data(),s,linear,noop));
   for(unsigned p=0;p<2;++p)for(unsigned y=0;y<(p?l.height/2:l.height);++y){
     const auto out=s.plane[p].offset+uint64_t(y)*s.plane[p].stride;
     assert(!memcmp(dst.data()+out,src.data()+(p?l.uvOffset:l.yOffset)+uint64_t(y)*l.stride,rowBytes));
     memset(touched.data()+out,1,rowBytes);
   }
   for(size_t i=0;i<dst.size();++i)if(!touched[i])assert(dst[i]==0xa5);
-  auto bad=s;bad.format=vtwire::cc(ten?"420v":"x420");assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));
-  bad=s;bad.plane[1].offset=bad.plane[0].offset;assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));
-  bad=s;bad.plane[1].nonlinear=1;assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));
-  bad=s;bad.plane[1].offset=UINT64_MAX-8;assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));
-  bad=s;bad.plane[0].stride=rowBytes-1;assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));
-  assert(!vtsurface::copy(l,l.bytes-1,src.data(),s,dst.data()));
-  auto badLayout=l;badLayout.uvOffset+=2;assert(!vtsurface::copy(badLayout,src.size(),src.data(),s,dst.data()));
-  if(ten){bad=s;++bad.plane[0].offset;assert(!vtsurface::copy(l,src.size(),src.data(),bad,dst.data()));}
 
   // A noncoherent reader retains this backing across two producer rewrites.
   // memcpy/ordering alone leaves its RAM view stale; publication must cover
@@ -82,22 +87,124 @@ static void copyTest(bool ten) {
     }
     void finish(){assert(cleans==2*(completions+1));++completions;}
   } device(dst);
+  auto bad=s;bad.format=vtwire::cc(ten?"420v":"x420");assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));
+  bad=s;bad.plane[1].offset=bad.plane[0].offset;assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));
+  bad=s;bad.plane[1].nonlinear=1;assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));
+  bad=s;bad.plane[1].offset=UINT64_MAX-8;assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));
+  bad=s;bad.plane[0].stride=rowBytes-1;assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));
+  assert(!vtsurface::copyAndPublishSegments(l,l.bytes-1,src.data(),s,linear,device));
+  auto badLayout=l;badLayout.uvOffset+=2;assert(!vtsurface::copyAndPublishSegments(badLayout,src.size(),src.data(),s,linear,device));
+  if(ten){bad=s;++bad.plane[0].offset;assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),bad,linear,device));}
+  assert(device.cleans==0 && device.completions==0);
   for(unsigned epoch=0;epoch<2;++epoch){
     for(unsigned p=0;p<2;++p)for(unsigned y=0;y<(p?l.height/2:l.height);++y){
       auto at=(p?l.uvOffset:l.yOffset)+uint64_t(y)*l.stride;
       for(unsigned x=0;x<rowBytes;++x)src[at+x]^=0xff;
     }
     const auto old=device.ram;
-    assert(vtsurface::copy(l,src.size(),src.data(),s,dst.data()));
+    assert(vtsurface::copyAndPublishSegments(l,src.size(),src.data(),s,linear,noop));
     bool stale=false;
     for(size_t i=0;i<dst.size();++i)if(touched[i] && old[i]!=dst[i])stale=true;
-    assert(stale && device.ram==old); // the old copy+DSB contract cannot publish
-    assert(vtsurface::copyAndPublish(l,src.size(),src.data(),s,dst.data(),device));
+    assert(stale && device.ram==old); // uncleaned writes leave a noncoherent reader stale
+    assert(vtsurface::copyAndPublishSegments(l,src.size(),src.data(),s,linear,device));
     for(size_t i=0;i<dst.size();++i)if(touched[i])assert(device.ram[i]==dst[i]);
   }
   const auto cleanCalls=device.cleans;
-  assert(!vtsurface::copyAndPublish(l,l.bytes-1,src.data(),s,dst.data(),device));
+  assert(!vtsurface::copyAndPublishSegments(l,l.bytes-1,src.data(),s,linear,device));
   assert(device.cleans==cleanCalls && device.completions==2);
+
+  // Scattered 4 KiB physical segments (non-monotonic page order, sub-page offset,
+  // rows straddling page boundaries, and inter-plane gap untouched/uncleaned).
+  const size_t pageBytes=4096;
+  const size_t pageCount=(s.size+pageBytes-1)/pageBytes;
+  std::vector<uint8_t> physCpu(pageCount*pageBytes,0xa5),physRam(pageCount*pageBytes,0);
+  std::vector<size_t> pageMap(pageCount);
+  for(size_t i=0;i<pageCount;++i)pageMap[i]=pageCount-1-i;
+  struct ScatteredWindow {
+    std::vector<uint8_t> &backing;
+    const std::vector<size_t> &map;
+    uint64_t size;
+    size_t failAt=~size_t(0);
+    unsigned calls=0;
+    bool operator()(uint64_t offset,uint8_t *&va,uint64_t &len){
+      if(offset>=size)return false;
+      const size_t pg=size_t(offset/4096),inPg=size_t(offset%4096);
+      if(pg>=failAt)return false;
+      ++calls;
+      va=backing.data()+map[pg]*4096+inPg;
+      uint64_t avail=4096-inPg;
+      if(avail>size-offset)avail=size-offset;
+      len=avail;
+      return true;
+    }
+  } scattered{physCpu,pageMap,s.size};
+  struct PhysPublisher {
+    const std::vector<uint8_t> &cpu;
+    std::vector<uint8_t> &ram;
+    std::vector<uint8_t> cleaned;
+    unsigned cleans=0,completions=0;
+    PhysPublisher(const std::vector<uint8_t> &c,std::vector<uint8_t> &r):cpu(c),ram(r),cleaned(c.size(),0){}
+    void clean(const uint8_t *p,uint64_t bytes){
+      const size_t off=size_t(p-cpu.data());
+      assert(off<=cpu.size()&&bytes<=cpu.size()-off);
+      memcpy(ram.data()+off,p,size_t(bytes));
+      memset(cleaned.data()+off,1,size_t(bytes));
+      ++cleans;
+    }
+    void finish(){++completions;}
+  } physPub(physCpu,physRam);
+  assert(vtsurface::copyAndPublishSegments(l,src.size(),src.data(),s,scattered,physPub));
+  assert(physPub.completions==1&&physPub.cleans>=2&&scattered.calls>=pageCount-1);
+  const uint64_t p0End=s.plane[0].offset+(l.height-1)*s.plane[0].stride+rowBytes;
+  const uint64_t p1End=s.plane[1].offset+(l.height/2-1)*s.plane[1].stride+rowBytes;
+  for(size_t i=0;i<s.size;++i){
+    const size_t physOff=pageMap[i/4096]*4096+(i%4096);
+    if(touched[i]){
+      assert(physCpu[physOff]==dst[i]&&physRam[physOff]==dst[i]&&physPub.cleaned[physOff]);
+    }else{
+      assert(physCpu[physOff]==0xa5);
+      if(i<s.plane[0].offset||(i>=p0End&&i<s.plane[1].offset)||i>=p1End)
+        assert(!physPub.cleaned[physOff]);
+    }
+  }
+  // Contiguous-stride fast path (1080p NV12: l.stride == dstStride == rowBytes == 1920)
+  // over mixed multi-page runs and single-page segments.
+  if(!ten){
+    native::Layout hd;
+    hd.width=hd.codedWidth=1920;hd.height=hd.codedHeight=1080;
+    hd.stride=1920;hd.scanlines=1088;hd.uvOffset=1920*1088;
+    hd.bytes=hd.uvOffset+1920*544;
+    vtcontract::Surface hs;hs.base=0x1000;hs.id=9;hs.format=hd.format;hs.planes=2;
+    hs.plane[0]={1920,1080,256,1920,0};
+    hs.plane[1]={960,540,256+1920ull*1080+256,1920,0};
+    hs.size=hs.plane[1].offset+1920ull*540+256;
+    std::vector<uint8_t> hsrc(hd.bytes,0x3c),hcpu(hs.size,0xa5),hram(hs.size,0);
+    for(size_t i=0;i<hd.bytes;++i)hsrc[i]=uint8_t((i*37+11)&255);
+    struct ChunkWindow {
+      std::vector<uint8_t> &b;
+      uint64_t size;
+      bool operator()(uint64_t off,uint8_t *&va,uint64_t &len) const {
+        if(off>=size)return false;
+        const uint64_t chunk=((off/4096)%3==0)?12288:4096;
+        va=b.data()+off;
+        len=chunk-(off%4096);
+        if(len>size-off)len=size-off;
+        return true;
+      }
+    } chunkWin{hcpu,hs.size};
+    PhysPublisher hpub(hcpu,hram);
+    assert(vtsurface::copyAndPublishSegments(hd,hsrc.size(),hsrc.data(),hs,chunkWin,hpub));
+    assert(hpub.completions==1);
+    assert(!memcmp(hram.data()+hs.plane[0].offset,hsrc.data(),1920ull*1080));
+    assert(!memcmp(hram.data()+hs.plane[1].offset,hsrc.data()+hd.uvOffset,1920ull*540));
+    for(size_t i=0;i<256;++i)assert(hcpu[i]==0xa5&&!hpub.cleaned[i]);
+    for(size_t i=hs.plane[0].offset+1920ull*1080;i<hs.plane[1].offset;++i)assert(hcpu[i]==0xa5&&!hpub.cleaned[i]);
+  }
+  // Mid-copy window failure returns false without calling finish().
+  ScatteredWindow failWin{physCpu,pageMap,s.size,pageCount/2};
+  PhysPublisher failPub(physCpu,physRam);
+  assert(!vtsurface::copyAndPublishSegments(l,src.size(),src.data(),s,failWin,failPub));
+  assert(failPub.completions==0);
 }
 int main() {
   copyTest(false);copyTest(true);

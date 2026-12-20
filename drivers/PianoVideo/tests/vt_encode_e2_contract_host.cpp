@@ -180,8 +180,8 @@ struct Resident {
     uint32_t id = 0;
     if (owner.acquire(&id)) return false;
     assert(layout.used == 0 && arena.empty());
-    assert(codec == kAvc ? layout.init(640, 480) : layout.initHevc(1920, 1088, 10));
-    assert(layout.hevc == (codec == kHevc) && !layout.find(enc::BufArp, 0));
+    assert(layout.initCodec(codec == kAvc ? caps::CodecId::Avc : caps::CodecId::Hevc, codec == kAvc ? 640 : 1920, codec == kAvc ? 480 : 1088, codec == kAvc ? 8 : 10));
+    assert(layout.codec == (codec == kHevc ? caps::CodecId::Hevc : caps::CodecId::Avc) && !layout.find(enc::BufArp, 0));
     assert(layout.mapped(0) && owner.start(id));
     releaseArena();
     assert(owner.closing(id, false) == 0);

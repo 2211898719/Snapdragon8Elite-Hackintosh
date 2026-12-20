@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Host test of PianoVideo's level 1 survey (VideoSurvey.h) against register models:
 //   - the gate: with GCC's video AHB off nothing of VIDEO_CC or the core is loaded; with piano-video-cc=0 only GCC's four words;
 //     with the controller GDSC collapsed (the expected cold state) nothing of the core; with the controller on but a clock off
@@ -276,7 +277,7 @@ static SmmuModel smmuModel()
 {
   SmmuModel m;
   m.regs[0x20] = 0x00004000u | 100;      // CTTW, 100 groups
-  m.regs[0x24] = 0x60000053u;            // 83 banks, 128 pages (as piano's apps SMMU reads in the other surveys)
+  m.regs[0x24] = 0x60000053u;            // 83 banks, 128 pages (as SM8750's apps SMMU reads in the other surveys)
   // Valid groups: 0 -> 0x800 translate bank 2; 1 -> 0x60 bypass; 2 -> 0x1940 translate bank 5; 3 -> 0x1400 mask 0x1 bank 2.
   m.regs[0x800] = 0x80000800u | 2u << 16;
   m.regs[0xc00] = 2;
@@ -344,6 +345,40 @@ static void testCarveout()
   CHECK(std::strstr(carveoutVerdict(surveyCarveout([&](uint64_t pa) { return soc.load(pa); }, &loads)), "ELF"));
 }
 
+static void testOppScaling()
+{
+  // Idle
+  CHECK(selectOppForLoad(0, 0, 0, 0) == 0u);
+  // 1080p30 & 1080p60
+  const uint64_t px1080 = 1920ull * 1088ull;
+  const uint64_t f1080_30 = irisCalcFreqHz(1920, 1088, 30, 262144u, false);
+  CHECK(selectOppForLoad(1, f1080_30, px1080 * 30ull, px1080) == 0u);
+  const uint64_t f1080_60 = irisCalcFreqHz(1920, 1088, 60, 262144u, false);
+  CHECK(selectOppForLoad(1, f1080_60, px1080 * 60ull, px1080) == 0u);
+  // 1440p60
+  const uint64_t px1440 = 2560ull * 1440ull;
+  const uint64_t f1440_60 = irisCalcFreqHz(2560, 1440, 60, 524288u, false);
+  CHECK(selectOppForLoad(1, f1440_60, px1440 * 60ull, px1440) == 2u);
+  // 4K30 & 4K60
+  const uint64_t px4k = 3840ull * 2176ull;
+  const uint64_t f4k30 = irisCalcFreqHz(3840, 2176, 30, 524288u, false);
+  CHECK(selectOppForLoad(1, f4k30, px4k * 30ull, px4k) == 4u);
+  const uint64_t f4k60 = irisCalcFreqHz(3840, 2176, 60, 524288u, false);
+  CHECK(selectOppForLoad(1, f4k60, px4k * 60ull, px4k) == 4u);
+  // 4K60 high bitrate (~2.5 MiB peak AU => VSP scales above 570 MHz -> OPP 6)
+  const uint64_t f4k60_hb = irisCalcFreqHz(3840, 2176, 60, 2621440u, false);
+  CHECK(selectOppForLoad(1, f4k60_hb, px4k * 60ull, px4k) == 6u);
+  // 8K30 & 8K60
+  const uint64_t px8k = 7680ull * 4320ull;
+  const uint64_t f8k30 = irisCalcFreqHz(7680, 4320, 30, 1048576u, false);
+  CHECK(selectOppForLoad(1, f8k30, px8k * 30ull, px8k) == 6u);
+  const uint64_t f8k60 = irisCalcFreqHz(7680, 4320, 60, 1048576u, false);
+  CHECK(selectOppForLoad(1, f8k60, px8k * 60ull, px8k) == 6u);
+  // Concurrency: 2x 4K60 and 3x 1080p
+  CHECK(selectOppForLoad(2, f4k60 * 2ull, px4k * 60ull * 2ull, px4k) == 6u);
+  CHECK(selectOppForLoad(3, f1080_30 * 3ull, px1080 * 30ull * 3ull, px1080) == 6u);
+}
+
 int main()
 {
   testGccOff();
@@ -356,6 +391,7 @@ int main()
   testCoreStates();
   testSmmu();
   testCarveout();
+  testOppScaling();
   if (failures) {
     std::printf("PianoVideo host tests: %d failed\n", failures);
     return 1;

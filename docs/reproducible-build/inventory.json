@@ -1937,7 +1937,7 @@
     {
       "path": "tooling/k27/build-native-piano-video.sh",
       "old_sha256": "7427e38293b5d1b3236e35e9d0107dae8dadab67b77da85ca6b0d97995e3099f",
-      "new_sha256": "87be54571c42864a7886585efad59a8563965670b4a1d1621bae455312dcad45",
+      "new_sha256": "20f8311f7050acda5b2f76910c7f931df9aeffa744cd349e48e66cd448e6638c",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"

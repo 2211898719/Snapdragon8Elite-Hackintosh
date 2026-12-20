@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
 // Single-writer ownership model shared by the firmware pump and host tests.
 #pragma once
@@ -9,6 +10,7 @@ constexpr unsigned Credits = 8, Inputs = 2, Raws = 64;
 // The next request can reserve a credit but stays Admitting until its reply;
 // selector3 must return so the earlier frames' guest replies remain routable.
 constexpr unsigned PublishedWindow = 4;
+constexpr uint32_t kFlagNoShow = 2u;
 enum class FinishDecision { Schedule, Failed, BadState };
 inline FinishDecision finishDecision(bool started, bool invalidating, bool failed, bool running, bool stopping, bool pending) {
   // A decoder error ends native work, but the PV session still owns its error
@@ -51,9 +53,9 @@ struct Ledger {
   Record frames[Credits] = {};
   bool inputOwned[Inputs] = {}, rawHeld[Raws] = {};
   uint64_t inputToken[Inputs] = {}, rawToken[Raws] = {};
-  unsigned inputUses[Inputs] = {}, rawUses[Raws] = {};
   unsigned pending = 0, highWater = 0, inputReuse = 0, rawReuse = 0, retired = 0, cancelled = 0;
   uint64_t accepted = 0, barrier = 0;
+  unsigned inputUses[Inputs] = {}, rawUses[Raws] = {};
   bool draining = false, ack = false, last = false, paused = false, stopped = false;
   Record *find(uint64_t t) { for(auto &f:frames) if(f.phase!=Phase::Free && f.token==t)return &f; return nullptr; }
   unsigned published() const {
@@ -86,14 +88,21 @@ struct Ledger {
     Record *f=find(t);if(stopped||!f||(f->phase!=Phase::Queued&&f->phase!=Phase::SyncQueued)||i>=Inputs||inputOwned[i])return false;
     inputOwned[i]=true;inputToken[i]=t;if(inputUses[i]++)++inputReuse;f->phase=Phase::Submitted;return true;
   }
-  bool ebd(unsigned i) {if(i>=Inputs||!inputOwned[i])return false;inputOwned[i]=false;return true;}
+  bool ebd(unsigned i, uint64_t *tokOut = nullptr) {
+    if(i>=Inputs||!inputOwned[i])return false;
+    if(tokOut)*tokOut=inputToken[i];
+    inputOwned[i]=false;return true;
+  }
+  bool pictureNoOutput(uint64_t t) {
+    Record *f=find(t);if(!f||f->phase!=Phase::Submitted)return false;
+    f->phase=Phase::Picture;return true;
+  }
   bool picture(uint64_t t,unsigned i) {
     Record *f=find(t);if(!f||f->phase!=Phase::Submitted||i>=Raws||rawHeld[i])return false;
     f->phase=Phase::Picture;rawHeld[i]=true;rawToken[i]=t;if(rawUses[i]++)++rawReuse;return true;
   }
-  bool ownsRaw(unsigned i,uint64_t t) const {return i<Raws&&rawHeld[i]&&rawToken[i]==t;}
   bool release(unsigned i,uint64_t t) {
-    if(!ownsRaw(i,t))return false;
+    if(i>=Raws||!rawHeld[i]||rawToken[i]!=t)return false;
     rawHeld[i]=false;return true;
   }
   bool retire(uint64_t t) {
@@ -106,15 +115,9 @@ struct Ledger {
   bool drained() {if(!drainReady()||pending||!loansEmpty())return false;draining=false;paused=true;return true;}
   bool resume() {if(stopped||draining||pending||!paused)return false;paused=ack=last=false;return true;}
   void cancel() {stopped=true;for(auto &f:frames)if(f.phase!=Phase::Free){f.phase=Phase::Free;++cancelled;}pending=0;}
-  void closed() {
-    cancel();
-    for(unsigned i=0;i<Inputs;++i){inputOwned[i]=false;inputToken[i]=0;}
-    for(unsigned i=0;i<Raws;++i){rawHeld[i]=false;rawToken[i]=0;}
-    barrier=0;draining=ack=last=paused=false;
-  }
 };
-// One guest request at a time. The transport assigns IDs across sessions.
-// No blocking wait is required to keep pumping firmware.
+// One guest request at a time. An epoch belongs to one session UUID; IDs never
+// reset within it. No blocking wait is required to keep pumping firmware.
 struct Guest {
   uint64_t request=0, deadline=0;
   uint32_t type=0;
@@ -140,5 +143,76 @@ struct Owner {
   // DMA release proves memory safety, not a healthy device. A failed session
   // must never bootstrap a new physical core in this boot.
   void closed(bool held,int error=0) {if(phase!=Closing)return;phase=(held||error)?Poisoned:Idle;id=0;}
+};
+
+constexpr unsigned kMaxNativeSessions = 4;
+
+// Concurrent multi-session ownership table (4 slots; globally unique 0x5636xxxx IDs).
+struct MultiOwner {
+  enum Phase { Idle, Reserved, Running, Closing };
+  struct Entry {
+    Phase phase = Idle;
+    uint32_t id = 0;
+  };
+  Entry slots[kMaxNativeSessions] = {};
+  uint16_t nextSerial = 0;
+  bool corePoisoned = false;
+
+  int indexOf(uint32_t s) const {
+    if (!s) return -1;
+    for (unsigned i = 0; i < kMaxNativeSessions; ++i)
+      if (slots[i].phase != Idle && slots[i].id == s) return int(i);
+    return -1;
+  }
+  bool owns(uint32_t s) const {
+    const int idx = indexOf(s);
+    return idx >= 0 && (slots[idx].phase == Reserved || slots[idx].phase == Running);
+  }
+  unsigned activeCount() const {
+    unsigned n = 0;
+    for (unsigned i = 0; i < kMaxNativeSessions; ++i)
+      if (slots[i].phase != Idle) ++n;
+    return n;
+  }
+  int acquire(uint32_t *s) {
+    if (!s) return -22;
+    if (corePoisoned) return -16;
+    int freeIdx = -1;
+    for (unsigned i = 0; i < kMaxNativeSessions; ++i) {
+      if (slots[i].phase == Idle) { freeIdx = int(i); break; }
+    }
+    if (freeIdx < 0) return -16;
+    for (unsigned tries = 0; tries < 0xffffu; ++tries) {
+      uint16_t cand = uint16_t(nextSerial + 1u);
+      if (!cand) cand = 1;
+      nextSerial = cand;
+      const uint32_t sid = 0x56360000u | cand;
+      if (indexOf(sid) < 0) {
+        slots[freeIdx].phase = Reserved;
+        slots[freeIdx].id = sid;
+        *s = sid;
+        return 0;
+      }
+    }
+    return -16;
+  }
+  bool start(uint32_t s) {
+    const int idx = indexOf(s);
+    if (idx < 0 || slots[idx].phase != Reserved) return false;
+    slots[idx].phase = Running;
+    return true;
+  }
+  int closing(uint32_t s, bool loans) {
+    if (!owns(s)) return -22;
+    if (loans) return -16;
+    slots[indexOf(s)].phase = Closing;
+    return 0;
+  }
+  void closed(uint32_t s, bool held, int error = 0) {
+    const int idx = indexOf(s);
+    if (idx < 0 || slots[idx].phase != Closing) return;
+    if (held || error) corePoisoned = true;
+    slots[idx] = Entry{};
+  }
 };
 } }

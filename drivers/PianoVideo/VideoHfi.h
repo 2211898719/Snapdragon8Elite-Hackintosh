@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo V3 (piano-video=4), the host-firmware interface: the queue table and its three queues in the UC region, packets of
 // HFI gen2, the boot words and the system handshake. Portable (host tests in tests/bringup_host.cpp against a firmware model that
 // reads the command queue through our SMMU table and answers in the message and debug queues).
@@ -10,8 +11,8 @@
 // string of IRIS_FW_VERSION_LENGTH with NULs as spaces; the debug queue), iris_vpu_common.c (iris_vpu_setup_ucregion_memory_map,
 // iris_vpu35_vpu4x_program_bootup_registers, iris_vpu_boot_firmware, iris_vpu_raise_interrupt).
 //
-// Memory: the UC region is kUcBytes of XNU pages, seen by the CPU through a write-combined mapping (Normal non-cacheable) and by the
-// core through our SMMU bank as Normal non-cacheable: no cache maintenance; a barrier orders a packet before its write index, and
+// Memory: the UC region is kUcBytes of XNU pages, seen by the CPU through its cacheable mapping and by the core through our
+// coherent SMMU bank (Normal WB-RWA, inner shareable): no cache maintenance; a barrier orders a packet before its write index, and
 // the write index before the doorbell.
 #pragma once
 #include <stdint.h>
@@ -19,6 +20,15 @@
 
 namespace pianovideo {
 namespace hfi {
+
+// Session codec IDs, flags, and properties from Linux iris_hfi_gen2_defines.h.
+constexpr uint32_t kHfiCodecDecodeAvc = 1, kHfiCodecDecodeHevc = 3, kHfiCodecDecodeVp9 = 5, kHfiCodecDecodeAv1 = 7;
+constexpr uint32_t kHfiPictureNoshow = 0x00000040;
+constexpr uint32_t kHfiPictureS = 0x00000080;
+constexpr uint32_t kHfiPropNoOutput = 0x0300016a, kHfiPropWorstCompressionRatio = 0x03000174,
+                   kHfiPropWorstComplexityFactor = 0x03000175, kHfiPropAv1FilmGrainPresent = 0x03000180,
+                   kHfiPropAv1SuperBlockEnabled = 0x03000181, kHfiPropAv1OpPoint = 0x03000182,
+                   kHfiPropAv1DrapConfig = 0x03000189;
 
 // --------------------------------------------------------------------------------------------------------- the queue table
 constexpr uint32_t kTblVersion = 0, kTblSize = 4, kTblQhdr0Offset = 8, kTblQhdrSize = 12, kTblNumQ = 16, kTblNumActiveQ = 20,
@@ -32,7 +42,7 @@ constexpr uint32_t qbase(unsigned q) { return kQueueTableBytes + q * kHfiQueueBy
 static_assert(qbase(3) <= kSfrOffset, "the SFR after the queues");
 
 struct Mem {
-  volatile uint32_t *uc = nullptr;   // kUcBytes, the CPU's write-combined view
+  volatile uint32_t *uc = nullptr;   // kUcBytes, the CPU's cacheable coherent view
   uint32_t iova = kIovaBase;         // the core's view of byte 0
   uint32_t ld(uint32_t off) const { return uc[off / 4]; }
   void st(uint32_t off, uint32_t v) { uc[off / 4] = v; }
@@ -80,9 +90,8 @@ inline void initQueues(Mem &m)
 template <class Barrier>
 int write(Mem &m, unsigned q, const uint32_t *packet, uint32_t bytes, Barrier barrier)
 {
-  const uint32_t h = qhdr(q), writeWords = m.ld(h + kQWrite), readWords = m.ld(h + kQRead);
-  if ((bytes & 3) || !bytes || writeWords >= kHfiQueueBytes / 4 || readWords >= kHfiQueueBytes / 4) return -2;
-  const uint32_t w = writeWords * 4, r = readWords * 4;
+  const uint32_t h = qhdr(q), w = m.ld(h + kQWrite) * 4, r = m.ld(h + kQRead) * 4;
+  if ((bytes & 3) || !bytes || w >= kHfiQueueBytes || r >= kHfiQueueBytes) return -2;
   const uint32_t room = w < r ? r - w : kHfiQueueBytes - (w - r);
   if (room <= bytes) return -1;
   m.st(h + kQTxReq, 0);
@@ -97,28 +106,38 @@ int write(Mem &m, unsigned q, const uint32_t *packet, uint32_t bytes, Barrier ba
   return 0;
 }
 
-// iris_hfi_queue_read: one packet (its first word is its size in bytes) into out. 1 when the queue is empty, 0 with *bytes set, -1
-// for a zero size, -2 for a packet larger than IFACEQ_CORE_PKT_SIZE (dropped: the read index jumps to the write index), -3 for
-// indices outside the queue.
+// Read one packet. snapshotWrite fixes the producer cursor (in words) for both reading and error recovery.
+// Return 0 with *bytes set on success, 1 at the producer cursor, or -3 for an out-of-range cursor.
+// A zero size on a live read returns -1 without advancing. Any other invalid size, including zero
+// in a snapshot, returns -2 and advances the reader to the producer cursor used for this read.
 template <class Barrier>
-int read(Mem &m, unsigned q, uint32_t *out, uint32_t cap, uint32_t *bytes, Barrier barrier)
+int read(Mem &m, unsigned q, uint32_t *out, uint32_t cap, uint32_t *bytes, Barrier barrier,
+         const uint32_t *snapshotWrite = nullptr)
 {
-  const uint32_t h = qhdr(q), writeWords = m.ld(h + kQWrite), readWords = m.ld(h + kQRead), rxReq = q == kMsgq ? 1 : 0;
+  const uint32_t h = qhdr(q), readWord = m.ld(h + kQRead), rxReq = q == kMsgq ? 1 : 0;
+  const uint32_t writeWord = snapshotWrite ? *snapshotWrite : m.ld(h + kQWrite);
   *bytes = 0;
-  if (writeWords >= kHfiQueueBytes / 4 || readWords >= kHfiQueueBytes / 4) return -3;
-  const uint32_t w = writeWords * 4, r = readWords * 4;
+  if (writeWord >= kHfiQueueBytes / 4 || readWord >= kHfiQueueBytes / 4) return -3;
+  const uint32_t r = readWord * 4;
+  uint32_t w = writeWord * 4;
   if (r == w) {
     m.st(h + kQRxReq, rxReq);
     barrier();
-    return 1;
+    if (!rxReq || snapshotWrite) return 1;
+    // Re-check write_idx after publishing rx_req = 1 so a packet written just
+    // before rx_req became visible is never missed before the worker blocks.
+    const uint32_t publishedWord = m.ld(h + kQWrite);
+    if (publishedWord >= kHfiQueueBytes / 4) return -3;
+    w = publishedWord * 4;
+    if (r == w) return 1;
   }
   barrier();   // the packet after the index that announced it
   const uint32_t size = m.ld(qbase(q) + r);
-  if (!size) return -1;
+  if (!size && !snapshotWrite) return -1;
   const uint32_t available = w >= r ? w - r : kHfiQueueBytes - r + w;
   int rc = 0;
   uint32_t next = w;
-  if (size <= kHfiCorePacketBytes && size <= cap && size <= available && !(size & 3)) {
+  if (size && size <= kHfiCorePacketBytes && size <= cap && size <= available && !(size & 3)) {
     uint32_t at = r;
     for (uint32_t i = 0; i < size / 4; ++i) {
       out[i] = m.ld(qbase(q) + at);
@@ -130,6 +149,7 @@ int read(Mem &m, unsigned q, uint32_t *out, uint32_t cap, uint32_t *bytes, Barri
     rc = -2;
   }
   m.st(h + kQRxReq, rxReq);
+  barrier();   // complete the packet reads before firmware can reuse the freed space
   m.st(h + kQRead, next / 4);
   barrier();
   return rc;
@@ -207,34 +227,34 @@ struct Reply {
   uint32_t errorType = 0, errorFlags = 0;
   char text[kHfiVersionChars] = {};   // the firmware's version string (NULs as spaces), NUL-terminated
 };
-inline bool validFraming(const uint32_t *buf, uint32_t bytes)
-{
-  if (!buf || bytes < kHfiHeaderBytes + kHfiPacketBytes || bytes > kHfiCorePacketBytes || (bytes & 3) || buf[0] != bytes)
-    return false;
-  const uint32_t count = buf[7];
-  if (!count || count > (bytes - kHfiHeaderBytes) / kHfiPacketBytes) return false;
-  uint32_t at = kHfiHeaderBytes;
-  for (uint32_t i = 0; i < count; ++i) {
-    if (bytes - at < kHfiPacketBytes) return false;
-    const uint32_t size = buf[at / 4];
-    if (size < kHfiPacketBytes || (size & 3) || size > bytes - at) return false;
-    at += size;
-  }
-  return at == bytes;
-}
 // iris_hfi_gen2_handle_response for one message: false when malformed (Linux then raises a system error).
 inline bool parse(const uint32_t *buf, uint32_t bytes, Reply &r)
 {
   ++r.headers;
-  if (!validFraming(buf, bytes)) {
+  if (bytes < kHfiHeaderBytes + kHfiPacketBytes || buf[0] != bytes || buf[0] < kHfiHeaderBytes + kHfiPacketBytes) {
     ++r.malformed;
     return false;
+  }
+  const uint32_t count = buf[7];
+  uint32_t at = kHfiHeaderBytes;
+  for (uint32_t i = 0; i < count; ++i) {   // validate_hdr_packet: every packet within the 4 KiB response buffer and the message
+    if (at + kHfiPacketBytes > bytes) {
+      ++r.malformed;
+      return false;
+    }
+    const uint32_t size = buf[at / 4];
+    if (size < kHfiPacketBytes || (size & 3) || at + size > bytes) {
+      ++r.malformed;
+      return false;
+    }
+    at += size;
   }
   if (buf[1]) {   // a session's message: none can come before a session is opened
     ++r.sessionHeaders;
     return true;
   }
-  for (uint32_t at = kHfiHeaderBytes; at < bytes;) {
+  at = kHfiHeaderBytes;
+  for (uint32_t i = 0; i < count; ++i) {
     const uint32_t *p = buf + at / 4, size = p[0], type = p[1], flags = p[2];
     ++r.packets;
     if ((flags & kHfiFwSystemError) || (type > kHfiSysErrorBegin && type < kHfiSysErrorEnd)) {
@@ -328,6 +348,160 @@ int boot(O &ops, uint32_t iova, uint32_t *status)
   ops.hw.note("hfi: doorbell enable readback h2x %08x x2rpmh %08x", ops.rd(kIris + kH2xSoftIntEn), ops.rd(kIris + kX2Rpmh));
   return kOk;
 }
+
+// Per-session HFI RX queue (heap-allocated inside session owner, never on kernel stack).
+struct RxInbox {
+  static constexpr unsigned kSlots = 64;
+  static constexpr unsigned kSlotWords = 4096;
+  uint32_t msgBytes[kSlots] = {};
+  uint32_t words[kSlots][kSlotWords] = {};
+  unsigned head = 0, tail = 0, count = 0;
+  bool sysError = false;
+  uint32_t errorType = 0, errorFlags = 0;
+
+  void reset()
+  {
+    head = tail = count = 0;
+    sysError = false;
+    errorType = errorFlags = 0;
+  }
+  bool push(const uint32_t *b, uint32_t bytes)
+  {
+    if (!b || !bytes || (bytes & 3u) || bytes > sizeof(words[0]) || count >= kSlots) return false;
+    const uint32_t nwords = bytes / 4u;
+    for (uint32_t i = 0; i < nwords; ++i) words[tail][i] = b[i];
+    msgBytes[tail] = bytes;
+    tail = (tail + 1u) % kSlots;
+    ++count;
+    return true;
+  }
+  bool pop(uint32_t *out, uint32_t capBytes, uint32_t *outBytes)
+  {
+    if (!count || !out || !outBytes) return false;
+    const uint32_t nbytes = msgBytes[head];
+    if (nbytes > capBytes) return false;
+    const uint32_t nwords = nbytes / 4u;
+    for (uint32_t i = 0; i < nwords; ++i) out[i] = words[head][i];
+    *outBytes = nbytes;
+    head = (head + 1u) % kSlots;
+    --count;
+    return true;
+  }
+};
+
+// Dispatches HFI RX messages by b[1] (session_id) under gCoreLock; unmatched session IDs
+// are dropped cleanly without faulting the core or poisoning sibling active streams.
+struct DemuxRouter {
+  static constexpr unsigned kMaxEndpoints = 8;
+  struct Endpoint {
+    uint32_t sessionId = 0;
+    RxInbox *inbox = nullptr;
+  };
+  Endpoint endpoints[kMaxEndpoints] = {};
+  uint32_t routedCount = 0, droppedUnknown = 0, broadcastSysErrors = 0, overflows = 0, malformed = 0;
+
+  void reset()
+  {
+    for (auto &e : endpoints) e = Endpoint{};
+    routedCount = droppedUnknown = broadcastSysErrors = overflows = malformed = 0;
+  }
+  bool registerSession(uint32_t sid, RxInbox *inbox)
+  {
+    if (!sid || !inbox) return false;
+    for (auto &e : endpoints) {
+      if (e.sessionId == sid) { e.inbox = inbox; return true; }
+    }
+    for (auto &e : endpoints) {
+      if (!e.sessionId) { e.sessionId = sid; e.inbox = inbox; return true; }
+    }
+    return false;
+  }
+  void unregisterSession(uint32_t sid)
+  {
+    if (!sid) return;
+    for (auto &e : endpoints) {
+      if (e.sessionId == sid) e = Endpoint{};
+    }
+  }
+  RxInbox *find(uint32_t sid) const
+  {
+    if (!sid) return nullptr;
+    for (const auto &e : endpoints)
+      if (e.sessionId == sid) return e.inbox;
+    return nullptr;
+  }
+  void broadcastPacketOrError(const uint32_t *b, uint32_t bytes, uint32_t type, uint32_t flags,
+                              uint32_t callerSid, bool *wokeOther)
+  {
+    ++broadcastSysErrors;
+    for (auto &e : endpoints) {
+      if (!e.sessionId || !e.inbox) continue;
+      e.inbox->sysError = true;
+      e.inbox->errorType = type;
+      e.inbox->errorFlags = flags;
+      if (b && bytes) (void)e.inbox->push(b, bytes);
+      if (e.sessionId != callerSid && wokeOther) *wokeOther = true;
+    }
+  }
+  bool dispatch(const uint32_t *b, uint32_t bytes, uint32_t callerSid, bool *wokeOther)
+  {
+    if (!b || bytes < kHfiPacketBytes + kHfiHeaderBytes || bytes > kHfiCorePacketBytes || (bytes & 3u) ||
+        b[0] != bytes || !b[7] || b[7] > (bytes - kHfiHeaderBytes) / kHfiPacketBytes) {
+      ++malformed;
+      broadcastPacketOrError(nullptr, 0, 0, 0, callerSid, wokeOther);
+      return false;
+    }
+    uint32_t at = kHfiHeaderBytes;
+    for (uint32_t i = 0; i < b[7]; ++i) {
+      if (at > bytes || bytes - at < kHfiPacketBytes) {
+        ++malformed;
+        broadcastPacketOrError(nullptr, 0, 0, 0, callerSid, wokeOther);
+        return false;
+      }
+      const uint32_t *p = b + at / 4;
+      const uint32_t psz = p[0], type = p[1], flags = p[2];
+      if (psz < kHfiPacketBytes || (psz & 3u) || psz > bytes - at) {
+        ++malformed;
+        broadcastPacketOrError(nullptr, 0, 0, 0, callerSid, wokeOther);
+        return false;
+      }
+      if ((flags & kHfiFwSystemError) || (type > kHfiSysErrorBegin && type < kHfiSysErrorEnd)) {
+        broadcastPacketOrError(b, bytes, type, flags, callerSid, wokeOther);
+        return true;
+      }
+      at += psz;
+    }
+    if (at != bytes) {
+      ++malformed;
+      broadcastPacketOrError(nullptr, 0, 0, 0, callerSid, wokeOther);
+      return false;
+    }
+    const uint32_t sid = b[1];
+    if (!sid) {
+      for (uint32_t off = kHfiHeaderBytes; off < bytes; off += b[off / 4]) {
+        const uint32_t *p = b + off / 4;
+        if (p[2] & kHfiFwSessionError) {
+          broadcastPacketOrError(b, bytes, p[1], p[2], callerSid, wokeOther);
+          return true;
+        }
+      }
+      return true;
+    }
+    RxInbox *target = find(sid);
+    if (!target) {
+      ++droppedUnknown;
+      return true;
+    }
+    if (!target->push(b, bytes)) {
+      ++overflows;
+      target->sysError = true;
+      return false;
+    }
+    ++routedCount;
+    if (sid != callerSid && wokeOther) *wokeOther = true;
+    return true;
+  }
+};
 
 }  // namespace hfi
 }  // namespace pianovideo

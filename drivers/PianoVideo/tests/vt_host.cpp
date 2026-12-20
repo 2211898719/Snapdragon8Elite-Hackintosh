@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// c++ -std=c++20 -Wall -Wextra -Werror -I ../vt vt_host.cpp -o /tmp/vt_host && /tmp/vt_host
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 #include "PianoVideoVTWire.h"
 #include <cstdio>
 #include <cstring>

@@ -1,11 +1,11 @@
 # PianoVideo
 
-piano's video core for native macOS 27: the SM8750 Iris (VPU 3.5) that decodes H.264, HEVC and VP9 and encodes H.264 and HEVC in
+piano's video core for native macOS 27: the SM8750 Iris (VPU 3.5) that decodes H.264, HEVC, VP9 and AV1 and encodes H.264 and HEVC in
 hardware. **V2 power/PAS is tablet-confirmed** for three cycles in `vid-v2c5`; **V3 INIT/version, ten collapse/resume cycles and legal teardown are tablet-confirmed** in `vid-v3b`.
 V4 is tablet-confirmed in `vid-v4a`: one real 320×240 AVC AU produces the exact active NV12 golden hash and safe teardown.
 V5c is tablet-confirmed: one actual caller AU traverses VT and Iris into an IOSurface-backed golden callback.
-V7e/V8 are tablet-qualified in stock QuickTime for the owned Main320×240 and High1920×1080 AVC fixtures: 60 native/client frames, zero dropped, optical motion confirmed. V9 adds bounded HEVC Main/Main10 and P010 for qualification; its firmware and playback behaviour remain unqualified.
-`piano-video=6 piano-video-vt=1` publishes the bounded AVC/HEVC qualification endpoint. Other levels do not publish a decoder inventory. 27.3's guest gate is a registry match for `AppleVideoToolboxParavirtualizationDriver` followed by `IOServiceOpen(type=0)` on `AppleVideoToolboxParavirtualizationUserClient`; it does not require `kern.hv_vmm_present`.
+V7e/V8 are tablet-qualified in stock QuickTime for the owned Main320×240 and High1920×1080 AVC fixtures: 60 native/client frames, zero dropped, optical motion confirmed. V9 adds bounded HEVC Main/Main10 and P010 for qualification; its firmware and playback behaviour remain unqualified. V11 replaces the per-codec admission with the SM8750 Iris capability table (`vt/PianoVideoCaps.h`, from Linux `iris_platform_sm8550.h` / `iris_platform_vpu3x.c`), publishes the bounded VP9 Profile 0/2 and AV1 Main decode inventory at level 6, and adds the H.264/HEVC hardware encoder host (`vt/PianoVideoVTEncHost.cpp`); the VP9/AV1 hardware callbacks and the encoder sessions await unified device verification.
+`piano-video=6 piano-video-vt=1` publishes the bounded AVC/HEVC/VP9/AV1 decode inventory. Other levels do not publish a decoder inventory. 27.3's guest gate is a registry match for `AppleVideoToolboxParavirtualizationDriver` followed by `IOServiceOpen(type=0)` on `AppleVideoToolboxParavirtualizationUserClient`; it does not require `kern.hv_vmm_present`.
 
 General native streaming skips the legacy RAW sentinel fill and redundant per-packet text on its startup path. HFI packets,
 ownership checks, binary error histories and the OPB/output-START/PSC/FBD/publication evidence remain; the single-picture
@@ -53,6 +53,28 @@ Levels 2-6 write registers only through `VideoBringup.h`: every (address, value)
 every wait is bounded, V3 cleanup reports unsafe releases and keeps their DMA, and nothing is written below `piano-video=2`. Design, decisions, the
 batched tablet test list with its expected lines and the risks: `docs/drivers/video.md` (section 12 for levels 2-4).
 
+## Video codec format support (V11)
+
+Every row cites the source that decides it. The one table behind admission, the VT inventory and the buffer sizing is
+`vt/PianoVideoCaps.h` `kCodecs` (from Linux `iris_hfi_gen2.c` `inst_fw_cap_sm8550_dec` and `iris_vpu_buffer.c`). Platform-wide bounds:
+96..8192 per axis (`kMinWidth/kMaxWidth/kMinHeight/kMaxHeight`), 139,264 macroblocks per frame (`kMaxMbpf` = (8192×4352)/256,
+`NUM_MBS_8K`), 4 VPP pipes (`kNumVppPipes`), on the SM8750 Iris VPU 3.5 (PAS 9) behind the
+`AppleVideoToolboxParavirtualizationDriver` guest gate — no external VDA/AppleVXD bundle is involved.
+
+| Codec | Direction | Accepted formats (source facts) | Verification status |
+|---|---|---|---|
+| H.264/AVC (`avc1`/`avcC`) | Decode | Profiles 66/77/100 (Baseline/Main/High), 8-bit, to Level 6.2 (`kCodecs[Avc]`: profiles `{66,77,100}`, `maxLevel` 62, `maxBitDepth` 8) | Source- and host-test-verified; tablet-qualified for the owned 320×240 and 1920×1080 fixtures (V7e/V8). 2K/4K playback still awaits unified device verification |
+| HEVC (`hvc1`/`hvcC`; `hev1` accepted via the `findByFourcc` alias) | Decode | Main(1)/Main10(2), 8/10-bit incl. P010/420v surfaces (`maxBitDepth` 10), to Level 6.2 | Source- and host-test-verified; admission follows the table bounds above (Level 6.2, 96..8192 per axis) — the V9 course's 1080p/Level-4 cap no longer applies. Safari HEVC/P010 playback and 2K/4K streams still await unified device verification |
+| VP9 (`vp09`/`vpcC`) | Decode | Profile 0 (8-bit) and Profile 2 (10-bit), 4:2:0 only (the gate in `vt/PianoVideoVP9.h`: profile 0 ⇒ 8-bit, profile 2 ⇒ 10-bit, else refused), to Level 6.0 | Source-verified, and the parse/admission contract is host-tested in `tests/vt_contract_host.cpp`; the hardware decode callback still awaits unified device verification |
+| AV1 (`av01`/`av1C`) | Decode | Main Profile 0 only, 8/10-bit 4:2:0 (`vt/PianoVideoAV1.h` refuses `twelveBit`, monochrome and non-4:2:0 subsampling), to Level 6.1 | Source-verified; the firmware Gate B path still awaits unified device verification |
+| H.264/AVC (`org.unixnu.pianovideo.encoder.avc`) | Encode | VBR, 8-bit NV12 input, Annex-B → `avcC` (`vt/PianoVideoVTEncHost.cpp`; sizing in `VideoEncGeometry.h`) | Source- and host-test-verified; `VTCompressionSession` encode awaits unified device verification |
+| HEVC (`org.unixnu.pianovideo.encoder.hevc`) | Encode | VBR, 8-bit NV12 and 10-bit P010 (Main10) input, Annex-B → `hvcC` (`convertHevcAnnexBToHvcc`, `buildHvcC` in `vt/PianoVideoVTEncHost.cpp`; sizing in `VideoEncGeometry.h`, surface validation and P010 handling in `vt/PianoVideoVTEncoder.h`) | Source- and host-test-verified; `VTCompressionSession` encode awaits unified device verification |
+| ProRes (`apch`/`ap4h`) | — | Not supported: no hardware path exists in the source (no ProRes FourCC anywhere under `drivers/PianoVideo/`) | Declared unsupported |
+| VP8 / VC1 / MPEG-2 / AV1 Profile 2 / 12-bit HEVC | — | Not in `kCodecs`; refused at admission | Declared unsupported |
+
+The firmware for every row above is the same owner's `vpu35_4v.mbn` (see the Build paragraph): both verified variants pin, no
+firmware blob is committed here.
+
 | File | What |
 |---|---|
 | `PianoVideo.cpp` | the IOService on IOPlatformExpertDevice; the survey thread and its log lines; the kernel's Hw for levels 2-4 (MMIO pages on demand, cmd-db, the DRV-2 word, the firmware through the shared loader (`piano_fw_load`), SHA-256, the metadata buffer, the carveout and UC-region mappings, the secure calls); the `piano-video-survey` and `piano-video-bringup` properties |
@@ -71,14 +93,16 @@ batched tablet test list with its expected lines and the risks: `docs/drivers/vi
 | `FatVolume.c/h`, `QcomMdt.c/h`, `Sm8750Scm.c/h` | copies of PianoPower's (the build checks them byte for byte; Sm8750Scm is MIT); FatVolume serves the shared loader's ESP source |
 | `tests/video_host.cpp` | level 1's host tests against register models (the gate, the allowlist of loads, decoders, verdicts, SMMU) |
 | `tests/bringup_host.cpp` | levels 2-4 against one SoC model (VIDEO_CC, the core, DRV-2, cmd-db, the secure world, the SMMU, a firmware reached through our table), every wait made to fail, every secure call refused, the stop argument at every step |
-| `vt/` | VideoToolbox paravirtual frontend and wire format from third-party UniXNU-droidvm commit 706338e; bounded native avc1 endpoint, descriptor/WC layout contract, IOSurfaceRoot lookup/copy and asynchronous guest completion |
+| `vt/` | VideoToolbox paravirtual frontend and wire format from third-party UniXNU-droidvm commit 706338e; the SM8750 Iris capability table (`PianoVideoCaps.h`) and the bounded native avc1/hvc1/vp09/av01 decode inventory, the H.264/HEVC encoder host (`PianoVideoVTEncHost.cpp`), descriptor/WC layout contract, IOSurfaceRoot lookup/copy and asynchronous guest completion |
 | `tests/vt_host.cpp` | protocol6 wire atom round-trip; V5a parsing/layout/cancel contracts in `tests/vt_contract_host.cpp` |
 | `tests/vt_surface_host.cpp` | production lookup-lease policy against the decoded reference-pair contract; repeated IDs, bounded ownership and failed disposal |
 
 Build: `tooling/k27/build-native-piano-video.sh` (the secure-call lock's tests, the shared firmware loader's tests, the copies'
-check, the host protocol/lifetime/layout tests, the pin, the objects with the loader's `package/common` files, the import check). PianoVideo is in
+check, the host protocol/lifetime/layout tests, the pin, the objects with the loader's `drivers/common` files, the import check). PianoVideo is in
 `configs/k27-native-kexts.txt` after PianoA830 (its lock words) and NativeUfs (the loader's ESP source), and inert without `piano-video`; level 6 additionally requires `piano-video-vt=1` for the VT endpoint. The firmware (`vpu35_4v.mbn`, the owner's copy, never committed) is pinned as `PianoVideo/vpu35_4v.mbn`
-(docs/kc-space.md §6): the build stages it into the ignored `out/firmware/PianoVideo/`, `build-ram-images.py` puts it into a RAM
+(docs/kc-space.md §6) against both verified variants (`VideoHw.h` `kFirmwarePins`: 2,409,160 bytes OS3.0.303.0 stock odm_a or
+2,413,256 bytes newer mainline; the build pins whichever the host's copy is and refuses anything else): the build stages it into
+the ignored `out/firmware/PianoVideo/`, `build-ram-images.py` puts it into a RAM
 image's addon and `build-esp.py` onto the ESP; level 3 loads it at run time. Sources and
 licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent; the MIT notice for Sm8750Scm).
 
@@ -86,8 +110,8 @@ V5a tool: `bash tooling/native/build-video-v5a.sh` builds an ordinary signed arm
 checks fixture and active-row hashing without querying VT; `--qualify` requires hardware and paravirtual decoding and
 checks dcan, exactly one IOSurface-backed 420v golden callback, unsupported input, terminal finish and safe invalidate.
 These host tests and implementation claims are not tablet acceptance or general AVC/HEVC playback support.
-Native HEVC admission is limited to1080p/Level4 while the4K cold-reopen stall is investigated. Wider streams are declined
-before a hardware reservation; the full parser and768MiB/N10 layout remain for analysis. Native failure quarantine stays active.
+Native HEVC admission follows the `kCodecs` table above (Main/Main10, to Level 6.2, 96..8192 per axis); the V9 course's
+1080p/Level-4 cap is gone and wider streams remain unqualified on device. Native failure quarantine stays active.
 
 Native StartSession prepares the validated format, core and HFI input port before replying to VT. The first real IDR then
 supplies input for the existing PSC/output setup; preparation never submits a fixture or starts output. An idle prepared

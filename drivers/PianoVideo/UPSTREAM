@@ -4,57 +4,57 @@ takes from other work, and from where:
 
 Levels 2-4, copied byte for byte but for their provenance lines (tooling/k27/build-native-piano-video.sh checks it; their owners
 are not modified):
-  package/PianoPower/FatVolume.c (sha256 a078920a1da5b073dad36817838cda66c7b1176399db48fb904776a5bd271932) and FatVolume.h
+  drivers/PianoPower/FatVolume.c (sha256 a078920a1da5b073dad36817838cda66c7b1176399db48fb904776a5bd271932) and FatVolume.h
     (sha256 7e4107f10c6a157ac167575a4ac7c02cfdfc678d8077717490e015fffa85bf45) -> FatVolume.c / FatVolume.h (BSD-2-Clause-Patent;
     PianoPower took them unchanged from UniXNU-sheng, its UPSTREAM): the ESP's FAT32 for the shared firmware loader.
-  package/PianoPower/QcomMdt.c (sha256 706f4a86624d119282683287bf408ae679275368f9bcc28d6f4ba652d3ad377a) and QcomMdt.h
+  drivers/PianoPower/QcomMdt.c (sha256 706f4a86624d119282683287bf408ae679275368f9bcc28d6f4ba652d3ad377a) and QcomMdt.h
     (sha256 22d8e567b285e254becf1af41f8ba0c9c1cfcc5295f6246b4b9d09e5fef88477) -> QcomMdt.c / QcomMdt.h (BSD-2-Clause-Patent; the
     same origin): the signed image's headers, metadata, span and segment places.
-  package/PianoPower/Sm8750Scm.c (sha256 6e2c36fc87b68e684223988973ad27ca0b591b3119838abf0d2553ed9c79cc2e) and Sm8750Scm.h
+  drivers/PianoPower/Sm8750Scm.c (sha256 6e2c36fc87b68e684223988973ad27ca0b591b3119838abf0d2553ed9c79cc2e) and Sm8750Scm.h
     (sha256 0715cbd4e24162ab2b20dcc3c600d8a5d6a7a3f254814afc1983c2deaee1ac7b) -> Sm8750Scm.c / Sm8750Scm.h: Adreno830's SCM client
     (unixnu-research/Adreno830 main 1a1321056ffc5428ae925f4680093718b46ca7c2, platform/sm8750), MIT; the notice is in LICENSE.
 
 Levels 2-4, re-expressed (nothing linked; these files are BSD-2-Clause-Patent, this repository's):
-  package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c (sha256 2afbbe8c4b8d7fb6effa1e30bfc2a1a56fb94c6149e5af752b5bcbfa7c9692a5)
+  drivers/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c (sha256 2afbbe8c4b8d7fb6effa1e30bfc2a1a56fb94c6149e5af752b5bcbfa7c9692a5)
     and Sm8750Rpmh.h (sha256 ce528d8560e0c081019fb47b61407c8f6da0648d79ec18bade06cd51b75e2f54), MIT (Adreno830's, this repository's
     copy): the cmd-db layout and lookup rules (a unique name, its slave type in the address, the aux data inside the snapshot), the
     ARC table's count up to the zero padding, the corner rule (the first hlvl whose vlvl reaches the request), the BCM command
     encoding, and Sm8750RpmhWriteActive's protocol (the DRV-2 owner word, the version-selected layout, the idle-TCS test, the
     masked IRQ_ENABLE bit, MSGID/ADDR/DATA, WAIT_FOR_CMPL, CMD_ENABLE, AMC mode, read-backs, the trigger, the completion test, the
     clean-up, a TCS that never completed left as evidence) -> VideoRpmh.h, written fresh around the video's three resources.
-  package/PianoWifi/PianoWifi.cpp (sha256 a33ceb1d998a28b8c6ba597e42f49731b19f3b57caed07533d828f0b7fa51308) and
-    package/PianoPower/PianoAdsp.cpp (sha256 9b90b3d9ed1f53c12baee6378f653b7143c1b0c19dca754f24aa85c52900918a): how a kext imports
+  drivers/PianoWifi/PianoWifi.cpp (sha256 a33ceb1d998a28b8c6ba597e42f49731b19f3b57caed07533d828f0b7fa51308) and
+    drivers/PianoPower/PianoAdsp.cpp (sha256 9b90b3d9ed1f53c12baee6378f653b7143c1b0c19dca754f24aa85c52900918a): how a kext imports
     PianoA830's DRV-2 owner word and takes it (compare-exchange for its own tag, 10 us steps, at most 2 s), PianoAdsp.cpp's secure()
     wrapper (a line before each call with 20 ms for the console, one after) and its Sm8750Scm set-up (the ops lock taking the
     kernel-wide secure-call lock, the 30 s budget) -> PianoVideo.cpp.
-  package/PianoUsbHost/SmmuIdentity.h (sha256 d0cdab46fc2815d45895d6c652e610b0d9969b5bdbed6496aea3ecd5b4cba949): the plan/apply
+  drivers/PianoUsbHost/SmmuIdentity.h (sha256 d0cdab46fc2815d45895d6c652e610b0d9969b5bdbed6496aea3ecd5b4cba949): the plan/apply
     split, the geometry checks, the bank search from banks - 2 down skipping referenced and translating banks, the stage-1 context
     bank's words in Linux's order (CBAR stage 1 MemAttr WB BPSHCFG NSH, CBA2R VA64, TCR2, TCR, TTBR0/1, CONTEXTIDR, MAIR, SCTLR
     M/TRE/AFE/CFRE/ASIDPNE), S2CR before SMR, the bank's TLBIALL/TLBSYNC and the global TLBIALLNSNH/sTLBGSYNC with non-zero values,
     bounded waits -> VideoSmmu.h (two streams, the highest free groups, a translated window instead of an identity map, the
     teardown of the owned bank and routes).
-  package/PianoDpu/DpuSmmu.h (sha256 9cc7d830e27084905081222f6ab4ebe17786709dac869649e706504303f1ae30): the 4 KiB-granule table
+  drivers/PianoDpu/DpuSmmu.h (sha256 9cc7d830e27084905081222f6ab4ebe17786709dac869649e706504303f1ae30): the 4 KiB-granule table
     with a 32-bit input (T0SZ 32, from level 1), TCR2 SEP 7 (SEP 0 faults bit-31 IOVAs under this hypervisor family), the
     non-cacheable walks over tables cleaned to the PoC, MAIR0 0x44, the fault registers (FSR/FAR/FSYNR0, RESUME for a stalled
     one), the software walk as a self-check -> VideoSmmu.h.
-  package/PianoWifi/WifiSmmuWindow.h and package/PianoCamera/CameraSmmu.h (this repository, BSD-2-Clause-Patent): V3's required
+  drivers/PianoWifi/WifiSmmuWindow.h and drivers/PianoCamera/CameraSmmu.h (this repository, BSD-2-Clause-Patent): V3's required
     SCTLR mask without ASIDPNE, bank-number ASID preserving the TTBR PA high bits, and capability-checked S2CR/CBAR restoration;
     camera.md section 4.3 records the rejected free-group S2CR and S1-only CBAR contract. Re-expressed in VideoSmmu.h; no external
     source text copied. V3 keeps video power/NoC until legal detach and TLB completion, retaining DMA on failure.
-  package/common/PianoFirmware.cpp, PianoFirmwareCore.c, PianoFirmwareZlib.c and package/include/PianoFirmware.h: the shared
+  drivers/common/PianoFirmware.cpp, PianoFirmwareCore.c, PianoFirmwareZlib.c and drivers/include/PianoFirmware.h: the shared
     run-time firmware loader, compiled into the kext as they are (not copied; docs/kc-space.md section 6) -> PianoVideo.cpp
     KernelHw::fwRead (one piano_fw_load with the pin tooling/persist/firmware.py stage generates).
 
 UniXNU-piano (this repository), BSD-2-Clause-Patent:
-  package/PianoDpu/PianoDpu.cpp (sha256 8f6cbd007f692b3408a738b45484266196c4eae397b80e018ffbc5443764dc40): the kext's shape (probe
+  drivers/PianoDpu/PianoDpu.cpp (sha256 8f6cbd007f692b3408a738b45484266196c4eae397b80e018ffbc5443764dc40): the kext's shape (probe
     gate on the boot argument, a survey thread, the post-mortem stage word, MMIO pages mapped on demand and loaded with an explicit
     ldr, one summary property, repeated samples), re-written for this driver.
-  package/PianoDpu/DpuSurvey.h (sha256 500323975dbba4d7baa0bb5a06750793a9530f9e1e0a943f599769c5ba5ef979): the clock-gate pattern
+  drivers/PianoDpu/DpuSurvey.h (sha256 500323975dbba4d7baa0bb5a06750793a9530f9e1e0a943f599769c5ba5ef979): the clock-gate pattern
     (branchOn/gdscOn) and surveySmmu / s2crType / cbarType, re-expressed for the video streams 0x1940..0x194f, with the free
     stream-match groups, the banks in use and IDR0.CTTW added.
-  package/PianoDpu/tests/dpu_host.cpp (sha256 b768c18a2f7be03b281561cf850f85fba9b3e9cc63d7917636e50c97b656ca77): the register-model
+  drivers/PianoDpu/tests/dpu_host.cpp (sha256 b768c18a2f7be03b281561cf850f85fba9b3e9cc63d7917636e50c97b656ca77): the register-model
     harness (Soc, CHECK), re-used in tests/video_host.cpp.
-  package/include/PianoMmVotes.h: the shared MXC/MMCX/MM1 votes (with PianoCamera), included, not copied; its words are
+  drivers/include/PianoMmVotes.h: the shared MXC/MMCX/MM1 votes (with PianoCamera), included, not copied; its words are
     PianoA830's (board/PianoA830.cpp) -> VideoRpmh.h railsUp/railsDown/bus.
 
 Specifications only (no code, comment or table copied; GPL-2.0): the Ubuntu piano kernel (unixnu-research/ubuntu-ref/kernel, branch
@@ -120,7 +120,7 @@ SPS fields and independent software NV12 SHA-256 are checked by tests/fixture_ho
 or per-unit calibration is part of this fixture.
 
 Shared FAT refresh (2026-11-17): UniXNU-piano commit 8f4ce8914c0b,
-  package/PianoPower/FatVolume.{c,h}, BSD-2-Clause-Patent. The optional bounded
+  drivers/PianoPower/FatVolume.{c,h}, BSD-2-Clause-Patent. The optional bounded
   prefix API is used by Bluetooth only; default strict mounts are unchanged.
   Local copies retain the existing byte-for-byte owner integrity checks.
 

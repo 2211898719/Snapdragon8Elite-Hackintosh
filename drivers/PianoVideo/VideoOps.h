@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo levels 2-4 (the ladder's V1-V3): the one path every register access of the bring-up takes. Portable (host tests in
 // tests/bringup_host.cpp): the owner's Hw does the access itself; this layer
 //   - logs every register write once: the first time an (address, value) pair is written, one line "write <block>+<offset> = <value>

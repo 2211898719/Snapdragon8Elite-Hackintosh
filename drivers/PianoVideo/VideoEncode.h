@@ -198,7 +198,7 @@ constexpr uint32_t kArpBytes = 204800;
 inline bool buildLayout(session::Layout &l, const Geometry &g)
 {
   l.used = l.bytes = 0;
-  l.general = l.hevc = false;
+  l.general = false; l.codec = caps::CodecId::Avc;
   if (!g.width) return false;
   for (unsigned i = 0; i < kRaws; ++i)
     if (!l.add(BufRaw, i, g.rawBytes, PortRaw)) return false;

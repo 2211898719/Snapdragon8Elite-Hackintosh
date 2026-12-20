@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo V3 (piano-video=4), the memory part: the video streams 0x1940 and 0x1947 through a stage-1 context bank of their own
 // on the apps SMMU, with our table mapping the UC region (queue table, three queues, SFR) at IOVA 0x80000000. Portable (host tests
 // in tests/bringup_host.cpp: the plan against SMMU models, the table walked as the SMMU would, the routes, the teardown, and a
 // firmware model that reaches the queues only through this table).
 //
-// After two helpers of this repository (BSD-2-Clause-Patent; UPSTREAM has their sha256): package/PianoUsbHost/SmmuIdentity.h
+// After two helpers of this repository (BSD-2-Clause-Patent; UPSTREAM has their sha256): drivers/PianoUsbHost/SmmuIdentity.h
 // (the plan/apply split, the geometry checks, the bank search from one below the top skipping every bank a valid group translates
 // through and every bank with translation on, the context bank's words in Linux arm_smmu_write_context_bank's order for stage 1,
 // S2CR before SMR, the context TLBIALL + TLBSYNC and the global TLBIALLNSNH + sTLBGSYNC with non-zero values (Qualcomm's trapped
-// SMMU MMIO), bounded waits, nothing panics) and package/PianoDpu/DpuSmmu.h (the VMSAv8-64 4 KiB-granule table with a 32-bit
+// SMMU MMIO), bounded waits, nothing panics) and drivers/PianoDpu/DpuSmmu.h (the VMSAv8-64 4 KiB-granule table with a 32-bit
 // input (T0SZ 32, the walk from level 1), TCR2 SEP 7 because SEP 0 faults every IOVA with bit 31 set under this hypervisor
 // family, non-cacheable walks over tables cleaned to the PoC, the fault registers). Re-expressed for this case:
 //   - two streams, each an exact stream-match group (mask 0, as the DT gives them), both translating through one fresh bank; the
 //     groups are taken from the highest free ones down (the other kexts take the lowest), and a video stream that already has an
 //     entry (level 1 lists it) is refused, never replaced;
-//   - the table maps the UC region's 4 KiB pages (any physical pages of XNU's RAM) read-write, Normal non-cacheable (MAIR0
-//     attribute 0 = 0x44), outer shareable, AF set, executable (as Linux's iommu_map without IOMMU_NOEXEC); the rest of the 4 MiB
-//     the firmware is told about maps one zeroed scratch page; everything else faults (terminated, CFCFG 0);
+//   - the table maps the UC region and session arena's 4 KiB pages (any physical pages of XNU's RAM) read-write, Normal
+//     inner/outer write-back read/write-allocate (MAIR0 attribute 1 = 0xff), inner shareable, AF set, executable (matching
+//     Linux arm-smmu + io-pgtable-arm for dma-coherent SM8750 Iris, with coherent inner-shareable WBWA table walks); the rest
+//     of the 4 MiB UC window maps one zeroed scratch page; everything else faults (terminated, CFCFG 0);
 //   - SCTLR = M | TRE | AFE | CFRE | ASIDPNE (Linux's stage-1 bits without CFIE: no fault interrupt is attached, FSR is polled);
 //   - WifiSmmuWindow.h's required SCTLR bits and bank-number ASID; CameraSmmu.h's capability-checked restoration. Release
 //     invalidates SMRs before a legal S2CR, disables translation and synchronizes with the video buses still on. A failed release
@@ -45,9 +47,12 @@ constexpr uint32_t kS2crFault = 2u << 16, kS2crFields = 0x300ffu, kS2crAttrs = 0
 constexpr uint32_t ttbrHi(uint64_t pa, unsigned asid) { return uint32_t(pa >> 32) | (asid & 0xffu) << 16; }
 constexpr uint32_t kCbarStage1 = 1u << 16 | 0xfu << 12 | 3u << 8;   // stage 1, stage 2 bypass; MemAttr WB, BPSHCFG NSH (Linux)
 constexpr uint32_t kCba2rVa64 = 1;
-constexpr uint32_t kTcrVideo = 32u | 1u << 23;                      // T0SZ 32, IRGN0/ORGN0/SH0 0 (non-cacheable walks), TG0 4 KiB, EPD1
+// Linux arm_64_lpae_alloc_pgtable_s1 (coherent_walk) + arm_smmu_lpae_tcr:
+// T0SZ 32, IRGN0/ORGN0 WBWA (1), SH0 ISH (3), TG0 4 KiB, EPD1.
+constexpr uint32_t kTcrVideo = 32u | (1u << 8) | (1u << 10) | (3u << 12) | (1u << 23);
 constexpr uint32_t tcr2For(unsigned pasize) { return uint32_t(pasize) | 7u << 15; }
-constexpr uint32_t kMair0Video = 0x44;                              // attribute 0: Normal, inner and outer non-cacheable
+// Linux io-pgtable-arm MAIR0: idx0 0x44 (NC), idx1 0xff (WB-RWA), idx2 0x04 (Device-nGnRE), idx3 0xf4 (INC-OWBRWA).
+constexpr uint32_t kMair0Video = 0xf404ff44u;
 constexpr uint32_t kFsrFaults = 0xc00001feu, kFsrSs = 1u << 30;
 constexpr unsigned kPaBits[6] = {32, 36, 40, 42, 44, 48};
 constexpr uint16_t kStreams[2] = {kStreamFirst, kStreamSecond};
@@ -98,7 +103,7 @@ Plan plan(Read rd)
   }
   const unsigned oas = (p.idr2 >> 4) & 0xfu;
   p.pasize = oas > 5 ? 5 : oas;
-  if ((kXnuDramEnd - 1) >> kPaBits[p.pasize]) {
+  if ((dramEnd() - 1) >> kPaBits[p.pasize]) {
     p.error = "the SMMU's output size does not reach XNU's RAM";
     return p;
   }
@@ -149,49 +154,135 @@ Plan plan(Read rd)
 }
 
 // --------------------------------------------------------------------------------------------------------------- the table
-// Four 4 KiB pages, physically contiguous: L1, L2, then two L3 tables covering [kIovaBase, kIovaBase + 4 MiB).
-constexpr unsigned kTablePages = 4, kWindowPages = kUcRegionBytes / 4096, kUcPages = kUcBytes / 4096;
-constexpr unsigned kSessionTablePages = 132;
-constexpr unsigned kMaxSessionTablePages = 388;
-// The session aperture starts after the two UC L3 tables and must stay in
-// their L2. Zero rejects unsupported sizes before any table is allocated.
-constexpr unsigned sessionTablePages(uint32_t arenaBytes)
+// Pre-allocated page-table pool sized from the IOVA range it covers: L1 + L2 + L3 tables for
+// [kIovaBase, kIovaBase + kUcRegionBytes) (4 pages) or [kZeroCopyBase, kIovaLimit) (1284 pages).
+constexpr uint64_t kL1Span = 1ull << 30, kL2Span = 1ull << 21;
+constexpr unsigned tablePagesForRange(uint64_t start, uint64_t end)
 {
-  return !arenaBytes || (arenaBytes & ((2 * 1024 * 1024) - 1)) ||
-    arenaBytes > (kMaxSessionTablePages - kTablePages) * (2 * 1024 * 1024) ? 0 :
-    kTablePages + arenaBytes / (2 * 1024 * 1024);
+  if (end <= start) return 1u;
+  const uint64_t firstL1 = start >> 30, lastL1 = (end - 1u) >> 30;
+  const uint64_t firstL2 = start >> 21, lastL2 = (end - 1u) >> 21;
+  return unsigned(1u + (lastL1 - firstL1 + 1u) + (lastL2 - firstL2 + 1u));
 }
+constexpr uint32_t kZeroCopyBase = 0x40000000u;
+constexpr uint32_t kZeroCopyEnd = kIovaBase;
+constexpr uint32_t kZeroCopyBytes = kZeroCopyEnd - kZeroCopyBase;
+static_assert(kZeroCopyBase > kCpStart + kCpSize, "zero-copy window must lie above TZ CP");
+static_assert(kZeroCopyBase + kZeroCopyBytes == kIovaBase && kZeroCopyEnd < kIovaLimit,
+              "zero-copy window must end at kIovaBase and stay below Iris dma_mask");
+constexpr unsigned kTablePages = tablePagesForRange(kIovaBase, uint64_t(kIovaBase) + kUcRegionBytes);
+constexpr unsigned kWindowPages = kUcRegionBytes / 4096, kUcPages = kUcBytes / 4096;
+constexpr unsigned kMaxSessionTablePages = tablePagesForRange(kZeroCopyBase, kIovaLimit);
 static_assert(kWindowPages == 2 * 512, "two level-3 tables");
 constexpr uint64_t kOutMask = 0x0000fffffffff000ull;
-constexpr uint64_t kDescTable = 3, kDescPage = 3, kAf = 1ull << 10, kShOuter = 2ull << 8, kApRw = 1ull << 6;
+constexpr uint64_t kDescTable = 3, kDescPage = 3, kAf = 1ull << 10, kShInner = 3ull << 8, kApRw = 1ull << 6, kAttrCache = 1ull << 2;
 constexpr uint64_t tableDesc(uint64_t pa) { return (pa & kOutMask) | kDescTable; }
-constexpr uint64_t pageDesc(uint64_t pa) { return (pa & kOutMask) | kAf | kShOuter | kApRw | kDescPage; }   // AttrIndx 0
+// Linux arm_lpae_prot_to_pte for IOMMU_CACHE: AttrIndx 1 (MAIR0 0xff WB-RWA), SH_IS (3).
+constexpr uint64_t pageDesc(uint64_t pa) { return (pa & kOutMask) | kAf | kShInner | kApRw | kAttrCache | kDescPage; }
 struct Tables {
-  uint64_t *cpu = nullptr;   // pageCount x 512 descriptors, cleaned before the SMMU walks
+  uint64_t *cpu = nullptr;   // pageCount x 512 descriptors, ordered with dsb before coherent SMMU walks
   uint64_t pa = 0;           // of page 0; 4 KiB aligned, all table pages contiguous
   unsigned pageCount = kTablePages;
+  unsigned usedPages = 0;
 };
-inline bool validTableStorage(const Tables &t)
+inline uint64_t *tablePtr(const Tables &t, uint64_t pa)
 {
-  return t.cpu && t.pageCount >= kTablePages && t.pageCount <= kMaxSessionTablePages &&
-         !(t.pa & 0xfff) && t.pa >= kXnuDramBase && t.pa < kXnuDramEnd &&
-         uint64_t(t.pageCount) * 4096 <= kXnuDramEnd - t.pa;
+  if (!t.cpu || (pa & 0xfff) || pa < t.pa) return nullptr;
+  const uint64_t off = pa - t.pa;
+  const uint64_t idx = off >> 12;
+  if (idx >= t.pageCount) return nullptr;
+  return t.cpu + idx * 512;
+}
+inline bool allocTable(Tables &t, uint64_t &outPa, uint64_t *&outCpu)
+{
+  if (!t.cpu || t.usedPages >= t.pageCount) return false;
+  const unsigned idx = t.usedPages++;
+  outPa = t.pa + uint64_t(idx) * 4096ull;
+  outCpu = t.cpu + idx * 512;
+  for (unsigned i = 0; i < 512; ++i) outCpu[i] = 0;
+  return true;
+}
+inline bool reset(Tables &t)
+{
+  if (!t.cpu || (t.pa & 0xfff) || !t.pageCount) return false;
+  for (unsigned i = 0; i < t.pageCount * 512; ++i) t.cpu[i] = 0;
+  t.usedPages = 1;
+  return true;
+}
+inline bool map(Tables &t, uint32_t iova, uint64_t pa)
+{
+  if (!t.cpu || (t.pa & 0xfff) || (iova & 0xfff) || (pa & 0xfff) || !managedPage(pa) ||
+      !t.usedPages || t.usedPages > t.pageCount)
+    return false;
+  uint64_t *l1 = t.cpu;
+  const unsigned i1 = iova >> 30;
+  uint64_t *l2 = nullptr;
+  if ((l1[i1] & 3) != kDescTable) {
+    uint64_t l2Pa = 0;
+    if (!allocTable(t, l2Pa, l2)) return false;
+    l1[i1] = tableDesc(l2Pa);
+  } else {
+    l2 = tablePtr(t, l1[i1] & kOutMask);
+    if (!l2) return false;
+  }
+  const unsigned i2 = (iova >> 21) & 511u;
+  uint64_t *l3 = nullptr;
+  if ((l2[i2] & 3) != kDescTable) {
+    uint64_t l3Pa = 0;
+    if (!allocTable(t, l3Pa, l3)) return false;
+    l2[i2] = tableDesc(l3Pa);
+  } else {
+    l3 = tablePtr(t, l2[i2] & kOutMask);
+    if (!l3) return false;
+  }
+  l3[(iova >> 12) & 511u] = pageDesc(pa);
+  return true;
+}
+inline void unmap(Tables &t, uint32_t iova, unsigned count)
+{
+  if (!t.cpu || (t.pa & 0xfff) || (iova & 0xfff) || !count || !t.usedPages || t.usedPages > t.pageCount)
+    return;
+  uint64_t cur = iova;
+  uint64_t end = uint64_t(iova) + uint64_t(count) * 4096ull;
+  if (end > (1ull << 32)) end = 1ull << 32;
+  while (cur < end) {
+    const uint64_t d1 = t.cpu[cur >> 30];
+    if ((d1 & 3) != kDescTable) {
+      cur = (cur + kL1Span) & ~(kL1Span - 1u);
+      continue;
+    }
+    uint64_t *l2 = tablePtr(t, d1 & kOutMask);
+    if (!l2) {
+      cur = (cur + kL1Span) & ~(kL1Span - 1u);
+      continue;
+    }
+    const uint64_t d2 = l2[(cur >> 21) & 511u];
+    if ((d2 & 3) != kDescTable) {
+      cur = (cur + kL2Span) & ~(kL2Span - 1u);
+      continue;
+    }
+    uint64_t *l3 = tablePtr(t, d2 & kOutMask);
+    if (!l3) {
+      cur = (cur + kL2Span) & ~(kL2Span - 1u);
+      continue;
+    }
+    uint64_t nextL2 = (cur + kL2Span) & ~(kL2Span - 1u);
+    if (nextL2 > end) nextL2 = end;
+    while (cur < nextL2) {
+      l3[(cur >> 12) & 511u] = 0;
+      cur += 4096ull;
+    }
+  }
 }
 // pages: the UC region's kUcPages physical 4 KiB pages; scratch: a zeroed 4 KiB page for the rest of the window. False when a page
 // is not a 4 KiB-aligned page of XNU's RAM.
 inline bool build(Tables &t, const uint64_t *pages, unsigned count, uint64_t scratch)
 {
-  if (!validTableStorage(t) || !pages || count != kUcPages) return false;
-  for (unsigned i = 0; i < count; ++i)
-    if ((pages[i] & 0xfff) || pages[i] < kXnuDramBase || pages[i] >= kXnuDramEnd) return false;
-  if ((scratch & 0xfff) || scratch < kXnuDramBase || scratch >= kXnuDramEnd) return false;
-  for (unsigned i = 0; i < t.pageCount * 512; ++i) t.cpu[i] = 0;
-  uint64_t *l1 = t.cpu, *l2 = t.cpu + 512, *l3 = t.cpu + 1024;
-  l1[kIovaBase >> 30] = tableDesc(t.pa + 4096);
-  const unsigned l2i = (kIovaBase >> 21) & 511u;
-  l2[l2i] = tableDesc(t.pa + 2 * 4096);
-  l2[l2i + 1] = tableDesc(t.pa + 3 * 4096);
-  for (unsigned i = 0; i < kWindowPages; ++i) l3[i] = pageDesc(i < count ? pages[i] : scratch);
+  if (!t.cpu || (t.pa & 0xfff) || count != kUcPages) return false;
+  if (t.pageCount < kTablePages || t.pageCount > kMaxSessionTablePages) return false;
+  if (!reset(t)) return false;
+  for (unsigned i = 0; i < kWindowPages; ++i)
+    if (!map(t, kIovaBase + 4096u * i, i < count ? pages[i] : scratch)) return false;
   return true;
 }
 // The translation our table gives an IOVA (the SMMU's walk over the CPU's view): 0 when it faults.
@@ -312,7 +403,7 @@ const char *apply(const Plan &p, uint64_t tablePa, O &ops, Routed &done)
   const char *conflict = available(p, ops);
   uint64_t before = 0, after = 0;
   if (!conflict) conflict = owners(p, ops, before);
-  ops.hw.note("smmu: V3 recheck %s bank %u ASID %u owners %016llx (no cross-kext lock)", conflict ? conflict : "clear", p.bank,
+  ops.hw.note("smmu: V3 recheck %s bank %u ASID %u owners %016llx", conflict ? conflict : "clear", p.bank,
               p.asid, (unsigned long long)before);
   if (conflict) return conflict;
   const uint32_t cb = p.cb();
@@ -322,13 +413,13 @@ const char *apply(const Plan &p, uint64_t tablePa, O &ops, Routed &done)
   ops.wr(kSmmu + cba2rOffset(p.bank), kCba2rVa64, "smmu CBA2R: VA64");
   ops.wr(kSmmu + cbarOffset(p.bank), kCbarStage1, "smmu CBAR: stage 1, stage 2 bypass");
   ops.wr(kSmmu + cb + kTcr2, tcr2For(p.pasize), "smmu bank TCR2: PASize, SEP upstream");
-  ops.wr(kSmmu + cb + kTcr, kTcrVideo, "smmu bank TCR: T0SZ 32, 4 KiB, non-cacheable walks");
+  ops.wr(kSmmu + cb + kTcr, kTcrVideo, "smmu bank TCR: T0SZ 32, 4 KiB, coherent WBWA ISH walks");
   ops.wr(kSmmu + cb + kTtbr0Lo, uint32_t(tablePa), "smmu bank TTBR0 low: our table");
   ops.wr(kSmmu + cb + kTtbr0Hi, ttbrHi(tablePa, p.asid), "smmu bank TTBR0 high: PA and own ASID");
   ops.wr(kSmmu + cb + kTtbr1Lo, 0, "smmu bank TTBR1 low: none");
   ops.wr(kSmmu + cb + kTtbr1Hi, ttbrHi(0, p.asid), "smmu bank TTBR1 high: own ASID, EPD1");
   ops.wr(kSmmu + cb + kContextIdr, 0, "smmu bank CONTEXTIDR");
-  ops.wr(kSmmu + cb + kMair0, kMair0Video, "smmu bank MAIR0: attribute 0 Normal non-cacheable");
+  ops.wr(kSmmu + cb + kMair0, kMair0Video, "smmu bank MAIR0: Linux LPAE attrs (idx1 WB-RWA)");
   ops.wr(kSmmu + cb + kMair1, 0, "smmu bank MAIR1");
   const uint32_t fsr = ops.rd(kSmmu + cb + kFsr);
   ops.hw.note("smmu: stale FSR raw %08x fault-bits %08x format %u valid %u", fsr, fsr & kFsrFaults, (fsr >> 9) & 3,

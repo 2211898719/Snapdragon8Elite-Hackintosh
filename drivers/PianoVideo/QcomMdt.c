@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* package/PianoPower/QcomMdt.c of this repository, copied byte for byte but for this line (UPSTREAM has its sha256):
+/* drivers/PianoPower/QcomMdt.c of this repository, copied byte for byte but for this line (UPSTREAM has its sha256):
  * PianoPower is not modified, so level 3's PAS 9 load carries its own copy. */
 #include "QcomMdt.h"
 

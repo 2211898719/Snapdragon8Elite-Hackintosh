@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* package/PianoPower/Sm8750Scm.c of this repository (= Adreno830's platform/sm8750/Sm8750Scm.c), copied byte for byte but for this
+/* drivers/PianoPower/Sm8750Scm.c of this repository (= Adreno830's platform/sm8750/Sm8750Scm.c), copied byte for byte but for this
  * line (UPSTREAM has its sha256; the MIT notice is in LICENSE): level 3's secure calls carry their own copy. */
 #include "Sm8750Scm.h"
 #include <stddef.h>

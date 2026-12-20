@@ -1,32 +1,64 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
 #pragma once
 #include <stdint.h>
 #include "PianoVideoVTContract.h"
 
 namespace pianovideo { namespace vtsurface {
-// Shared checked copy used by the worker and host gradients. Source and guest
-// rowBytes/plane offsets are independently validated; only active samples move.
-inline bool copy(const native::Layout &l,uint64_t length,const uint8_t *src,
-                 const vtcontract::Surface &surface,uint8_t *dst) {
-  if(!src||!dst||!vtcontract::layout(l,length)||!vtcontract::surface(surface,l.width,l.height,l.format))return false;
-  const uint32_t rowBytes=l.width*(l.bitdepth==10?2:1);
-  for(unsigned p=0;p<2;++p)for(uint32_t y=0,rows=p?l.height/2:l.height;y<rows;++y)
-    memcpy(dst+surface.plane[p].offset+uint64_t(y)*surface.plane[p].stride,
-      src+(p?l.uvOffset:l.yOffset)+uint64_t(y)*l.stride,rowBytes);
-  return true;
-}
-// A retained GPU import need not perform another CPU cache clean on reuse.
-// Publish both written plane extents while their temporary CPU mapping is valid.
+// Copy active samples through arbitrary destination segments (e.g. physical
+// aperture runs from a prepared IOMemoryDescriptor) and clean+invalidate each
+// written span before advancing, ending with one completion barrier.
 // Padding inside a plane extent is safe to clean, but is never overwritten.
-template<class Publisher>
-inline bool copyAndPublish(const native::Layout &l,uint64_t length,const uint8_t *src,
-                           const vtcontract::Surface &surface,uint8_t *dst,Publisher &publisher) {
-  if(!copy(l,length,src,surface,dst))return false;
+template<class Window,class Publisher>
+inline bool copyAndPublishSegments(const native::Layout &l,uint64_t length,const uint8_t *src,
+                                   const vtcontract::Surface &surface,Window &window,Publisher &publisher) {
+  if(!src||!vtcontract::layout(l,length)||!vtcontract::surface(surface,l.width,l.height,l.format))return false;
   const uint64_t rowBytes=uint64_t(l.width)*(l.bitdepth==10?2:1);
-  for(unsigned p=0;p<2;++p){
+  uint64_t segStart=0,segEnd=0,dirtyStart=0,dirtyEnd=0;
+  uint8_t *segVa=nullptr;
+  auto flush=[&]() {
+    if(dirtyStart<dirtyEnd)publisher.clean(segVa+dirtyStart,dirtyEnd-dirtyStart);
+    dirtyStart=segEnd-segStart;
+    dirtyEnd=0;
+  };
+  auto copySpan=[&](uint64_t dstOff,const uint8_t *srcPtr,uint64_t rem) -> bool {
+    while(rem) {
+      if(dstOff<segStart||dstOff>=segEnd) {
+        flush();
+        uint8_t *va=nullptr;
+        uint64_t segLen=0;
+        if(!window(dstOff,va,segLen)||!va||!segLen)return false;
+        if(segLen>surface.size-dstOff)segLen=surface.size-dstOff;
+        segStart=dstOff;
+        segEnd=dstOff+segLen;
+        segVa=va;
+        dirtyStart=segLen;
+        dirtyEnd=0;
+      }
+      const uint64_t inSeg=dstOff-segStart;
+      const uint64_t avail=segEnd-dstOff;
+      const uint64_t take=rem<avail?rem:avail;
+      memcpy(segVa+inSeg,srcPtr,size_t(take));
+      if(inSeg<dirtyStart)dirtyStart=inSeg;
+      if(inSeg+take>dirtyEnd)dirtyEnd=inSeg+take;
+      dstOff+=take;
+      srcPtr+=take;
+      rem-=take;
+    }
+    return true;
+  };
+  for(unsigned p=0;p<2;++p) {
     const uint64_t rows=p?l.height/2:l.height;
-    publisher.clean(dst+surface.plane[p].offset,(rows-1)*surface.plane[p].stride+rowBytes);
+    const uint64_t dstStride=surface.plane[p].stride;
+    const uint64_t srcBase=p?l.uvOffset:l.yOffset;
+    if(l.stride==rowBytes&&dstStride==rowBytes) {
+      if(!copySpan(surface.plane[p].offset,src+srcBase,rows*rowBytes))return false;
+    } else {
+      for(uint64_t y=0;y<rows;++y)
+        if(!copySpan(surface.plane[p].offset+y*dstStride,src+srcBase+y*l.stride,rowBytes))return false;
+    }
+    flush();
   }
   publisher.finish();
   return true;

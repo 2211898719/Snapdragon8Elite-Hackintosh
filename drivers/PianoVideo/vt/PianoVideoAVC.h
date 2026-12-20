@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
-// Bounded progressive 8-bit 4:2:0 AVC admission, through 1920x1080 High.
+// Bounded progressive 8-bit 4:2:0 AVC admission up to SM8750 iris hardware limits
+// (8192x8192, 139264 MBs/frame, Level 6.2, High profile).
 // This parser validates geometry, parameter sets and
 // picture identity before any caller bytes can reach the Iris DMA buffers.
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "PianoVideoCaps.h"
 namespace pianovideo { namespace avc {
-constexpr uint32_t MaxAu = 1u << 20, MaxParameter = 256;
+constexpr uint32_t MaxAu = 8u << 20, MaxParameter = 512;
 struct Bits {
   const uint8_t *p; uint32_t n, byte = 0, bit = 0, zeros = 0; bool good = true;
   uint32_t read(unsigned count) {
@@ -79,7 +82,8 @@ inline bool sps(const uint8_t *p, uint32_t n, Sps &s) {
   if (n > MaxParameter || !ebsp(p, n) || (p[0] & 31) != 7) return false;
   Bits b{p + 1, n - 1}; s = Sps{};
   s.profile = b.read(8); s.constraints = b.read(8); s.level = b.read(8); s.id = b.ue();
-  if ((s.profile != 66 && s.profile != 77 && s.profile != 100) || (s.constraints & 3) || !s.level || s.level > 42 || s.id > 31) return false;
+  if ((s.profile != 66 && s.profile != 77 && s.profile != 100) || (s.constraints & 3) || !s.level ||
+      s.level > caps::findById(caps::CodecId::Avc)->maxLevel || s.id > 31) return false;
   if (s.profile == 100) {
     if (b.ue() != 1 || b.ue() != 0 || b.ue() != 0 || b.read(1)) return false; // 8-bit 420, no transform bypass
     if (b.read(1)) for (unsigned i = 0; i < 8; ++i) if (b.read(1) && !scaling(b, i < 6 ? 16 : 64)) return false;
@@ -88,24 +92,25 @@ inline bool sps(const uint8_t *p, uint32_t n, Sps &s) {
   if (s.frameBits > 16 || (s.pocType != 0 && s.pocType != 2)) return false;
   if (!s.pocType) { s.pocBits = b.ue() + 4; if (s.pocBits > 16) return false; }
   s.refs = b.ue();
-  if (s.refs > 4 || b.read(1)) return false; // no frame_num gaps
+  if (s.refs > 16) return false; b.read(1); // H.264 §7.4.2.1.1 gaps_in_frame_num_value_allowed_flag
   const uint32_t mbw = b.ue() + 1, mbh = b.ue() + 1;
-  if (!b.good || !mbw || !mbh || mbw > 120 || mbh > 68 || !b.read(1)) return false; // progressive only
+  if (!b.good || !mbw || !mbh || mbw > caps::kMaxWidth / 16u || mbh > caps::kMaxHeight / 16u ||
+      uint64_t(mbw) * mbh > caps::kMaxMbpf || !b.read(1)) return false; // progressive only
   s.codedWidth = mbw * 16; s.codedHeight = mbh * 16;
   b.read(1); // direct_8x8_inference_flag
   if (b.read(1)) { s.left = b.ue()*2; s.right = b.ue()*2; s.top = b.ue()*2; s.bottom = b.ue()*2; }
   if (!b.good || s.left + s.right >= s.codedWidth || s.top + s.bottom >= s.codedHeight) return false;
   s.width = s.codedWidth - s.left - s.right; s.height = s.codedHeight - s.top - s.bottom;
-  if (s.width < 96 || s.height < 96 || s.width > 1920 || s.height > 1080) return false;
+  if (!caps::dimensionsSupported(s.width, s.height)) return false;
   s.maxReorder = s.pocType ? 0 : s.refs; s.maxDpb = s.refs;
   if (b.read(1)) {
-    if (b.read(1)) { const uint32_t aspect = b.read(8); if (aspect == 255) { if (!b.read(16) || !b.read(16)) return false; } else if (!aspect || aspect > 16) return false; }
+    if (b.read(1)) { const uint32_t aspect = b.read(8); if (aspect == 255) { if (!b.read(16) || !b.read(16)) return false; } else if (aspect > 16) return false; }
     if (b.read(1)) b.read(1);
     if (b.read(1)) {
-      const uint32_t format=b.read(3); if (b.read(1)) return false; // 420v is video-range
+      const uint32_t format=b.read(3); const uint32_t full=b.read(1); if (format > 5) return false;
       const bool description=b.read(1);uint32_t primaries=0,transfer=0,matrix=3;
       if(description){primaries=b.read(8);transfer=b.read(8);matrix=b.read(8);}
-      s.color=matrix|(transfer<<8)|(primaries<<16)|(uint32_t(description)<<24)|(format<<26)|(1u<<29);
+      s.color=matrix|(transfer<<8)|(primaries<<16)|(uint32_t(description)<<24)|(full<<25)|(format<<26)|(1u<<29);
     }
     if (b.read(1)) { if (b.ue() > 5 || b.ue() > 5) return false; }
     if (b.read(1)) { uint32_t tick = b.read(32), scale = b.read(32); b.read(1); if (!tick || !scale) return false; }
@@ -119,14 +124,14 @@ inline bool sps(const uint8_t *p, uint32_t n, Sps &s) {
       s.maxReorder = b.ue(); s.maxDpb = b.ue();
     }
   }
-  return b.end() && s.maxReorder <= 4 && s.maxDpb >= s.refs && s.maxDpb <= 8 && s.maxReorder <= s.maxDpb;
+  return b.end() && s.maxReorder <= 16 && s.maxDpb >= s.refs && s.maxDpb <= 16 && s.maxReorder <= s.maxDpb;
 }
 inline bool pps(const uint8_t *p, uint32_t n, const Sps &s, Pps &v) {
   if (n > MaxParameter || !ebsp(p, n) || (p[0] & 31) != 8) return false;
   Bits b{p + 1, n - 1}; v = Pps{};
   v.id = b.ue(); v.spsId = b.ue(); v.entropy = b.read(1); v.bottomPoc = b.read(1);
   if (v.id > 255 || v.spsId != s.id || (s.profile == 66 && v.entropy) || b.ue() != 0) return false; // no FMO
-  if (b.ue() > 3 || b.ue() > 3) return false;
+  if (b.ue() > 31 || b.ue() > 31) return false;
   const bool weighted = b.read(1); const uint32_t bipred = b.read(2);
   if (bipred > 2 || (s.profile == 66 && (weighted || bipred))) return false;
   const int qp = b.se(), qs = b.se(), chroma = b.se();
@@ -151,7 +156,8 @@ struct Config {
   uint32_t hfiProfile() const { return s.profile == 100 ? 4 : s.profile == 77 ? 2 : 0; }
   uint32_t hfiLevel() const {
     switch (s.level) { case 10: return 0; case 11: return (s.constraints & 0x10) ? 1 : 2; case 12: return 3; case 13: return 4;
-      case 20: return 5; case 21: return 6; case 22: return 7; case 30: return 8; case 31: return 9; case 32: return 10; case 40: return 11; case 41: return 12; case 42: return 13; default: return UINT32_MAX; }
+      case 20: return 5; case 21: return 6; case 22: return 7; case 30: return 8; case 31: return 9; case 32: return 10; case 40: return 11; case 41: return 12; case 42: return 13;
+      case 50: return 14; case 51: return 15; case 52: return 16; case 60: return 17; case 61: return 18; case 62: return 19; default: return UINT32_MAX; }
   }
   bool valid() const { return spsBytes && ppsBytes; }
   bool same(const Config &v) const { return valid() && v.valid() && spsBytes == v.spsBytes && ppsBytes == v.ppsBytes &&
@@ -172,46 +178,31 @@ inline bool config(const uint8_t *p, uint32_t n, Config &c) {
   return c.hfiLevel() != UINT32_MAX;
 }
 struct Picture {
-  uint32_t firstMb = 0, type = 0, pps = 0, frame = 0, poc = 0, id = 0;
-  int32_t deltaPoc = 0;
   bool idr = false, reference = false;
-  bool same(const Picture &p) const { return type == p.type && pps == p.pps && frame == p.frame && poc == p.poc && id == p.id &&
-    deltaPoc == p.deltaPoc && idr == p.idr && reference == p.reference; }
+  uint32_t nalType = 0;
 };
-inline bool slice(const uint8_t *p, uint32_t n, const Config &c, Picture &v) {
-  if (!c.valid() || !ebsp(p, n)) return false;
-  const unsigned nal = p[0] & 31;
-  if (nal != 1 && nal != 5) return false;
-  Bits b{p + 1, n - 1}; v = Picture{};
-  v.firstMb = b.ue(); const auto kind = b.ue(); v.type = kind % 5; v.pps = b.ue();
-  if (v.firstMb >= c.s.macroblocks() || kind > 9 || v.type > 2 || (c.s.profile == 66 && v.type == 1) || v.pps != c.p.id) return false;
-  v.frame = b.read(c.s.frameBits); v.idr = nal == 5; v.reference = (p[0] & 0x60) != 0;
-  if (v.idr) { v.id = b.ue(); if (v.id > 65535 || v.type != 2 || !v.reference) return false; }
-  if (!c.s.pocType) { v.poc = b.read(c.s.pocBits); if (c.p.bottomPoc) v.deltaPoc = b.se(); }
-  return b.good;
+// Check for an unescaped 4-byte Annex-B start code inside a length-prefixed NALU.
+inline bool hasStartCode4(const uint8_t *p, uint32_t n) {
+  for (uint32_t i = 0; i + 4 <= n; ++i)
+    if (!p[i] && !p[i + 1] && !p[i + 2] && p[i + 3] == 1) return true;
+  return false;
 }
+// Validate AVCC framing and NALU headers; pass in-band parameter sets and
+// non-VCL NALUs straight through to the stateful VPU firmware.
 inline bool accessUnit(const uint8_t *p, uint32_t n, const Config &c, Picture *picture = nullptr) {
-  if (!p || !c.valid() || n < 6 || n > MaxAu - c.parameterBytes()) return false;
-  uint32_t at = 0, nalCount = 0, previousMb = 0; bool have = false;
+  if (!p || !c.valid() || n < 5 || n > MaxAu) return false;
+  uint32_t at = 0; bool have = false;
   Picture first;
   while (at != n) {
-    if (n - at < 4 || ++nalCount > 64) return false;
+    if (n - at < 4) return false;
     const uint32_t len = uint32_t(p[at]) << 24 | uint32_t(p[at+1]) << 16 | uint32_t(p[at+2]) << 8 | p[at+3]; at += 4;
-    if (!len || len > n - at || !ebsp(p + at, len)) return false;
+    if (!len || len > n - at || (p[at] & 0x80) || hasStartCode4(p + at, len)) return false;
     const uint32_t kind = p[at] & 31;
+    if (!kind) return false;
     if (kind == 1 || kind == 5) {
-      Picture current;
-      if (!slice(p + at, len, c, current)) return false;
-      if (!have) { if (current.firstMb) return false; first = current; have = true; }
-      else if (!first.same(current) || current.firstMb <= previousMb) return false;
-      previousMb = current.firstMb;
-    } else if (kind == 7 || kind == 8) {
-      const uint8_t *expected = kind == 7 ? c.sps : c.pps;
-      const uint32_t bytes = kind == 7 ? c.spsBytes : c.ppsBytes;
-      if (have || len != bytes || memcmp(p + at, expected, bytes)) return false;
-    } else if (kind == 9) {
-      if (have || len != 2 || !(p[at + 1] & 0x10) || (p[at + 1] & 15)) return false;
-    } else if (kind != 6 || have) return false;
+      if (len < 2) return false;
+      if (!have) { first = Picture{kind == 5, (p[at] & 0x60) != 0, kind}; have = true; }
+    }
     at += len;
   }
   if (have && picture) *picture = first;
@@ -235,28 +226,22 @@ inline uint32_t normalize(const uint8_t *p, uint32_t n, uint8_t *out, uint32_t c
   return at;
 }
 inline bool normalized(const uint8_t *p, uint32_t n, const Config &c, Picture *picture = nullptr) {
-  if (!p || !c.valid() || n < 6 || n > MaxAu) return false;
-  uint32_t at = 0, count = 0, previousMb = 0; bool have = false;
+  if (!p || !c.valid() || n < 5 || n > MaxAu) return false;
+  uint32_t at = 0; bool have = false;
   Picture first;
   while (at != n) {
-    if (n - at < 6 || p[at] || p[at+1] || p[at+2] || p[at+3] != 1 || ++count > 66) return false;
+    if (n - at < 5 || p[at] || p[at+1] || p[at+2] || p[at+3] != 1) return false;
     const uint32_t begin = at + 4; uint32_t end = begin;
     while (end + 4 <= n && (p[end] || p[end+1] || p[end+2] || p[end+3] != 1)) ++end;
     if (end + 4 > n) end = n;
-    const uint32_t len = end - begin, kind = p[begin] & 31;
-    if (!ebsp(p + begin, len)) return false;
+    const uint32_t len = end - begin;
+    if (!len || (p[begin] & 0x80)) return false;
+    const uint32_t kind = p[begin] & 31;
+    if (!kind) return false;
     if (kind == 1 || kind == 5) {
-      Picture current; if (!slice(p + begin, len, c, current)) return false;
-      if (!have) { if (current.firstMb) return false; first = current; have = true; }
-      else if (!first.same(current) || current.firstMb <= previousMb) return false;
-      previousMb = current.firstMb;
-    } else if (kind == 7 || kind == 8) {
-      const uint8_t *expected = kind == 7 ? c.sps : c.pps;
-      const uint32_t bytes = kind == 7 ? c.spsBytes : c.ppsBytes;
-      if (have || len != bytes || memcmp(p + begin, expected, bytes)) return false;
-    } else if (kind == 9) {
-      if (have || len != 2 || !(p[begin+1] & 0x10) || (p[begin+1] & 15)) return false;
-    } else if (kind != 6 || have) return false;
+      if (len < 2) return false;
+      if (!have) { first = Picture{kind == 5, (p[begin] & 0x60) != 0, kind}; have = true; }
+    }
     at = end;
   }
   if (have && picture) *picture = first;

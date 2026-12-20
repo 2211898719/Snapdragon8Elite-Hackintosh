@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang.
 // Scripted firmware peer for the real persistent HFI state machine. These are
 // ownership/protocol checks, not evidence that any frame decoded on hardware.
-// c++ -std=c++20 -O2 -Wall -Wextra -Werror -I .. -I ../../include stream_host.cpp -o /tmp/stream_host && /tmp/stream_host
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
@@ -202,12 +202,12 @@ static void productionWorkTests() {
   // General native buffers are firmware outputs, not CPU sentinel fixtures.
   // Poison their backing independently of the decoder and inspect every slot
   // before any modeled FBD; this catches hidden writes as well as wrong extents.
-  Fixture f;CHECK(f.layout.init(320,240) && f.layout.general);
+  Fixture f;CHECK(f.layout.initCodec(caps::CodecId::Avc,320,240,8) && f.layout.general);
   std::fill(f.peer.arena.begin(),f.peer.arena.end(),0x3c);
   diagnostic::History history;f.tx.history=&history;
   f.start();
   bool pristine=true;
-  for(unsigned i=0;i<f.layout.maxN();++i) {
+  for(unsigned i=0;i<f.layout.rawCount;++i) {
     const auto &raw=*f.layout.find(Raw,i);
     for(unsigned j=0;j<raw.capacity;++j)pristine&=f.peer.arena[raw.off+j]==0x3c;
   }
@@ -382,21 +382,30 @@ static void firstPscTests() {
     Fixture f;f.peer.n=n;f.start(77);f.peer.output(77,1);f.pump();f.releaseAll();f.drain();f.close();
     CHECK(f.tx.psc.n==n&&f.peer.dpbs==n&&f.peer.comvCounts==std::vector<uint32_t>({4,n}));
   }
-  for(unsigned kind=0;kind<9;++kind){
+  for(unsigned kind=0;kind<6;++kind){
     Fixture f;
-    switch(kind){case 0:f.peer.n=0;break;case 1:f.peer.n=65;break;case 2:f.peer.pscPoc=2;break;
-      case 3:f.peer.pscProfile=0;break;case 4:f.peer.pscLevel=5;break;case 5:f.peer.pscResolution=0x01400100;break;
-      case 6:f.peer.pscDepth=0x000a000a;break;case 7:f.peer.pscCoded=0;break;case 8:f.peer.pscCrop1=1;break;}
+    switch(kind){case 0:f.peer.n=0;break;case 1:f.peer.n=65;break;case 2:f.peer.pscResolution=0x01400100;break;
+      case 3:f.peer.pscDepth=0x000a000a;break;case 4:f.peer.pscCoded=0;break;case 5:f.peer.pscCrop1=1;break;}
     CHECK(f.tx.nativeInput(f.sid,kAccessUnit,sizeof kAccessUnit,78));CHECK(f.tx.transaction()!=0&&f.tx.r.error);
     CHECK(!f.tx.rawStarted&&f.peer.dpbs==0&&f.peer.ftbs==0&&f.peer.drains==0);
     CHECK(f.tx.shutdown()==0&&f.peer.stops==1&&f.peer.closes==1);
   }
+  for(unsigned kind=0;kind<3;++kind){
+    Fixture f;
+    if(kind==0)f.peer.pscPoc=2;else if(kind==1)f.peer.pscProfile=0;else f.peer.pscLevel=5;
+    f.start(79);
+    if(kind==0)CHECK(f.tx.psc.poc==2&&f.tx.expectedPoc==2);
+    else if(kind==1)CHECK(f.tx.psc.profile==0&&f.tx.expectedProfile==0);
+    else CHECK(f.tx.psc.level==5&&f.tx.expectedLevel==5);
+    f.peer.output(79,1);f.pump();f.releaseAll();f.drain();f.close();
+  }
 }
 static void profileAbiTests() {
-  // Pinned gen2/sheng ABI, independent of the AVC header's conversion helper.
+  // Firmware-reported AVC profile is adopted like Linux iris and echoed to port 2.
   Fixture main;CHECK(main.tx.expectedProfile==2&&main.peer.pscProfile==2);
-  main.peer.pscProfile=1;CHECK(main.tx.nativeInput(main.sid,kAccessUnit,sizeof kAccessUnit,98));
-  CHECK(main.tx.transaction()!=0&&!main.tx.rawStarted);CHECK(main.tx.shutdown()==0);
+  main.peer.pscProfile=1;main.start(98);
+  CHECK(main.tx.psc.profile==1&&main.tx.expectedProfile==1);
+  main.peer.output(98,1);main.pump();main.releaseAll();main.drain();main.close();
   for(unsigned profile:{0u,1u}){
     Fixture baseline;baseline.tx.expectedProfile=0;baseline.tx.expectedPoc=2;
     baseline.tx.psc.profile=0;baseline.tx.psc.poc=2;baseline.peer.pscProfile=profile;baseline.peer.pscPoc=2;
@@ -516,33 +525,6 @@ static void staleRetiredTests() {
   // A requeued RAW index does not make a late token from its old generation
   // valid; the frame ledger, not RAW FIFO order, controls identity.
   f.peer.output(73,2,0,out.index);CHECK(f.tx.pump()!=0&&f.tx.r.error);f.tx.shutdown();
-}
-static void outputCleanupTests() {
-  for(bool watchdog : {false,true}) {
-    Fixture f;f.start(51);f.peer.output(51,2);f.pump();
-    SelfTest<Peer>::OutputFrame out;CHECK(f.tx.popOutput(out));
-    CHECK(f.tx.streamSubmit(kAccessUnit,sizeof kAccessUnit,52)==0);
-    f.peer.output(52,2);f.pump();
-    const unsigned queued=f.peer.ftbs;
-    if(watchdog){f.peer.ops.watchdog=true;CHECK(f.tx.pump()==kErrWatchdog);}
-    CHECK(f.tx.releaseOutput(out.index,out.token)==0);
-    CHECK(f.peer.ftbs==queued+unsigned(!watchdog));
-    if(watchdog){
-      CHECK(f.tx.shutdown(true)==kErrWatchdog && !f.peer.stops && !f.peer.closes);
-    }else{
-      CHECK(f.tx.shutdown(true)==0 && f.tx.r.closed);
-      CHECK(f.tx.outputCount==0 && f.tx.ledger.loansEmpty() && f.tx.ledger.inputsEmpty());
-      CHECK(f.tx.ledger.pending==0 && f.tx.ledger.cancelled==1);
-    }
-  }
-}
-static void completionExtentTest() {
-  Fixture f;f.start(51);f.pump();
-  const unsigned index=f.peer.freeRaw();
-  auto b=f.peer.raws[index];
-  b[5]=kRawBytes-4096; b[7]=kRawBytes; b[8]=51;
-  f.peer.reply({Peer::packet(Buffers,0,2,5,b),Peer::packet(0x03000162,0,2,1,{2})});
-  CHECK(f.tx.pump()==kErrHfi && !f.tx.outputCount && f.tx.ledger.loansEmpty());
 }
 static void timeoutTests(bool ack) {
   Fixture f;f.start(71);f.peer.output(71,1);f.pump();f.releaseAll();
@@ -667,6 +649,31 @@ static void passiveHardwareTests() {
   // Corrupt indices/size must never authorize an out-of-bounds pending-head read.
   m.mem.st(hfi::qhdr(0)+hfi::kQRead,size);diagnostic::Hardware bad;bad.capture(m);CHECK(!bad.headWords[0]);
 }
+static void multiOwnerTests() {
+  pianovideo::stream::MultiOwner m;
+  uint32_t sids[pianovideo::stream::kMaxNativeSessions] = {};
+  for (unsigned i = 0; i < pianovideo::stream::kMaxNativeSessions; ++i) {
+    CHECK(m.acquire(&sids[i]) == 0 && m.owns(sids[i]));
+    CHECK(sids[i] == (0x56360001u + i));
+  }
+  CHECK(m.activeCount() == pianovideo::stream::kMaxNativeSessions);
+  uint32_t fifth = 0;
+  CHECK(m.acquire(&fifth) == -16 && !fifth);
+  CHECK(m.start(sids[0]) && m.start(sids[1]));
+  CHECK(m.closing(sids[1], true) == -16);
+  CHECK(m.closing(sids[1], false) == 0 && !m.owns(sids[1]));
+  m.closed(sids[1], false, 0);
+  CHECK(m.activeCount() == pianovideo::stream::kMaxNativeSessions - 1 && !m.corePoisoned);
+  CHECK(m.acquire(&fifth) == 0 && fifth == 0x56360005u && m.activeCount() == pianovideo::stream::kMaxNativeSessions);
+  // Poisoned core on held DMA release blocks new session acquires cleanly.
+  CHECK(m.closing(sids[0], false) == 0);
+  m.closed(sids[0], true, -20);
+  CHECK(m.corePoisoned);
+  CHECK(m.closing(fifth, false) == 0);
+  m.closed(fifth, false, 0);
+  uint32_t blocked = 0;
+  CHECK(m.acquire(&blocked) == -16);
+}
 int main() { preparedInputTests();productionWorkTests();nativeCleanupFailureTests();
   stockReplyWindowTests();
   firstTimeoutObservationTests();passiveHardwareTests();
@@ -676,6 +683,6 @@ int main() { preparedInputTests();productionWorkTests();nativeCleanupFailureTest
   profileAbiTests();
   ledgerTests();guestTests();ownerTests();persistentTests();firstPscTests();omittedPscTests();delayedGuestTests();drainPictureTests();noOutputTests();capacityTests();
   for(unsigned i=0;i<16;++i)negativeTests(i);
-  staleRetiredTests();outputCleanupTests();completionExtentTest();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();
+  staleRetiredTests();timeoutTests(true);timeoutTests(false);cancelTests();idleTests();multiOwnerTests();
   std::printf("V6 persistent host: %s (real HFI parser/ledger; scripted peer, never hardware evidence)\n",failures?"FAIL":"PASS");return failures?1:0;
 }

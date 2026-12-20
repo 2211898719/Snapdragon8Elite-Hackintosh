@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // PianoVideo V1 (piano-video=2): the video core powered on and off in Linux's VPU 3.5 order, at the lowest operating point (PLL0
 // 720 MHz, mvs0 / 3 = 240 MHz, MXC svs). Portable (host tests in tests/bringup_host.cpp against a register model that refuses an
 // access to a block whose rail, GDSC or clock is off, and that can make every wait fail).
@@ -36,12 +37,14 @@
 namespace pianovideo {
 
 struct PowerState {
+  bool pasUnloaded = false; // PAS shutdown revokes CPU_CS access on this board.
   bool ccConfigured = false;     // VIDEO_CC's probe-time set-up done (kept across cycles, as Linux does it once)
   bool gccAhbOn = false, gccXoOn = false;   // we turned them on (and leave them on)
   bool railsUp = false, busOn = false;
   bool ctrlGdsc = false, axi1 = false, pll = false, rcg = false, ctrlFreerun = false, ctrlClk = false;
   bool codecGdsc = false, axi0 = false, codecFreerun = false, codecClk = false, hwMode = false;
   bool on = false;               // everything of 10-18 done
+  uint8_t oppIdx = 0;
   int failedStep = 0, error = kOk;
   uint32_t failedValue = 0;      // the register value the failed wait last read
   // Off-side events (Linux goes on past them; they are reported).
@@ -250,6 +253,7 @@ class Power {
 
   int onSteps()
   {
+    st.pasUnloaded = false;
     uint32_t last = 0;
     // 10, 11: the votes
     step(kStepRails, "rails: MXC svs, MMCX at the display floor (RPMh, DRV-2 lock)");
@@ -426,9 +430,11 @@ class Power {
           break;
         }
         ops.wr(kIris + kAonNocLpiCtl, 0, "AON MVP NoC LPI: request withdrawn");
-        ops.wr(kIris + kAhbBridgeSyncReset, kBridgeSwReset | kBridgeHwResetDisable, "AHB bridge: sw reset");
-        ops.wr(kIris + kAhbBridgeSyncReset, kBridgeHwResetDisable, "AHB bridge: hw reset disabled");
-        ops.wr(kIris + kAhbBridgeSyncReset, 0, "AHB bridge: released");
+        if (!st.pasUnloaded) {
+          ops.wr(kIris + kAhbBridgeSyncReset, kBridgeSwReset | kBridgeHwResetDisable, "AHB bridge: sw reset");
+          ops.wr(kIris + kAhbBridgeSyncReset, kBridgeHwResetDisable, "AHB bridge: hw reset disabled");
+          ops.wr(kIris + kAhbBridgeSyncReset, 0, "AHB bridge: released");
+        }
       } while (false);
     }
     // disable_power: iris_vpu_power_off_hw
@@ -516,6 +522,7 @@ class Power {
     if (st.pll) {
       pllDisable();
       st.pll = false;
+      st.oppIdx = 0;
     }
     if (st.axi1) {
       branchDisable(kGcc + kGccVideoAxi1, kHaltSkip, true, "gcc_video_axi1_clk: off");
@@ -538,6 +545,35 @@ class Power {
     ops.set(kVideoCc + kCcMvs0Gdsc, kGdscHwControl, "mvs0 GDSC: hardware mode");
     ops.hw.delayUs(1);
     st.hwMode = true;
+  }
+
+  // Scale PLL0 & MXC/MMCX corners to OPP index 0..6 (rail-up before freq-up; freq-down before rail-down).
+  int setOpp(unsigned idx)
+  {
+    if (idx >= 7) return kErrArgument;
+    if (!st.pll || !st.rcg) return kErrStopped;
+    if (idx == st.oppIdx) return kOk;
+    const OppPoint &target = kOppTable[idx];
+    const bool scaleUp = idx > st.oppIdx;
+    if (scaleUp) {
+      if (rpmh::railsVote(ops, res, votes, target.mxcVlvl, target.mmcxVlvl)) return kErrRpmh;
+    }
+    uint32_t last = 0;
+    const uint64_t p = kVideoCc + kCcPll0;
+    if (!rcgSet(kRcgCfgXo, "mvs0_clk_src CFG: XO (OPP park)", &last)) return kErrRpmh;
+    pllDisable();
+    const uint32_t calBits = ops.rd(p + kPllL) & ~0xffffu;
+    ops.wr(p + kPllL, (calBits ? calBits : kPllCalL) | target.pllL, "pll0 L_VAL: OPP scale");
+    ops.wr(p + kPllAlpha, target.pllAlpha, "pll0 ALPHA_VAL: OPP scale");
+    if (!pllEnable(&last)) return kErrPll;
+    if (!rcgSet(kMvs0Cfg720, "mvs0_clk_src CFG: PLL0 / 1 (OPP unpark)", &last)) return kErrRcg;
+    if (!scaleUp) {
+      if (rpmh::railsVote(ops, res, votes, target.mxcVlvl, target.mmcxVlvl)) return kErrRpmh;
+    }
+    st.oppIdx = uint8_t(idx);
+    ops.hw.note("power: OPP scaled to index %u (%u MHz, mxc %#x mmcx %#x)",
+                idx, target.mhz, target.mxcVlvl, target.mmcxVlvl);
+    return kOk;
   }
 };
 
