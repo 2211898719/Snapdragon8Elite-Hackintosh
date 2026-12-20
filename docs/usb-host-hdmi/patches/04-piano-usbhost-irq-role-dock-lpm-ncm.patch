@@ -1,0 +1,3094 @@
+diff --git a/package/PianoUsbHost/ControllerLoan.h b/package/PianoUsbHost/ControllerLoan.h
+index c033b72..ed0c39e 100644
+--- a/package/PianoUsbHost/ControllerLoan.h
++++ b/package/PianoUsbHost/ControllerLoan.h
+@@ -18,14 +18,14 @@ struct ControllerLoan {
+   bool diagnostic=false,sawDevice=false,latched=false;
+   bool canBegin() const { return !latched && (phase==LoanPhase::idle || phase==LoanPhase::device); }
+   bool begin(uint64_t now,uint32_t budgetMs,bool test) {
+-    if(!budgetMs || budgetMs>3600000 || !canBegin())return false;
+-    diagnostic=test;deadline=now+budgetMs;sawDevice=false;latched=true;phase=LoanPhase::starting;return true;
++    if((test && !budgetMs) || budgetMs>3600000 || !canBegin())return false;
++    diagnostic=test;deadline=budgetMs ? now+budgetMs : 0;sawDevice=false;latched=true;phase=LoanPhase::starting;return true;
+   }
+   void started() {if(phase==LoanPhase::starting)phase=LoanPhase::host;}
+   LoanEnd end(uint64_t now,bool relay,bool connected,bool hostRole,bool devicePresent,bool fault=false) {
+     if(phase!=LoanPhase::starting && phase!=LoanPhase::host)return LoanEnd::none;
+     if(fault)return LoanEnd::failure;
+-    if(now>=deadline)return LoanEnd::timeout;
++    if(deadline && now>=deadline)return LoanEnd::timeout;
+     if(!relay && !diagnostic)return LoanEnd::relay;
+     if(diagnostic) {if(devicePresent)sawDevice=true;return sawDevice&&!devicePresent?LoanEnd::unplug:LoanEnd::none;}
+     if(!connected)return LoanEnd::unplug;
+diff --git a/package/PianoUsbHost/NubInterrupt.h b/package/PianoUsbHost/NubInterrupt.h
+new file mode 100644
+index 0000000..87195a2
+--- /dev/null
++++ b/package/PianoUsbHost/NubInterrupt.h
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// NubInterrupt.h: interrupt source 0 of PianoUsbHostNub as IOService's interrupt contract defines it, portable so that the host
++// tests run the same code as the kext.
++//
++// The contract (xnu iokit/Kernel/IOInterruptController.cpp and IOInterruptEventSource.cpp): registerInterrupt() installs one
++// handler and leaves the source disabled; enableInterrupt()/disableInterrupt() switch delivery; unregisterInterrupt() removes the
++// handler once no delivery is in flight. An IOInterruptEventSource registers when it is created and again every time it is added
++// to a work loop, and unregisters every time it is removed from one (setWorkLoop), so Apple's xHCI driver registers, unregisters
++// and registers source 0 again during one host session. The source is usable again after each unregister: only the end of the
++// session (close(), PianoUsbHost's teardown once Apple's driver has stopped) refuses deliveries and enables until open().
++// Every loan has a nub of its own while this state is one: a call from an earlier session's nub (an event source freed late) is
++// ignored, and open() drops whatever an earlier session left registered.
++//
++// No locks: one registrant at a time (IOKit serialises the event source's calls), deliveries from the SPI handler or the poll
++// thread. A delivery counts itself in flight before it checks the state, and unregister/close clear `enabled` before they wait for
++// the count to drain (both sides sequentially consistent), so no delivery that starts after a removal calls the removed handler.
++#pragma once
++#include <stdint.h>
++
++namespace pianousbhost {
++
++template <class Action, class Target, class Nub> struct NubSource {
++  Action action = nullptr;
++  Target *target = nullptr;
++  void *refCon = nullptr;
++  Nub *nub = nullptr;
++  volatile uint32_t enabled = 0, inFlight = 0, closed = 1;
++  volatile uint64_t registers = 0, unregisters = 0, enables = 0, refused = 0, disables = 0, delivered = 0, stale = 0;
++
++  bool registered() const { return __atomic_load_n(&action, __ATOMIC_ACQUIRE) != nullptr; }
++  // A call from a nub other than the registrant's: an earlier session's event source.
++  bool foreign(const Nub *n)
++  {
++    if (!registered() || nub == n) return false;
++    __atomic_add_fetch(&stale, 1, __ATOMIC_RELAXED);
++    return true;
++  }
++  bool live() const { return !__atomic_load_n(&closed, __ATOMIC_SEQ_CST) && __atomic_load_n(&enabled, __ATOMIC_SEQ_CST) && registered(); }
++
++  // False: a handler is registered already.
++  bool install(Target *t, Action a, void *r, Nub *n)
++  {
++    if (registered()) return false;
++    __atomic_store_n(&enabled, 0u, __ATOMIC_SEQ_CST);
++    target = t;
++    refCon = r;
++    nub = n;
++    __atomic_store_n(&action, a, __ATOMIC_RELEASE);
++    __atomic_add_fetch(&registers, 1, __ATOMIC_RELAXED);
++    return true;
++  }
++  // Delivery off; true once nothing is in flight (waitMs(1) between looks, at most budgetMs of them).
++  template <class Sleep> bool quiesce(Sleep waitMs, unsigned budgetMs)
++  {
++    __atomic_store_n(&enabled, 0u, __ATOMIC_SEQ_CST);
++    for (unsigned i = 0; i < budgetMs && __atomic_load_n(&inFlight, __ATOMIC_SEQ_CST); ++i) waitMs(1);
++    return __atomic_load_n(&inFlight, __ATOMIC_SEQ_CST) == 0;
++  }
++  // unregisterInterrupt. The handler goes in any case (its event source frees itself whatever this returns, and a handler left
++  // behind would refuse the next registration); false: a delivery was still in flight when the budget ran out.
++  template <class Sleep> bool remove(const Nub *n, Sleep waitMs, unsigned budgetMs)
++  {
++    if (foreign(n)) return true;
++    const bool idle = quiesce(waitMs, budgetMs);
++    __atomic_store_n(&action, Action(nullptr), __ATOMIC_RELEASE);
++    target = nullptr;
++    refCon = nullptr;
++    __atomic_add_fetch(&unregisters, 1, __ATOMIC_RELAXED);
++    return idle;
++  }
++  // enableInterrupt: false when the session is closed, no handler is registered or the caller is not its nub.
++  bool enable(const Nub *n)
++  {
++    __atomic_add_fetch(&enables, 1, __ATOMIC_RELAXED);
++    if (__atomic_load_n(&closed, __ATOMIC_SEQ_CST) || !registered() || foreign(n)) {
++      __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
++      return false;
++    }
++    __atomic_store_n(&enabled, 1u, __ATOMIC_SEQ_CST);
++    return true;
++  }
++  void disable(const Nub *n)
++  {
++    if (foreign(n)) return;
++    __atomic_add_fetch(&disables, 1, __ATOMIC_RELAXED);
++    __atomic_store_n(&enabled, 0u, __ATOMIC_SEQ_CST);
++  }
++  // One delivery (primary interrupt context or the poll thread with interrupts off). True: the handler ran.
++  bool deliver()
++  {
++    __atomic_add_fetch(&inFlight, 1u, __ATOMIC_SEQ_CST);
++    const Action a = live() ? __atomic_load_n(&action, __ATOMIC_ACQUIRE) : nullptr;
++    if (a) {
++      a(target, refCon, nub, 0);
++      __atomic_add_fetch(&delivered, 1, __ATOMIC_RELAXED);
++    }
++    __atomic_sub_fetch(&inFlight, 1u, __ATOMIC_SEQ_CST);
++    return a != nullptr;
++  }
++  // A host session's start and end. close() leaves the handler registered: Apple's driver unregisters it when it stops. open() comes
++  // after the previous close(), so nothing is delivered while it drops a registration that was never undone.
++  void open()
++  {
++    __atomic_store_n(&enabled, 0u, __ATOMIC_SEQ_CST);
++    __atomic_store_n(&action, Action(nullptr), __ATOMIC_RELEASE);
++    target = nullptr;
++    refCon = nullptr;
++    nub = nullptr;
++    __atomic_store_n(&closed, 0u, __ATOMIC_SEQ_CST);
++  }
++  template <class Sleep> bool close(Sleep waitMs, unsigned budgetMs)
++  {
++    __atomic_store_n(&closed, 1u, __ATOMIC_SEQ_CST);
++    return quiesce(waitMs, budgetMs);
++  }
++};
++
++}  // namespace pianousbhost
+diff --git a/package/PianoUsbHost/PianoUsbHost.cpp b/package/PianoUsbHost/PianoUsbHost.cpp
+index ed1b97e..30ca839 100644
+--- a/package/PianoUsbHost/PianoUsbHost.cpp
++++ b/package/PianoUsbHost/PianoUsbHost.cpp
+@@ -71,6 +71,10 @@
+ #include "SmmuIdentity.h"
+ #include <Sm8750SmmuLock.h>
+ #include "AppleDmaReadback.h"
++#include "NubInterrupt.h"
++#include "UsbHostPinDPolicy.h"
++#include "XhciPeripheralPower.h"
++#include "UsbcDrSwapBroker.h"
+ #include "SmmuStream.h"
+ #include "ChargerPmic.h"
+ #include "../common/PianoIrq.h"
+@@ -94,9 +98,9 @@ namespace {
+ 
+ struct Args {
+   uint32_t level, delay, xhci, qmp, spmi, watch, period;
+-  uint32_t back, csr, utmi, reset, smmu, slots, attach, irq, probe, a2;   // levels 5 and 6 (a2: our own subclass, path A2)
+-  uint32_t handoff, debounce, uor;                                    // levels 3 and 4
+-  uint32_t sinkHost;                                                  // the real path: host also while we sink (a PD hub)
++  uint32_t diagnosticSeconds, back, csr, utmi, reset, smmu, slots, attach, irq, probe, a2;
++  uint32_t handoff, debounce, uor;
++  uint32_t sinkHost;                                                  // 1 (default): allow PD docks when sinking VBUS
+ };
+ Args gArgs;
+ uint64_t gHostDeadline;
+@@ -148,7 +152,8 @@ void readArgs()
+   if (gArgs.uor > 2) gArgs.uor = 0;
+   // the real path's host gate (PortRole.h hostGate): 0 (default) host only while we source VBUS; 1 also while the partner powers
+   // the bus (a hub or dock with PD pass-through after its data-role swap: we sink, the partner is a UFP)
+-  gArgs.sinkHost = bootArg("piano-usbhost-sinkhost", 0) != 0;
++  gArgs.diagnosticSeconds = bootArg("piano-usbhost-diagnostic-seconds", gArgs.back ? gArgs.back : 60);
++  gArgs.sinkHost = bootArg("piano-usbhost-sinkhost", 1) != 0;
+   if (gArgs.handoff && (gArgs.level == 3 || gArgs.level == 4)) {
+     gArgs.smmu = bootArg("piano-usbhost-smmu", gArgs.handoff == 6 ? 2 : 1);
+     if (gArgs.smmu > 2) gArgs.smmu = 2;
+@@ -638,9 +643,12 @@ bool hostSwitchLogged(SwitchResult &sw)
+            unsigned((f.qsSs & pianohw::kQsLane0PwrPresent) != 0),
+        unsigned(utmiAsPipeBits(f.qsGeneral)), sw.csftrst ? "cleared" : "-", sw.csftrstUs, sw.gctlReset ? "pulsed 100 ms" : "not needed");
+   note("host switch: now GCTL %08x (PRTCAPDIR %u) GSTS %08x (CURMOD %u after %u us) GUSB2PHYCFG %08x GUSB3PIPECTL %08x GUCTL %08x; "
+-       "QSCRATCH general %08x hs %08x ss %08x; %u stores (%u QSCRATCH, each after the clocks read on): %s",
++       "QSCRATCH general %08x hs %08x ss %08x; %u stores (%u QSCRATCH): %s",
+        n.gctl, prtcap(n.gctl), n.gsts, n.gsts & 3u, sw.curmodUs, n.gusb2, n.gusb3, n.guctl, n.qsGeneral, n.qsHs, n.qsSs, sw.stores,
+        sw.glueStores, sw.ok ? "host mode" : sw.why);
++  note("host switch: GCTL clock gating %s%s, GUCTL1 %08x (RESUME_OPMODE_HS_HOST %u), GUSB2PHYCFG SUSPHY %u ENBLSLPM %u",
++       (n.gctl & kGctlDsblClkGtng) ? "off" : "ON", sw.clockGatingOff ? " (turned off here)" : "", n.guctl1,
++       (n.guctl1 & kGuctl1ResumeOpmodeHsHost) != 0, (n.gusb2 & kGusb2PhySusphy) != 0, (n.gusb2 & kGusb2PhyEnblslpm) != 0);
+   if (!sw.ok) stage(-10, sw.why);
+   return sw.ok;
+ }
+@@ -718,6 +726,23 @@ bool xhciProbe(Probe &pr)
+   return n.ok;
+ }
+ 
++void protocolLines(Xhci &x)
++{
++  const Xhci walk = surveyXhci(surveyClocks(load), surveyCore(surveyClocks(load), load), 1, load);
++  x.protocolCount = walk.protocolCount;
++  for (unsigned i = 0; i < walk.protocolCount; ++i) x.protocols[i] = walk.protocols[i];
++  for (unsigned i = 0; i < x.protocolCount; ++i) {
++    const Protocol &p = x.protocols[i];
++    char lpm[96] = "";
++    if (p.major == 2)
++      snprintf(lpm, sizeof lpm, "; USB 2 LPM: HLC %u BLC %u (Linux: hardware LPM off)", (p.ports & kProtoHlc) != 0,
++               (p.ports & kProtoBlc) != 0);
++    note("xHCI protocol USB %x.%02x ports %u..%u: dword 2 %08x%s", p.major, p.minor, p.portOffset,
++         p.portCount ? p.portOffset + p.portCount - 1 : p.portOffset, p.ports, lpm);
++  }
++  if (!walk.walked) note("xHCI protocols: not walked (%s)", walk.why);
++}
++
+ void portLine(const Xhci &x, unsigned port, uint32_t v, const char *what)
+ {
+   note("port %u (USB %u)%s%s PORTSC %08x: connected %u enabled %u power %u reset %u over-current %u, link state %u, speed %s, changes %03x",
+@@ -810,6 +835,8 @@ bool hostEnd(Probe *pr, const SwitchResult &sw, bool back)
+        "override restored %u; %u stores: %s",
+        b.now.gctl, prtcap(b.now.gctl), b.now.gusb2, b.now.gusb3, b.now.guctl, b.now.qsHs, b.now.qsSs, b.gctlReset, b.overrideRestored,
+        b.stores, b.ok ? "device role (PianoDwc3's takeover programs the rest)" : b.why);
++  note("back: GUCTL1 %08x (found %08x), GCTL clock gating %s (found %s)", b.now.guctl1, sw.found.guctl1,
++       (b.now.gctl & kGctlDsblClkGtng) ? "off" : "on", (sw.found.gctl & kGctlDsblClkGtng) ? "off" : "on");
+   if (!b.ok) stage(-20, b.why);
+   return b.ok;
+ }
+@@ -840,15 +867,13 @@ namespace {
+ 
+ constexpr const char *kStackGate = "PianoUsbHostStack";   // the IOResources gate of the stack's resource personalities
+ struct NubIrq {
+-  IOInterruptAction action;
+-  OSObject *target;
+-  void *refCon;
+-  PianoUsbHostNub *nub;
+-  volatile bool enabled, polled, pollThread;
++  pianousbhost::NubSource<IOInterruptAction, OSObject, IOService> src;
++  volatile bool polled, pollThread, lineTried;
+   pianoirq::SpiLine line;
+   pianoirq::StormGuard storm;
+-  volatile uint64_t entries, strays, polls, registers, enables, disables;
+-  volatile uint32_t inFlight, quiescing;
++  pianoirq::Waiter pollWake;
++  volatile uint64_t entries, strays, polls;
++  unsigned logged;
+ };
+ NubIrq gNubIrq;
+ 
+@@ -868,66 +893,65 @@ void lineUnmask()
+     dsb();
+   }
+ }
+-void nubDeliver()
+-{
+-  NubIrq &q = gNubIrq;
+-  __atomic_add_fetch(&q.inFlight, 1u, __ATOMIC_SEQ_CST);
+-  if (!__atomic_load_n(&q.quiescing, __ATOMIC_SEQ_CST) && __atomic_load_n(&q.enabled, __ATOMIC_SEQ_CST) && q.action)
+-    q.action(q.target, q.refCon, q.nub, 0);
+-  __atomic_sub_fetch(&q.inFlight, 1u, __ATOMIC_SEQ_CST);
+-}
+-bool nubDrain()
++void nubSleep(unsigned ms) { IOSleep(ms); }
++bool nubQuiesce(bool endSession)
+ {
+-  NubIrq &q = gNubIrq;
+-  __atomic_store_n(&q.quiescing, 1u, __ATOMIC_SEQ_CST);
+-  __atomic_store_n(&q.enabled, false, __ATOMIC_SEQ_CST);
+   lineMask();
+-  const uint64_t end = nowMs() + 1000;
+-  while (__atomic_load_n(&q.inFlight, __ATOMIC_SEQ_CST) && nowMs() < end) IOSleep(1);
+-  return __atomic_load_n(&q.inFlight, __ATOMIC_SEQ_CST) == 0;
++  return endSession ? gNubIrq.src.close(nubSleep, 1000) : gNubIrq.src.quiesce(nubSleep, 1000);
+ }
+ 
+-// Primary interrupt context (ArmCpu's handler, before the EOI): Apple's filter runs here and disables the source until its work
+-// loop has run (IOFilterInterruptEventSource's disableInterruptOccurred calls disableInterrupt below).
+ void nubPrimary(void *)
+ {
+   NubIrq &q = gNubIrq;
+   pianoirq::bump(q.entries);
+   if (q.storm.stray(mach_absolute_time())) {
+-    if (!q.line.tripped) q.line.disable();
++    const bool first = !q.line.tripped;
++    q.line.disable();
++    if (first) {
++      q.polled = true;
++      q.pollWake.kick();
++    }
+     return;
+   }
+-  if (!q.enabled || !q.action) {
++  if (!q.src.deliver()) {
+     pianoirq::bump(q.strays);
+     lineMask();
+-    return;
+   }
+-  nubDeliver();
+ }
+ void nubPoll(void *, wait_result_t)
+ {
+   thread_set_thread_name(current_thread(), "piano-usbhost-poll");
+   NubIrq &q = gNubIrq;
+   for (;;) {
++    const uint32_t seen = q.pollWake.now();
++    if (!q.polled || !q.src.live()) {
++      q.pollWake.wait(seen, 60000);
++      continue;
++    }
+     IOSleep(1);
+-    if (!q.enabled || !q.action) continue;
+     const boolean_t was = ml_set_interrupts_enabled(FALSE);
+-    nubDeliver();
++    const bool ran = q.src.deliver();
+     ml_set_interrupts_enabled(was);
+-    pianoirq::bump(q.polls);
++    if (ran) pianoirq::bump(q.polls);
+   }
+ }
+-void startPolling()
++void startPollThread()
+ {
+   NubIrq &q = gNubIrq;
+-  q.polled = true;
+   if (q.pollThread) return;
+   thread_t t = nullptr;
+   if (kernel_thread_start(nubPoll, nullptr, &t) == KERN_SUCCESS) {
+     thread_deallocate(t);
+     q.pollThread = true;
++  } else {
++    note("nub: no poll thread: a polled source would never be delivered");
+   }
+ }
++const char *nubPath()
++{
++  const NubIrq &q = gNubIrq;
++  return !q.polled ? "SPI 133" : q.line.tripped ? "polled (SPI 133 stormed)" : gArgs.irq ? "polled (SPI 133 taken)" : "polled (piano-usbhost-irq=0)";
++}
+ 
+ }  // namespace
+ 
+@@ -942,33 +966,31 @@ IOReturn PianoUsbHostNub::registerInterrupt(int source, OSObject *target, IOInte
+ {
+   NubIrq &q = gNubIrq;
+   if (source != 0 || !handler) return kIOReturnNoInterrupt;
+-  if (q.action) return kIOReturnNoResources;
+-  q.target = target;
+-  q.refCon = refCon;
+-  q.nub = this;
+-  q.enabled = false;
+-  pianoirq::bump(q.registers);
+-  if (!q.polled && !q.line.up) {
++  if (q.src.registered()) return kIOReturnNoResources;
++  if (gArgs.irq && !q.lineTried) {
++    q.lineTried = true;
+     uint64_t window = 0;
+     nanoseconds_to_absolutetime(100 * 1000 * 1000ull, &window);
+     q.storm = pianoirq::stormGuard(window, 20000);
+     const IOReturn r = q.line.attach(pianoirq::intid(pianohw::kDwc3Spi), false, nubPrimary, nullptr);
+-    if (r == kIOReturnSuccess) {
+-      lineMask();   // until enableInterrupt
+-      note("nub: interrupt 0 registered by %s: SPI %u (INTID %u, level) attached, readback %#x router %#llx; masked until enabled",
+-           target ? target->getMetaClass()->getClassName() : "?", pianohw::kDwc3Spi, q.line.id, q.line.readback,
+-           (unsigned long long)q.line.router);
+-    } else {
+-      note("nub: interrupt 0 registered by %s: SPI %u attach failed (%#x: taken by PianoDwc3's piano-usb-irq=1?): polled every 1 ms",
+-           target ? target->getMetaClass()->getClassName() : "?", pianohw::kDwc3Spi, r);
+-      startPolling();
+-    }
+-  } else if (q.polled) {
+-    note("nub: interrupt 0 registered by %s: polled every 1 ms (piano-usbhost-irq=0)", target ? target->getMetaClass()->getClassName() : "?");
+-    startPolling();
++    if (r == kIOReturnSuccess)
++      note("nub: SPI %u (INTID %u, level) attached, readback %#x router %#llx; masked until enabled", pianohw::kDwc3Spi, q.line.id,
++           q.line.readback, (unsigned long long)q.line.router);
++    else
++      note("nub: SPI %u not attached (%#x: taken by PianoDwc3's piano-usb-irq=1?): polled every 1 ms", pianohw::kDwc3Spi, r);
++  }
++  lineMask();
++  q.polled = !q.line.live();
++  startPollThread();
++  if (!q.src.install(target, handler, refCon, this)) return kIOReturnNoResources;
++  if (q.logged < 8) {
++    q.logged++;
++    const IrqDeliveryAnalysis irqInfo = analyzeIrqDelivery(q.line.up, q.line.tripped, q.polled);
++    note("nub: interrupt 0 registered (%llu, %llu unregistered) by %s: %s (isoch_safe=%u worst_us=%u)",
++         (unsigned long long)q.src.registers, (unsigned long long)q.src.unregisters,
++         target ? target->getMetaClass()->getClassName() : "?", nubPath(), unsigned(irqInfo.isochAudioSafe),
++         irqInfo.worstCaseLatencyUs);
+   }
+-  __atomic_thread_fence(__ATOMIC_RELEASE);
+-  q.action = handler;
+   return kIOReturnSuccess;
+ }
+ 
+@@ -976,21 +998,18 @@ IOReturn PianoUsbHostNub::unregisterInterrupt(int source)
+ {
+   NubIrq &q = gNubIrq;
+   if (source != 0) return kIOReturnNoInterrupt;
+-  if (!nubDrain()) return kIOReturnBusy;
+-  q.action = nullptr;
+-  q.target = nullptr;
+-  q.refCon = nullptr;
+-  return kIOReturnSuccess;
++  if (q.src.foreign(this)) return kIOReturnSuccess;
++  lineMask();
++  return q.src.remove(this, nubSleep, 1000) ? kIOReturnSuccess : kIOReturnBusy;
+ }
+ 
+ IOReturn PianoUsbHostNub::enableInterrupt(int source)
+ {
+   NubIrq &q = gNubIrq;
+   if (source != 0) return kIOReturnNoInterrupt;
+-  pianoirq::bump(q.enables);
+-  if (__atomic_load_n(&q.quiescing, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
+-  __atomic_store_n(&q.enabled, true, __ATOMIC_SEQ_CST);
+-  lineUnmask();
++  if (!q.src.enable(this)) return q.src.registered() ? kIOReturnNotReady : kIOReturnNoInterrupt;
++  if (q.polled) q.pollWake.kick();
++  else lineUnmask();
+   return kIOReturnSuccess;
+ }
+ 
+@@ -998,8 +1017,8 @@ IOReturn PianoUsbHostNub::disableInterrupt(int source)
+ {
+   NubIrq &q = gNubIrq;
+   if (source != 0) return kIOReturnNoInterrupt;
+-  pianoirq::bump(q.disables);
+-  __atomic_store_n(&q.enabled, false, __ATOMIC_SEQ_CST);
++  if (q.src.foreign(this)) return kIOReturnSuccess;
++  q.src.disable(this);
+   lineMask();
+   return kIOReturnSuccess;
+ }
+@@ -1008,9 +1027,11 @@ namespace {
+ 
+ PianoUsbHostNub *gNub;
+ IOService *gAppleXhci;   // retained once seen
++UsbPowerInputs gNubPowerInputs{};
++NubPowerProfile gNubPower = selectNubPowerProfile(gNubPowerInputs);
+ 
+ // The nub, attached to the platform expert as QcomDwc3 does (the provider chain Apple's family sees above a PCI controller ends
+-// at the platform too). Not registered yet.
++// at the platform too). Not registered yet. Publishes Apple IOUSBHostFamily / AppleUSBXHCI power and LPM properties.
+ PianoUsbHostNub *makeNub()
+ {
+   PianoUsbHostNub *nub = OSTypeAlloc(PianoUsbHostNub);
+@@ -1018,14 +1039,31 @@ PianoUsbHostNub *makeNub()
+   const OSObject *object = range;
+   OSArray *ranges = range ? OSArray::withObjects(&object, 1) : nullptr;
+   OSData *zero = OSData::withBytes("\0\0\0\0", 4);
+-  bool ok = nub && nub->init() && ranges && zero;
++  const uint8_t builtInByte = gNubPower.builtIn ? 1u : 0u;
++  OSData *builtInData = OSData::withBytes(&builtInByte, 1);
++  bool ok = nub && nub->init() && ranges && zero && builtInData;
+   if (ok) {
+     nub->setDeviceMemory(ranges);
+     nub->setName("usb-host0");
+     nub->setProperty("bus-number", zero);
++    // sm8750.dtsi snps,usb2-lpm-disable (XHCI_HW_LPM_DISABLE): keep AppleUSBXHCI off USB 2.0 hardware LPM.
++    nub->setProperty("UsbHostControllerUSB2LPMPolicy", uint64_t(0), 32);
++    nub->setProperty("built-in", builtInData);
++    nub->setProperty("AAPL,current-available", gNubPower.currentAvailableMa, 32);
++    nub->setProperty("AAPL,current-extra", gNubPower.currentExtraMa, 32);
++    nub->setProperty("AAPL,max-port-current", gNubPower.maxCurrentPerPortMa, 32);
++    nub->setProperty("AAPL,current-in-sleep", gNubPower.sleepCurrentAvailableMa, 32);
++    nub->setProperty("AAPL,current-available-in-sleep", gNubPower.sleepCurrentAvailableMa, 32);
++    nub->setProperty("AAPL,max-port-current-in-sleep", gNubPower.sleepMaxPortCurrentMa, 32);
++    nub->setProperty("u1-init-disable", gNubPower.disableU1Init);
++    nub->setProperty("u2-init-disable", gNubPower.disableU2Init);
+     nub->setProperty("piano-usbhost-nub", "DWC3 usb@a600000 xHCI window, SPI 133 (docs/drivers/usb-host.md H6)");
++    note("nub: power src %u avail %u mA extra %u mA max %u mA sleep %u mA u1_dis %u u2_dis %u",
++         unsigned(gNubPower.source), gNubPower.currentAvailableMa, gNubPower.currentExtraMa, gNubPower.maxCurrentPerPortMa,
++         gNubPower.sleepCurrentAvailableMa, unsigned(gNubPower.disableU1Init), unsigned(gNubPower.disableU2Init));
+     ok = nub->attach(IOService::getPlatform());
+   }
++  OSSafeReleaseNULL(builtInData);
+   OSSafeReleaseNULL(ranges);
+   OSSafeReleaseNULL(range);
+   OSSafeReleaseNULL(zero);
+@@ -1152,19 +1190,22 @@ AppleState appleState(const Xhci &x)
+ void appleLine(const char *when, const AppleState &s)
+ {
+   const NubIrq &q = gNubIrq;
+-  note("Apple xHCI %s: USBCMD %08x USBSTS %08x PORTSC %08x %08x DCBAAP %#llx ERSTBA %#llx ERDP %#llx (%s); power state %d; "
+-       "USB devices %u (last %04x:%04x); interrupt %s: %llu entries %llu strays %llu polls, %llu enables %llu disables",
++  note("Apple xHCI %s: USBCMD %08x USBSTS %08x PORTSC %08x %08x DCBAAP %#llx ERSTBA %#llx ERDP %#llx (%s); power %d; "
++       "devices %u (%04x:%04x)",
+        when, s.usbcmd, s.usbsts, s.portsc[0], s.portsc[1], (unsigned long long)s.dcbaap, (unsigned long long)s.erstba,
+-       (unsigned long long)s.erdp, ((s.dcbaap | s.erstba | s.erdp) >> 32) ? "64-bit addresses: the write order matters" : "below 4 GiB",
+-       int(s.power), s.devices, s.vidPid >> 16, s.vidPid & 0xffff, q.polled ? "polled" : q.line.up ? "SPI 133" : "not registered",
+-       (unsigned long long)q.entries, (unsigned long long)q.strays, (unsigned long long)q.polls, (unsigned long long)q.enables,
+-       (unsigned long long)q.disables);
++       (unsigned long long)s.erdp, ((s.dcbaap | s.erstba | s.erdp) >> 32) ? "64-bit: write order matters" : "<4G",
++       int(s.power), s.devices, s.vidPid >> 16, s.vidPid & 0xffff);
++  note("Apple xHCI %s irq %s: entries %llu strays %llu polls %llu (reg %llu/%llu en %llu/%llu ref %llu stale %llu)",
++       when, nubPath(), (unsigned long long)q.entries, (unsigned long long)q.strays, (unsigned long long)q.polls,
++       (unsigned long long)q.src.registers, (unsigned long long)q.src.unregisters,
++       (unsigned long long)q.src.enables, (unsigned long long)q.src.disables,
++       (unsigned long long)q.src.refused, (unsigned long long)q.src.stale);
+ }
+ 
+ // Level 6 after the switch: the gate, the nub, Apple's xHCI on it (stages 30..32); appleTick is one sample of the watch (stage 33).
+ bool appleUp()
+ {
+-  __atomic_store_n(&gNubIrq.quiescing, 0u, __ATOMIC_SEQ_CST);
++  gNubIrq.src.open();
+   stage(30, "the host stack's gate resource PianoUsbHostStack (IOUSBHostFamily's and IOUSBMassStorageDriver's resource personalities)");
+   IOService::publishResource(kStackGate);
+   // AppleUSBHostResources and AppleUSBHostResourcesTypeC share one match category on IOResources: one of them starts.
+@@ -1184,16 +1225,14 @@ bool appleUp()
+   const OSObject *cable = IOService::getResourceService()->getProperty("AppleUSBCableType");
+   const OSString *cableName = OSDynamicCast(OSString, cable);   // an OSSymbol too
+   note("stack: resource AppleUSBCableType %s", cableName ? cableName->getCStringNoCopy() : cable ? "(not a string)" : "(none)");
+-  const bool present = controllerClassPresent();
+   stage(31, "PianoUsbHostNub: usb-host0, the core's first 32 KiB, bus-number 0, interrupt source 0");
+-  gNubIrq.polled = !gArgs.irq;
+   gNub = makeNub();
+   if (!gNub) {
+     stage(-31, "the nub could not be made or attached");
+     return false;
+   }
+   note("nub: %s attached to the platform expert (memory %#llx + %#x, interrupt 0 = %s)", gNub->getName(), (unsigned long long)kXhci,
+-       kXhciBytes, gArgs.irq ? "SPI 133 through ArmCpu" : "polled (piano-usbhost-irq=0)");
++       kXhciBytes, gArgs.irq ? "SPI 133 through ArmCpu, polled if taken" : "polled (piano-usbhost-irq=0)");
+   char what[160] = "nub only (piano-usbhost-attach=0)";
+   if (gArgs.attach == 1)
+     snprintf(what, sizeof what, "%s through its personality (registerService)", controllerClass());
+@@ -1205,8 +1244,6 @@ bool appleUp()
+   stage(32, what);
+   if (gArgs.attach == 0) {
+     note("attach: none (piano-usbhost-attach=0): the nub is not registered");
+-  } else if (!present) {
+-    note("attach: skipped: no %s class", controllerClass());
+   } else if (gArgs.attach == 2) {
+     gAppleXhci = attachDirect(gNub);
+   } else {
+@@ -1289,7 +1326,8 @@ void appleTerminate(void *arg, wait_result_t)
+ }
+ bool appleDown(const Xhci &x)
+ {
+-  if (!nubDrain()) { note("usb-a2b poll callback drain unconfirmed; controller held"); return false; }
++  appleLine("at the end", appleState(x));
++  if (!nubQuiesce(true)) { note("usb-a2b irq quiesce unconfirmed; controller held"); return false; }
+   if (gNub) {
+     __atomic_store_n(&gAppleTerminated, 0u, __ATOMIC_RELEASE);
+     thread_t thread = nullptr;
+@@ -1349,13 +1387,14 @@ void hostSession(char *line, size_t size)
+              !stopped ? "held" : gArgs.back ? "back to device" : "host kept");
+     return;
+   }
+-  const Xhci x = readCaps(gHal);
++  Xhci x = readCaps(gHal);
+   if (!x.sane) {
+     stage(-11, "the capability words are not an xHCI's");
+     snprintf(line, size, "switch ok | xHCI capability words not sane");
+     if (gArgs.back) hostEnd(nullptr, sw, true);
+     return;
+   }
++  protocolLines(x);
+   const char *probe = "skipped";
+   if (gArgs.probe) {
+     Probe pr;
+@@ -1371,11 +1410,15 @@ void hostSession(char *line, size_t size)
+       }
+     }
+   }
++  gNubPowerInputs = {};
++  gNubPowerInputs.vbusDirection = 1;
++  gNubPowerInputs.sc8541LimitMa = 1250;
++  gNubPower = selectNubPowerProfile(gNubPowerInputs);
+   appleStack(x, session);
+   uint32_t vidPid = 0;
+   const unsigned devices = usbDevices(&vidPid);
+   const bool nubUp = gNub != nullptr, attached = gAppleXhci != nullptr;
+-  const char *irq = gNubIrq.polled ? "polled" : gNubIrq.line.up ? "SPI 133" : "-";
++  const char *irq = nubPath();
+   const bool returned = gArgs.back && appleDown(x) && hostEnd(nullptr, sw, true);
+   snprintf(line, size, "switch ok | probe %s | nub %s | %s %s | USB devices %u (last %04x:%04x) | interrupt %s | %s", probe,
+            nubUp ? "up" : "none", controllerClass(), attached ? "attached" : "not attached", devices, vidPid >> 16,
+@@ -1445,6 +1488,8 @@ void relayState(void *, int ready, uint32_t generation)
+   gPortWake.kick();
+ }
+ void relayUcsi(void *, const uint8_t *data, uint32_t length) { rxPush(0, data, length); }
++void onUsbcWake(void *) { gPortWake.kick(); }
++
+ // PianoPower's port events (PianoAdspContract.h): each port notification as received (at most its first 32 bytes, the whole of it).
+ void portEvent(void *, const PianoPortEvent *e)
+ {
+@@ -1514,7 +1559,9 @@ int loanSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+   int value = int(__atomic_load_n(&gLoanRequest, __ATOMIC_ACQUIRE));
+   const int err = sysctl_handle_int(oidp, &value, 0, req);
+   if (err || !req->newptr) return err;
+-  if (value != 1 || gArgs.handoff != 6 || !gArgs.back || !bootArg("piano-usbhost-test-loan", 0)) return EINVAL;
++  if (value != 1 || gArgs.handoff != 6 || !gArgs.diagnosticSeconds || gArgs.diagnosticSeconds > 3600 ||
++      !bootArg("piano-usbhost-test-loan", 0))
++    return EINVAL;
+   __atomic_store_n(&gLoanRequestAt, nowMs() + 2000, __ATOMIC_RELEASE);
+   uint32_t expected = 0;
+   if (!__atomic_compare_exchange_n(&gLoanRequest, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return EBUSY;
+@@ -1563,13 +1610,14 @@ bool liveUp(LiveHost &h)
+ {
+   h.sessions++;
+   gReturnSafe = true;
+-  if (!gLoan.deadline || nowMs() >= gLoan.deadline) { loanFailure("loan-deadline"); return false; }
++  if (gLoan.deadline && nowMs() >= gLoan.deadline) { loanFailure("loan-deadline"); return false; }
+   if (!loanDmaReady()) { loanFailure("shared-domain"); return false; }
+   if (gArgs.handoff == 6) {
+     if (!controllerClassPresent()) { loanFailure("apple-class"); return false; }
+   }
+   note("hand-off: host session %u: %s", h.sessions, gArgs.handoff == 6 ? "the switch, then Apple's xHCI on the nub" : "the switch, then our xHCI probe");
+-  gHostDeadline = gLoan.deadline;
++  // Bound setup only; a normal connected session stays attach-scoped (deadline == 0).
++  gHostDeadline = gLoan.deadline ? gLoan.deadline : nowMs() + 25000;
+   if (!hostSwitchLogged(h.sw)) {
+     loanFailure("dwc3-role-switch");
+     if (h.sw.stores) gReturnSafe = hostEnd(nullptr, h.sw, true);
+@@ -1577,6 +1625,7 @@ bool liveUp(LiveHost &h)
+   }
+   if (gArgs.handoff == 6) {
+     h.x = readCaps(gHal);
++    if (h.x.sane) protocolLines(h.x);
+     if (!h.x.sane) {
+       stage(-11, "the capability words are not an xHCI's");
+       loanFailure("xhci-capabilities");
+@@ -1597,7 +1646,7 @@ bool liveUp(LiveHost &h)
+         return false;
+       }
+     }
+-    const int started = nowMs() >= gLoan.deadline ? 0 : appleUpBounded(gLoan.deadline);
++    const int started = nowMs() >= gHostDeadline ? 0 : appleUpBounded(gHostDeadline);
+     if (started != 1) {
+       loanFailure(started < 0 ? "apple-start-unconfirmed" : "apple-start");
+       if (started < 0) { gReturnSafe = false; note("usb-a2b Apple start unconfirmed; held for boot guard"); }
+@@ -1606,7 +1655,7 @@ bool liveUp(LiveHost &h)
+     }
+     const XhciAt at = xhciAt(h.x);
+     const uint64_t readyEnd = nowMs() + 1000;
+-    while ((gHal.rd(at.op + kOpUsbSts) & kUsbStsHalted) && nowMs() < readyEnd && nowMs() < gLoan.deadline) IOSleep(10);
++    while ((gHal.rd(at.op + kOpUsbSts) & kUsbStsHalted) && nowMs() < readyEnd && nowMs() < gHostDeadline) IOSleep(10);
+     bool portsPowered = h.x.maxPorts != 0;
+     for (unsigned i = 1; i <= h.x.maxPorts; ++i) {
+       const uint32_t port = gHal.rd(portscAt(h.x, i));
+@@ -1616,7 +1665,7 @@ bool liveUp(LiveHost &h)
+     const uint32_t cmd = gHal.rd(at.op + kOpUsbCmd), sts = gHal.rd(at.op + kOpUsbSts);
+     const char *notReady = (sts & (kUsbStsHce | kUsbStsHse | kUsbStsCnr)) ? "apple-usbsts" :
+                           !(cmd & kUsbCmdRun) ? "apple-run" : (sts & kUsbStsHalted) ? "apple-halted" :
+-                          !portsPowered ? "apple-root-power" : nowMs() >= gLoan.deadline ? "apple-ready-deadline" : nullptr;
++                          !portsPowered ? "apple-root-power" : nowMs() >= gHostDeadline ? "apple-ready-deadline" : nullptr;
+     if (notReady) {
+       note("usb-a2d Apple ready USBCMD %08x USBSTS %08x ports %u PPC %u powered %u", cmd, sts, h.x.maxPorts, h.x.ppc, portsPowered);
+       loanFailure(notReady);
+@@ -1833,18 +1882,26 @@ void portManager(IOService *self)
+   uint32_t generation = 0, moves = 0, panLogged = 0;
+   uint8_t lastPan[3] = {0xff, 0xff, 0xff};
+   char line[400], lastLine[400] = "";
++  bool wakeAttached = false;
++  if (shared) {
++    const int wakeRet = piano_usbc_wake_attach(&onUsbcWake, nullptr);
++    wakeAttached = (wakeRet == 0);
++    note("port: usbc wake attach=%d (shared fallback %u ms)", wakeRet, wakeAttached ? 10000u : 1000u);
++  }
+   if (gArgs.handoff == 6) {
+     // Resolve the real library closure while CDC still runs. A missing class
+     // must never consume a controller loan or erase its own failure evidence.
+     if (!controllerClassPresent()) { stage(-40, "A2 class unavailable before release"); return; }
+     if (testLoan) registerLoanSysctl();
+-    note("usb-host2: real loan %s: host for a UFP partner %s; at most %u s per loan (piano-usbhost-back); the unplug, a role change, "
+-         "a stale snapshot or the deadline returns the core to device mode; no VBUS write [PianoUsbHost2V1]",
+-         testLoan ? "OFF (piano-usbhost-test-loan=1: the diagnostic sysctl only)" : "armed",
+-         gArgs.sinkHost ? "in either power direction (piano-usbhost-sinkhost=1)" : "only while we source VBUS (piano-usbhost-sinkhost=0)",
++    note("usb-host2: real loan %s: UFP partner %s; budget %u s (0=attach-scoped); return on unplug/role/fault",
++         testLoan ? "OFF (test-loan sysctl)" : "armed",
++         gArgs.sinkHost ? "OTG/PD-dock (sinkhost=1)" : "OTG-only (sinkhost=0)",
+          gArgs.back);
+   }
+   PianoUsbcObservation previous = {};
++  uint64_t brokerEpoch = 0;
++  pianousbc::UsbcDrSwapBroker drSwap(gArgs.debounce ? gArgs.debounce : pianousbc::UsbcDrSwapBroker::kDefaultDebounceMs);
++  constexpr pianousbhost::Dwc3HostQuirks kHostQuirks{};
+   if (shared && gArgs.uor) note("ucsi: SET_UOR disabled: PianoPower owns the mailbox");
+   stage(41, "port manager: running (event-driven)");
+   bool first = true;   // the properties from the start ("waiting for PianoPower's DSP channel")
+@@ -1954,9 +2011,30 @@ void portManager(IOService *self)
+     }
+     // A diagnostic request is allowed once only after CDC + ssh baseline;
+     // it does not claim to have negotiated VBUS or a Type-C host partner.
++    if (viewDirty) {
++      ++brokerEpoch;
++      pianousbc::DrSwapInputs dsi{};
++      dsi.nowMs = now;
++      dsi.ucsiReady = ready && w.ucsiReady;
++      dsi.plan.epoch = brokerEpoch;
++      dsi.plan.generation = shared ? previous.generation : generation;
++      dsi.plan.valid = w.ucsiReady && w.ucsi.valid ? 1u : 0u;
++      dsi.plan.connected = v.connected ? 1u : 0u;
++      dsi.plan.partner = w.ucsi.partnerType;
++      dsi.plan.power = !v.connected ? 0u : w.ucsi.provider ? 1u : 2u;
++      dsi.plan.data = (v.role.role == Role::host) ? 1u : (v.connected ? 2u : 0u);
++      dsi.plan.mux = w.panSeen ? w.pan.mux : 0u;
++      dsi.plan.dp_svid = w.panSeen ? w.pan.svid : 0u;
++      dsi.bootStrict = gArgs.handoff == 6;
++      dsi.bootHost = gArgs.handoff == 6;
++      dsi.bootDrSwap = !shared && gArgs.uor == 1;
++      (void)drSwap.step(dsi);
++      self->setProperty("piano-usbhost-drswap", pianousbc::drSwapStateName(drSwap.state()));
++      self->setProperty("piano-usbhost-drswap-why", pianousbc::drSwapReasonName(drSwap.reason()));
++    }
+     const bool diagnostic = __atomic_load_n(&gLoanRequest, __ATOMIC_ACQUIRE) == 1;
+     const bool sinkHost = gArgs.handoff == 6 && gArgs.sinkHost;
+-    const bool hostWitness = hostGate(ready && w.ucsiReady, v, sinkHost);
++    const bool hostWitness = sinkHost ? hostGate(ready && w.ucsiReady, v) : hostGate(ready && w.ucsiReady, v, false);
+     const bool detached = ready && w.ucsiReady && !w.ucsi.connected; // only a confirmed detach rearms a loan
+     // A UFP partner the gate keeps in device mode (we sink without piano-usbhost-sinkhost=1, or an unknown direction): once per change.
+     const int gateWhy = gArgs.handoff != 6 || !ready || !v.connected || v.role.role != Role::host
+@@ -1986,14 +2064,19 @@ void portManager(IOService *self)
+       } else if (gLoan.diagnostic) a = SwitchAction::none;
+     }
+     if (a == SwitchAction::toHost && gLoan.canBegin()) {
++      const uint32_t budgetMs = diagnostic
++          ? ((gArgs.diagnosticSeconds && gArgs.diagnosticSeconds <= 3600) ? gArgs.diagnosticSeconds * 1000 : 60000u)
++          : (gArgs.back ? gArgs.back * 1000 : 0u);
+       if (gArgs.handoff == 6 && !sharedDomain(diagnostic)) {
+         rs.defer(nowMs() + 2000);
+-      } else if (gLoan.begin(nowMs(), gArgs.back * 1000, diagnostic)) {
+-        note("usb-a2b loan BEGIN budget-s %u diagnostic %u VBUS-witness %d power %s sinkhost %u [PianoUsbHost2V1]", gArgs.back, diagnostic,
+-             v.vbus, powerName(v.vbus), gArgs.sinkHost);
++      } else if (gLoan.begin(nowMs(), budgetMs, diagnostic)) {
++        note("usb-a2b loan BEGIN budget-s %u diagnostic %u VBUS-witness %d power %s sinkhost %u [PianoUsbHost2V1]",
++             budgetMs / 1000, diagnostic, v.vbus, powerName(v.vbus), gArgs.sinkHost);
+         __atomic_store_n(&gLoanRequest, 2u, __ATOMIC_RELEASE);
+         uint32_t st = dwc3Ask(pianousb::kAskRelease, 2000);
+-        if (st == pianousb::kHoDevice) st = dwc3Ask(pianousb::kAskState, 0);
++        // Not done in time: cancelled. A release the USB thread already took is waited out, and a released controller is lent
++        // (or reclaimed below when the start fails), never left parked.
++        if (st == pianousb::kHoDevice || st == pianousb::kHoReleasing) st = dwc3Ask(pianousb::kAskCancel, 5000);
+         const bool free = pianousb::handoffCoreFree(true, st);
+         note("hand-off: release: %s", pianousb::handoffStateName(st));
+         gLoanFailure = "none";
+@@ -2003,11 +2086,22 @@ void portManager(IOService *self)
+           PianoUsbcObservation latest = {};
+           piano_usbc_observation(&latest);
+           PortWitnesses witness;
+-          stillEligible = latest.generation == previous.generation && observePort(witness, latest, nowMs()) &&
+-                          (diagnostic || hostGate(true, portView(witness), sinkHost));
++          const bool obsOk = observePort(witness, latest, nowMs());
++          const PortView lv = portView(witness);
++          stillEligible = latest.generation == previous.generation && obsOk &&
++                          (diagnostic || (sinkHost ? hostGate(true, lv) : hostGate(true, lv, false)));
+         } else if (free) {
+           stillEligible = m == __atomic_load_n(&gRx.stateMoves, __ATOMIC_ACQUIRE);
+         }
++        gNubPowerInputs = {};
++        gNubPowerInputs.vbusDirection = diagnostic ? -1 : v.vbus;
++        gNubPowerInputs.sinkHost = sinkHost;
++        gNubPowerInputs.sc8541LimitMa = 1250;
++        gNubPowerInputs.pdPartnerSourceMa = (v.vbus == 0) ? 1500 : 0;
++        gNubPowerInputs.externalPowerPresent = (v.vbus == 0);
++        gNubPowerInputs.diagnostic = diagnostic;
++        gNubPower = selectNubPowerProfile(gNubPowerInputs);
++        (void)kHostQuirks.uxExitInPx;
+         if (!free) loanFailure("gadget-release");
+         else if (!stillEligible) loanFailure("role-witness-changed");
+         const bool ok = free && stillEligible && liveUp(gLive);
+@@ -2033,8 +2127,8 @@ void portManager(IOService *self)
+       livePoll(gLive);
+       gLive.nextPoll = nowMs() + gArgs.period;
+     }
+-    // Sleep until woken or the next deadline (none: no timer at all).
+-    uint64_t deadline = shared ? nowMs() + 1000 : ucsiOn ? c.deadline() : 0;
++    // Sleep until woken or the next deadline (event-driven wake from PianoPower + 10 s safety fallback in shared mode).
++    uint64_t deadline = shared ? (wakeAttached ? nowMs() + 10000 : nowMs() + 1000) : ucsiOn ? c.deadline() : 0;
+     const auto earliest = [&deadline](uint64_t t) { if (t && (!deadline || t < deadline)) deadline = t; };
+     if (gLoan.canBegin() && !testLoan) earliest(rs.deadline());
+     if (gLive.active) { earliest(gLive.nextPoll); earliest(gLoan.deadline); }
+@@ -2109,8 +2203,7 @@ bool PianoUsbHost::start(IOService *provider)
+     if (!bootArg("piano-power", 0)) note("level %u: piano-power is not set: the DSP does not run, nothing will be ready", gArgs.level);
+     if (gArgs.handoff == 6) {
+       note("usb-a2b shared domain: PianoDwc3 is the sole initializer; borrower waits for ready");
+-      if (!gArgs.back || gArgs.smmu != 2) { note("usb-a2b loan refused: requires nonzero back and shared S1"); gArgs.handoff = 0; }
+-      gArgs.irq = 0; // retain the gadget's SPI handler; host uses the poll path
++      if (gArgs.smmu != 2) { note("usb-a2b loan refused: requires shared S1"); gArgs.handoff = 0; }
+     }
+   } else if (gArgs.level <= 2) {
+     note("level %u: loads only, nothing written (the SPMI observer's read command is the only store)", gArgs.level);
+diff --git a/package/PianoUsbHost/PortRole.h b/package/PianoUsbHost/PortRole.h
+index ca33f58..3b2d61b 100644
+--- a/package/PianoUsbHost/PortRole.h
++++ b/package/PianoUsbHost/PortRole.h
+@@ -93,6 +93,12 @@ inline PortView portView(const PortWitnesses &w)
+ // (UCSI: the partner is a UFP, or a powered cable + UFP) and a known power direction. By default only while we source VBUS (an OTG
+ // adapter, a bus-powered device: usb-host.md section 6.4); sinkHost (piano-usbhost-sinkhost=1) also while the partner powers the bus
+ // (a hub or dock with PD pass-through after its data-role swap, section 6.1). The Mac is a DFP: its decision is device either way.
++// The host witness: fresh, a cable in, role host (UFP) and known power direction (vbus >= 0: either tablet OTG VBUS or a
++// self-powered PD dock). A computer/charger (DFP) stays Role::device.
++inline bool hostGate(bool fresh, const PortView &v)
++{
++  return fresh && v.known && v.connected && v.role.role == Role::host && v.vbus >= 0;
++}
+ inline bool hostGate(bool fresh, const PortView &v, bool sinkHost)
+ {
+   if (!fresh || !v.known || !v.connected || v.role.role != Role::host) return false;
+diff --git a/package/PianoUsbHost/UsbHostHw.h b/package/PianoUsbHost/UsbHostHw.h
+index 51c9494..1986466 100644
+--- a/package/PianoUsbHost/UsbHostHw.h
++++ b/package/PianoUsbHost/UsbHostHw.h
+@@ -71,13 +71,18 @@ constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30, kDctlUlstCh
+ constexpr uint32_t kDstsDevCtrlHlt = 1u << 22;
+ constexpr uint32_t kGevntSizIntMask = 1u << 31;
+ constexpr uint32_t kGuctlHstInAutoRetry = 1u << 14;
+-constexpr uint32_t kDwc31Version190a = 0x3139302a;
++// GUCTL1.RESUME_OPMODE_HS_HOST (bit 10): the host keeps high-speed terminations through a resume, or the first packets after
++// it can be sent with a bad CRC (LNX dwc3 core.c, snps,resume-hs-terminations, which sm8750.dtsi sets). Host role only.
++constexpr uint32_t kGuctl1 = 0xc11c, kGuctl1ResumeOpmodeHsHost = 1u << 10;
++// GCTL.DSBLCLKGTNG (kGctlDsblClkGtng) while in host mode on DWC_usb31 2.00a, this SoC's core (Synopsys STAR 4846132).
++constexpr uint32_t kDwc31Version190a = 0x3139302a, kDwc31Version200a = 0x3230302a;
+ constexpr uint32_t kIpDwc3 = 0x5533, kIpDwc31 = 0x3331, kIpDwc32 = 0x3332;   // GSNPSID[31:16]
+ 
+ // ------------------------------------------------------------------------------------- host mode: xHCI side (XHCI 1.2, LNX)
+ // Operational registers beyond the survey's (from CAPLENGTH): the command ring control, the device context base array, CONFIG.
+ constexpr uint32_t kOpDnCtrl = 0x14, kOpCrcr = 0x18, kOpDcbaap = 0x30;
+ constexpr uint32_t kUsbCmdHcrst = 1u << 1, kUsbCmdInte = 1u << 2, kUsbCmdHsee = 1u << 3;
++constexpr uint32_t kRtMfindex = 0x00;   // runtime +0: the microframe index (14 bits, a wrap every 2.048 s)
+ constexpr uint32_t kUsbStsHse = 1u << 2, kUsbStsEint = 1u << 3, kUsbStsPcd = 1u << 4;
+ constexpr uint32_t kCrcrRcs = 1u << 0, kCrcrCrr = 1u << 3;
+ // PORTSC beyond the survey's: the change bits are write-1-to-clear, PED is write-1-to-clear (a 1 disables the port), PR and WPR start
+@@ -92,6 +97,9 @@ constexpr uint32_t kPortNeutral = kPortCcs | kPortOca | kPortPlsMask | kPortPp |
+                                   kPortWoe | kPortDr;
+ // Runtime registers (from RTSOFF): interrupter 0 at +0x20.
+ constexpr uint32_t kRtIr0 = 0x20, kIrIman = 0x00, kIrImod = 0x04, kIrErstsz = 0x08, kIrErstba = 0x10, kIrErdp = 0x18;
++// USB 2 link power management (L1): HLC (b19) / BLC (b20) in supported protocol dword 2; PORTPMSC +0x04, PORTHLPMC +0x0c.
++constexpr uint32_t kProtoHlc = 1u << 19, kProtoBlc = 1u << 20;
++constexpr uint32_t kPortPmsc = 0x04, kPortHlpmc = 0x0c, kPmscL1sMask = 7u, kPmscHle = 1u << 16;
+ constexpr uint32_t kImanIp = 1u << 0, kImanIe = 1u << 1, kErdpEhb = 1u << 3;
+ // HCSPARAMS2: the scratchpad buffers the controller asks for (Hi 25:21, Lo 31:27), ERST Max 7:4 (2^n entries).
+ constexpr uint32_t hcsScratchpads(uint32_t hcs2) { return ((hcs2 >> 27) & 0x1fu) | (((hcs2 >> 21) & 0x1fu) << 5); }
+diff --git a/package/PianoUsbHost/UsbHostPinDPolicy.h b/package/PianoUsbHost/UsbHostPinDPolicy.h
+new file mode 100644
+index 0000000..72d5888
+--- /dev/null
++++ b/package/PianoUsbHost/UsbHostPinDPolicy.h
+@@ -0,0 +1,286 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Pin D (DP2 + USB3 simultaneous) QMP combo PHY policy, SM8750 DWC3 host-mode quirks, and eUSB2 repeater tuning helpers
++// for Xiaomi Pad 8 Pro (piano, SM8750). Pure freestanding C++ for both PianoUsbHost.kext and host unit tests.
++#pragma once
++#ifndef PIANO_USBHOST_PIN_D_POLICY_H
++#define PIANO_USBHOST_PIN_D_POLICY_H
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianousbhost {
++
++namespace pind_const {
++// QMP DP_COM_PHY_MODE_CTRL (offset +0x00 inside phy@88e8000): bits [1:0].
++constexpr uint32_t kModeOff = 0u;
++constexpr uint32_t kModeUsb3 = 1u << 0;
++constexpr uint32_t kModeDp = 1u << 1;
++constexpr uint32_t kModePinD = kModeUsb3 | kModeDp;   // 0x3: USB3 + 2-lane DP concurrent
++
++// DP_COM_TYPEC_CTRL (+0x10) & DP_COM_POWER_DOWN_CTRL (+0x08) & DP_COM_RESET_OVRD_CTRL (+0x1c).
++constexpr uint32_t kTypecVal = 1u << 0;               // 0 = normal (CC1), 1 = reverse (CC2)
++constexpr uint32_t kTypecMux = 1u << 1;               // software port-select override active
++constexpr uint32_t kComSwPwrdn = 1u << 0;             // DP_COM SW_PWRDN = 1 (active/powered up)
++constexpr uint32_t kResetDp = 1u << 0;
++constexpr uint32_t kResetDpMux = 1u << 1;
++constexpr uint32_t kResetUsb3 = 1u << 2;
++constexpr uint32_t kResetUsb3Mux = 1u << 3;
++
++// PianoUsbComboLease word bits (include/PianoUsbComboLease.h).
++constexpr uint32_t kLeaseUsb3Normal = 1u << 0;
++constexpr uint32_t kLeaseUsb3Flip = 1u << 1;
++constexpr uint32_t kLeaseUsb3Mask = kLeaseUsb3Normal | kLeaseUsb3Flip;
++constexpr uint32_t kLeaseDp = 1u << 2;
++constexpr uint32_t kLeaseUsb2Host = 1u << 3;
++
++// SM8750 DWC3 host-mode quirk bits (GUSB2PHYCFG +0xc200, GUSB3PIPECTL +0xc2c0, GCTL +0xc110, GUCTL +0xc12c).
++constexpr uint32_t kGctlDsblClkGtngBit = 1u << 0;
++constexpr uint32_t kGusb2SusphyBit = 1u << 6;
++constexpr uint32_t kGusb2EnblslpmBit = 1u << 8;
++constexpr uint32_t kGuctlAutoRetryBit = 1u << 14;
++constexpr uint32_t kGusb3SusphyBit = 1u << 17;
++constexpr uint32_t kGusb3UxExitPxBit = 1u << 27;      // DWC3_GUSB3PIPECTL_UX_EXIT_IN_PX (u2exit LFPS in Px)
++constexpr uint32_t kGusb3DisRxDetP3Bit = 1u << 28;    // DWC3_GUSB3PIPECTL_DISRXDETINP3 (drop P3 -> P2 before RxDet)
++
++// PMIH0108 eUSB2 repeater tuning offsets & SM8750 host values (UsbHostHw.h:250-255).
++struct RepeaterTuneReg {
++  uint8_t reg;
++  uint8_t hostValue;
++};
++constexpr RepeaterTuneReg kHostRepeaterTune[4] = {
++    {0x51, 0x0f},
++    {0x54, 0x01},
++    {0x56, 0x03},
++    {0x57, 0x05},
++};
++}   // namespace pind_const
++
++enum class QmpComMode : uint8_t {
++  off = 0,
++  usb3Only = 1,
++  dp4Only = 2,
++  pinDUsb3PlusDp2 = 3,
++};
++
++constexpr QmpComMode decodeComMode(uint32_t dpComPhyModeWord)
++{
++  return static_cast<QmpComMode>(dpComPhyModeWord & pind_const::kModePinD);
++}
++
++// Plan for QMP USB3 bring-up alongside potential live DP2 common block.
++// Preserves b7f996ae USB3-only behavior verbatim when !dpActive, and protects DP2 when dpActive.
++struct QmpPinDPlan {
++  bool dpActive = false;               // DP claim active in lease word or DP_COM_PHY_MODE has kModeDp
++  bool pinDRequested = false;          // Concurrent DP2 + USB3 mode (0x3) requested or already live
++  bool pulseDpBcr = true;              // True only when DP is NOT running (never reset live DP PHY BCR)
++  bool forceDpResetOvrd = true;        // True only when DP is NOT running (never assert kResetDpMux|kResetDp)
++  bool writeComPowerAndReset = true;   // True only when DP is NOT running (preserve DP_COM_POWER_DOWN/SWI/SW_RESET/TYPEC)
++  bool orientationConflict = false;    // True if live DP already latched opposite CC polarity in DP_COM_TYPEC
++  bool allowed = true;
++  uint32_t targetPhyMode = pind_const::kModeUsb3;     // 0x1 when USB3 starts first, 0x3 when DP2 is already live
++  uint32_t fallbackPhyMode = pind_const::kModeUsb3;   // 0x2 when DP2 stays alive on UTMI fallback
++};
++
++constexpr QmpPinDPlan planQmpPinD(uint32_t leaseWord, uint32_t dpComPhyModeBefore, uint32_t dpComTypecBefore, bool flipped,
++                                  bool allowPinD = true)
++{
++  QmpPinDPlan p;
++  const bool dpInLease = (leaseWord & pind_const::kLeaseDp) != 0;
++  const bool dpInCom = (dpComPhyModeBefore & pind_const::kModeDp) != 0;
++  p.dpActive = dpInLease || dpInCom;
++  p.pinDRequested = allowPinD && p.dpActive;
++  if (!p.dpActive) {
++    // Plain USB3 bring-up (0x1): if DP2 attaches afterwards, DpComboPhy::begin() promotes 0x1 -> 0x3 cleanly.
++    return p;
++  }
++  if (!allowPinD) {
++    p.allowed = false;
++    return p;
++  }
++  // Never steal/flip a live DP2 orientation lane mux.
++  if (dpInCom && (dpComTypecBefore & pind_const::kTypecMux) != 0) {
++    const bool comFlipped = (dpComTypecBefore & pind_const::kTypecVal) != 0;
++    if (comFlipped != flipped) {
++      p.orientationConflict = true;
++      p.allowed = false;
++    }
++  }
++  p.pulseDpBcr = false;
++  p.forceDpResetOvrd = false;
++  p.writeComPowerAndReset = false;
++  p.targetPhyMode = pind_const::kModePinD;
++  p.fallbackPhyMode = pind_const::kModeDp;
++  return p;
++}
++
++// Live Pin D session state across USB3 bring-up, steady-state Pin D, SS->UTMI fallback, and DP2-pinned teardown.
++struct QmpPinDState {
++  bool usb3Requested = false;
++  bool usb3Locked = false;
++  bool ssFallbackToUtmi = false;
++  bool dp2Pinned = false;
++  bool sharedCom = false;
++  bool dpBcrSkipped = false;
++  bool dp2Preserved = false;
++  uint32_t dpComModeAtEntry = 0;
++  uint32_t dpComModeNow = 0;
++
++  constexpr bool canResetDpCommon() const { return !dp2Pinned && !sharedCom; }
++
++  constexpr void onEnter(const QmpPinDPlan &plan, uint32_t comModeBefore)
++  {
++    usb3Requested = plan.allowed;
++    usb3Locked = false;
++    ssFallbackToUtmi = false;
++    dp2Pinned = plan.dpActive;
++    sharedCom = plan.pinDRequested;
++    dpBcrSkipped = !plan.pulseDpBcr;
++    dp2Preserved = plan.dpActive;
++    dpComModeAtEntry = comModeBefore & pind_const::kModePinD;
++    dpComModeNow = plan.targetPhyMode;
++  }
++
++  constexpr void onLockOutcome(bool locked, bool fallbackVerified, uint32_t leaseWord, uint32_t comModeReadback)
++  {
++    usb3Locked = locked;
++    ssFallbackToUtmi = !locked && fallbackVerified;
++    dp2Pinned = (leaseWord & pind_const::kLeaseDp) != 0 && ((leaseWord & pind_const::kLeaseUsb3Mask) != 0 || sharedCom);
++    dp2Preserved = dp2Pinned ? ((comModeReadback & pind_const::kModeDp) != 0) : false;
++    dpComModeNow = comModeReadback & pind_const::kModePinD;
++  }
++
++  constexpr void onLeaseUpdate(uint32_t leaseWord, uint32_t comModeReadback)
++  {
++    const bool dpNow = (leaseWord & pind_const::kLeaseDp) != 0;
++    const bool usb3Now = (leaseWord & pind_const::kLeaseUsb3Mask) != 0;
++    dp2Pinned = dpNow && usb3Now;
++    sharedCom = dpNow && (usb3Now || ssFallbackToUtmi || ((comModeReadback & pind_const::kModePinD) == pind_const::kModePinD));
++    dpComModeNow = comModeReadback & pind_const::kModePinD;
++    if (dpNow) dp2Preserved = (comModeReadback & pind_const::kModeDp) != 0;
++  }
++};
++
++// Pin D teardown decision when USB host ends while DP2 may still be live.
++enum class PinDTeardownAction : uint8_t {
++  holdNotStopped = 0,            // xHCI stop unconfirmed: never touch QMP or reclaim controller
++  holdDp2PinsUsb3Route = 1,      // b7f996ae contract: DP pins USB3 route, defer device reclaim until DP lets go
++  parkUsb3PcsKeepDp2Alive = 2,   // Shut down only USB3 PCS + PIPE->TCXO + UTMI + SS_DISABLE + DP_COM_PHY_MODE=0x2
++  fullQmpDown = 3,               // Safe for normal full QMP power-down + device reclaim
++};
++
++constexpr PinDTeardownAction decidePinDTeardown(bool xhciStopped, uint32_t leaseWord, bool usb3Running, bool keepDp2AliveOnPark)
++{
++  if (!xhciStopped) return PinDTeardownAction::holdNotStopped;
++  const bool dpInLease = (leaseWord & pind_const::kLeaseDp) != 0;
++  const bool usb3InLease = (leaseWord & pind_const::kLeaseUsb3Mask) != 0;
++  if (dpInLease && (usb3InLease || usb3Running)) {
++    return keepDp2AliveOnPark ? PinDTeardownAction::parkUsb3PcsKeepDp2Alive : PinDTeardownAction::holdDp2PinsUsb3Route;
++  }
++  return PinDTeardownAction::fullQmpDown;
++}
++
++// SM8750 DWC3 host quirks for USB2 HS hubs/HID/DAC and USB3 SS hubs/MSC/NVMe enclosures.
++struct Dwc3HostQuirks {
++  bool disU2Susphy = true;       // snps,dis_u2_susphy_quirk (GUSB2PHYCFG bit 6 = 0)
++  bool disEnblslpm = true;       // snps,dis_enblslpm_quirk (GUSB2PHYCFG bit 8 = 0)
++  bool disU3Susphy = true;       // GUSB3PIPECTL bit 17 = 0
++  bool uxExitInPx = true;        // DWC3_GUSB3PIPECTL_UX_EXIT_IN_PX (bit 27 = 1; safe U1/U2/U3 LFPS exit on QMP v8)
++  bool disRxDetInP3 = true;      // DWC3_GUSB3PIPECTL_DISRXDETINP3 (bit 28 = 1; prevents P3 RxDetect stalls)
++  bool hstInAutoRetry = true;    // GUCTL.HSTINAUTORETRY (bit 14 = 1; resilient HS/SS IN retries)
++  bool dsblClkGtng = false;      // GCTL.DSBLCLKGTNG (bit 0; opt-in diagnostic only)
++};
++
++constexpr uint32_t applyGusb2PhyCfgQuirks(uint32_t before, const Dwc3HostQuirks &q)
++{
++  uint32_t clear = 0;
++  if (q.disU2Susphy) clear |= pind_const::kGusb2SusphyBit;
++  if (q.disEnblslpm) clear |= pind_const::kGusb2EnblslpmBit;
++  return before & ~clear;
++}
++
++constexpr uint32_t applyGusb3PipeCtlQuirks(uint32_t before, const Dwc3HostQuirks &q)
++{
++  uint32_t v = before;
++  if (q.disU3Susphy) v &= ~pind_const::kGusb3SusphyBit;
++  if (q.uxExitInPx) v |= pind_const::kGusb3UxExitPxBit;
++  if (q.disRxDetInP3) v |= pind_const::kGusb3DisRxDetP3Bit;
++  return v;
++}
++
++constexpr uint32_t applyGctlQuirks(uint32_t before, const Dwc3HostQuirks &q)
++{
++  return q.dsblClkGtng ? (before | pind_const::kGctlDsblClkGtngBit) : before;
++}
++
++constexpr uint32_t applyGuctlQuirks(uint32_t before, const Dwc3HostQuirks &q)
++{
++  return q.hstInAutoRetry ? (before | pind_const::kGuctlAutoRetryBit) : before;
++}
++
++// SM8750 PMIH0108 eUSB2 repeater TX/RX signal-integrity host tuning (0x51/0x54/0x56/0x57 -> 0f/01/03/05).
++// Preserves original firmware/device values per register and restores strictly with readback confirmation.
++class Eusb2RepeaterTune {
++ public:
++  static constexpr size_t kRegCount = 4;
++
++  bool pending() const
++  {
++    for (size_t i = 0; i < kRegCount; ++i)
++      if (dirty_[i]) return true;
++    return false;
++  }
++
++  template <class Bus> bool enter(bool enabled, Bus &bus)
++  {
++    if (!enabled) return true;
++    if (pending()) return false;
++    for (size_t i = 0; i < kRegCount; ++i) {
++      const auto &entry = pind_const::kHostRepeaterTune[i];
++      if (!bus.read(entry.reg, saved_[i])) {
++        restore(bus);
++        return false;
++      }
++      dirty_[i] = true;
++      if (saved_[i] == entry.hostValue) continue;
++      uint8_t actual = 0;
++      if (!bus.write(entry.reg, entry.hostValue) || !bus.read(entry.reg, actual) || actual != entry.hostValue) {
++        restore(bus);
++        return false;
++      }
++    }
++    return true;
++  }
++
++  template <class Bus> bool restore(Bus &bus)
++  {
++    bool allOk = true;
++    for (size_t i = kRegCount; i > 0; --i) {
++      const size_t idx = i - 1;
++      if (!dirty_[idx]) continue;
++      const uint8_t reg = pind_const::kHostRepeaterTune[idx].reg;
++      uint8_t current = 0;
++      if (!bus.read(reg, current)) {
++        allOk = false;
++        continue;
++      }
++      if (current != saved_[idx]) {
++        uint8_t actual = 0;
++        if (!bus.write(reg, saved_[idx]) || !bus.read(reg, actual) || actual != saved_[idx]) {
++          allOk = false;
++          continue;
++        }
++      }
++      dirty_[idx] = false;
++    }
++    return allOk;
++  }
++
++  uint8_t savedAt(size_t idx) const { return idx < kRegCount ? saved_[idx] : 0; }
++  bool dirtyAt(size_t idx) const { return idx < kRegCount ? dirty_[idx] : false; }
++
++ private:
++  uint8_t saved_[kRegCount] = {};
++  bool dirty_[kRegCount] = {};
++};
++
++}   // namespace pianousbhost
++#endif   // PIANO_USBHOST_PIN_D_POLICY_H
+diff --git a/package/PianoUsbHost/UsbHostSurvey.h b/package/PianoUsbHost/UsbHostSurvey.h
+index 030d23c..45637e6 100644
+--- a/package/PianoUsbHost/UsbHostSurvey.h
++++ b/package/PianoUsbHost/UsbHostSurvey.h
+@@ -142,7 +142,8 @@ inline bool utmiAsPipe(const Core &k)
+ // ------------------------------------------------------------------------------------------------------------------ xHCI
+ struct Protocol {
+   uint8_t major = 0, minor = 0, portOffset = 0, portCount = 0;
+-  uint32_t name = 0;   // "USB " = 0x20425355
++  uint32_t name = 0;     // "USB " = 0x20425355
++  uint32_t ports = 0;    // dword 2 whole: the port offset and count, protocol bits 27:16 (USB 2: HLC, BLC), PSIC 31:28
+ };
+ struct Xhci {
+   bool caps = false, sane = false, walked = false;
+@@ -224,6 +225,7 @@ template <class Load> Xhci surveyXhci(const Clocks &c, const Core &k, unsigned l
+       p.major = uint8_t(head >> 24);
+       p.name = load(kXhci + at + 4);
+       const uint32_t ports = load(kXhci + at + 8);
++      p.ports = ports;
+       p.portOffset = uint8_t(ports & 0xffu);
+       p.portCount = uint8_t((ports >> 8) & 0xffu);
+     }
+diff --git a/package/PianoUsbHost/UsbcDrSwapBroker.h b/package/PianoUsbHost/UsbcDrSwapBroker.h
+new file mode 100644
+index 0000000..676ff63
+--- /dev/null
++++ b/package/PianoUsbHost/UsbcDrSwapBroker.h
+@@ -0,0 +1,539 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* Copyright (c) 2026 Leo Zhang. */
++/* Stage C1 UCSI Data-Role Swap (DR-Swap) Broker for piano (SM8750, macOS 27.3).
++ *
++ * Architectural contract:
++ *   PianoPower owns the sole UCSI GLINK mailbox (owner 0x800b) whenever the charging policy is active
++ *   (fPolicyOn == 1). PianoUsbHost runs in read-only observation mode and PianoDwc3 owns COM4/COM5/COM6
++ *   in device mode until an eligible UFP/dock host loan begins. When a powered USB-C dock or hub powers
++ *   VBUS (we sink) and presents as DFP (partner == 1, data == 2), PianoPower's C1 broker emits a
++ *   bounded UCSI SET_UOR (0x09, connector 1, DFP bit 0x01 << 23) command ONLY when all safety gates hold:
++ *     1. drswap == 1 (machdep.piano_usbc.drswap) and dead-man timer not expired;
++ *     2. strict == 1 (machdep.piano_usbc.strict);
++ *     3. source == 0 (machdep.piano_usbc.source) AND ReverseVbus (SC8541) is NOT owning/sourcing VBUS
++ *        AND connector power direction is NOT sourcing (power != 1);
++ *     4. host != 0 (machdep.piano_usbc.host == 1 or 2) and USB2HOST is not held in this epoch;
++ *     5. connected partner is a powered DFP/dock role mismatch (valid && connected && power == sink (2)
++ *        && partner == DFP (1) / dock mismatch) in the current connector epoch;
++ *     6. not already swapped in this connection and not Held for this epoch (retry cap <= 2 per epoch).
++ *
++ *   On epoch change (detach, partner change, power swap, DSP generation reset, transport revoke) or
++ *   lease_s dead-man expiry, any in-flight or backed-off DR-swap is immediately cancelled/reset.
++ *
++ * Portable: no I/O, no locks, no allocation. Serialized by caller (PianoUsbcRelay.cpp under gLock).
++ */
++#ifndef PIANO_USBC_DRSWAP_BROKER_H
++#define PIANO_USBC_DRSWAP_BROKER_H
++
++#include <stdint.h>
++#if defined(__has_include) && __has_include("PianoUsbcArbiter.h")
++#include "PianoUsbcArbiter.h"
++#else
++#ifndef PIANO_USBC_ARBITER_H
++#define PIANO_USBC_ARBITER_H
++enum {
++    PIANO_USBC_FN_USB2HOST = 1u << 0,
++    PIANO_USBC_FN_DP = 1u << 1,
++    PIANO_USBC_SW_HOST = 0,
++    PIANO_USBC_SW_STRICT = 1,
++    PIANO_USBC_SW_SOURCE = 2,
++    PIANO_USBC_SW_DRSWAP = 3,
++    PIANO_USBC_SW_COUNT = 4
++};
++typedef struct {
++    uint64_t epoch;
++    uint32_t generation;
++    uint16_t dp_svid;
++    uint8_t valid, connected, partner, power, data, held, mux;
++} PianoUsbcPlan;
++typedef struct {
++    uint32_t set;
++    int32_t value[PIANO_USBC_SW_COUNT];
++    uint8_t expired;
++} PianoUsbcPolicy;
++#ifdef __cplusplus
++namespace pianousbc {
++inline int32_t policyGet(const PianoUsbcPolicy &p, unsigned sw, int32_t fallback)
++{
++    return sw < PIANO_USBC_SW_COUNT && ((p.set >> sw) & 1u) ? p.value[sw] : fallback;
++}
++}
++#endif
++#endif
++#endif
++
++#ifdef __cplusplus
++namespace pianousbc {
++
++/* UCSI SET_UOR (0x09) wire encoding per UCSI 1.2 / 2.0 and Ucsi.h */
++constexpr uint8_t kUcsiCmdSetUor = 0x09u;
++constexpr unsigned kUcsiConnectorPrimary = 1u;
++constexpr uint64_t kUcsiUorRoleDfpBit = 1ull << 23;     /* bit 0 of USB Operation Role [25:23] = DFP (host) */
++constexpr uint64_t kUcsiUorAcceptSwapsBit = 1ull << 25; /* keep 0: do not invite reverse swap after DFP */
++
++/* CCI status bits (UCSI mailbox offset 4) */
++constexpr uint32_t kUcsiCciNotSupported = 1u << 25;
++constexpr uint32_t kUcsiCciCancelComplete = 1u << 26;
++constexpr uint32_t kUcsiCciResetComplete = 1u << 27;
++constexpr uint32_t kUcsiCciBusy = 1u << 28;
++constexpr uint32_t kUcsiCciAckComplete = 1u << 29;
++constexpr uint32_t kUcsiCciError = 1u << 30;
++constexpr uint32_t kUcsiCciCommandComplete = 1u << 31;
++
++/* GET_ERROR_STATUS bmErrorInformation bits (Ucsi.h) */
++constexpr uint16_t kUcsiErrUnrecognizedCmd = 1u << 0;
++constexpr uint16_t kUcsiErrInvalidConnector = 1u << 1;
++constexpr uint16_t kUcsiErrInvalidArg = 1u << 2;
++constexpr uint16_t kUcsiErrIncompatiblePartner = 1u << 3;
++constexpr uint16_t kUcsiErrCcComm = 1u << 4;
++constexpr uint16_t kUcsiErrDeadBattery = 1u << 5;
++constexpr uint16_t kUcsiErrNegotiationFailed = 1u << 6;
++constexpr uint16_t kUcsiErrOvercurrent = 1u << 7;
++constexpr uint16_t kUcsiErrPartnerRejectedSwap = 1u << 9;
++constexpr uint16_t kUcsiErrHardReset = 1u << 10;
++constexpr uint16_t kUcsiErrPolicyConflict = 1u << 11;
++constexpr uint16_t kUcsiErrSwapRejected = 1u << 12;
++
++/* Plan status values stored in PianoUsbcPlan::drswap_state (keep compact for 1-byte field) */
++enum class DrSwapState : uint8_t {
++    Off = 0,
++    Armed = 1,
++    InFlight = 2,
++    Verifying = 3,
++    Swapped = 4,
++    Held = 5,
++};
++
++enum class DrSwapReason : uint8_t {
++    None = 0,
++    Disabled,
++    PolicyExpired,
++    StrictOff,
++    SourceConflict,
++    ReverseVbusActive,
++    HostOff,
++    NotConnected,
++    NotSink,
++    AlreadyHostOrUfp,
++    NonDataPartner,
++    UcsiNotReady,
++    FunctionHeld,
++    RetryCap,
++    Rejected,
++    NotSupported,
++    TimedOut,
++    EpochChanged,
++    VerifyTimeout,
++    Cancelled,
++};
++
++inline const char *drSwapStateName(DrSwapState s)
++{
++    switch (s) {
++        case DrSwapState::Off: return "off";
++        case DrSwapState::Armed: return "armed";
++        case DrSwapState::InFlight: return "in-flight";
++        case DrSwapState::Verifying: return "verifying";
++        case DrSwapState::Swapped: return "swapped";
++        case DrSwapState::Held: return "held";
++        default: return "?";
++    }
++}
++
++inline const char *drSwapReasonName(DrSwapReason r)
++{
++    switch (r) {
++        case DrSwapReason::None: return "none";
++        case DrSwapReason::Disabled: return "drswap-off";
++        case DrSwapReason::PolicyExpired: return "dead-man-expired";
++        case DrSwapReason::StrictOff: return "strict-off";
++        case DrSwapReason::SourceConflict: return "source-conflict";
++        case DrSwapReason::ReverseVbusActive: return "reverse-vbus-active";
++        case DrSwapReason::HostOff: return "host-off";
++        case DrSwapReason::NotConnected: return "not-connected";
++        case DrSwapReason::NotSink: return "not-sink";
++        case DrSwapReason::AlreadyHostOrUfp: return "already-ufp-or-host";
++        case DrSwapReason::NonDataPartner: return "non-dfp-partner";
++        case DrSwapReason::UcsiNotReady: return "ucsi-not-ready";
++        case DrSwapReason::FunctionHeld: return "usb2host-held";
++        case DrSwapReason::RetryCap: return "epoch-retry-cap";
++        case DrSwapReason::Rejected: return "swap-rejected";
++        case DrSwapReason::NotSupported: return "not-supported";
++        case DrSwapReason::TimedOut: return "timeout";
++        case DrSwapReason::EpochChanged: return "epoch-changed";
++        case DrSwapReason::VerifyTimeout: return "verify-timeout";
++        case DrSwapReason::Cancelled: return "cancelled";
++        default: return "?";
++    }
++}
++
++inline uint64_t makeSetUorDfpControl(unsigned connector = kUcsiConnectorPrimary, bool acceptSwaps = false)
++{
++    return uint64_t(kUcsiCmdSetUor) |
++           (uint64_t(connector & 0x7fu) << 16) |
++           kUcsiUorRoleDfpBit |
++           (acceptSwaps ? kUcsiUorAcceptSwapsBit : 0ull);
++}
++
++inline bool isPermanentUorError(uint16_t err)
++{
++    const uint16_t perm = kUcsiErrUnrecognizedCmd | kUcsiErrInvalidConnector | kUcsiErrInvalidArg |
++                          kUcsiErrIncompatiblePartner | kUcsiErrDeadBattery;
++    return (err & perm) != 0;
++}
++
++struct DrSwapInputs {
++    uint64_t nowMs = 0;
++    PianoUsbcPlan plan{};
++    PianoUsbcPolicy policy{};
++    bool ucsiReady = false;
++    bool reverseVbusActive = false; /* true when SC8541 reverse VBUS owns/blocks sink */
++    bool bootStrict = false;
++    bool bootSource = false;
++    bool bootHost = false;
++    bool bootDrSwap = false;
++    bool allowDockMismatch = true;
++};
++
++struct DrSwapCommand {
++    bool emit = false;
++    bool cancel = false;
++    uint64_t token = 0;
++    uint64_t epoch = 0;
++    uint32_t generation = 0;
++    uint64_t control = 0;
++};
++
++struct DrSwapCompletion {
++    uint64_t token = 0;
++    uint64_t epoch = 0;
++    uint32_t generation = 0;
++    uint32_t cci = 0;
++    uint16_t errorBits = 0;
++    bool timedOut = false;
++    bool cancelled = false;
++};
++
++class UsbcDrSwapBroker {
++ public:
++    static constexpr uint8_t kMaxAttemptsPerEpoch = 2u;
++    static constexpr uint32_t kDefaultDebounceMs = 100u;
++    static constexpr uint32_t kCommandTimeoutMs = 5000u;
++    static constexpr uint32_t kBackoffBaseMs = 1000u;
++    static constexpr uint32_t kVerifyTimeoutMs = 2500u;
++
++    explicit UsbcDrSwapBroker(uint32_t debounceMs = kDefaultDebounceMs) : debounceMs_(debounceMs) {}
++
++    void setDebounceMs(uint32_t ms) { debounceMs_ = ms; }
++
++    DrSwapState state() const { return state_; }
++    DrSwapReason reason() const { return lastReason_; }
++    uint64_t epoch() const { return epoch_; }
++    uint32_t generation() const { return generation_; }
++    uint8_t epochAttempts() const { return epochAttempts_; }
++    uint32_t totalAttempts() const { return totalAttempts_; }
++    uint32_t totalSuccesses() const { return totalSuccesses_; }
++    uint32_t totalCancellations() const { return totalCancellations_; }
++    uint16_t lastError() const { return lastError_; }
++    uint64_t activeToken() const { return activeToken_; }
++    bool swappedThisConnection() const { return swappedThisConnection_; }
++
++    uint64_t nextDeadlineMs() const
++    {
++        if (state_ == DrSwapState::Armed) return backoffUntilMs_;
++        if (state_ == DrSwapState::InFlight) return inFlightSinceMs_ + kCommandTimeoutMs;
++        if (state_ == DrSwapState::Verifying) return verifyUntilMs_;
++        return 0;
++    }
++
++    void reset()
++    {
++        *this = UsbcDrSwapBroker(debounceMs_);
++    }
++
++    DrSwapCommand step(const DrSwapInputs &in)
++    {
++        DrSwapCommand out;
++        lastNowMs_ = in.nowMs;
++
++        // 1. Handle connector epoch or UCSI owner generation transitions first.
++        if (in.plan.epoch != epoch_ || in.plan.generation != generation_) {
++            const bool sameGen = in.plan.generation && in.plan.generation == generation_;
++            const bool transitionToHost = sameGen && in.plan.valid && in.plan.connected &&
++                                          in.plan.power == 2 &&
++                                          (in.plan.partner == 2 || in.plan.partner == 4 || in.plan.data == 1);
++            if ((state_ == DrSwapState::Verifying || state_ == DrSwapState::InFlight) && transitionToHost) {
++                swappedThisConnection_ = true;
++                ++totalSuccesses_;
++                lastReason_ = DrSwapReason::None;
++                state_ = DrSwapState::Swapped;
++                activeToken_ = 0;
++            } else {
++                if (state_ == DrSwapState::InFlight || state_ == DrSwapState::Armed || state_ == DrSwapState::Verifying) {
++                    if (state_ == DrSwapState::InFlight) {
++                        out.cancel = true;
++                        out.token = activeToken_;
++                        out.epoch = epoch_;
++                        out.generation = generation_;
++                    }
++                    ++totalCancellations_;
++                }
++                if (in.plan.generation != generation_ || !in.plan.valid || !in.plan.connected) {
++                    swappedThisConnection_ = false;
++                }
++                state_ = swappedThisConnection_ ? DrSwapState::Swapped : DrSwapState::Off;
++                lastReason_ = DrSwapReason::EpochChanged;
++                activeToken_ = 0;
++            }
++            epoch_ = in.plan.epoch;
++            generation_ = in.plan.generation;
++            epochAttempts_ = 0;
++            lastError_ = 0;
++            backoffUntilMs_ = 0;
++            inFlightSinceMs_ = 0;
++            verifyUntilMs_ = 0;
++            armedSinceMs_ = 0;
++            if (out.cancel) {
++                return out;
++            }
++        }
++
++        // 2. Evaluate policy switches (dead-man expiry clears function switches).
++        const bool drswapOn = !in.policy.expired &&
++                              policyGet(in.policy, PIANO_USBC_SW_DRSWAP, in.bootDrSwap ? 1 : 0) != 0;
++        const bool strictOn = policyGet(in.policy, PIANO_USBC_SW_STRICT, in.bootStrict ? 1 : 0) != 0;
++        const int32_t sourceSw = policyGet(in.policy, PIANO_USBC_SW_SOURCE, in.bootSource ? 1 : 0);
++        const int32_t hostSw = policyGet(in.policy, PIANO_USBC_SW_HOST, in.bootHost ? 1 : 0);
++
++        if (in.policy.expired) {
++            return cancelToIdle(out, DrSwapReason::PolicyExpired, false);
++        }
++        if (!drswapOn) {
++            return cancelToIdle(out, DrSwapReason::Disabled, false);
++        }
++        if (!strictOn) {
++            return cancelToIdle(out, DrSwapReason::StrictOff, false);
++        }
++        if (sourceSw != 0 || in.plan.power == 1) {
++            return cancelToIdle(out, DrSwapReason::SourceConflict, false);
++        }
++        if (in.reverseVbusActive) {
++            return cancelToIdle(out, DrSwapReason::ReverseVbusActive, false);
++        }
++        if (hostSw == 0) {
++            return cancelToIdle(out, DrSwapReason::HostOff, false);
++        }
++        if ((in.plan.held & PIANO_USBC_FN_USB2HOST) != 0) {
++            return cancelToIdle(out, DrSwapReason::FunctionHeld, false);
++        }
++        if (!in.ucsiReady || !in.plan.valid || !in.plan.generation || !in.plan.epoch) {
++            return cancelToIdle(out, DrSwapReason::UcsiNotReady, false);
++        }
++        if (!in.plan.connected) {
++            swappedThisConnection_ = false;
++            return cancelToIdle(out, DrSwapReason::NotConnected, false);
++        }
++        if (in.plan.power != 2) {
++            return cancelToIdle(out, DrSwapReason::NotSink, false);
++        }
++
++        // Already in UFP partner / host data role: no swap needed.
++        if (in.plan.partner == 2 || in.plan.partner == 4 || in.plan.data == 1) {
++            if (state_ == DrSwapState::InFlight || state_ == DrSwapState::Verifying) {
++                swappedThisConnection_ = true;
++                ++totalSuccesses_;
++                activeToken_ = 0;
++            }
++            if (swappedThisConnection_) {
++                state_ = DrSwapState::Swapped;
++                lastReason_ = DrSwapReason::None;
++                return out;
++            }
++            return cancelToIdle(out, DrSwapReason::AlreadyHostOrUfp, false);
++        }
++
++        // Only trigger on sink + DFP partner (or dock role mismatch with data == 2).
++        const bool dockMismatch = in.allowDockMismatch &&
++                                  (in.plan.dp_svid || in.plan.mux == 2 || in.plan.mux == 3) &&
++                                  in.plan.data == 2;
++        const bool dfpPartner = (in.plan.partner == 1) && (in.plan.data == 2 || in.plan.data == 0);
++        if (!dfpPartner && !dockMismatch) {
++            return cancelToIdle(out, DrSwapReason::NonDataPartner, false);
++        }
++
++        // 3. Respect swapped / held / per-epoch retry cap.
++        if (swappedThisConnection_) {
++            state_ = DrSwapState::Swapped;
++            lastReason_ = DrSwapReason::None;
++            return out;
++        }
++        if (state_ == DrSwapState::Held) {
++            return out;
++        }
++        if (epochAttempts_ >= kMaxAttemptsPerEpoch) {
++            state_ = DrSwapState::Held;
++            lastReason_ = DrSwapReason::RetryCap;
++            return out;
++        }
++
++        // 4. Advance active in-flight or verifying timers.
++        if (state_ == DrSwapState::InFlight) {
++            if (in.nowMs >= inFlightSinceMs_ && in.nowMs - inFlightSinceMs_ >= kCommandTimeoutMs) {
++                out.cancel = true;
++                out.token = activeToken_;
++                out.epoch = epoch_;
++                out.generation = generation_;
++                activeToken_ = 0;
++                lastReason_ = DrSwapReason::TimedOut;
++                if (epochAttempts_ >= kMaxAttemptsPerEpoch) {
++                    state_ = DrSwapState::Held;
++                } else {
++                    state_ = DrSwapState::Armed;
++                    backoffUntilMs_ = in.nowMs + uint64_t(kBackoffBaseMs) * epochAttempts_;
++                }
++            }
++            return out;
++        }
++        if (state_ == DrSwapState::Verifying) {
++            if (in.nowMs >= verifyUntilMs_) {
++                lastReason_ = DrSwapReason::VerifyTimeout;
++                if (epochAttempts_ >= kMaxAttemptsPerEpoch) {
++                    state_ = DrSwapState::Held;
++                } else {
++                    state_ = DrSwapState::Armed;
++                    backoffUntilMs_ = in.nowMs + uint64_t(kBackoffBaseMs) * epochAttempts_;
++                }
++            }
++            return out;
++        }
++
++        // 5. Arm and emit bounded SET_UOR command.
++        if (state_ == DrSwapState::Off) {
++            state_ = DrSwapState::Armed;
++            armedSinceMs_ = in.nowMs;
++            lastReason_ = DrSwapReason::None;
++            const uint64_t debounced = in.nowMs + debounceMs_;
++            if (backoffUntilMs_ < debounced) backoffUntilMs_ = debounced;
++        }
++        if (state_ == DrSwapState::Armed && in.nowMs >= backoffUntilMs_) {
++            ++epochAttempts_;
++            ++totalAttempts_;
++            activeToken_ = ++nextToken_;
++            inFlightSinceMs_ = in.nowMs;
++            state_ = DrSwapState::InFlight;
++            lastReason_ = DrSwapReason::None;
++            out.emit = true;
++            out.token = activeToken_;
++            out.epoch = epoch_;
++            out.generation = generation_;
++            out.control = makeSetUorDfpControl(kUcsiConnectorPrimary, false);
++        }
++        return out;
++    }
++
++    void complete(const DrSwapCompletion &c, uint64_t nowMs)
++    {
++        lastNowMs_ = nowMs;
++        if (state_ != DrSwapState::InFlight || c.token == 0 || c.token != activeToken_ ||
++            c.epoch != epoch_ || c.generation != generation_) {
++            return; // Ignore stale completion from cancelled/old epoch.
++        }
++        activeToken_ = 0;
++        if (c.cancelled) {
++            state_ = DrSwapState::Off;
++            lastReason_ = DrSwapReason::Cancelled;
++            ++totalCancellations_;
++            return;
++        }
++        if (c.timedOut) {
++            lastReason_ = DrSwapReason::TimedOut;
++            if (epochAttempts_ >= kMaxAttemptsPerEpoch) {
++                state_ = DrSwapState::Held;
++            } else {
++                state_ = DrSwapState::Armed;
++                backoffUntilMs_ = nowMs + uint64_t(kBackoffBaseMs) * epochAttempts_;
++            }
++            return;
++        }
++        if (!(c.cci & kUcsiCciCommandComplete)) {
++            lastReason_ = DrSwapReason::Rejected;
++            if (epochAttempts_ >= kMaxAttemptsPerEpoch) {
++                state_ = DrSwapState::Held;
++            } else {
++                state_ = DrSwapState::Armed;
++                backoffUntilMs_ = nowMs + uint64_t(kBackoffBaseMs) * epochAttempts_;
++            }
++            return;
++        }
++        if (c.cci & kUcsiCciNotSupported) {
++            state_ = DrSwapState::Held;
++            lastReason_ = DrSwapReason::NotSupported;
++            lastError_ = 0;
++            return;
++        }
++        if (c.cci & kUcsiCciError) {
++            lastError_ = c.errorBits;
++            if (isPermanentUorError(c.errorBits) || epochAttempts_ >= kMaxAttemptsPerEpoch) {
++                state_ = DrSwapState::Held;
++                lastReason_ = isPermanentUorError(c.errorBits) ? DrSwapReason::Rejected : DrSwapReason::RetryCap;
++            } else {
++                state_ = DrSwapState::Armed;
++                lastReason_ = DrSwapReason::Rejected;
++                backoffUntilMs_ = nowMs + uint64_t(kBackoffBaseMs) * epochAttempts_;
++            }
++            return;
++        }
++        // Clean COMMAND_COMPLETE: await GET_CONNECTOR_STATUS / epoch bump confirming UFP role.
++        state_ = DrSwapState::Verifying;
++        verifyUntilMs_ = nowMs + kVerifyTimeoutMs;
++        lastError_ = 0;
++        lastReason_ = DrSwapReason::None;
++    }
++
++ private:
++    DrSwapCommand cancelToIdle(DrSwapCommand &out, DrSwapReason why, bool preserveHeld)
++    {
++        if (state_ == DrSwapState::InFlight) {
++            out.cancel = true;
++            out.token = activeToken_;
++            out.epoch = epoch_;
++            out.generation = generation_;
++            activeToken_ = 0;
++            ++totalCancellations_;
++        } else if (state_ == DrSwapState::Armed || state_ == DrSwapState::Verifying) {
++            ++totalCancellations_;
++        }
++        if (!(preserveHeld && state_ == DrSwapState::Held)) {
++            state_ = DrSwapState::Off;
++        }
++        backoffUntilMs_ = 0;
++        inFlightSinceMs_ = 0;
++        verifyUntilMs_ = 0;
++        armedSinceMs_ = 0;
++        lastReason_ = why;
++        return out;
++    }
++
++    uint32_t debounceMs_ = kDefaultDebounceMs;
++    DrSwapState state_ = DrSwapState::Off;
++    DrSwapReason lastReason_ = DrSwapReason::None;
++    uint64_t epoch_ = 0;
++    uint32_t generation_ = 0;
++    uint8_t epochAttempts_ = 0;
++    uint32_t totalAttempts_ = 0;
++    uint32_t totalSuccesses_ = 0;
++    uint32_t totalCancellations_ = 0;
++    uint16_t lastError_ = 0;
++    uint64_t nextToken_ = 0;
++    uint64_t activeToken_ = 0;
++    uint64_t armedSinceMs_ = 0;
++    uint64_t backoffUntilMs_ = 0;
++    uint64_t inFlightSinceMs_ = 0;
++    uint64_t verifyUntilMs_ = 0;
++    uint64_t lastNowMs_ = 0;
++    bool swappedThisConnection_ = false;
++};
++
++} // namespace pianousbc
++#endif
++#endif
+diff --git a/package/PianoUsbHost/XhciHost.h b/package/PianoUsbHost/XhciHost.h
+index 5124ff8..9fa57e4 100644
+--- a/package/PianoUsbHost/XhciHost.h
++++ b/package/PianoUsbHost/XhciHost.h
+@@ -76,6 +76,11 @@ inline bool needsGctlSoftReset(uint32_t gsnpsid, uint32_t gversion)
+   const uint32_t ip = gsnpsid >> 16;
+   return ip == kIpDwc3 || (ip == kIpDwc31 && gversion < kDwc31Version190a);
+ }
++// GCTL.DSBLCLKGTNG while the core is a host: Linux's rule for DWC_usb31 2.00a (STAR 4846132, UsbHostHw.h).
++inline bool needsClockGatingOff(uint32_t gsnpsid, uint32_t gversion)
++{
++  return gsnpsid >> 16 == kIpDwc31 && gversion == kDwc31Version200a;
++}
+ inline bool knownIp(uint32_t gsnpsid)
+ {
+   const uint32_t ip = gsnpsid >> 16;
+@@ -83,7 +88,7 @@ inline bool knownIp(uint32_t gsnpsid)
+ }
+ 
+ struct CoreWords {
+-  uint32_t gctl = 0, gsts = 0, guctl = 0, gusb2 = 0, gusb3 = 0, gevntsiz = 0, dctl = 0, dsts = 0, qsGeneral = 0, qsHs = 0, qsSs = 0;
++  uint32_t gctl = 0, gsts = 0, guctl = 0, guctl1 = 0, gusb2 = 0, gusb3 = 0, gevntsiz = 0, dctl = 0, dsts = 0, qsGeneral = 0, qsHs = 0, qsSs = 0;
+ };
+ template <class Hal> CoreWords readCoreWords(Hal &h)
+ {
+@@ -92,6 +97,7 @@ template <class Hal> CoreWords readCoreWords(Hal &h)
+   w.gctl = h.rd(kDwc3 + kGctl);
+   w.gsts = h.rd(kDwc3 + kGsts);
+   w.guctl = h.rd(kDwc3 + kGuctl);
++  w.guctl1 = h.rd(kDwc3 + kGuctl1);
+   w.gusb2 = h.rd(kDwc3 + kGusb2PhyCfg);
+   w.gusb3 = h.rd(kDwc3 + kGusb3PipeCtl);
+   w.gevntsiz = h.rd(kDwc3 + kGevntSiz);
+@@ -109,7 +115,7 @@ struct SwitchResult {
+   const char *why = "";
+   uint32_t gsnpsid = 0, gversion = 0;
+   CoreWords found, now;
+-  bool wasRunning = false, devHalted = false, csftrst = false, gctlReset = false, hostMode = false;
++  bool wasRunning = false, devHalted = false, csftrst = false, gctlReset = false, hostMode = false, clockGatingOff = false;
+   bool ssOverrideCleared = false, hsOverrideCleared = false, utmiSelected = false, utmiPartial = false;
+   uint32_t haltUs = 0, csftrstUs = 0, curmodUs = 0;
+   unsigned stores = 0, glueStores = 0;
+@@ -217,8 +223,11 @@ template <class Hal> SwitchResult hostSwitch(Hal &h, const HostPolicy &policy)
+   }
+   wr(kGusb2PhyCfg, rd(kGusb2PhyCfg) & ~(kGusb2PhySusphy | kGusb2PhyEnblslpm));
+   wr(kGusb3PipeCtl, rd(kGusb3PipeCtl) & ~kGusb3PipeSusphy);
+-  wr(kGctl, (rd(kGctl) & ~kGctlPrtcapMask) | kPrtcapHost << kGctlPrtcapShift);
++  const uint32_t gating = needsClockGatingOff(r.gsnpsid, r.gversion) ? kGctlDsblClkGtng : 0;
++  r.clockGatingOff = gating && !(rd(kGctl) & kGctlDsblClkGtng);
++  wr(kGctl, (rd(kGctl) & ~kGctlPrtcapMask) | kPrtcapHost << kGctlPrtcapShift | gating);
+   if (policy.autoRetry) wr(kGuctl, rd(kGuctl) | kGuctlHstInAutoRetry);
++  wr(kGuctl1, rd(kGuctl1) | kGuctl1ResumeOpmodeHsHost);
+   r.hostMode = waitBits(h, kDwc3 + kGsts, kGstsCurmodMask, 1, 10000, 100, &r.curmodUs);
+   r.now = readCoreWords(h);
+   if (prtcap(r.now.gctl) != kPrtcapHost) {
+@@ -275,6 +284,8 @@ template <class Hal> BackResult backToDevice(Hal &h, const SwitchResult &sw, con
+   wr(kGusb2PhyCfg, sw.found.gusb2);
+   wr(kGusb3PipeCtl, sw.found.gusb3);
+   wr(kGuctl, sw.found.guctl);
++  wr(kGuctl1, sw.found.guctl1);
++  if (sw.clockGatingOff) wr(kGctl, rd(kGctl) & ~kGctlDsblClkGtng);
+   if (prtcap(rd(kGctl)) != kPrtcapDevice || !waitBits(h, kDwc3 + kGsts, kGstsCurmodMask, 0, 10000, 100, nullptr)) {
+     b.why = "GCTL.PRTCAPDIR or GSTS.CURMOD does not read the device role";
+     b.now = readCoreWords(h);
+diff --git a/package/PianoUsbHost/XhciPeripheralPower.h b/package/PianoUsbHost/XhciPeripheralPower.h
+new file mode 100644
+index 0000000..2d21769
+--- /dev/null
++++ b/package/PianoUsbHost/XhciPeripheralPower.h
+@@ -0,0 +1,258 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Apple IOUSBHostFamily / AppleUSBXHCI nub power budgeting, peripheral enumeration readiness (hubs, HID, USB Audio DAC,
++// USB3 MSC/NVMe), IRQ latency vs GIC SPI 133 policy, SMMU 0x40 DMA validation, and 427-slot A2 vtable ABI invariants
++// for Xiaomi Pad 8 Pro (piano, SM8750). Pure freestanding C++ for both PianoUsbHost/PianoXhciHost and host tests.
++#pragma once
++#ifndef PIANO_XHCI_PERIPHERAL_POWER_H
++#define PIANO_XHCI_PERIPHERAL_POWER_H
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianousbhost {
++
++// ------------------------------------------------------------------------------------ Apple nub power budget policy
++// Sources powering downstream USB devices attached to piano's single Type-C port:
++//   otgReverseBoost   : tablet SC8541 reverse 5V boost (vbus == 1, hardware capped 500/900/1500 mA)
++//   selfPoweredDock   : dock / monitor supplies external PD VBUS while we host (vbus == 0, externalPower or Rp >= 1.5 A)
++//   busPoweredSinkHost: UFP dock / sink-host fallback without confirmed PD wall supply (vbus == 0, sinkHost)
++//   diagnostic        : level-6 probe/diagnostic mode without negotiated VBUS witness
++enum class UsbPowerSource : uint8_t {
++  otgReverseBoost = 0,
++  selfPoweredDock = 1,
++  busPoweredSinkHost = 2,
++  diagnostic = 3,
++};
++
++struct UsbPowerInputs {
++  int vbusDirection = 1;         // +1 source (SC8541 OTG), 0 sink (dock powers bus), -1 unknown
++  bool sinkHost = false;         // PD/dock host while sinking VBUS
++  bool superSpeedActive = true;  // QMP SuperSpeed active (false = UTMI HS-only)
++  uint16_t pdPartnerSourceMa = 0;// Type-C Rp / PD contract current (e.g. 500, 900, 1500, 3000)
++  uint16_t sc8541LimitMa = 1500; // Hardware SC8541 OTG 5V boost limit on piano ([500..1500] mA)
++  bool externalPowerPresent = false;
++  bool diagnostic = false;
++};
++
++struct NubPowerProfile {
++  UsbPowerSource source = UsbPowerSource::otgReverseBoost;
++  uint32_t currentAvailableMa = 900;      // "AAPL,current-available" (32-bit OSNumber)
++  uint32_t currentExtraMa = 600;          // "AAPL,current-extra" (32-bit OSNumber)
++  uint32_t maxCurrentPerPortMa = 1500;    // "AAPL,max-port-current" (32-bit OSNumber)
++  uint32_t sleepCurrentAvailableMa = 0;   // "AAPL,current-available-in-sleep" / "AAPL,current-in-sleep"
++  uint32_t sleepMaxPortCurrentMa = 0;     // "AAPL,max-port-current-in-sleep"
++  bool builtIn = false;                   // "built-in" 1-byte OSData {0} for removable Type-C root port
++  bool disableU1Init = true;              // "u1-init-disable" (proven on QcomDwc3/SM8550+ hubs & DACs)
++  bool disableU2Init = true;              // "u2-init-disable" (prevents aggressive U2 sleep drops)
++
++  constexpr uint32_t totalPoolMa() const { return currentAvailableMa + currentExtraMa; }
++  constexpr bool admitsDrawMa(uint32_t requestedMa) const
++  {
++    const uint32_t pool = totalPoolMa();
++    return requestedMa <= maxCurrentPerPortMa && requestedMa <= pool;
++  }
++};
++
++constexpr uint32_t clampU32(uint32_t v, uint32_t lo, uint32_t hi)
++{
++  return v < lo ? lo : (v > hi ? hi : v);
++}
++
++constexpr NubPowerProfile selectNubPowerProfile(const UsbPowerInputs &in)
++{
++  NubPowerProfile out;
++  out.sleepCurrentAvailableMa = 0;   // OTG/host loan retires cleanly on sleep via LoanEnd::suspend
++  out.sleepMaxPortCurrentMa = 0;
++  out.builtIn = false;               // external Type-C port, never soldered fixed internal hub
++  out.disableU1Init = true;
++  out.disableU2Init = true;
++
++  if (in.diagnostic || in.vbusDirection < 0) {
++    out.source = UsbPowerSource::diagnostic;
++    out.currentAvailableMa = in.superSpeedActive ? 900u : 500u;
++    out.currentExtraMa = 0u;
++    out.maxCurrentPerPortMa = out.currentAvailableMa;
++    return out;
++  }
++
++  if (in.vbusDirection == 1) {
++    // SC8541 reverse 5V boost OTG source: support standard 500/900/1500 mA tiers safely under SC8541 budget.
++    out.source = UsbPowerSource::otgReverseBoost;
++    const uint32_t cap = clampU32(in.sc8541LimitMa, 500u, 1500u);
++    const uint32_t baseWanted = in.superSpeedActive ? 900u : 500u;
++    out.currentAvailableMa = baseWanted <= cap ? baseWanted : cap;
++    out.currentExtraMa = cap - out.currentAvailableMa;
++    out.maxCurrentPerPortMa = cap;
++    return out;
++  }
++
++  // vbusDirection == 0: we sink VBUS (USB-C PD dock / hub / monitor supplying bus power).
++  if (in.externalPowerPresent || in.pdPartnerSourceMa >= 1500u) {
++    out.source = UsbPowerSource::selfPoweredDock;
++    const uint32_t ceiling = in.pdPartnerSourceMa >= 3000u ? 3000u : 2100u;
++    out.currentAvailableMa = in.superSpeedActive ? 1500u : 900u;
++    out.currentExtraMa = ceiling - out.currentAvailableMa;
++    out.maxCurrentPerPortMa = ceiling;
++    return out;
++  }
++
++  out.source = UsbPowerSource::busPoweredSinkHost;
++  out.currentAvailableMa = in.superSpeedActive ? 900u : 500u;
++  out.currentExtraMa = in.sinkHost ? (1500u - out.currentAvailableMa) : 0u;
++  out.maxCurrentPerPortMa = in.sinkHost ? 1500u : out.currentAvailableMa;
++  return out;
++}
++
++// ----------------------------------------------------------------------------- Peripheral & dock enumeration modeling
++enum class PeripheralKind : uint8_t {
++  hidKeyboardMouse = 0,
++  usb2AudioDac = 1,
++  usb3MassStorage = 2,
++  usb3NvmeEnclosure = 3,
++  usbHubSelfPowered = 4,
++  usbHubBusPowered = 5,
++};
++
++struct PeripheralRequest {
++  PeripheralKind kind = PeripheralKind::hidKeyboardMouse;
++  uint16_t bMaxPowerMa = 100;    // bMaxPower decoded in mA (USB2: *2 mA, USB3: *8 mA)
++  bool requiresSuperSpeed = false;
++  bool requiresIsoch = false;
++  bool selfPowered = false;
++};
++
++struct PeripheralAdmission {
++  bool admitted = false;
++  bool needsPoweredDock = false;
++  bool needsSuperSpeed = false;
++  bool irqSafeForIsoch = true;
++  uint32_t remainingPoolMa = 0;
++  const char *reason = "ok";
++};
++
++constexpr PeripheralAdmission evaluatePeripheralAdmission(const NubPowerProfile &power,
++                                                          uint32_t alreadyAllocatedMa,
++                                                          bool superSpeedLinkUp,
++                                                          bool spi133Active,
++                                                          const PeripheralRequest &req)
++{
++  PeripheralAdmission a;
++  if (req.requiresSuperSpeed && !superSpeedLinkUp) {
++    a.needsSuperSpeed = true;
++    a.reason = "super-speed link unavailable (running on UTMI USB2)";
++    a.remainingPoolMa = power.totalPoolMa() > alreadyAllocatedMa ? (power.totalPoolMa() - alreadyAllocatedMa) : 0u;
++    return a;
++  }
++  a.irqSafeForIsoch = !req.requiresIsoch || spi133Active;
++  const uint32_t addedDraw = req.selfPowered ? 100u : uint32_t(req.bMaxPowerMa);
++  const uint32_t pool = power.totalPoolMa();
++  const uint32_t nextTotal = alreadyAllocatedMa + addedDraw;
++  if (addedDraw > power.maxCurrentPerPortMa || nextTotal > pool) {
++    a.needsPoweredDock = (power.source == UsbPowerSource::otgReverseBoost);
++    a.remainingPoolMa = pool > alreadyAllocatedMa ? (pool - alreadyAllocatedMa) : 0u;
++    a.reason = "requested bus current exceeds nub AAPL power pool";
++    return a;
++  }
++  a.admitted = true;
++  a.remainingPoolMa = pool - nextTotal;
++  return a;
++}
++
++// ------------------------------------------------------------------------------- NubIrqGate SPI 133 vs 1 kHz poll tradeoffs
++struct IrqDeliveryAnalysis {
++  bool spi133Attached = false;
++  bool polled1Khz = false;
++  bool stormTripped = false;
++  uint32_t worstCaseLatencyUs = 1000;
++  uint32_t maxCompletionsPerSec = 1000;
++  bool isochAudioSafe = false;
++  bool bulkThroughputOptimal = false;
++};
++
++constexpr IrqDeliveryAnalysis analyzeIrqDelivery(bool lineUp, bool lineTripped, bool polledFallback)
++{
++  IrqDeliveryAnalysis out;
++  out.stormTripped = lineTripped;
++  out.spi133Attached = lineUp && !lineTripped && !polledFallback;
++  out.polled1Khz = polledFallback || !out.spi133Attached;
++  if (out.spi133Attached) {
++    out.worstCaseLatencyUs = 25u;      // GICv3 level SPI 133 direct primary filter + workloop wake
++    out.maxCompletionsPerSec = 100000u;
++    out.isochAudioSafe = true;         // keeps up with 125 us USB2 HS / 1 ms FS isochronous frames
++    out.bulkThroughputOptimal = true;  // immediate ERDP/EINT completions for USB3 UASP/BOT MSC
++  } else {
++    out.worstCaseLatencyUs = 1000u;    // 1 ms IOSleep(1) poll loop: spans 8 HS microframes
++    out.maxCompletionsPerSec = 1000u;
++    out.isochAudioSafe = false;        // microframe buffer underrun risk on USB2 HS Audio DACs
++    out.bulkThroughputOptimal = false; // caps synchronous IOPS to 1000 doorbells/sec
++  }
++  return out;
++}
++
++// ----------------------------------------------------------------------- SMMU 0x40 64-bit DMA & TRB / DCBAA bounds check
++namespace dma_bounds {
++constexpr uint64_t kSmmuIdentityBase = 0x0000000080000000ull;    // 2 GiB (SmmuIdentity.h)
++constexpr uint64_t kSmmuIdentityLimit = 0x0000001000000000ull;   // 64 GiB (T0SZ=28, 1 GiB blocks 2..63)
++constexpr uint64_t kDcbaaAlign = 64u;
++constexpr uint64_t kErstbaAlign = 64u;
++constexpr uint64_t kRingTrbAlign = 16u;
++}   // namespace dma_bounds
++
++constexpr bool isAligned64(uint64_t addr, uint64_t align)
++{
++  return align != 0 && (addr & (align - 1u)) == 0;
++}
++
++constexpr bool inSmmuIdentityWindow(uint64_t addr, uint64_t bytes)
++{
++  if (bytes == 0 || addr < dma_bounds::kSmmuIdentityBase) return false;
++  if (addr >= dma_bounds::kSmmuIdentityLimit) return false;
++  return bytes <= (dma_bounds::kSmmuIdentityLimit - addr);
++}
++
++constexpr bool requiresHiLo64Write(uint64_t addr) { return (addr >> 32) != 0; }
++
++struct XhciDmaRingAudit {
++  bool dcbaapOk = false;
++  bool erstbaOk = false;
++  bool erdpOk = false;
++  bool crcrOk = false;
++  bool above4G = false;
++  bool allValid() const { return dcbaapOk && erstbaOk && erdpOk && crcrOk; }
++};
++
++constexpr XhciDmaRingAudit auditXhciDmaPointers(uint64_t dcbaap, uint64_t erstba, uint64_t erdp, uint64_t crcr)
++{
++  XhciDmaRingAudit r;
++  r.dcbaapOk = dcbaap != 0 && isAligned64(dcbaap, dma_bounds::kDcbaaAlign) && inSmmuIdentityWindow(dcbaap, 4096u);
++  r.erstbaOk = erstba != 0 && isAligned64(erstba, dma_bounds::kErstbaAlign) && inSmmuIdentityWindow(erstba, 64u);
++  const uint64_t erdpAddr = erdp & ~0xfull;
++  r.erdpOk = erdpAddr != 0 && isAligned64(erdpAddr, dma_bounds::kRingTrbAlign) && inSmmuIdentityWindow(erdpAddr, 16u);
++  const uint64_t crcrAddr = crcr & ~0x3full;
++  r.crcrOk = crcrAddr == 0 || (isAligned64(crcrAddr, dma_bounds::kDcbaaAlign) && inSmmuIdentityWindow(crcrAddr, 64u));
++  r.above4G = requiresHiLo64Write(dcbaap) || requiresHiLo64Write(erstba) || requiresHiLo64Write(erdpAddr) || requiresHiLo64Write(crcrAddr);
++  return r;
++}
++
++// ----------------------------------------------------------------------------- 427-slot PianoXhciHost A2 vtable invariant
++struct XhciA2AbiContract {
++  static constexpr uint32_t kTotalVtableSlots = 427u;
++  static constexpr uint32_t kSlotDesiredPower = 292u;
++  static constexpr uint32_t kSlotRead64 = 419u;
++  static constexpr uint32_t kSlotWrite64 = 421u;
++  static constexpr uint32_t kExpectedOverrideCount = 3u;
++  static constexpr uint32_t kExpectedInstanceBytes = 3976u;   // 0xf88 on 26C5035r Mac17,x AppleUSBXHCI
++  static constexpr uint32_t kMaxIoLogBytes = 220u;
++
++  static constexpr bool checkVtableInvariants(uint32_t totalSlots, uint32_t overrideCount, uint32_t instanceBytes,
++                                              uint32_t addedFields, uint32_t s0, uint32_t s1, uint32_t s2)
++  {
++    return totalSlots == kTotalVtableSlots && overrideCount == kExpectedOverrideCount &&
++           instanceBytes == kExpectedInstanceBytes && addedFields == 0u &&
++           s0 == kSlotDesiredPower && s1 == kSlotRead64 && s2 == kSlotWrite64;
++  }
++
++  static constexpr bool ioLogWithinLimit(size_t bytesWithoutNull) { return bytesWithoutNull < kMaxIoLogBytes; }
++};
++
++}   // namespace pianousbhost
++#endif   // PIANO_XHCI_PERIPHERAL_POWER_H
+diff --git a/package/PianoUsbHost/tests/dock_power_host.cpp b/package/PianoUsbHost/tests/dock_power_host.cpp
+new file mode 100644
+index 0000000..5241c5d
+--- /dev/null
++++ b/package/PianoUsbHost/tests/dock_power_host.cpp
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <cstdio>
++#include "PortRole.h"
++#include "XhciPeripheralPower.h"
++
++int main()
++{
++  using namespace pianousbhost;
++  PortView v{};
++  v.known = true;
++  v.connected = true;
++  v.role.role = Role::host;
++
++  // 2-arg hostGate allows both OTG source (vbus=1) and self-powered PD dock (vbus=0).
++  v.vbus = 1;
++  if (!hostGate(true, v) || !hostGate(true, v, false)) return 1;
++  v.vbus = 0;
++  if (!hostGate(true, v) || !hostGate(true, v, true) || hostGate(true, v, false)) return 2;
++  v.vbus = -1;
++  if (hostGate(true, v)) return 3;
++  v.vbus = 0;
++  if (hostGate(false, v)) return 4;
++  v.role.role = Role::device;
++  v.vbus = 0;
++  if (hostGate(true, v)) return 5;
++
++  // Power profiles: SC8541 1250 mA OTG vs self-powered PD dock (1500/3000 mA).
++  UsbPowerInputs otg{};
++  otg.vbusDirection = 1;
++  otg.sc8541LimitMa = 1250;
++  const NubPowerProfile pOtg = selectNubPowerProfile(otg);
++  if (pOtg.source != UsbPowerSource::otgReverseBoost || pOtg.currentAvailableMa != 900 ||
++      pOtg.currentExtraMa != 350 || pOtg.maxCurrentPerPortMa != 1250 || pOtg.sleepCurrentAvailableMa != 0 ||
++      pOtg.builtIn || !pOtg.disableU1Init || !pOtg.disableU2Init)
++    return 6;
++
++  UsbPowerInputs dock{};
++  dock.vbusDirection = 0;
++  dock.sinkHost = true;
++  dock.pdPartnerSourceMa = 1500;
++  dock.externalPowerPresent = true;
++  const NubPowerProfile pDock = selectNubPowerProfile(dock);
++  if (pDock.source != UsbPowerSource::selfPoweredDock || pDock.currentAvailableMa != 1500 ||
++      pDock.maxCurrentPerPortMa != 2100)
++    return 7;
++
++  dock.pdPartnerSourceMa = 3000;
++  const NubPowerProfile pDock3A = selectNubPowerProfile(dock);
++  if (pDock3A.maxCurrentPerPortMa != 3000 || !pDock3A.admitsDrawMa(2500)) return 8;
++
++  std::printf("PASS: dock_power_host\n");
++  return 0;
++}
+diff --git a/package/PianoUsbHost/tests/nub_interrupt_host.cpp b/package/PianoUsbHost/tests/nub_interrupt_host.cpp
+new file mode 100644
+index 0000000..02bdd88
+--- /dev/null
++++ b/package/PianoUsbHost/tests/nub_interrupt_host.cpp
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <cstdio>
++#include <thread>
++#include "NubInterrupt.h"
++#include "XhciPeripheralPower.h"
++
++namespace {
++struct FakeTarget { int id = 0; };
++struct FakeNub { int id = 0; };
++int gHits = 0;
++FakeNub *gLastNub = nullptr;
++void fakeAction(FakeTarget *, void *ref, FakeNub *nub, int)
++{
++  auto *cnt = static_cast<int *>(ref);
++  ++(*cnt);
++  gLastNub = nub;
++}
++void noopSleep(unsigned) {}
++}  // namespace
++
++int main()
++{
++  using namespace pianousbhost;
++  FakeTarget t{1};
++  FakeNub n1{1}, n2{2};
++  NubSource<void (*)(FakeTarget *, void *, FakeNub *, int), FakeTarget, FakeNub> s;
++
++  // Closed on boot: open() clears state.
++  if (s.enable(&n1) || s.deliver()) return 1;
++  s.open();
++  if (!s.install(&t, fakeAction, &gHits, &n1)) return 2;
++  if (s.install(&t, fakeAction, &gHits, &n1)) return 3;   // duplicate rejected
++  if (s.deliver()) return 4;   // disabled until enable()
++  if (!s.enable(&n1)) return 5;
++  if (!s.deliver() || gHits != 1 || gLastNub != &n1) return 6;
++
++  // Foreign nub calls must be ignored cleanly.
++  if (s.enable(&n2) || s.stale != 1) return 7;
++  s.disable(&n2);
++  if (!s.live() || s.stale != 2) return 8;
++  if (!s.remove(&n2, noopSleep, 10) || !s.registered()) return 9;
++
++  // Apple xHCI register -> unregister -> re-register sequence.
++  s.disable(&n1);
++  if (s.deliver()) return 10;
++  if (!s.remove(&n1, noopSleep, 10) || s.registered()) return 11;
++  if (!s.install(&t, fakeAction, &gHits, &n1) || !s.enable(&n1)) return 12;
++  if (!s.deliver() || gHits != 2) return 13;
++
++  // Session close refuses further deliveries and enables; new session open() works on n2.
++  if (!s.close(noopSleep, 10)) return 14;
++  if (s.enable(&n1) || s.deliver()) return 15;
++  s.open();
++  if (!s.install(&t, fakeAction, &gHits, &n2) || !s.enable(&n2)) return 16;
++  if (!s.deliver() || gHits != 3 || gLastNub != &n2) return 17;
++
++  // Close waits for in-flight handler.
++  std::thread worker([&] {
++    while (__atomic_load_n(&s.inFlight, __ATOMIC_SEQ_CST) == 0) {}
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++  });
++  __atomic_add_fetch(&s.inFlight, 1u, __ATOMIC_SEQ_CST);
++  std::thread closer([&] {
++    std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    __atomic_sub_fetch(&s.inFlight, 1u, __ATOMIC_SEQ_CST);
++  });
++  if (!s.close([](unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }, 200)) return 18;
++  worker.join();
++  closer.join();
++
++  // IRQ latency policy sanity check.
++  const auto spi = analyzeIrqDelivery(true, false, false);
++  const auto poll = analyzeIrqDelivery(false, false, true);
++  if (!spi.spi133Attached || !spi.isochAudioSafe || spi.worstCaseLatencyUs != 25) return 19;
++  if (!poll.polled1Khz || poll.isochAudioSafe || poll.worstCaseLatencyUs != 1000) return 20;
++
++  std::printf("PASS: nub_interrupt_host\n");
++  return 0;
++}
+diff --git a/package/PianoUsbHost/tests/session_lifecycle_host.cpp b/package/PianoUsbHost/tests/session_lifecycle_host.cpp
+new file mode 100644
+index 0000000..063e9d4
+--- /dev/null
++++ b/package/PianoUsbHost/tests/session_lifecycle_host.cpp
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <cstdio>
++#include "ControllerLoan.h"
++#include "UsbcDrSwapBroker.h"
++
++int main()
++{
++  using namespace pianousbhost;
++  // 1. Attach-scoped loan (budgetMs = 0, test = false): no timeout expiry.
++  {
++    ControllerLoan l;
++    if (!l.begin(1000, 0, false) || l.deadline != 0 || l.diagnostic) return 1;
++    l.started();
++    if (l.end(10000000ull, true, true, true, false) != LoanEnd::none) return 2;
++    if (l.end(10000000ull, false, true, true, false) != LoanEnd::relay) return 3;
++    if (l.end(10000000ull, true, false, true, false) != LoanEnd::unplug) return 4;
++    if (l.end(10000000ull, true, true, false, false) != LoanEnd::role) return 5;
++    if (l.end(10000000ull, true, true, true, false, true) != LoanEnd::failure) return 6;
++    if (!l.returning()) return 7;
++    l.returned(true, true, true);
++    if (!l.latched || l.phase != LoanPhase::device) return 8;
++    l.disconnected();
++    if (l.latched || !l.canBegin()) return 9;
++  }
++
++  // 2. Diagnostic loan: must have non-zero bounded budget <= 3600 s.
++  {
++    ControllerLoan d;
++    if (d.begin(1000, 0, true)) return 10;
++    if (!d.begin(1000, 60000, true) || d.deadline != 61000 || !d.diagnostic) return 11;
++    d.started();
++    if (d.end(2000, true, false, false, false) != LoanEnd::none) return 12;
++    if (d.end(3000, true, false, false, true) != LoanEnd::none || !d.sawDevice) return 13;
++    if (d.end(4000, true, false, false, false) != LoanEnd::unplug) return 14;
++    if (d.end(61000, true, false, false, true) != LoanEnd::timeout) return 15;
++  }
++
++  // 3. Explicit bounded loan budgetMs > 0, test = false.
++  {
++    ControllerLoan t;
++    if (!t.begin(1000, 240000, false) || t.deadline != 241000) return 16;
++    t.started();
++    if (t.end(240999, true, true, true, false) != LoanEnd::none) return 17;
++    if (t.end(241000, true, true, true, false) != LoanEnd::timeout) return 18;
++  }
++
++  // 4. UsbcDrSwapBroker C1 dead-man & SET_UOR emission.
++  {
++    pianousbc::UsbcDrSwapBroker b(100);
++    pianousbc::DrSwapInputs in{};
++    in.nowMs = 1000;
++    in.ucsiReady = true;
++    in.bootStrict = true;
++    in.bootHost = true;
++    in.bootDrSwap = true;
++    in.plan.epoch = 1;
++    in.plan.generation = 1;
++    in.plan.valid = 1;
++    in.plan.connected = 1;
++    in.plan.power = 2;   // sink
++    in.plan.partner = 1; // DFP
++    in.plan.data = 2;    // UFP mismatch
++    auto cmd1 = b.step(in);
++    if (cmd1.emit || b.state() != pianousbc::DrSwapState::Armed) return 19;
++    in.nowMs = 1100;
++    auto cmd2 = b.step(in);
++    if (!cmd2.emit || b.state() != pianousbc::DrSwapState::InFlight) return 20;
++    // Dead-man expiry cancels immediately.
++    in.nowMs = 1200;
++    in.policy.expired = 1;
++    auto cmd3 = b.step(in);
++    if (!cmd3.cancel || b.state() != pianousbc::DrSwapState::Off ||
++        b.reason() != pianousbc::DrSwapReason::PolicyExpired)
++      return 21;
++  }
++
++  std::printf("PASS: session_lifecycle_host\n");
++  return 0;
++}
+diff --git a/package/PianoUsbHost/tests/test_usbhost_pind_qmp_host.cpp b/package/PianoUsbHost/tests/test_usbhost_pind_qmp_host.cpp
+new file mode 100644
+index 0000000..682d458
+--- /dev/null
++++ b/package/PianoUsbHost/tests/test_usbhost_pind_qmp_host.cpp
+@@ -0,0 +1,407 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Host unit tests for Pin D (DP2 + USB3) QMP coexistence policy, SS->UTMI fallback preserving DP2, teardown gating,
++// orientation flip & conflict detection, clock-drop refusal, SM8750 DWC3 host quirks, and eUSB2 repeater tuning.
++// Standalone:
++//   clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. test_usbhost_pind_qmp_host.cpp -o /tmp/test_pind && ASAN_OPTIONS=detect_leaks=0 /tmp/test_pind
++// With patched upstream tree:
++//   clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DTEST_PATCHED_QMP=1 -I. -I<tree>/package/PianoUsbHost -I<tree>/package/PianoDwc3 -I<tree>/package/include test_usbhost_pind_qmp_host.cpp -o /tmp/test_pind && ASAN_OPTIONS=detect_leaks=0 /tmp/test_pind
++#include "UsbHostPinDPolicy.h"
++#include <cstdio>
++#include <cstring>
++#include <functional>
++#include <map>
++#include <vector>
++
++#ifdef TEST_PATCHED_QMP
++#include "QmpPhy.h"
++#include "XhciHost.h"
++#include "PianoUsbComboLease.h"
++#endif
++
++static int failures = 0;
++#define CHECK(cond)                                                              \
++  do {                                                                           \
++    if (!(cond)) {                                                               \
++      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                \
++      ++failures;                                                                \
++    }                                                                            \
++  } while (0)
++
++namespace {
++
++struct FakeRepeaterBus {
++  std::map<uint8_t, uint8_t> regs = {{0x51, 0x0a}, {0x54, 0x03}, {0x56, 0x03}, {0x57, 0x00}};
++  int failWriteAt = -1;
++  int writes = 0;
++
++  bool read(uint8_t reg, uint8_t &out)
++  {
++    auto it = regs.find(reg);
++    if (it == regs.end()) return false;
++    out = it->second;
++    return true;
++  }
++  bool write(uint8_t reg, uint8_t val)
++  {
++    const int n = writes++;
++    if (failWriteAt >= 0 && n == failWriteAt) {
++      failWriteAt = -1;   // transient write failure; subsequent restore writes proceed unless failAllWrites is set
++      return false;
++    }
++    if (failAllWrites) return false;
++    regs[reg] = val;
++    return true;
++  }
++  bool failAllWrites = false;
++};
++
++void testPolicyAndStateMachine()
++{
++  using namespace pianousbhost;
++  using namespace pind_const;
++
++  // 1. USB3-first bringup: DP not yet active -> starts at 0x1 so DpComboPhy::begin() can later promote 0x1 -> 0x3.
++  {
++    const QmpPinDPlan p = planQmpPinD(0u, 0u, 0u, false, true);
++    CHECK(!p.dpActive && !p.pinDRequested && p.pulseDpBcr && p.forceDpResetOvrd && p.writeComPowerAndReset);
++    CHECK(p.allowed && !p.orientationConflict && p.targetPhyMode == kModeUsb3);
++  }
++
++  // 2. DP2 already live on DP_COM (mode 0x2, normal CC1) -> USB3 joins as Pin D (mode 0x3) without DP BCR reset.
++  {
++    const QmpPinDPlan p = planQmpPinD(kLeaseDp, kModeDp, kTypecMux, false, true);
++    CHECK(p.dpActive && p.pinDRequested && !p.pulseDpBcr && !p.forceDpResetOvrd && !p.writeComPowerAndReset);
++    CHECK(p.allowed && !p.orientationConflict);
++    CHECK(p.targetPhyMode == kModePinD && p.fallbackPhyMode == kModeDp);
++  }
++
++  // 3. Flipped Type-C (CC2) with matching DP_COM_TYPEC = 0x3 -> allowed.
++  {
++    const QmpPinDPlan p = planQmpPinD(kLeaseDp, kModeDp, kTypecMux | kTypecVal, true, true);
++    CHECK(p.allowed && !p.orientationConflict && p.targetPhyMode == kModePinD);
++  }
++
++  // 4. Orientation conflict (DP2 latched normal 0x2, USB3 asks flipped=true) -> must refuse without touching DP2.
++  {
++    const QmpPinDPlan p = planQmpPinD(kLeaseDp, kModeDp, kTypecMux, true, true);
++    CHECK(!p.allowed && p.orientationConflict);
++  }
++
++  // 5. Pin D disallowed (policy flag off) while DP2 is active -> refuse cleanly.
++  {
++    const QmpPinDPlan p = planQmpPinD(kLeaseDp, kModeDp, kTypecMux, false, false);
++    CHECK(!p.allowed && !p.orientationConflict);
++  }
++
++  // 6. QmpPinDState refcount / shared-COM / teardown transitions.
++  {
++    QmpPinDState st;
++    const QmpPinDPlan plan = planQmpPinD(kLeaseDp, kModeDp, kTypecMux, false, true);
++    st.onEnter(plan, kModeDp);
++    CHECK(st.dp2Pinned && st.sharedCom && st.dpBcrSkipped && !st.canResetDpCommon());
++
++    // SS training timed out with verified UTMI unwind keeping DP_COM_PHY_MODE == 0x2.
++    st.onLockOutcome(false, true, kLeaseDp | kLeaseUsb2Host, kModeDp);
++    CHECK(!st.usb3Locked && st.ssFallbackToUtmi && st.dp2Pinned && st.dp2Preserved);
++    CHECK(st.dpComModeNow == kModeDp && !st.canResetDpCommon());
++
++    // DP2 later detaches -> lease drops kLeaseDp -> COM reset now safe.
++    st.onLeaseUpdate(0u, kModeOff);
++    CHECK(!st.dp2Pinned && !st.sharedCom && st.canResetDpCommon());
++  }
++
++  // 7. decidePinDTeardown matrix.
++  {
++    CHECK(decidePinDTeardown(false, kLeaseDp | kLeaseUsb3Normal, true, false) == PinDTeardownAction::holdNotStopped);
++    CHECK(decidePinDTeardown(true, kLeaseDp | kLeaseUsb3Normal, true, false) == PinDTeardownAction::holdDp2PinsUsb3Route);
++    CHECK(decidePinDTeardown(true, kLeaseDp | kLeaseUsb3Flip, true, true) == PinDTeardownAction::parkUsb3PcsKeepDp2Alive);
++    CHECK(decidePinDTeardown(true, kLeaseUsb3Normal, true, true) == PinDTeardownAction::fullQmpDown);
++    CHECK(decidePinDTeardown(true, kLeaseUsb3Normal, true, false) == PinDTeardownAction::fullQmpDown);
++  }
++
++  // 8. SM8750 DWC3 host-mode quirks.
++  {
++    const Dwc3HostQuirks q{};
++    const uint32_t g2 = applyGusb2PhyCfgQuirks(kGusb2SusphyBit | kGusb2EnblslpmBit | 0x1400u, q);
++    CHECK((g2 & (kGusb2SusphyBit | kGusb2EnblslpmBit)) == 0 && (g2 & 0x1400u) == 0x1400u);
++    const uint32_t g3 = applyGusb3PipeCtlQuirks(kGusb3SusphyBit | 0x0100000u, q);
++    CHECK(!(g3 & kGusb3SusphyBit) && (g3 & kGusb3UxExitPxBit) && (g3 & kGusb3DisRxDetP3Bit));
++    CHECK(applyGuctlQuirks(0x10u, q) == (0x10u | kGuctlAutoRetryBit));
++    Dwc3HostQuirks clkOff{};
++    clkOff.dsblClkGtng = true;
++    CHECK(applyGctlQuirks(0x1000u, clkOff) == (0x1000u | kGctlDsblClkGtngBit));
++  }
++
++  // 9. SM8750 eUSB2 repeater tuning save / verify / rollback / restore.
++  {
++    FakeRepeaterBus bus;
++    Eusb2RepeaterTune tune;
++    CHECK(tune.enter(true, bus));
++    CHECK(tune.pending());
++    CHECK(bus.regs[0x51] == 0x0f && bus.regs[0x54] == 0x01 && bus.regs[0x56] == 0x03 && bus.regs[0x57] == 0x05);
++    CHECK(tune.savedAt(0) == 0x0a && tune.savedAt(1) == 0x03 && tune.savedAt(2) == 0x03 && tune.savedAt(3) == 0x00);
++    // Double enter while pending must fail safely.
++    CHECK(!tune.enter(true, bus));
++    CHECK(tune.restore(bus));
++    CHECK(!tune.pending());
++    CHECK(bus.regs[0x51] == 0x0a && bus.regs[0x54] == 0x03 && bus.regs[0x56] == 0x03 && bus.regs[0x57] == 0x00);
++
++    // Transient mid-sequence write failure rolls back already-written registers.
++    FakeRepeaterBus failBus;
++    failBus.failWriteAt = 2;   // 0x51 succeeds, 0x54 succeeds, 0x57 fails transiently (0x56 already matched 0x03)
++    Eusb2RepeaterTune failTune;
++    CHECK(!failTune.enter(true, failBus));
++    CHECK(!failTune.pending());
++    CHECK(failBus.regs[0x51] == 0x0a && failBus.regs[0x54] == 0x03 && failBus.regs[0x56] == 0x03 && failBus.regs[0x57] == 0x00);
++
++    // Persistent bus failure keeps pending() set so caller forbids device reclaim until retry succeeds.
++    FakeRepeaterBus stuckBus;
++    Eusb2RepeaterTune stuckTune;
++    CHECK(stuckTune.enter(true, stuckBus));
++    stuckBus.failAllWrites = true;
++    CHECK(!stuckTune.restore(stuckBus) && stuckTune.pending());
++    stuckBus.failAllWrites = false;
++    CHECK(stuckTune.restore(stuckBus) && !stuckTune.pending());
++  }
++}
++
++#ifdef TEST_PATCHED_QMP
++struct QmpPinDModel {
++  std::map<uint64_t, uint32_t> regs;
++  std::vector<std::pair<uint64_t, uint32_t>> stores;
++  bool glueOn = true, gdscOn = true, auxOn = true, comAuxOn = true;
++  bool forcePhyStatusStuck = false;
++  int lockAfterPolls = 1;
++  int phyStatusPolls = 0;
++  std::function<bool(uint64_t)> dropGlueOnRead;
++  std::function<bool(uint64_t)> dropPhyOnRead;
++  uint64_t timeUs = 0;
++
++  static QmpPinDModel withLiveDp2(bool flipped)
++  {
++    using namespace pianohw;
++    using namespace pianousbhost;
++    QmpPinDModel m;
++    // Core + QSCRATCH in UTMI host-switched state, DP2 already owning DP_COM + DP_PHY.
++    m.regs[kGcc + kGccUsb3PhyGdsc] = kGdscPwrOn;
++    m.regs[kGcc + kGccUsb3PhyAux] = kCbcrClkEnable;
++    m.regs[kGcc + kGccUsb3PhyComAux] = kCbcrClkEnable;
++    m.regs[kGcc + kGccUsb3PhyPipe] = kCbcrClkEnable;
++    m.regs[kGcc + kGccUsb3PhyPipeMux] = kPipeMuxTcxo;
++    m.regs[kTcsrUsb3ClkRef] = 1u;
++    m.regs[kQscratch + kQsGeneralCfg] = kQsPipeUtmiClkSel | kQsPipe3PhystatusSw;
++    m.regs[kQscratch + kQscratchExtraInp] = kQscratchSsDisable;
++    // Live DP2 common + DP PHY block markers (must NEVER be clobbered).
++    m.regs[kQmp + kDpComPowerDown] = kSwPwrdn;
++    m.regs[kQmp + kDpComResetOvrd] = 0u;
++    m.regs[kQmp + kDpComTypec] = kTypecPortSelectMux | (flipped ? kTypecPortSelectVal : 0u);
++    m.regs[kQmp + kDpComPhyMode] = kPhyModeDp;   // 0x2 active DP2
++    m.regs[kQmp + kDpComSwi] = 0u;
++    m.regs[kQmp + kDpComSwReset] = 0u;
++    m.regs[kQmp + kDpPhy + kDpPhyPdCtl] = 0x7fu;
++    m.regs[kQmp + kDpPhy + kDpPhyMode] = flipped ? 0x4cu : 0x5cu;
++    m.regs[kQmp + kPcs + kPcsStatus1] = kPcsPhyStatus;
++    return m;
++  }
++
++  unsigned storesIn(uint64_t lo, uint64_t hi) const
++  {
++    unsigned n = 0;
++    for (const auto &s : stores)
++      if (s.first >= lo && s.first < hi) ++n;
++    return n;
++  }
++
++  uint32_t rd(uint64_t pa)
++  {
++    using namespace pianohw;
++    using namespace pianousbhost;
++    if (dropGlueOnRead && dropGlueOnRead(pa)) glueOn = false;
++    if (dropPhyOnRead && dropPhyOnRead(pa)) { auxOn = false; }
++    if (pa == kGcc + kGccUsb3PhyGdsc) return gdscOn ? kGdscPwrOn : 0u;
++    if (pa == kGcc + kGccUsb3PhyAux) return auxOn ? kCbcrClkEnable : kCbcrClkOff;
++    if (pa == kGcc + kGccUsb3PhyComAux) return comAuxOn ? kCbcrClkEnable : kCbcrClkOff;
++    if (pa == kQmp + kPcs + kPcsStatus1) {
++      ++phyStatusPolls;
++      if (!forcePhyStatusStuck && phyStatusPolls > lockAfterPolls) return regs[pa] & ~kPcsPhyStatus;
++      return regs[pa];
++    }
++    auto it = regs.find(pa);
++    return it == regs.end() ? 0u : it->second;
++  }
++
++  void wr(uint64_t pa, uint32_t v)
++  {
++    using namespace pianohw;
++    using namespace pianousbhost;
++    stores.emplace_back(pa, v);
++    regs[pa] = v;
++    if (pa == kGcc + kGccUsb3PhyGdsc && !(v & kGdscSwCollapse)) gdscOn = true;
++    if (pa == kGcc + kGccUsb3PhyAux && (v & kCbcrClkEnable)) auxOn = true;
++    if (pa == kGcc + kGccUsb3PhyComAux && (v & kCbcrClkEnable)) comAuxOn = true;
++    if (pa == kGcc + kGccUsb3PhyPipe && (v & kCbcrClkEnable)) regs[pa] = kCbcrClkEnable;
++  }
++};
++
++struct QmpPinDHal {
++  QmpPinDModel &m;
++  uint32_t rd(uint64_t pa) { return m.rd(pa); }
++  void wr(uint64_t pa, uint32_t v) { m.wr(pa, v); }
++  void delayUs(uint32_t us) { m.timeUs += us; }
++  void sleepMs(uint32_t ms) { m.timeUs += uint64_t(ms) * 1000; }
++  bool glueClocked() const { return m.glueOn; }
++};
++
++void testPatchedQmpPinD()
++{
++  using namespace pianohw;
++  using namespace pianousbhost;
++
++  // A. Pin D entry alongside live DP2 (normal + flipped): mode -> 0x3, zero DP BCR / DP_PHY / DP_RST writes.
++  for (bool flipped : {false, true}) {
++    QmpPinDModel m = QmpPinDModel::withLiveDp2(flipped);
++    QmpPinDHal h{m};
++    const QmpUpResult r = qmpUp(h, flipped, true, true);
++    CHECK(r.ok && r.pinD && r.sharedCom && r.dpBcrSkipped && r.dp2Preserved && !r.orientationConflict);
++    CHECK((m.regs[kQmp + kDpComPhyMode] & 3u) == 3u);
++    CHECK(m.storesIn(kGcc + kGccUsb3DpPhyPrimBcr, kGcc + kGccUsb3DpPhyPrimBcr + 4) == 0);
++    CHECK(m.storesIn(kGcc + kGccUsb3PhyPrimBcr, kGcc + kGccUsb3PhyPrimBcr + 4) == 2);
++    CHECK(m.storesIn(kQmp + kDpPhy, kQmp + kDpPhy + 0x100) == 0);
++    CHECK(m.regs[kQmp + kDpPhy + kDpPhyMode] == (flipped ? 0x4cu : 0x5cu));
++    CHECK(m.regs[kQmp + kDpPhy + kDpPhyPdCtl] == 0x7fu);
++    // DP_COM_RESET_OVRD never had kSwDpPhyResetMux | kSwDpPhyReset set.
++    for (const auto &s : m.stores) {
++      if (s.first == kQmp + kDpComResetOvrd) CHECK((s.second & (kSwDpPhyResetMux | kSwDpPhyReset)) == 0);
++    }
++
++    // Now simulate USB3 PCS park while keeping DP2 alive (qmpDown(h, true)):
++    m.stores.clear();
++    const QmpDownResult d = qmpDown(h, true);
++    CHECK(d.ok && d.dp2Preserved);
++    CHECK((m.regs[kQmp + kDpComPhyMode] & 3u) == kPhyModeDp);
++    CHECK(m.regs[kQmp + kDpPhy + kDpPhyPdCtl] == 0x7fu);
++    CHECK(m.storesIn(kQmp + kDpPhy, kQmp + kDpPhy + 0x100) == 0);
++    CHECK(m.storesIn(kGcc + kGccUsb3DpPhyPrimBcr, kGcc + kGccUsb3DpPhyPrimBcr + 4) == 0);
++    CHECK((m.regs[kQscratch + kQscratchExtraInp] & kQscratchSsDisable) != 0);
++  }
++
++  // B. SS training failure (PHYSTATUS timeout) under Pin D -> unwinds to UTMI keeping DP2 alive (mode 0x2).
++  {
++    QmpPinDModel m = QmpPinDModel::withLiveDp2(true);
++    m.forcePhyStatusStuck = true;
++    QmpPinDHal h{m};
++    const QmpUpResult r = qmpUp(h, true, true, true);
++    CHECK(!r.ok && r.fallback && !r.tried && r.dp2Preserved && r.pinD && r.dpBcrSkipped);
++    CHECK(qmpXhciAllowed(r));
++    CHECK((m.regs[kQmp + kDpComPhyMode] & 3u) == kPhyModeDp);
++    CHECK((m.regs[kGcc + kGccUsb3PhyPipeMux] & 3u) == kPipeMuxTcxo);
++    CHECK(utmiAsPipeBits(m.regs[kQscratch + kQsGeneralCfg]));
++    CHECK((m.regs[kQscratch + kQscratchExtraInp] & kQscratchSsDisable) != 0);
++    CHECK(m.storesIn(kGcc + kGccUsb3DpPhyPrimBcr, kGcc + kGccUsb3DpPhyPrimBcr + 4) == 0);
++    CHECK(m.storesIn(kQmp + kDpPhy, kQmp + kDpPhy + 0x100) == 0);
++  }
++
++  // C. Orientation conflict while DP2 live -> refuses with 0 stores, DP2 untouched.
++  {
++    QmpPinDModel m = QmpPinDModel::withLiveDp2(false);   // DP2 latched normal (0x2)
++    QmpPinDHal h{m};
++    const QmpUpResult r = qmpUp(h, true, true, true);  // USB3 asks flipped (true) -> conflict!
++    CHECK(!r.ok && !r.tried && r.orientationConflict && m.stores.empty());
++    CHECK(m.regs[kQmp + kDpComPhyMode] == kPhyModeDp);
++  }
++
++  // D. Clock drop mid-PHYSTATUS during Pin D -> halts immediately with zero post-drop writes.
++  {
++    QmpPinDModel m = QmpPinDModel::withLiveDp2(false);
++    m.lockAfterPolls = 10;   // keep PHYSTATUS busy so clock-loss is caught cleanly before match
++    int pollHits = 0;
++    m.dropPhyOnRead = [&](uint64_t pa) {
++      if (pa == kQmp + kPcs + kPcsStatus1 && ++pollHits == 2) return true;
++      return false;
++    };
++    QmpPinDHal h{m};
++    const QmpUpResult r = qmpUp(h, false, true, true);
++    CHECK(!r.ok && !r.fallback && r.tried);
++    CHECK(m.storesIn(kGcc + kGccUsb3PhyPipeMux, kGcc + kGccUsb3PhyPipeMux + 4) == 0);
++    CHECK(m.storesIn(kQmp + kDpPhy, kQmp + kDpPhy + 0x100) == 0);
++  }
++
++  // E. PianoUsbComboLease + Pin D sequence (USB3 -> DP2 attach -> holdPin -> DP2 release keeping USB3 -> USB3 release).
++  {
++    PianoUsbComboLease lease;
++    CHECK(lease.claimUsb3(false));
++    CHECK(lease.claimDp(true, false));
++    CHECK(qmpTeardownPinnedByDp(lease.word()));
++    CHECK(qmpDownAdmission(true, lease.word()) == QmpDownAdmission::holdPin);
++    CHECK(!lease.releaseUsb3(false));   // DP pins USB3 route
++    lease.releaseDp(false);             // DP2 releases while leaving USB3 loan owned by USB host
++    CHECK(!qmpTeardownPinnedByDp(lease.word()));
++    CHECK(qmpDownAdmission(true, lease.word()) == QmpDownAdmission::admit);
++    CHECK(lease.releaseUsb3(false));
++    CHECK(lease.word() == 0u);
++  }
++
++  // F. HostPolicy DWC3 quirks through XhciHost::hostSwitch / backToDevice.
++  {
++    struct MinModel {
++      std::map<uint64_t, uint32_t> regs;
++      uint32_t rd(uint64_t pa) const
++      {
++        auto it = regs.find(pa);
++        return it == regs.end() ? 0u : it->second;
++      }
++      void wr(uint64_t pa, uint32_t v)
++      {
++        regs[pa] = v;
++        if (pa == kDwc3 + kDctl && (v & kDctlCsftrst)) regs[pa] = v & ~(kDctlCsftrst | kDctlRunStop);
++        if (pa == kDwc3 + kGctl) {
++          const uint32_t mode = (v & kGctlPrtcapMask) >> kGctlPrtcapShift;
++          regs[kDwc3 + kGsts] = (regs[kDwc3 + kGsts] & ~kGstsCurmodMask) | (mode == kPrtcapHost ? 1u : 0u);
++        }
++      }
++      void delayUs(uint32_t) {}
++      void sleepMs(uint32_t) {}
++      bool glueClocked() const { return true; }
++    };
++    MinModel m;
++    m.regs[kGcc + kGccUsb30Gdsc] = kGdscPwrOn;
++    m.regs[kGcc + kGccUsb30Master] = kCbcrClkEnable;
++    m.regs[kGcc + kGccUsb30Sleep] = kCbcrClkEnable;
++    m.regs[kGcc + kGccCfgNocUsb3Axi] = kCbcrClkEnable;
++    m.regs[kGcc + kGccAggreUsb3Axi] = kCbcrClkEnable;
++    m.regs[kDwc3 + kGsnpsid] = 0x33310000u;
++    m.regs[kDwc3 + kGversion] = 0x3230302au;
++    m.regs[kDwc3 + kGctl] = kPrtcapDevice << kGctlPrtcapShift;
++    m.regs[kDwc3 + kDctl] = kDctlRunStop;
++    m.regs[kDwc3 + kDsts] = kDstsDevCtrlHlt;
++    m.regs[kDwc3 + kGusb2PhyCfg] = kGusb2PhySusphy | kGusb2PhyEnblslpm | 0x1400u;
++    m.regs[kDwc3 + kGusb3PipeCtl] = kGusb3PipeSusphy | 0x0100000u;
++    m.regs[kDwc3 + kGevntSiz] = 0x1000u;
++    m.regs[kQscratch + kQsHsPhyCtrl] = kQsUtmiOtgVbusValid | kQsSwSessvldSel;
++    m.regs[kQscratch + kQsSsPhyCtrl] = kQsLane0PwrPresent;
++
++    HostPolicy p;
++    p.uxExitInPx = true;
++    p.disRxDetInP3 = true;
++    const SwitchResult sw = hostSwitch(m, p);
++    CHECK(sw.ok);
++    CHECK(!(m.regs[kDwc3 + kGusb3PipeCtl] & kGusb3PipeSusphy));
++    CHECK((m.regs[kDwc3 + kGusb3PipeCtl] & (kGusb3PipeUxExitPx | kGusb3PipeDisRxDetInP3)) ==
++          (kGusb3PipeUxExitPx | kGusb3PipeDisRxDetInP3));
++    const BackResult back = backToDevice(m, sw, p);
++    CHECK(back.ok && m.regs[kDwc3 + kGusb3PipeCtl] == sw.found.gusb3 && m.regs[kDwc3 + kGusb2PhyCfg] == sw.found.gusb2);
++  }
++}
++#endif
++
++}   // namespace
++
++int main()
++{
++  testPolicyAndStateMachine();
++#ifdef TEST_PATCHED_QMP
++  testPatchedQmpPinD();
++#endif
++  std::printf("%s: test_usbhost_pind_qmp_host\n", failures ? "FAILED" : "ok");
++  return failures ? 1 : 0;
++}
+diff --git a/package/PianoUsbHost/tests/test_xhci_peripherals_power_host.cpp b/package/PianoUsbHost/tests/test_xhci_peripherals_power_host.cpp
+new file mode 100644
+index 0000000..9aee46b
+--- /dev/null
++++ b/package/PianoUsbHost/tests/test_xhci_peripherals_power_host.cpp
+@@ -0,0 +1,274 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Host unit tests for Apple nub power budgets (OTG SC8541 vs self-powered PD dock vs sink-host), multi-peripheral
++// enumeration (USB hubs, HID, isoch Audio DAC, USB3 MSC/NVMe), SPI 133 vs 1 kHz poll tradeoffs, SMMU 0x40 64-bit
++// DMA/TRB/DCBAA bounds, and the 427-slot PianoXhciHost A2 vtable invariant.
++// Standalone:
++//   clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I. test_xhci_peripherals_power_host.cpp -o /tmp/test_pwr && ASAN_OPTIONS=detect_leaks=0 /tmp/test_pwr
++// With patched upstream tree:
++//   clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DTEST_PATCHED_XHCI=1 -I. -I<tree>/package/PianoXhciHost test_xhci_peripherals_power_host.cpp -o /tmp/test_pwr && ASAN_OPTIONS=detect_leaks=0 /tmp/test_pwr
++#include "XhciPeripheralPower.h"
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <vector>
++
++#ifdef TEST_PATCHED_XHCI
++#include "Reg64.h"
++#endif
++
++static int failures = 0;
++#define CHECK(cond)                                                              \
++  do {                                                                           \
++    if (!(cond)) {                                                               \
++      std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                \
++      ++failures;                                                                \
++    }                                                                            \
++  } while (0)
++
++namespace {
++
++void testNubPowerProfiles()
++{
++  using namespace pianousbhost;
++
++  // 1. OTG 5V boost via SC8541 (1500 mA SS): 900 avail + 600 extra = 1500 mA, 0 sleep.
++  {
++    UsbPowerInputs in;
++    in.vbusDirection = 1;
++    in.superSpeedActive = true;
++    in.sc8541LimitMa = 1500;
++    const NubPowerProfile p = selectNubPowerProfile(in);
++    CHECK(p.source == UsbPowerSource::otgReverseBoost);
++    CHECK(p.currentAvailableMa == 900u && p.currentExtraMa == 600u && p.maxCurrentPerPortMa == 1500u);
++    CHECK(p.totalPoolMa() == 1500u);
++    CHECK(p.sleepCurrentAvailableMa == 0u && p.sleepMaxPortCurrentMa == 0u);
++    CHECK(!p.builtIn && p.disableU1Init && p.disableU2Init);
++  }
++
++  // 2. OTG 5V boost clamped to 500 mA conservative USB2 tier & 900 mA mid tier.
++  {
++    UsbPowerInputs in500;
++    in500.vbusDirection = 1;
++    in500.superSpeedActive = false;
++    in500.sc8541LimitMa = 500;
++    const NubPowerProfile p500 = selectNubPowerProfile(in500);
++    CHECK(p500.currentAvailableMa == 500u && p500.currentExtraMa == 0u && p500.maxCurrentPerPortMa == 500u);
++
++    UsbPowerInputs in900;
++    in900.vbusDirection = 1;
++    in900.superSpeedActive = false;
++    in900.sc8541LimitMa = 900;
++    const NubPowerProfile p900 = selectNubPowerProfile(in900);
++    CHECK(p900.currentAvailableMa == 500u && p900.currentExtraMa == 400u && p900.maxCurrentPerPortMa == 900u);
++  }
++
++  // 3. Self-powered Type-C dock with PD pass-through (1.5 A and 3.0 A Rp tiers).
++  {
++    UsbPowerInputs inDock;
++    inDock.vbusDirection = 0;
++    inDock.sinkHost = true;
++    inDock.superSpeedActive = true;
++    inDock.externalPowerPresent = true;
++    inDock.pdPartnerSourceMa = 3000;
++    const NubPowerProfile p = selectNubPowerProfile(inDock);
++    CHECK(p.source == UsbPowerSource::selfPoweredDock);
++    CHECK(p.currentAvailableMa == 1500u && p.currentExtraMa == 1500u && p.totalPoolMa() == 3000u);
++    CHECK(p.maxCurrentPerPortMa == 3000u && p.sleepCurrentAvailableMa == 0u);
++
++    inDock.pdPartnerSourceMa = 1500;
++    inDock.superSpeedActive = false;
++    const NubPowerProfile pHs = selectNubPowerProfile(inDock);
++    CHECK(pHs.source == UsbPowerSource::selfPoweredDock);
++    CHECK(pHs.currentAvailableMa == 900u && pHs.currentExtraMa == 1200u && pHs.totalPoolMa() == 2100u);
++  }
++
++  // 4. Bus-powered sink-host fallback & diagnostic fallback.
++  {
++    UsbPowerInputs inSink;
++    inSink.vbusDirection = 0;
++    inSink.sinkHost = true;
++    inSink.superSpeedActive = true;
++    inSink.externalPowerPresent = false;
++    inSink.pdPartnerSourceMa = 0;
++    const NubPowerProfile p = selectNubPowerProfile(inSink);
++    CHECK(p.source == UsbPowerSource::busPoweredSinkHost && p.totalPoolMa() == 1500u);
++
++    UsbPowerInputs inDiag;
++    inDiag.diagnostic = true;
++    inDiag.superSpeedActive = false;
++    const NubPowerProfile pd = selectNubPowerProfile(inDiag);
++    CHECK(pd.source == UsbPowerSource::diagnostic && pd.totalPoolMa() == 500u);
++  }
++}
++
++void testPeripheralEnumerationStateMachine()
++{
++  using namespace pianousbhost;
++
++  // A. OTG 1500 mA SS with SPI 133: HID (100 mA) + USB Audio DAC (500 mA) + USB3 NVMe (900 mA) = 1500 mA fit cleanly.
++  {
++    UsbPowerInputs in;
++    in.vbusDirection = 1;
++    in.superSpeedActive = true;
++    in.sc8541LimitMa = 1500;
++    const NubPowerProfile pwr = selectNubPowerProfile(in);
++    uint32_t used = 0;
++
++    auto admit = [&](PeripheralRequest req, bool ssUp, bool spi) {
++      const PeripheralAdmission a = evaluatePeripheralAdmission(pwr, used, ssUp, spi, req);
++      if (a.admitted) used += (req.selfPowered ? 100u : uint32_t(req.bMaxPowerMa));
++      return a;
++    };
++
++    const auto aHid = admit({PeripheralKind::hidKeyboardMouse, 100, false, false, false}, true, true);
++    const auto aDac = admit({PeripheralKind::usb2AudioDac, 500, false, true, false}, true, true);
++    const auto aNvme = admit({PeripheralKind::usb3NvmeEnclosure, 900, true, false, false}, true, true);
++    CHECK(aHid.admitted && aDac.admitted && aDac.irqSafeForIsoch && aNvme.admitted);
++    CHECK(aNvme.remainingPoolMa == 0u && used == 1500u);
++
++    // 4th bus-powered accessory exceeds 1500 mA SC8541 OTG ceiling cleanly with needsPoweredDock flag.
++    const auto aExtra = admit({PeripheralKind::usb3MassStorage, 500, true, false, false}, true, true);
++    CHECK(!aExtra.admitted && aExtra.needsPoweredDock);
++  }
++
++  // B. Self-powered PD 3.0 A dock: multi-port hub + 2x USB3 SSD + Audio DAC + HID all enumerate concurrently.
++  {
++    UsbPowerInputs in;
++    in.vbusDirection = 0;
++    in.sinkHost = true;
++    in.superSpeedActive = true;
++    in.externalPowerPresent = true;
++    in.pdPartnerSourceMa = 3000;
++    const NubPowerProfile pwr = selectNubPowerProfile(in);
++    uint32_t used = 0;
++
++    PeripheralRequest reqs[] = {
++        {PeripheralKind::usbHubSelfPowered, 0, true, false, true},   // 100 mA controller draw
++        {PeripheralKind::usb3NvmeEnclosure, 900, true, false, false},
++        {PeripheralKind::usb3MassStorage, 900, true, false, false},
++        {PeripheralKind::usb2AudioDac, 500, false, true, false},
++        {PeripheralKind::hidKeyboardMouse, 200, false, false, false},
++    };
++    for (const auto &r : reqs) {
++      const PeripheralAdmission a = evaluatePeripheralAdmission(pwr, used, true, true, r);
++      CHECK(a.admitted && !a.needsPoweredDock && a.irqSafeForIsoch);
++      used += (r.selfPowered ? 100u : uint32_t(r.bMaxPowerMa));
++    }
++    CHECK(used == 2600u);
++  }
++
++  // C. UTMI fallback when SS failed: USB3 NVMe refused cleanly with needsSuperSpeed, USB2 DAC/HID stay admitted!
++  {
++    UsbPowerInputs in;
++    in.vbusDirection = 1;
++    in.superSpeedActive = false;
++    in.sc8541LimitMa = 900;
++    const NubPowerProfile pwr = selectNubPowerProfile(in);
++    const auto aNvme = evaluatePeripheralAdmission(pwr, 0u, false, true, {PeripheralKind::usb3NvmeEnclosure, 900, true, false, false});
++    const auto aDac = evaluatePeripheralAdmission(pwr, 0u, false, true, {PeripheralKind::usb2AudioDac, 500, false, true, false});
++    CHECK(!aNvme.admitted && aNvme.needsSuperSpeed);
++    CHECK(aDac.admitted && aDac.irqSafeForIsoch);
++  }
++}
++
++void testIrqDeliveryAndSmmuDmaBounds()
++{
++  using namespace pianousbhost;
++
++  // 1. SPI 133 vs 1 kHz poll fallback.
++  {
++    const IrqDeliveryAnalysis spi = analyzeIrqDelivery(true, false, false);
++    CHECK(spi.spi133Attached && !spi.polled1Khz && spi.isochAudioSafe && spi.bulkThroughputOptimal);
++    CHECK(spi.worstCaseLatencyUs < 100u && spi.maxCompletionsPerSec >= 10000u);
++
++    const IrqDeliveryAnalysis polled = analyzeIrqDelivery(false, false, true);
++    CHECK(!polled.spi133Attached && polled.polled1Khz && !polled.isochAudioSafe && !polled.bulkThroughputOptimal);
++    CHECK(polled.worstCaseLatencyUs == 1000u && polled.maxCompletionsPerSec == 1000u);
++
++    const IrqDeliveryAnalysis tripped = analyzeIrqDelivery(true, true, false);
++    CHECK(!tripped.spi133Attached && tripped.polled1Khz && tripped.stormTripped && !tripped.isochAudioSafe);
++  }
++
++  // 2. SMMU 0x40 identity range [2 GiB, 64 GiB) + xHCI ring alignments + >4GiB hi-lo flag.
++  {
++    const XhciDmaRingAudit below4g = auditXhciDmaPointers(0x80001000ull, 0x80002000ull, 0x80003000ull | 0x8ull, 0x80004001ull);
++    CHECK(below4g.allValid() && !below4g.above4G);
++
++    const XhciDmaRingAudit above4g =
++        auditXhciDmaPointers(0x00000008c0001000ull, 0x00000008c0002000ull, 0x00000008c0003018ull, 0x00000008c0004001ull);
++    CHECK(above4g.allValid() && above4g.above4G);
++
++    // Out of SMMU identity window (< 2 GiB, >= 64 GiB) or misaligned.
++    CHECK(!auditXhciDmaPointers(0x40001000ull, 0x80002000ull, 0x80003000ull, 0u).dcbaapOk);
++    CHECK(!auditXhciDmaPointers(0x0000001000000000ull, 0x80002000ull, 0x80003000ull, 0u).dcbaapOk);
++    CHECK(!auditXhciDmaPointers(0x80001020ull, 0x80002000ull, 0x80003000ull, 0u).dcbaapOk);   // not 64B-aligned
++    CHECK(!auditXhciDmaPointers(0x80001000ull, 0x80002010ull, 0x80003000ull, 0u).erstbaOk);   // not 64B-aligned
++    CHECK(!auditXhciDmaPointers(0x80001000ull, 0x80002000ull, 0x80003000ull, 0x40004001ull).crcrOk);   // CRCR below 2 GiB
++    CHECK(!auditXhciDmaPointers(0x80001000ull, 0x80002000ull, 0x80003000ull, 0x0000001000000001ull).crcrOk);   // CRCR >= 64 GiB
++    CHECK(!auditXhciDmaPointers(0x80001000ull, 0x80002000ull, 0x40003000ull, 0u).erdpOk);     // ERDP below 2 GiB
++    CHECK(!auditXhciDmaPointers(0x80001000ull, 0x80002000ull, 0ull, 0u).erdpOk);
++    CHECK(inSmmuIdentityWindow(dma_bounds::kSmmuIdentityLimit - 4096u, 4096u));
++    CHECK(!inSmmuIdentityWindow(dma_bounds::kSmmuIdentityLimit - 4096u, 8192u));
++  }
++
++  // 3. 427-slot PianoXhciHost A2 vtable & <220B IOLog invariants.
++  {
++    CHECK(XhciA2AbiContract::checkVtableInvariants(427u, 3u, 3976u, 0u, 292u, 419u, 421u));
++    CHECK(!XhciA2AbiContract::checkVtableInvariants(428u, 3u, 3976u, 0u, 292u, 419u, 421u));
++    CHECK(!XhciA2AbiContract::checkVtableInvariants(427u, 4u, 3976u, 0u, 292u, 419u, 421u));
++    CHECK(!XhciA2AbiContract::checkVtableInvariants(427u, 3u, 3984u, 1u, 292u, 419u, 421u));
++    CHECK(!XhciA2AbiContract::checkVtableInvariants(427u, 3u, 3976u, 0u, 293u, 419u, 421u));
++    CHECK(XhciA2AbiContract::ioLogWithinLimit(219));
++    CHECK(!XhciA2AbiContract::ioLogWithinLimit(220));
++  }
++}
++
++#ifdef TEST_PATCHED_XHCI
++void testPatchedReg64HighAddrOrder()
++{
++  struct Access {
++    char kind;
++    uint64_t offset;
++    uint32_t value;
++    bool operator==(const Access &o) const { return kind == o.kind && offset == o.offset && value == o.value; }
++  };
++  struct Regs {
++    std::map<uint64_t, uint32_t> words;
++    std::vector<Access> trace;
++    uint32_t load(uint64_t offset)
++    {
++      const uint32_t v = words[offset];
++      trace.push_back({'r', offset, v});
++      return v;
++    }
++    void store(uint64_t offset, uint32_t value)
++    {
++      words[offset] = value;
++      trace.push_back({'w', offset, value});
++    }
++    void barrier() { trace.push_back({'b', 0, 0}); }
++  };
++  Regs r;
++  constexpr uint64_t dcbaa = 0x00000008c0001000ull;
++  CHECK(pianousbhost::inSmmuIdentityWindow(dcbaa, 4096u));
++  CHECK(pianousbhost::requiresHiLo64Write(dcbaa));
++  pianoxhci::write64(r, 0x30, dcbaa);
++  const std::vector<Access> want = {{'w', 0x34, 0x00000008u}, {'b', 0, 0}, {'w', 0x30, 0xc0001000u}, {'b', 0, 0}};
++  CHECK(r.trace == want);
++  CHECK(pianoxhci::read64(r, 0x30) == dcbaa);
++}
++#endif
++
++}   // namespace
++
++int main()
++{
++  testNubPowerProfiles();
++  testPeripheralEnumerationStateMachine();
++  testIrqDeliveryAndSmmuDmaBounds();
++#ifdef TEST_PATCHED_XHCI
++  testPatchedReg64HighAddrOrder();
++#endif
++  std::printf("%s: test_xhci_peripherals_power_host\n", failures ? "FAILED" : "ok");
++  return failures ? 1 : 0;
++}
+diff --git a/package/PianoUsbHost/tests/usbhost_host.cpp b/package/PianoUsbHost/tests/usbhost_host.cpp
+index 6c07358..c7bcd3a 100644
+--- a/package/PianoUsbHost/tests/usbhost_host.cpp
++++ b/package/PianoUsbHost/tests/usbhost_host.cpp
+@@ -61,7 +61,7 @@ struct Soc {
+     regs[x + 0x18] = 0x440;
+     regs[x + 0x880] = 0x02000402;   // protocol 2.0, next 4 dwords
+     regs[x + 0x884] = 0x20425355;
+-    regs[x + 0x888] = 0x00000101;   // ports 1..1
++    regs[x + 0x888] = 0x00180101;   // ports 1..1, hardware LPM (HLC) and BESL LPM (BLC)
+     regs[x + 0x890] = 0x03100402;   // protocol 3.1, next 4 dwords
+     regs[x + 0x894] = 0x20425355;
+     regs[x + 0x898] = 0x00000102;   // port 2
+@@ -181,6 +181,8 @@ static void testXhci()
+   CHECK(x.protocols[0].major == 2 && x.protocols[0].minor == 0 && x.protocols[0].portOffset == 1 && x.protocols[0].portCount == 1);
+   CHECK(x.protocols[1].major == 3 && x.protocols[1].minor == 0x10 && x.protocols[1].portOffset == 2);
+   CHECK(x.protocols[0].name == 0x20425355);
++  CHECK(x.protocols[0].ports == 0x00180101 && (x.protocols[0].ports & kProtoHlc) && (x.protocols[0].ports & kProtoBlc) &&
++        x.protocols[1].ports == 0x00000102);
+   CHECK(x.portCount == 2);
+   CHECK((x.portsc[0] & kPortCcs) && (x.portsc[0] & kPortPed) && portSpeed(x.portsc[0]) == 3);
+   CHECK(std::strcmp(speedName(portSpeed(x.portsc[0])), "high") == 0);
+diff --git a/package/PianoUsbHost/tests/xhcihost_host.cpp b/package/PianoUsbHost/tests/xhcihost_host.cpp
+index 13c1da2..5ce3d63 100644
+--- a/package/PianoUsbHost/tests/xhcihost_host.cpp
++++ b/package/PianoUsbHost/tests/xhcihost_host.cpp
+@@ -32,7 +32,7 @@ struct Model {
+   int dropClockAfterStores = -1;   // the aggre clock goes off after this many stores (-1: never)
+   // DWC3
+   uint32_t gsnpsid = 0x33310000, gversion = 0x3230302a;   // DWC_usb31 2.00a: no GCTL soft reset by Linux's rule
+-  uint32_t gctl = kPrtcapDevice << kGctlPrtcapShift, gsts = 0, guctl = 0x0c808010, gusb2 = kGusb2PhySusphy | kGusb2PhyEnblslpm | 0x1400,
++  uint32_t gctl = kPrtcapDevice << kGctlPrtcapShift, gsts = 0, guctl = 0x0c808010, guctl1 = 0x00040000, gusb2 = kGusb2PhySusphy | kGusb2PhyEnblslpm | 0x1400,
+            gusb3 = kGusb3PipeSusphy | 0x0100000, gevntsiz = 0x1000, dctl = kDctlRunStop, dsts = 0;
+   int csftrstReads = 0, haltReads = 0;
+   bool deviceCanHalt = true, deviceRoleStuck = false;
+@@ -202,6 +202,7 @@ struct Model {
+     if (pa == kDwc3 + kGctl) return gctl;
+     if (pa == kDwc3 + kGsts) return gsts;
+     if (pa == kDwc3 + kGuctl) return guctl;
++    if (pa == kDwc3 + kGuctl1) return guctl1;
+     if (pa == kDwc3 + kGusb2PhyCfg) return gusb2;
+     if (pa == kDwc3 + kGusb3PipeCtl) return gusb3;
+     if (pa == kDwc3 + kGevntSiz) return gevntsiz;
+@@ -271,6 +272,7 @@ struct Model {
+       return;
+     }
+     if (pa == kDwc3 + kGuctl) { guctl = v; return; }
++    if (pa == kDwc3 + kGuctl1) { guctl1 = v; return; }
+     if (pa == kDwc3 + kGusb2PhyCfg) { gusb2 = v; return; }
+     if (pa == kDwc3 + kGusb3PipeCtl) { gusb3 = v; return; }
+     if (pa == kDwc3 + kGevntSiz) { gevntsiz = v; return; }
+@@ -446,8 +448,10 @@ void testSwitch()
+   CHECK(sw.ok);
+   CHECK(sw.wasRunning && sw.devHalted && sw.csftrst && !sw.gctlReset && sw.ssOverrideCleared && sw.hsOverrideCleared && sw.utmiSelected && sw.hostMode);
+   CHECK(prtcap(m.gctl) == kPrtcapHost && (m.gsts & 3) == 1);
++  CHECK((m.gctl & kGctlDsblClkGtng) && sw.clockGatingOff && (sw.now.gctl & kGctlDsblClkGtng));
+   CHECK(!(m.gusb2 & (kGusb2PhySusphy | kGusb2PhyEnblslpm)) && (m.gusb2 & 0x1400) && !(m.gusb3 & kGusb3PipeSusphy));
+   CHECK(m.guctl & kGuctlHstInAutoRetry);
++  CHECK(m.guctl1 == (0x00040000 | kGuctl1ResumeOpmodeHsHost));
+   CHECK(!(m.qsHs & kOverrideHs) && (m.qsHs & 0x10) && !(m.qsSs & kOverrideSs));
+   CHECK(utmiAsPipeBits(m.qsGeneral) && !(m.qsGeneral & kQsPipeUtmiClkDis));
+   CHECK(m.gevntsiz & kGevntSizIntMask);
+@@ -464,11 +468,32 @@ void testSwitch()
+     if (s.first == kDwc3 + kGctl && prtcap(s.second) == kPrtcapHost) prtcapAt = int(i);
+   }
+   CHECK(glue >= 0 && csftrst > glue && prtcapAt > csftrst);
++  CHECK(m.stores[size_t(prtcapAt)].second & kGctlDsblClkGtng);
+ 
+   // Back to device: PRTCAPDIR device, the PHY words and the override as found.
+   const BackResult b = backToDevice(h, sw, HostPolicy{});
+   CHECK(b.ok && b.overrideRestored && !b.gctlReset);
+   CHECK(prtcap(m.gctl) == kPrtcapDevice && m.gusb2 == sw.found.gusb2 && m.gusb3 == sw.found.gusb3 && m.guctl == sw.found.guctl);
++  CHECK(m.guctl1 == sw.found.guctl1 && m.guctl1 == 0x00040000);
++  CHECK(!(m.gctl & kGctlDsblClkGtng) && !(b.now.gctl & kGctlDsblClkGtng));
++  {
++    int device = -1, gating = -1;
++    for (size_t i = 0; i < m.stores.size(); ++i) {
++      const auto &s = m.stores[i];
++      if (s.first != kDwc3 + kGctl) continue;
++      if (prtcap(s.second) == kPrtcapDevice && device < 0 && int(i) > prtcapAt) device = int(i);
++      if (int(i) > prtcapAt && !(s.second & kGctlDsblClkGtng)) gating = int(i);
++    }
++    CHECK(device > prtcapAt && gating >= device);
++  }
++  Model g;
++  g.gctl |= kGctlDsblClkGtng;
++  TestHal hg{g};
++  const SwitchResult sg = hostSwitch(hg, HostPolicy{});
++  CHECK(sg.ok && !sg.clockGatingOff && (g.gctl & kGctlDsblClkGtng));
++  CHECK(backToDevice(hg, sg, HostPolicy{}).ok && prtcap(g.gctl) == kPrtcapDevice && (g.gctl & kGctlDsblClkGtng));
++  CHECK(needsClockGatingOff(0x33310000, 0x3230302a) && !needsClockGatingOff(0x33310000, 0x3139302a) &&
++        !needsClockGatingOff(0x5533300a, 0x3230302a) && !needsClockGatingOff(0x33320000, 0x3230302a));
+   CHECK((m.qsHs & kOverrideHs) == kOverrideHs && (m.qsSs & kOverrideSs));
+   CHECK(clean(m));
+ 
+@@ -477,7 +502,7 @@ void testSwitch()
+   o.gversion = 0x3138302a;
+   TestHal ho{o};
+   const SwitchResult so = hostSwitch(ho, HostPolicy{});
+-  CHECK(so.ok && so.gctlReset && o.timeUs >= 150000);
++  CHECK(so.ok && so.gctlReset && o.timeUs >= 150000 && !so.clockGatingOff && !(o.gctl & kGctlDsblClkGtng));
+   CHECK(backToDevice(ho, so, HostPolicy{}).gctlReset);
+   Model p;
+   p.gversion = 0x3138302a;
+diff --git a/package/PianoXhciHost/PianoXhciHost.cpp b/package/PianoXhciHost/PianoXhciHost.cpp
+index 0da2782..f5679d7 100644
+--- a/package/PianoXhciHost/PianoXhciHost.cpp
++++ b/package/PianoXhciHost/PianoXhciHost.cpp
+@@ -47,13 +47,21 @@ struct Window {
+ };
+ 
+ // Evidence for the first tablet boot at no cost in the steady state: the first few accesses of each kind only. Those are the ones
+-// that matter (the rings are programmed once: DCBAAP, CRCR, ERSTBA, ERDP), and they happen in Apple's start() on its work loop,
+-// not in interrupt context; later accesses (an ERDP update per event batch) log nothing, so no IOLog can reach a primary
+-// interrupt handler. The totals go out in the module's stop line.
++// that matter (the rings are programmed once: DCBAAP, CRCR, ERSTBA, ERDP, in Apple's start() on its work loop). Start may make
++// fewer than eight of a kind, so an access is logged only with interrupts unmasked (interruptsOn below); later accesses (an ERDP
++// update per event batch) log nothing. The totals go out in the module's stop line.
+ uint64_t gReads, gWrites;
+ constexpr uint64_t kLogFirst = 8;
+ 
+-bool logging(uint64_t count) { return count <= kLogFirst; }
++// Never with interrupts masked: Apple's interrupt filter reaches these accessors in primary interrupt context (and from the nub's
++// poll thread with interrupts off), where IOLog must not run. DAIF.I read directly: this kext imports no machine routine.
++bool interruptsOn()
++{
++  uint64_t daif;
++  __asm__ volatile("mrs %0, daif" : "=r"(daif));
++  return !(daif & (1u << 7));
++}
++bool logging(uint64_t count) { return count <= kLogFirst && interruptsOn(); }
+ 
+ }   // namespace
+ 
+diff --git a/tooling/k27/kext/PianoUsbHostStackA2.json b/tooling/k27/kext/PianoUsbHostStackA2.json
+index 7876897..b9fc0d0 100644
+--- a/tooling/k27/kext/PianoUsbHostStackA2.json
++++ b/tooling/k27/kext/PianoUsbHostStackA2.json
+@@ -23,6 +23,7 @@
+     "com.apple.driver.usb.cdc.ecm": "5.0.0",
+     "com.apple.driver.usb.ethernet.asix": "5.0.0",
+     "com.apple.iokit.IOSCSIBlockCommandsDevice": "1.0.0",
++    "com.apple.driver.usb.realtek8153patcher": "5.0.0",
+     "com.apple.iokit.IOHIDFamily": "2.0.0"
+   },
+   "personalities": {

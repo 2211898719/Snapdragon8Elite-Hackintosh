@@ -1,0 +1,983 @@
+diff --git a/package/ARMPlatformStandIn/KeyStoreStandIn.cpp b/package/ARMPlatformStandIn/KeyStoreStandIn.cpp
+index 5ab63c4..3806afb 100644
+--- a/package/ARMPlatformStandIn/KeyStoreStandIn.cpp
++++ b/package/ARMPlatformStandIn/KeyStoreStandIn.cpp
+@@ -52,9 +52,18 @@ constexpr IOReturn kAksNotFound = static_cast<IOReturn>(0xe00002f0);
+ constexpr IOReturn kAksNotFound = kIOReturnNotFound;
+ #endif
+ 
+-constexpr uint32_t kCapState = 1u << 0;  // read-only system keybag state
+-constexpr uint32_t kCapKeys  = 1u << 1;  // wrap/unwrap keys, RefKey, and own session/user keybag crypto
+-constexpr uint32_t kCapBags  = 1u << 2;  // create/save/load/set_system/unlock/lock/unload user keybags
++constexpr int64_t kRefKeyTypeSym = 1, kRefKeyTypeEcP256 = 4;
++constexpr size_t kP256KeyBytes = 32, kP256MaxDerSigBytes = 72;
++#if defined(__GNUC__) || defined(__clang__)
++#define PIANO_AKS_NOINLINE __attribute__((noinline))
++#else
++#define PIANO_AKS_NOINLINE
++#endif
++
++constexpr uint32_t kCapState   = 1u << 0;  // read-only system keybag state
++constexpr uint32_t kCapKeys    = 1u << 1;  // wrap/unwrap keys, RefKey, and own session/user keybag crypto
++constexpr uint32_t kCapBags    = 1u << 2;  // create/save/load/set_system/unlock/lock/unload user keybags
++constexpr uint32_t kCapRefKey  = 1u << 3;  // scoped CryptoTokenKit (com.apple.setoken) RefKey sel=43 only
+ 
+ struct ClientRule {
+     const char *entitlement;
+@@ -77,6 +86,7 @@ volatile uint32_t gConfigLogCount = 0;
+ volatile uint32_t gRefKeyLogCount = 0;
+ volatile uint32_t gUnknownSelLogCount = 0;
+ volatile uint32_t gEcoLogCount = 0;
++volatile uint32_t gSeTokenLogCount = 0;
+ volatile uint32_t gRefuseLogCount = 0;
+ struct sysctl_oid gOidAksAuth;
+ 
+@@ -1077,6 +1087,586 @@ bool aeadOpen(const uint8_t key[SHA256_DIGEST_LENGTH], const uint8_t *aad, size_
+     return true;
+ }
+ 
++
++struct P256Fe {
++    uint64_t v[4];
++};
++
++constexpr P256Fe kP256P = {{0xffffffffffffffffULL, 0x00000000ffffffffULL, 0x0000000000000000ULL, 0xffffffff00000001ULL}};
++constexpr P256Fe kP256B = {{0x3bce3c3e27d2604bULL, 0x651d06b0cc53b0f6ULL, 0xb3ebbd55769886bcULL, 0x5ac635d8aa3a93e7ULL}};
++constexpr P256Fe kP256N = {{0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL, 0xffffffffffffffffULL, 0xffffffff00000000ULL}};
++constexpr P256Fe kP256NHalf = {{0x79dce5617e3192a8ULL, 0xde737d56d38bcf42ULL, 0x7fffffffffffffffULL, 0x7fffffff80000000ULL}};
++constexpr P256Fe kP256Gx = {{0xf4a13945d898c296ULL, 0x77037d812deb33a0ULL, 0xf8bce6e563a440f2ULL, 0x6b17d1f2e12c4247ULL}};
++constexpr P256Fe kP256Gy = {{0xcbb6406837bf51f5ULL, 0x2bce33576b315eceULL, 0x8ee7eb4a7c0f9e16ULL, 0x4fe342e2fe1a7f9bULL}};
++constexpr P256Fe kP256PPlus1Div4 = {{0x0000000000000000ULL, 0x0000000040000000ULL, 0x4000000000000000ULL, 0x3fffffffc0000000ULL}};
++
++inline bool p256IsZero(const P256Fe &a)
++{
++    return (a.v[0] | a.v[1] | a.v[2] | a.v[3]) == 0;
++}
++
++inline int p256Cmp(const P256Fe &a, const P256Fe &b)
++{
++    for (int i = 3; i >= 0; --i) {
++        if (a.v[i] < b.v[i]) return -1;
++        if (a.v[i] > b.v[i]) return 1;
++    }
++    return 0;
++}
++
++void p256FromBytes(const uint8_t be[32], P256Fe &out)
++{
++    for (int i = 0; i < 4; ++i) {
++        const uint8_t *q = be + (3 - i) * 8;
++        out.v[i] = (static_cast<uint64_t>(q[0]) << 56) | (static_cast<uint64_t>(q[1]) << 48) |
++                   (static_cast<uint64_t>(q[2]) << 40) | (static_cast<uint64_t>(q[3]) << 32) |
++                   (static_cast<uint64_t>(q[4]) << 24) | (static_cast<uint64_t>(q[5]) << 16) |
++                   (static_cast<uint64_t>(q[6]) << 8)  |  static_cast<uint64_t>(q[7]);
++    }
++}
++
++void p256ToBytes(const P256Fe &in, uint8_t be[32])
++{
++    for (int i = 0; i < 4; ++i) {
++        uint8_t *q = be + (3 - i) * 8;
++        const uint64_t w = in.v[i];
++        q[0] = static_cast<uint8_t>(w >> 56); q[1] = static_cast<uint8_t>(w >> 48);
++        q[2] = static_cast<uint8_t>(w >> 40); q[3] = static_cast<uint8_t>(w >> 32);
++        q[4] = static_cast<uint8_t>(w >> 24); q[5] = static_cast<uint8_t>(w >> 16);
++        q[6] = static_cast<uint8_t>(w >> 8);  q[7] = static_cast<uint8_t>(w);
++    }
++}
++
++uint64_t p256AddRaw(P256Fe &r, const P256Fe &a, const P256Fe &b)
++{
++    unsigned __int128 c = 0;
++    for (int i = 0; i < 4; ++i) {
++        c += static_cast<unsigned __int128>(a.v[i]) + b.v[i];
++        r.v[i] = static_cast<uint64_t>(c);
++        c >>= 64;
++    }
++    return static_cast<uint64_t>(c);
++}
++
++uint64_t p256SubRaw(P256Fe &r, const P256Fe &a, const P256Fe &b)
++{
++    unsigned __int128 borrow = 0;
++    for (int i = 0; i < 4; ++i) {
++        const unsigned __int128 av = a.v[i];
++        const unsigned __int128 bv = static_cast<unsigned __int128>(b.v[i]) + borrow;
++        if (av >= bv) {
++            r.v[i] = static_cast<uint64_t>(av - bv);
++            borrow = 0;
++        } else {
++            r.v[i] = static_cast<uint64_t>((static_cast<unsigned __int128>(1) << 64) + av - bv);
++            borrow = 1;
++        }
++    }
++    return static_cast<uint64_t>(borrow);
++}
++
++void p256ModAdd(P256Fe &r, const P256Fe &a, const P256Fe &b, const P256Fe &mod)
++{
++    P256Fe t;
++    const uint64_t c = p256AddRaw(t, a, b);
++    if (c || p256Cmp(t, mod) >= 0)
++        p256SubRaw(r, t, mod);
++    else
++        r = t;
++}
++
++void p256ModSub(P256Fe &r, const P256Fe &a, const P256Fe &b, const P256Fe &mod)
++{
++    P256Fe t;
++    if (p256SubRaw(t, a, b))
++        p256AddRaw(r, t, mod);
++    else
++        r = t;
++}
++
++inline void feAdd(P256Fe &r, const P256Fe &a, const P256Fe &b) { p256ModAdd(r, a, b, kP256P); }
++inline void feSub(P256Fe &r, const P256Fe &a, const P256Fe &b) { p256ModSub(r, a, b, kP256P); }
++inline void feNeg(P256Fe &r, const P256Fe &a) { if (p256IsZero(a)) r = a; else p256SubRaw(r, kP256P, a); }
++
++PIANO_AKS_NOINLINE
++void feMul(P256Fe &r, const P256Fe &a, const P256Fe &b)
++{
++    unsigned __int128 prod[8] = {};
++    for (int i = 0; i < 4; ++i) {
++        for (int j = 0; j < 4; ++j) {
++            const unsigned __int128 m = static_cast<unsigned __int128>(a.v[i]) * b.v[j];
++            prod[i + j] += static_cast<uint64_t>(m);
++            prod[i + j + 1] += static_cast<uint64_t>(m >> 64);
++        }
++    }
++    uint32_t c[16];
++    unsigned __int128 carry = 0;
++    for (int i = 0; i < 8; ++i) {
++        carry += prod[i];
++        const uint64_t w = static_cast<uint64_t>(carry);
++        c[2 * i] = static_cast<uint32_t>(w);
++        c[2 * i + 1] = static_cast<uint32_t>(w >> 32);
++        carry >>= 64;
++    }
++
++    const int64_t s1[8] = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]};
++    const int64_t s2[8] = {0, 0, 0, c[11], c[12], c[13], c[14], c[15]};
++    const int64_t s3[8] = {0, 0, 0, c[12], c[13], c[14], c[15], 0};
++    const int64_t s4[8] = {c[8], c[9], c[10], 0, 0, 0, c[14], c[15]};
++    const int64_t s5[8] = {c[9], c[10], c[11], c[13], c[14], c[15], c[13], c[8]};
++    const int64_t d1[8] = {c[11], c[12], c[13], 0, 0, 0, c[8], c[10]};
++    const int64_t d2[8] = {c[12], c[13], c[14], c[15], 0, 0, c[9], c[11]};
++    const int64_t d3[8] = {c[13], c[14], c[15], c[8], c[9], c[10], 0, c[12]};
++    const int64_t d4[8] = {c[14], c[15], 0, c[9], c[10], c[11], 0, c[13]};
++
++    int64_t acc[9] = {};
++    for (int i = 0; i < 8; ++i)
++        acc[i] = s1[i] + 2 * s2[i] + 2 * s3[i] + s4[i] + s5[i] - d1[i] - d2[i] - d3[i] - d4[i];
++
++    for (int i = 0; i < 8; ++i) {
++        const int64_t cy = acc[i] >> 32;
++        acc[i] -= cy * (1LL << 32);
++        acc[i + 1] += cy;
++    }
++    while (acc[8] != 0) {
++        const int64_t k = acc[8];
++        acc[8] = 0;
++        acc[0] += k;
++        acc[3] -= k;
++        acc[6] -= k;
++        acc[7] += k;
++        for (int i = 0; i < 8; ++i) {
++            const int64_t cy = acc[i] >> 32;
++            acc[i] -= cy * (1LL << 32);
++            acc[i + 1] += cy;
++        }
++    }
++    for (int i = 0; i < 4; ++i) {
++        r.v[i] = static_cast<uint64_t>(static_cast<uint32_t>(acc[2 * i])) |
++                 (static_cast<uint64_t>(static_cast<uint32_t>(acc[2 * i + 1])) << 32);
++    }
++    while (p256Cmp(r, kP256P) >= 0)
++        p256SubRaw(r, r, kP256P);
++}
++
++inline void feSqr(P256Fe &r, const P256Fe &a) { feMul(r, a, a); }
++
++PIANO_AKS_NOINLINE
++void fePow(P256Fe &r, const P256Fe &base, const P256Fe &exp)
++{
++    P256Fe res = {{1, 0, 0, 0}};
++    P256Fe cur = base;
++    for (int i = 0; i < 256; ++i) {
++        if ((exp.v[i >> 6] >> (i & 63)) & 1ULL)
++            feMul(res, res, cur);
++        feSqr(cur, cur);
++    }
++    r = res;
++}
++
++PIANO_AKS_NOINLINE
++void feInv(P256Fe &r, const P256Fe &a)
++{
++    const P256Fe pm2 = {{0xfffffffffffffffdULL, 0x00000000ffffffffULL, 0x0000000000000000ULL, 0xffffffff00000001ULL}};
++    fePow(r, a, pm2);
++}
++
++PIANO_AKS_NOINLINE
++void scMul(P256Fe &r, const P256Fe &a, const P256Fe &b)
++{
++    P256Fe res = {};
++    for (int i = 255; i >= 0; --i) {
++        p256ModAdd(res, res, res, kP256N);
++        if ((a.v[i >> 6] >> (i & 63)) & 1ULL)
++            p256ModAdd(res, res, b, kP256N);
++    }
++    r = res;
++}
++
++PIANO_AKS_NOINLINE
++void scInv(P256Fe &r, const P256Fe &a)
++{
++    const P256Fe nm2 = {{0xf3b9cac2fc63254fULL, 0xbce6faada7179e84ULL, 0xffffffffffffffffULL, 0xffffffff00000000ULL}};
++    P256Fe res = {{1, 0, 0, 0}};
++    P256Fe cur = a;
++    for (int i = 0; i < 256; ++i) {
++        if ((nm2.v[i >> 6] >> (i & 63)) & 1ULL)
++            scMul(res, res, cur);
++        scMul(cur, cur, cur);
++    }
++    r = res;
++}
++
++struct P256Jac {
++    P256Fe x, y, z;
++    bool inf() const { return p256IsZero(z); }
++};
++
++PIANO_AKS_NOINLINE
++void ptDouble(P256Jac &r, const P256Jac &pt)
++{
++    if (pt.inf() || p256IsZero(pt.y)) {
++        r = P256Jac{{}, {}, {}};
++        return;
++    }
++    P256Fe delta, gamma, beta, alpha, t1, t2, x3, y3, z3;
++    feSqr(delta, pt.z);
++    feSqr(gamma, pt.y);
++    feMul(beta, pt.x, gamma);
++    feSub(t1, pt.x, delta);
++    feAdd(t2, pt.x, delta);
++    feMul(alpha, t1, t2);
++    feAdd(t1, alpha, alpha);
++    feAdd(alpha, t1, alpha);
++    feSqr(x3, alpha);
++    feAdd(t1, beta, beta);
++    feAdd(t1, t1, t1);
++    feAdd(t2, t1, t1);
++    feSub(x3, x3, t2);
++    feSub(t1, t1, x3);
++    feMul(y3, alpha, t1);
++    feSqr(t2, gamma);
++    feAdd(t2, t2, t2);
++    feAdd(t2, t2, t2);
++    feAdd(t2, t2, t2);
++    feSub(y3, y3, t2);
++    feAdd(t1, pt.y, pt.z);
++    feSqr(t1, t1);
++    feSub(t1, t1, gamma);
++    feSub(z3, t1, delta);
++    r.x = x3; r.y = y3; r.z = z3;
++}
++
++PIANO_AKS_NOINLINE
++void ptAdd(P256Jac &r, const P256Jac &pt1, const P256Jac &pt2)
++{
++    if (pt1.inf()) { r = pt2; return; }
++    if (pt2.inf()) { r = pt1; return; }
++    P256Fe z1z1, z2z2, u1, u2, s1, s2, h, ii, j, rval, v, t1, x3, y3, z3;
++    feSqr(z1z1, pt1.z);
++    feSqr(z2z2, pt2.z);
++    feMul(u1, pt1.x, z2z2);
++    feMul(u2, pt2.x, z1z1);
++    feMul(t1, pt2.z, z2z2);
++    feMul(s1, pt1.y, t1);
++    feMul(t1, pt1.z, z1z1);
++    feMul(s2, pt2.y, t1);
++    if (p256Cmp(u1, u2) == 0) {
++        if (p256Cmp(s1, s2) == 0)
++            ptDouble(r, pt1);
++        else
++            r = P256Jac{{}, {}, {}};
++        return;
++    }
++    feSub(h, u2, u1);
++    feAdd(ii, h, h);
++    feSqr(ii, ii);
++    feMul(j, h, ii);
++    feSub(rval, s2, s1);
++    feAdd(rval, rval, rval);
++    feMul(v, u1, ii);
++    feSqr(x3, rval);
++    feSub(x3, x3, j);
++    feAdd(t1, v, v);
++    feSub(x3, x3, t1);
++    feSub(t1, v, x3);
++    feMul(y3, rval, t1);
++    feMul(t1, s1, j);
++    feAdd(t1, t1, t1);
++    feSub(y3, y3, t1);
++    feAdd(t1, pt1.z, pt2.z);
++    feSqr(t1, t1);
++    feSub(t1, t1, z1z1);
++    feSub(t1, t1, z2z2);
++    feMul(z3, t1, h);
++    r.x = x3; r.y = y3; r.z = z3;
++}
++
++PIANO_AKS_NOINLINE
++bool ptMulAffine(const P256Fe &k, const P256Fe &px, const P256Fe &py, P256Fe &qxOut, P256Fe &qyOut)
++{
++    const P256Jac base{px, py, {{1, 0, 0, 0}}};
++    P256Jac acc{{}, {}, {}};
++    for (int i = 255; i >= 0; --i) {
++        ptDouble(acc, acc);
++        if ((k.v[i >> 6] >> (i & 63)) & 1ULL)
++            ptAdd(acc, acc, base);
++    }
++    if (acc.inf())
++        return false;
++    P256Fe zi, zi2, zi3;
++    feInv(zi, acc.z);
++    feSqr(zi2, zi);
++    feMul(zi3, zi2, zi);
++    feMul(qxOut, acc.x, zi2);
++    feMul(qyOut, acc.y, zi3);
++    return true;
++}
++
++bool p256IsOnCurve(const P256Fe &x, const P256Fe &y)
++{
++    if (p256Cmp(x, kP256P) >= 0 || p256Cmp(y, kP256P) >= 0)
++        return false;
++    P256Fe y2, x2, x3, ax, rhs;
++    feSqr(y2, y);
++    feSqr(x2, x);
++    feMul(x3, x2, x);
++    feAdd(ax, x, x);
++    feAdd(ax, ax, x);
++    feSub(rhs, x3, ax);
++    feAdd(rhs, rhs, kP256B);
++    return p256Cmp(y2, rhs) == 0;
++}
++
++PIANO_AKS_NOINLINE
++bool p256DecompressX(const P256Fe &x, bool oddY, P256Fe &yOut)
++{
++    if (p256Cmp(x, kP256P) >= 0)
++        return false;
++    P256Fe x2, x3, ax, rhs, y, check;
++    feSqr(x2, x);
++    feMul(x3, x2, x);
++    feAdd(ax, x, x);
++    feAdd(ax, ax, x);
++    feSub(rhs, x3, ax);
++    feAdd(rhs, rhs, kP256B);
++    fePow(y, rhs, kP256PPlus1Div4);
++    feSqr(check, y);
++    if (p256Cmp(check, rhs) != 0)
++        return false;
++    if (((y.v[0] & 1ULL) != 0) != oddY)
++        feNeg(y, y);
++    yOut = y;
++    return true;
++}
++
++bool p256ScalarValid(const uint8_t dBytes[32], P256Fe &dOut)
++{
++    p256FromBytes(dBytes, dOut);
++    return !p256IsZero(dOut) && p256Cmp(dOut, kP256N) < 0;
++}
++
++PIANO_AKS_NOINLINE
++bool p256DeriveCompactPub(const uint8_t dBytes[32], uint8_t pub32[32])
++{
++    P256Fe d, qx, qy;
++    if (!p256ScalarValid(dBytes, d))
++        return false;
++    if (!ptMulAffine(d, kP256Gx, kP256Gy, qx, qy) || (qy.v[0] & 1ULL) != 0)
++        return false;
++    p256ToBytes(qx, pub32);
++    return true;
++}
++
++PIANO_AKS_NOINLINE
++bool p256GenerateKeyPair(uint8_t dBytes[32], uint8_t pub32[32])
++{
++    for (int attempt = 0; attempt < 32; ++attempt) {
++        read_random(dBytes, 32);
++        P256Fe d;
++        p256FromBytes(dBytes, d);
++        if (p256IsZero(d) || p256Cmp(d, kP256N) >= 0)
++            continue;
++        P256Fe qx, qy;
++        if (!ptMulAffine(d, kP256Gx, kP256Gy, qx, qy))
++            continue;
++        if ((qy.v[0] & 1ULL) != 0) {
++            p256SubRaw(d, kP256N, d);
++            p256ToBytes(d, dBytes);
++        }
++        p256ToBytes(qx, pub32);
++        wipe(&d, sizeof(d));
++        return true;
++    }
++    wipe(dBytes, 32);
++    return false;
++}
++
++PIANO_AKS_NOINLINE
++void p256HmacSha256(const uint8_t key[32], const uint8_t *msg1, size_t len1,
++                     const uint8_t *msg2, size_t len2,
++                     const uint8_t *msg3, size_t len3, uint8_t out[32])
++{
++    uint8_t pad[64];
++    uint8_t inner[32];
++    SHA256_CTX ctx;
++
++    for (size_t i = 0; i < 32; ++i)
++        pad[i] = static_cast<uint8_t>(key[i] ^ 0x36U);
++    for (size_t i = 32; i < 64; ++i)
++        pad[i] = 0x36U;
++    SHA256_Init(&ctx);
++    SHA256_Update(&ctx, pad, sizeof(pad));
++    if (msg1 && len1)
++        SHA256_Update(&ctx, msg1, len1);
++    if (msg2 && len2)
++        SHA256_Update(&ctx, msg2, len2);
++    if (msg3 && len3)
++        SHA256_Update(&ctx, msg3, len3);
++    SHA256_Final(inner, &ctx);
++
++    for (size_t i = 0; i < 32; ++i)
++        pad[i] = static_cast<uint8_t>(key[i] ^ 0x5cU);
++    for (size_t i = 32; i < 64; ++i)
++        pad[i] = 0x5cU;
++    SHA256_Init(&ctx);
++    SHA256_Update(&ctx, pad, sizeof(pad));
++    SHA256_Update(&ctx, inner, sizeof(inner));
++    SHA256_Final(out, &ctx);
++
++    wipe(pad, sizeof(pad));
++    wipe(inner, sizeof(inner));
++    wipe(&ctx, sizeof(ctx));
++}
++
++size_t encodeDerUnsignedInt(const uint8_t in[32], uint8_t *out)
++{
++    size_t start = 0;
++    while (start < 31 && in[start] == 0)
++        ++start;
++    const size_t rawLen = 32 - start;
++    const bool needPad = (in[start] & 0x80U) != 0;
++    out[0] = 0x02;
++    out[1] = static_cast<uint8_t>(rawLen + (needPad ? 1U : 0U));
++    size_t pos = 2;
++    if (needPad)
++        out[pos++] = 0x00;
++    memcpy(out + pos, in + start, rawLen);
++    return pos + rawLen;
++}
++
++PIANO_AKS_NOINLINE
++bool p256SignDigest(const uint8_t dBytes[32], const uint8_t *digest, size_t digestLen,
++                    uint8_t derOut[kP256MaxDerSigBytes], size_t &derLenOut)
++{
++    derLenOut = 0;
++    if (!digest || digestLen == 0)
++        return false;
++    P256Fe d;
++    if (!p256ScalarValid(dBytes, d))
++        return false;
++
++    uint8_t h1Bytes[32] = {};
++    const size_t copyLen = (digestLen >= 32) ? 32 : digestLen;
++    memcpy(h1Bytes + (32 - copyLen), digest, copyLen);
++    P256Fe z;
++    p256FromBytes(h1Bytes, z);
++    while (p256Cmp(z, kP256N) >= 0)
++        p256SubRaw(z, z, kP256N);
++    p256ToBytes(z, h1Bytes);
++
++    uint8_t V[32], K[32];
++    memset(V, 0x01, sizeof(V));
++    memset(K, 0x00, sizeof(K));
++    const uint8_t zero = 0x00, one = 0x01;
++    uint8_t privMsg[64];
++    memcpy(privMsg, dBytes, 32);
++    memcpy(privMsg + 32, h1Bytes, 32);
++
++    p256HmacSha256(K, V, 32, &zero, 1, privMsg, 64, K);
++    p256HmacSha256(K, V, 32, nullptr, 0, nullptr, 0, V);
++    p256HmacSha256(K, V, 32, &one, 1, privMsg, 64, K);
++    p256HmacSha256(K, V, 32, nullptr, 0, nullptr, 0, V);
++    wipe(privMsg, sizeof(privMsg));
++
++    bool ok = false;
++    for (int attempt = 0; attempt < 32; ++attempt) {
++        uint8_t T[32];
++        p256HmacSha256(K, V, 32, nullptr, 0, nullptr, 0, T);
++        memcpy(V, T, 32);
++        P256Fe k;
++        p256FromBytes(T, k);
++        wipe(T, sizeof(T));
++        if (!p256IsZero(k) && p256Cmp(k, kP256N) < 0) {
++            P256Fe rx, ry, r, kinv, rd, zprd, s;
++            if (ptMulAffine(k, kP256Gx, kP256Gy, rx, ry)) {
++                r = rx;
++                while (p256Cmp(r, kP256N) >= 0)
++                    p256SubRaw(r, r, kP256N);
++                if (!p256IsZero(r)) {
++                    scInv(kinv, k);
++                    scMul(rd, r, d);
++                    p256ModAdd(zprd, z, rd, kP256N);
++                    scMul(s, kinv, zprd);
++                    if (!p256IsZero(s)) {
++                        if (p256Cmp(s, kP256NHalf) > 0)
++                            p256SubRaw(s, kP256N, s);
++                        uint8_t rBytes[32], sBytes[32], intsBuf[70];
++                        p256ToBytes(r, rBytes);
++                        p256ToBytes(s, sBytes);
++                        const size_t rLen = encodeDerUnsignedInt(rBytes, intsBuf);
++                        const size_t sLen = encodeDerUnsignedInt(sBytes, intsBuf + rLen);
++                        const size_t seqContent = rLen + sLen;
++                        derOut[0] = 0x30;
++                        derOut[1] = static_cast<uint8_t>(seqContent);
++                        memcpy(derOut + 2, intsBuf, seqContent);
++                        derLenOut = 2 + seqContent;
++                        wipe(rBytes, sizeof(rBytes));
++                        wipe(sBytes, sizeof(sBytes));
++                        ok = true;
++                    }
++                    wipe(&kinv, sizeof(kinv));
++                    wipe(&rd, sizeof(rd));
++                    wipe(&zprd, sizeof(zprd));
++                    wipe(&s, sizeof(s));
++                }
++            }
++            wipe(&k, sizeof(k));
++            if (ok)
++                break;
++        }
++        p256HmacSha256(K, V, 32, &zero, 1, nullptr, 0, K);
++        p256HmacSha256(K, V, 32, nullptr, 0, nullptr, 0, V);
++    }
++
++    wipe(V, sizeof(V));
++    wipe(K, sizeof(K));
++    wipe(&d, sizeof(d));
++    return ok;
++}
++
++PIANO_AKS_NOINLINE
++bool p256ComputeShared(const uint8_t dBytes[32], const uint8_t *peerPub, size_t peerLen,
++                       uint8_t sharedOut[32])
++{
++    if (!peerPub)
++        return false;
++    P256Fe d, px, py;
++    if (!p256ScalarValid(dBytes, d))
++        return false;
++    if (peerLen == 65 && peerPub[0] == 0x04) {
++        p256FromBytes(peerPub + 1, px);
++        p256FromBytes(peerPub + 33, py);
++        if (!p256IsOnCurve(px, py)) {
++            wipe(&d, sizeof(d));
++            return false;
++        }
++    } else if (peerLen == 33 && (peerPub[0] == 0x02 || peerPub[0] == 0x03)) {
++        p256FromBytes(peerPub + 1, px);
++        if (!p256DecompressX(px, peerPub[0] == 0x03, py)) {
++            wipe(&d, sizeof(d));
++            return false;
++        }
++    } else if (peerLen == 32) {
++        p256FromBytes(peerPub, px);
++        if (!p256DecompressX(px, false, py)) {
++            wipe(&d, sizeof(d));
++            return false;
++        }
++    } else {
++        wipe(&d, sizeof(d));
++        return false;
++    }
++
++    P256Fe sx, sy;
++    const bool ok = ptMulAffine(d, px, py, sx, sy);
++    wipe(&d, sizeof(d));
++    if (!ok)
++        return false;
++    p256ToBytes(sx, sharedOut);
++    return true;
++}
++
+ void buildWrapAad(int64_t bc, int64_t kt, const uint8_t kid[16], uint8_t aad[34])
+ {
+     aad[0] = 'W';
+@@ -1095,7 +1685,7 @@ void buildDataAad(const char domain[3], const uint8_t kid[16], uint8_t aad[19])
+ bool buildRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH], int64_t bc, int64_t kt,
+                      const uint8_t kid[16], const uint8_t itemKey[32],
+                      const uint8_t *edTlv, size_t edTlvLen,
+-                     ScopedDataBuf &out, size_t &outLen)
++                     ScopedDataBuf &out, size_t &outLen, const uint8_t *pub32 = nullptr)
+ {
+     uint8_t aad[34];
+     uint8_t wrapped[32 + kRefKeyOverhead];
+@@ -1107,11 +1697,13 @@ bool buildRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH], int64_t bc, int
+     const size_t kvLen = derSignedIntContent(1, kvEnc);
+     const size_t ktLen = derSignedIntContent(kt, ktEnc);
+     const size_t bcLen = derSignedIntContent(bc, bcEnc);
+-    const size_t rkContent = derEntrySize(2, derTlvSize(kvLen)) +
+-                             derEntrySize(2, derTlvSize(ktLen)) +
+-                             derEntrySize(2, derTlvSize(bcLen)) +
+-                             derEntrySize(3, derTlvSize(16)) +
+-                             derEntrySize(1, derTlvSize(sizeof(wrapped)));
++    size_t rkContent = derEntrySize(2, derTlvSize(kvLen)) +
++                       derEntrySize(2, derTlvSize(ktLen)) +
++                       derEntrySize(2, derTlvSize(bcLen)) +
++                       derEntrySize(3, derTlvSize(16)) +
++                       derEntrySize(1, derTlvSize(sizeof(wrapped)));
++    if (pub32)
++        rkContent += derEntrySize(3, derTlvSize(kP256KeyBytes));
+     const size_t rkTlvSize = derTlvSize(rkContent);
+     size_t outerContent = derEntrySize(2, rkTlvSize);
+     if (edTlv && edTlvLen > 0)
+@@ -1132,6 +1724,8 @@ bool buildRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH], int64_t bc, int
+     db.putDictOctet("kid", kid, 16);
+     db.putDictOctet("d", wrapped, sizeof(wrapped));
+     wipe(wrapped, sizeof(wrapped));
++    if (pub32)
++        db.putDictOctet("pub", pub32, kP256KeyBytes);
+     if (edTlv && edTlvLen > 0)
+         db.putDictRawTlv("ed", edTlv, edTlvLen);
+     if (!db.ok || db.pos != totalSize)
+@@ -1144,9 +1738,12 @@ bool buildRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH], int64_t bc, int
+ bool parseAndUnsealRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH],
+                               const uint8_t *blob, size_t blobLen,
+                               int64_t &bc, int64_t &kt, uint8_t kid[16],
+-                              uint8_t itemKey[32], DerTlv &edOut, bool &hasEd)
++                              uint8_t itemKey[32], DerTlv &edOut, bool &hasEd,
++                              uint8_t *pubOut = nullptr, bool *hasPubOut = nullptr)
+ {
+     hasEd = false;
++    if (hasPubOut)
++        *hasPubOut = false;
+     DerTlv rkTlv;
+     if (!findDerDictValue(blob, blobLen, "rk", rkTlv) || rkTlv.tag != 0x31)
+         return false;
+@@ -1168,12 +1765,41 @@ bool parseAndUnsealRefKeyBlob(const uint8_t devKey[SHA256_DIGEST_LENGTH],
+         dTlv.valLen != 32 + kRefKeyOverhead)
+         return false;
+ 
++    uint8_t decodedPub[kP256KeyBytes];
++    DerTlv pubTlv;
++    const bool hasPub = findDerDictValue(rkBytes, rkBytesLen, "pub", pubTlv);
++    if (hasPub) {
++        if (pubTlv.tag != 0x04 || pubTlv.valLen != kP256KeyBytes)
++            return false;
++        memcpy(decodedPub, pubTlv.val, kP256KeyBytes);
++    }
++
+     memcpy(kid, kidTlv.val, 16);
+     uint8_t aad[34];
+     buildWrapAad(bc, kt, kid, aad);
+     const bool ok = aeadOpen(devKey, aad, sizeof(aad), dTlv.val, dTlv.valLen, itemKey);
+     wipe(aad, sizeof(aad));
+-    return ok;
++    if (!ok)
++        return false;
++    if (kt == kRefKeyTypeEcP256) {
++        if (!hasPub) {
++            wipe(itemKey, 32);
++            return false;
++        }
++        uint8_t expectedPub[kP256KeyBytes];
++        const bool pubValid = p256DeriveCompactPub(itemKey, expectedPub) &&
++                              timingsafe_bcmp(expectedPub, decodedPub, kP256KeyBytes) == 0;
++        wipe(expectedPub, sizeof(expectedPub));
++        if (!pubValid) {
++            wipe(itemKey, 32);
++            return false;
++        }
++    }
++    if (pubOut && hasPub)
++        memcpy(pubOut, decodedPub, kP256KeyBytes);
++    if (hasPubOut)
++        *hasPubOut = hasPub;
++    return true;
+ }
+ 
+ void generateRefKeySecret(uint8_t itemKey[32], uint8_t kid[16])
+@@ -1205,13 +1831,13 @@ bool parseCreateOptions(const uint8_t *req, size_t reqLen, int64_t &bc, int64_t
+ 
+ IOReturn parseReqRk(const uint8_t *req, size_t reqLen, const uint8_t devKey[SHA256_DIGEST_LENGTH],
+                     int64_t &bc, int64_t &kt, uint8_t kid[16], uint8_t itemKey[32],
+-                    DerTlv &edOut, bool &hasEd)
++                    DerTlv &edOut, bool &hasEd, uint8_t *pubOut = nullptr, bool *hasPubOut = nullptr)
+ {
+     DerTlv rkTlv;
+     if (!findDerDictValue(req, reqLen, "rk", rkTlv) || rkTlv.tag != 0x31)
+         return kIOReturnBadArgument;
+     if (!parseAndUnsealRefKeyBlob(devKey, rkTlv.hdr, static_cast<size_t>(rkTlv.next - rkTlv.hdr),
+-                                  bc, kt, kid, itemKey, edOut, hasEd)) {
++                                  bc, kt, kid, itemKey, edOut, hasEd, pubOut, hasPubOut)) {
+         return kAksError;
+     }
+     return kIOReturnSuccess;
+@@ -1241,11 +1867,12 @@ IOReturn writeOctetOrRaw(IOExternalMethodArguments *args, const uint8_t *bytes,
+ 
+ IOReturn writeRefKeyBlob(IOExternalMethodArguments *args, const uint8_t devKey[SHA256_DIGEST_LENGTH],
+                          int64_t bc, int64_t kt, const uint8_t kid[16], const uint8_t itemKey[32],
+-                         const uint8_t *edPtr, size_t edLen, size_t &outLenOut)
++                         const uint8_t *edPtr, size_t edLen, size_t &outLenOut,
++                         const uint8_t *pub32 = nullptr)
+ {
+     ScopedDataBuf blob;
+     size_t blobLen = 0;
+-    if (!buildRefKeyBlob(devKey, bc, kt, kid, itemKey, edPtr, edLen, blob, blobLen))
++    if (!buildRefKeyBlob(devKey, bc, kt, kid, itemKey, edPtr, edLen, blob, blobLen, pub32))
+         return kIOReturnNoMemory;
+     const IOReturn rc = writeOutput(args, blob.ptr, blobLen);
+     if (rc == kIOReturnSuccess)
+@@ -1310,15 +1937,25 @@ IOReturn handleRefKeyOpImpl(IOExternalMethodArguments *args, char opOut[16], siz
+         return kAksError;
+ 
+     if (strcmp(opOut, "oc") == 0) {
+-        int64_t bc = 0, kt = 1;
++        int64_t bc = 0, kt = kRefKeyTypeSym;
+         const uint8_t *edPtr = nullptr;
+         size_t edLen = 0;
+         if (!parseCreateOptions(reqBuf.ptr, reqBuf.size, bc, kt, edPtr, edLen))
+             return kIOReturnBadArgument;
+         KeyBytes itemKey;
+         uint8_t kid[16];
+-        generateRefKeySecret(itemKey.data, kid);
+-        return writeRefKeyBlob(args, devKey.data, bc, kt, kid, itemKey.data, edPtr, edLen, outLenOut);
++        uint8_t pub32[kP256KeyBytes];
++        bool hasPub = false;
++        if (kt == kRefKeyTypeEcP256) {
++            generateRefKeySecret(itemKey.data, kid);
++            if (!p256GenerateKeyPair(itemKey.data, pub32))
++                return kAksError;
++            hasPub = true;
++        } else {
++            generateRefKeySecret(itemKey.data, kid);
++        }
++        return writeRefKeyBlob(args, devKey.data, bc, kt, kid, itemKey.data, edPtr, edLen, outLenOut,
++                               hasPub ? pub32 : nullptr);
+     }
+ 
+     const bool isEncrypt = (strcmp(opOut, "oe") == 0);
+@@ -1420,13 +2057,71 @@ IOReturn handleRefKeyOpImpl(IOExternalMethodArguments *args, char opOut[16], siz
+         return writeOutput(args, nullptr, 0);
+     }
+ 
++    if (strcmp(opOut, "osgn") == 0) {
++        int64_t bc = 0, kt = 1;
++        uint8_t kid[16], pub32[kP256KeyBytes];
++        bool hasPub = false;
++        KeyBytes itemKey;
++        DerTlv edOut;
++        bool hasEd = false;
++        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, bc, kt, kid, itemKey.data, edOut, hasEd,
++                        pub32, &hasPub);
++        if (rc != kIOReturnSuccess)
++            return rc;
++        if (kt != kRefKeyTypeEcP256)
++            return kAksUnsupported;
++        DerTlv dataTlv;
++        if (!findDerDictValue(reqBuf.ptr, reqBuf.size, "d", dataTlv) || dataTlv.tag != 0x04 ||
++            dataTlv.valLen == 0 || dataTlv.valLen > 64) {
++            return kIOReturnBadArgument;
++        }
++        uint8_t sigDer[kP256MaxDerSigBytes];
++        size_t sigLen = 0;
++        if (!p256SignDigest(itemKey.data, dataTlv.val, dataTlv.valLen, sigDer, sigLen))
++            return kAksError;
++        return writeOctetOrRaw(args, sigDer, sigLen, rawOutput, outLenOut);
++    }
++
++    if (strcmp(opOut, "ock") == 0) {
++        int64_t bc = 0, kt = 1;
++        uint8_t kid[16], pub32[kP256KeyBytes];
++        bool hasPub = false;
++        KeyBytes itemKey;
++        DerTlv edOut;
++        bool hasEd = false;
++        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, bc, kt, kid, itemKey.data, edOut, hasEd,
++                        pub32, &hasPub);
++        if (rc != kIOReturnSuccess)
++            return rc;
++        if (kt != kRefKeyTypeEcP256)
++            return kAksUnsupported;
++        DerTlv peerTlv;
++        if (!findDerDictValue(reqBuf.ptr, reqBuf.size, "pub", peerTlv) &&
++            !findDerDictValue(reqBuf.ptr, reqBuf.size, "d", peerTlv)) {
++            return kIOReturnBadArgument;
++        }
++        if (peerTlv.tag != 0x04)
++            return kIOReturnBadArgument;
++        uint8_t shared[kP256KeyBytes];
++        if (!p256ComputeShared(itemKey.data, peerTlv.val, peerTlv.valLen, shared))
++            return kAksError;
++        rc = writeOctetOrRaw(args, shared, sizeof(shared), rawOutput, outLenOut);
++        wipe(shared, sizeof(shared));
++        return rc;
++    }
++
++    if (strcmp(opOut, "oa") == 0)
++        return kAksUnsupported;
++
+     if (strcmp(opOut, "oskc") == 0) {
+         int64_t oldBc = 0, kt = 1;
+-        uint8_t kid[16];
++        uint8_t kid[16], pub32[kP256KeyBytes];
++        bool hasPub = false;
+         KeyBytes itemKey;
+         DerTlv edOut;
+         bool hasEd = false;
+-        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, oldBc, kt, kid, itemKey.data, edOut, hasEd);
++        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, oldBc, kt, kid, itemKey.data, edOut, hasEd,
++                        pub32, &hasPub);
+         if (rc != kIOReturnSuccess)
+             return rc;
+         DerTlv bcTlv;
+@@ -1440,16 +2135,19 @@ IOReturn handleRefKeyOpImpl(IOExternalMethodArguments *args, char opOut[16], siz
+             edPtr = topEd.hdr;
+             edLen = static_cast<size_t>(topEd.next - topEd.hdr);
+         }
+-        return writeRefKeyBlob(args, devKey.data, newBc, kt, kid, itemKey.data, edPtr, edLen, outLenOut);
++        return writeRefKeyBlob(args, devKey.data, newBc, kt, kid, itemKey.data, edPtr, edLen, outLenOut,
++                               hasPub ? pub32 : nullptr);
+     }
+ 
+     if (strcmp(opOut, "orwk") == 0) {
+         int64_t bc = 0, kt = 1;
+-        uint8_t kid[16];
++        uint8_t kid[16], pub32[kP256KeyBytes];
++        bool hasPub = false;
+         KeyBytes itemKey;
+         DerTlv edOut;
+         bool hasEd = false;
+-        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, bc, kt, kid, itemKey.data, edOut, hasEd);
++        rc = parseReqRk(reqBuf.ptr, reqBuf.size, devKey.data, bc, kt, kid, itemKey.data, edOut, hasEd,
++                        pub32, &hasPub);
+         if (rc != kIOReturnSuccess)
+             return rc;
+         DerTlv dbhTlv;
+@@ -1460,7 +2158,8 @@ IOReturn handleRefKeyOpImpl(IOExternalMethodArguments *args, char opOut[16], siz
+         }
+         const uint8_t *edPtr = hasEd ? edOut.hdr : nullptr;
+         const size_t edLen = hasEd ? static_cast<size_t>(edOut.next - edOut.hdr) : 0;
+-        return writeRefKeyBlob(args, devKey.data, bc, kt, kid, itemKey.data, edPtr, edLen, outLenOut);
++        return writeRefKeyBlob(args, devKey.data, bc, kt, kid, itemKey.data, edPtr, edLen, outLenOut,
++                               hasPub ? pub32 : nullptr);
+     }
+ 
+     if (strcmp(opOut, "ovk") == 0) {
+@@ -1525,6 +2224,15 @@ bool isAuthOrKeybagProcess(const char *who)
+            strcmp(who, "keybagd") == 0;
+ }
+ 
++bool isSeTokenProcess(const char *who)
++{
++    if (!who || !who[0])
++        return false;
++    // proc_name() truncates 17-char "com.apple.setoken" to MAXCOMLEN-1 (15 chars: "com.apple.setok").
++    return strncmp(who, "com.apple.setok", 15) == 0 &&
++           (who[15] == '\0' || strcmp(who + 15, "en") == 0);
++}
++
+ bool isEcosystemServiceProcess(const char *who)
+ {
+     if (!who || !who[0] || isAuthOrKeybagProcess(who))
+@@ -1579,7 +2287,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
+             return kIOReturnSuccess;
+         }
+         if (h == kSessionHandle) {
+-            if (!hasCap(kCapKeys) || fUid < kMinUserUid)
++            if ((!hasCap(kCapKeys) && (forCrypto || !hasCap(kCapRefKey))) || fUid < kMinUserUid)
+                 return kAksError;
+             bool unlocked = false;
+             if (!fStore->queryUser(fUid, false, unlocked))
+@@ -1603,7 +2311,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
+                 unlockedOut = unlocked;
+                 return kIOReturnSuccess;
+             }
+-            if (hasCap(kCapKeys) && fUid >= kMinUserUid && uid == fUid) {
++            if ((hasCap(kCapKeys) || (!forCrypto && hasCap(kCapRefKey))) && fUid >= kMinUserUid && uid == fUid) {
+                 bool unlocked = false;
+                 if (!fStore->queryUser(uid, false, unlocked))
+                     return kAksError;
+@@ -2007,7 +2715,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
+             bool ok = false;
+             if (hasCap(kCapBags))
+                 ok = fStore && fStore->queryUser(targetUid, true, unlocked);
+-            else if (hasCap(kCapKeys) && fUid >= kMinUserUid && targetUid == fUid)
++            else if ((hasCap(kCapKeys) || hasCap(kCapRefKey)) && fUid >= kMinUserUid && targetUid == fUid)
+                 ok = fStore && fStore->queryUser(targetUid, false, unlocked);
+             if (!ok)
+                 return kAksNotFound;
+@@ -2060,7 +2768,7 @@ class AppleKeyStoreUserClient final : public IOUserClient {
+         case kSelUnwrapKey:
+             return hasCap(kCapKeys) ? unwrapKey(args) : kIOReturnNotPermitted;
+         case kSelRefKeyOp:
+-            return hasCap(kCapKeys) ? handleRefKeyOp(args) : kIOReturnNotPermitted;
++            return (hasCap(kCapKeys) || hasCap(kCapRefKey)) ? handleRefKeyOp(args) : kIOReturnNotPermitted;
+         case kSelBagUuid:
+             return bagUuid(args);
+         case kSelGeneration: {
+@@ -2134,6 +2842,7 @@ class AppleKeyStore final : public IOService {
+     uint32_t fOpenedUi = 0;
+     uint32_t fOpenedAuth = 0;
+     uint32_t fOpenedEco = 0;
++    uint32_t fOpenedSeToken = 0;
+     uint32_t fRefused = 0;
+ 
+     IOReturn refuseOpen(IOReturn err, const char *who = nullptr, bool isAdmin = false, bool canAccessKeys = false)
+@@ -2165,6 +2874,7 @@ class AppleKeyStore final : public IOService {
+         bool allowUidState = false;
+         bool userSecd = false;
+         bool ecoReadOnly = false;
++        bool seTokenClient = false;
+         uint8_t authRole = 0;
+ 
+         if (isAuthUiRole1Process(who)) {
+@@ -2206,6 +2916,11 @@ class AppleKeyStore final : public IOService {
+                 caps = kCapState | (canAccessKeys ? kCapKeys : 0u);
+                 readOnlyState = !canAccessKeys;
+                 allowUidState = readOnlyState;
++            } else if (isSeTokenProcess(who) && (canAccessKeys || fUiReadOnly)) {
++                caps = kCapState | kCapRefKey;
++                readOnlyState = false;
++                allowUidState = false;
++                seTokenClient = true;
+             } else if (fUiReadOnly && !canAccessKeys &&
+                        !hasEntitlement(task, "com.apple.BluetoothServices") &&
+                        !(hasEntitlement(task, "com.apple.keystore.domain.select") &&
+@@ -2244,6 +2959,12 @@ class AppleKeyStore final : public IOService {
+         } else if (readOnlyState) {
+             const uint32_t count = __atomic_add_fetch(&fOpenedUi, 1, __ATOMIC_RELAXED);
+             setProperty("AksOpenedUi", static_cast<unsigned long long>(count), 32);
++        } else if (seTokenClient) {
++            const uint32_t count = __atomic_add_fetch(&fOpenedSeToken, 1, __ATOMIC_RELAXED);
++            setProperty("AksOpenedSeToken", static_cast<unsigned long long>(count), 32);
++            if (__atomic_fetch_add(&gSeTokenLogCount, 1, __ATOMIC_RELAXED) < 16)
++                IOLog("AppleKeyStore[setoken]: opened SoftAKS RefKey pid=%d keys=%d\n",
++                      proc_selfpid(), canAccessKeys ? 1 : 0);
+         } else if (userSecd) {
+             const uint32_t count = __atomic_add_fetch(&fOpenedUserSecd, 1, __ATOMIC_RELAXED);
+             setProperty("AksOpenedUserSecd", static_cast<unsigned long long>(count), 32);
+@@ -2281,6 +3002,7 @@ public:
+             !setProperty("AksOpenedUi", static_cast<unsigned long long>(0), 32) ||
+             !setProperty("AksOpenedAuth", static_cast<unsigned long long>(0), 32) ||
+             !setProperty("AksOpenedEco", static_cast<unsigned long long>(0), 32) ||
++            !setProperty("AksOpenedSeToken", static_cast<unsigned long long>(0), 32) ||
+             !setProperty("AksRefused", static_cast<unsigned long long>(0), 32)) {
+             fStore.destroy();
+             IOService::stop(provider);

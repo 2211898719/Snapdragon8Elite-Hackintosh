@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wuyi-levard <1681252+wuyi-levard@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:55:00 +0800
+Subject: [PATCH] vfs: enable CONFIG_VOLFS and traverse union mounts in volfs (rebased for piano k273)
+
+Rebased from reference/onepluspad-2pro-macos (erhai v0.7.1, 70bcdae):
+  kernel/patches/xnu-12377.121.6/local/vfs-enable-CONFIG_VOLFS-and-traverse-union-mounts-in-volfs.patch
+  kernel/patches/xnu-12377.121.6/local/config-enable-nullfs-in-FILESYS_BASE-for-macOS-App-Transloca.patch
+
+Target Debian XNU tree (100% read-only verification):
+  /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu
+
+Status of nullfs in Debian piano k273 XNU:
+- ALREADY PRESENT in Debian XNU:
+  * bsd/conf/files:70 defines `OPTIONS/nullfs optional nullfs` and L534-536 build bsd/miscfs/nullfs/*
+  * bsd/miscfs/nullfs/{Makefile,nullfs.h,null_subr.c,null_vfsops.c,null_vnops.c} exist
+  * config/MASTER.arm64.bcm2837:37 already includes `nullfs` and `config_mnt_suid` in FILESYS_BASE
+  * Live tablet `lsvfs` already registers `nullfs` in-kernel (Refs=0); however, userspace
+    `/Library/Filesystems/nullfs.fs/Contents/Resources/mount_nullfs` / `/sbin/mount_nullfs`
+    is absent from the OS image (`com5_vg4_boot.txt:27,152-153`).
+- Accordingly, the `nullfs` kernel hunks are omitted from this rebased patch (zero duplication).
+
+Status of CONFIG_VOLFS and union traversal in Debian piano k273 XNU:
+- config/MASTER.arm64.bcm2837:37 still omits `config_volfs` from FILESYS_BASE, so `namei()`
+  skips `/.vol/<fsid>/<ino>` resolution and returns ENOENT (breaking Spotlight mds
+  `_oidParentForOid` and FileID/volfs consumers).
+- bsd/vfs/vfs_lookup.c::vfs_getrealpath_with_vp() already includes `virt_union_lower_mount()`
+  (for bit-56 tagged union inodes under `union-hide-lower=1`), but lacks `vnode_getfromid()`'s
+  `#if CONFIG_UNION_MOUNTS` `MNT_UNION` -> `mnt_vnodecovered` fallback when `VFS_VGET()` returns
+  ENOENT on untagged/MNT_UNION mounts (such as piano's live `bindfs(..., union)` mounts).
+
+This rebased patch adds `config_volfs` to FILESYS_BASE in `config/MASTER.arm64.bcm2837` and
+mirrors `vnode_getfromid()`'s `unionget:` fallback in `vfs_getrealpath_with_vp()` after the
+existing `virt_union_lower_mount()` block.
+
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+index da50e08..2a71d4e 100644
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -2626,6 +2626,9 @@ vfs_getrealpath_with_vp(const char * path, char * realpath, size_t bufsize, vfs_
+ 	}
+ #endif
+ 
++#if CONFIG_UNION_MOUNTS
++unionget:
++#endif /* CONFIG_UNION_MOUNTS */
+ 	/* Get the target vnode. */
+ 	if (ino == 2) {
+ 		struct vfs_attr vfsattr;
+@@ -2649,7 +2652,26 @@ vfs_getrealpath_with_vp(const char * path, char * realpath, size_t bufsize, vfs_
+ 	} else {
+ 		error = VFS_VGET(mp, ino, &vp, ctx);
+ 	}
++#if CONFIG_UNION_MOUNTS
++	if (error == ENOENT && (mp->mnt_flag & MNT_UNION) && mp->mnt_vnodecovered != NULLVP) {
++		/*
++		 * Match vnode_getfromid() (bsd/vfs/vfs_syscalls.c): if the fileid
++		 * is not on a union mount, check the mounted-on volume (needed
++		 * when union-hide-lower=1 or MNT_UNION reports the upper mount's
++		 * fsid for files on the covered lower root volume).
++		 */
++		struct mount *tmp = mp;
++		mp = vnode_mount(tmp->mnt_vnodecovered);
++		vfs_unbusy(tmp);
++		if (mp != NULL && vfs_busy(mp, LK_NOWAIT) == 0) {
++			goto unionget;
++		}
++	} else {
++		vfs_unbusy(mp);
++	}
++#else
+ 	vfs_unbusy(mp);
++#endif /* CONFIG_UNION_MOUNTS */
+ 	if (error) {
+ 		goto out;
+ 	}
+diff --git a/config/MASTER.arm64.bcm2837 b/config/MASTER.arm64.bcm2837
+index 42e3f02..7055fe2 100644
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -34,7 +34,7 @@
+ #  BSD_RELEASE =    [ BSD_BASE no_printf_str no_kprintf_str config_imgsrc_access ]
+ #  BSD_DEV =        [ BSD_BASE config_netboot config_imgsrc_access pgo config_vnguard rosetta BSD_EXTRAS_DEV ]
+ #  BSD_DEBUG =      [ BSD_BASE config_netboot config_imgsrc_access pgo config_vnguard rosetta BSD_EXTRAS_DEBUG ]
+-#  FILESYS_BASE =   [ devfs fifo fs_compression config_protect config_mnt_rootsnap config_triggers config_fse routefs namedstreams config_dataless_files bindfs nullfs config_mnt_suid config_ext_resolver config_firmlinks config_searchfs config_file_leases ]
++#  FILESYS_BASE =   [ devfs fifo fs_compression config_protect config_mnt_rootsnap config_triggers config_fse routefs namedstreams config_dataless_files bindfs nullfs config_mnt_suid config_ext_resolver config_firmlinks config_searchfs config_volfs config_file_leases ]
+ #  FILESYS_RELEASE= [ FILESYS_BASE ]
+ #  FILESYS_DEV =    [ FILESYS_BASE fdesc config_union_mounts ]
+ #  FILESYS_DEBUG =  [ FILESYS_BASE fdesc config_union_mounts ]

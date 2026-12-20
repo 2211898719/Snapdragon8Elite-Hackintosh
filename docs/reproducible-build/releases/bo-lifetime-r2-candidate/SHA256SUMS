@@ -1,0 +1,18 @@
+# bo-lifetime-r2-candidate — built 2026-12-20 on Debian (piano-debian), NOT device-tested.
+# Round 2 sources. Calibration with fix14-era scripts reproduced fix14-21g byte-for-byte.
+b2d23c321ce0fdd90b63f4b8febb2611e2b4584f2f84f1b86af53a66ebd1fd8d  boot-piano-macos-ram-A-bundled.img
+ece6bd9fc1a796631a527bd6102e88548fd083f0cf89e5bbb671d610ebde4dd0  boot-piano-uefi-ram-A-bundled.img
+f6639bc7c9da43a53decec6ceafa670a0bf3950db9deeeab1d9675fcfd18b390  build-A-bundled.json
+0f7f2025e9da4f01d7c9dbd658b4d558b3cdeb77da7b5a90d8171b115a906556  kc-k27-native.bin
+f42a11ee4533cedc233cb0b99df3f6289e50f1b577bdeb45d47d2b23b8693fd3  kernel.macho.trustcache
+c4be1c51bae327d0a5eac75bf04bf46f2be21a28a49b1d788fbdadaf928fa480  NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2
+7ec2f7fbc9076b1f50856ca9b12788998890d61e4004782f53cf8a8ffd8ab089  scratch-data.img (pinned base seed, identity 8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967)
+f3b514b367591e684954262cf877ceb8e35209ea720d297b9690f25a59a6721b  fix14-21g-piano-k27.adt
+4f7dd106b890996ca8ad69ea12e737a89189f614ff1d4464190e3ddb1a162a22  PianoA830/obj/NativeAdrenoSubmit.o
+258abf2d13ebe5d7b7c9349011cb6486e1f2da32b90ca80181d49642d0314677  PianoA830/obj/NativeAdrenoVm.o
+efb2543697be4f4ef36f6bde30de701ca8831e5b922b0a88955bac3ab583f922  PianoA830/obj/NativeAdrenoRing.o
+76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa  tooling-fix14/persist/common.py
+0e07584107bf294904273a7d76017fecf75a6d7af66ee24b717e932366714200  tooling-fix14/bootimg/build-ram-images.py
+f78ac9dc05096dec8fe808009d23b68b75ff2e7ca5f5ab52e11bc0a071c7ed2d  tooling-fix14/adt/boot_args.py
+# bundle CDHash: f92c9d326575560cf4826a66c7ceb79edc7928d5
+# boot_args_8cpu sha256: dd9948c40dedfaa814cb9df4e881f460b01ffac7be307477bbea38dc455756af (2934 bytes, tail 1953)

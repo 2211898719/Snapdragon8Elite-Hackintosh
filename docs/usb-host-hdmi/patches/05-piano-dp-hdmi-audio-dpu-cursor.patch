@@ -1,0 +1,4539 @@
+diff --git a/package/PianoDp/DpAudioSdp.h b/package/PianoDp/DpAudioSdp.h
+new file mode 100644
+index 0000000..7d0ec47
+--- /dev/null
++++ b/package/PianoDp/DpAudioSdp.h
+@@ -0,0 +1,464 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// SM8750 msm/dp DP/HDMI LPCM Audio SDP packetizer, RS(15,13) GF(2^4) header ECC,
++// CTA-861-G Audio InfoFrame builder, Maud/Naud ACR math (RBR/HBR/HBR2 x 32..192 kHz),
++// safe mute/teardown sequence, and PianoAudio CoreAudio HAL endpoint contract.
++// Pure freestanding C++20 for both PianoDp.kext and Linux host unit tests.
++#pragma once
++#ifndef PIANO_DP_AUDIO_SDP_H
++#define PIANO_DP_AUDIO_SDP_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianodp {
++namespace audio {
++
++// Opt-in boot-arg name; default is 0 (video-only DP bring-up unchanged unless piano-dp-audio=1).
++constexpr const char *kBootArgDpAudio = "piano-dp-audio";
++constexpr uint32_t kDefaultBootArgDpAudio = 0u;
++
++// SM8750 MMSS DP_LINK-relative register offsets (base kDpLink = 0x0af55000, window size 0x770).
++// Derived from mainline Linux drivers/gpu/drm/msm/dp/dp_reg.h (LINK bank = +0x000..+0x76f).
++constexpr uint32_t kRegAudioTimingGen = 0x080u;
++constexpr uint32_t kRegAudioTimingRbr32 = 0x084u;
++constexpr uint32_t kRegAudioTimingHbr32 = 0x088u;
++constexpr uint32_t kRegAudioTimingRbr44 = 0x08cu;
++constexpr uint32_t kRegAudioTimingHbr44 = 0x090u;
++constexpr uint32_t kRegAudioTimingRbr48 = 0x094u;
++constexpr uint32_t kRegAudioTimingHbr48 = 0x098u;
++
++constexpr uint32_t kRegAudioCfg = 0x200u;         // BIT(0) enables DP audio engine
++constexpr uint32_t kRegAudioStatus = 0x204u;
++constexpr uint32_t kRegAudioPktCtrl = 0x208u;
++constexpr uint32_t kRegAudioAcrCtrl = 0x210u;     // select<<4 | BIT(31) | BIT(14) | BIT(8)
++constexpr uint32_t kRegSdpCfg = 0x228u;           // SDP enables (timestamp, stream, copymgmt, isrc, infoframe)
++constexpr uint32_t kRegSdpCfg2 = 0x22cu;          // header register source overrides
++constexpr uint32_t kRegAudioTimestamp0 = 0x230u;
++constexpr uint32_t kRegAudioTimestamp1 = 0x234u;
++constexpr uint32_t kRegAudioStream0 = 0x240u;
++constexpr uint32_t kRegAudioStream1 = 0x244u;
++constexpr uint32_t kRegSdpCfg3 = 0x24cu;          // BIT(0) UPDATE_SDP strobe
++constexpr uint32_t kRegAudioCopyMgmt0 = 0x278u;
++constexpr uint32_t kRegAudioCopyMgmt1 = 0x27cu;
++constexpr uint32_t kRegAudioIsrc0 = 0x290u;
++constexpr uint32_t kRegAudioIsrc1 = 0x294u;
++constexpr uint32_t kRegAudioInfoframe0 = 0x2a8u;
++constexpr uint32_t kRegAudioInfoframe1 = 0x2acu;
++constexpr uint32_t kRegAudioInfoframe2 = 0x2b0u;
++
++// Bit masks (verified against msm/dp/dp_catalog.c & dp_audio.c).
++constexpr uint32_t kAudioCfgEnable = (1u << 0);
++
++constexpr uint32_t kAcrCtrlForceRate = (1u << 8);
++constexpr uint32_t kAcrCtrlOverrideEn = (1u << 14);
++constexpr uint32_t kAcrCtrlEnable = (1u << 31);
++constexpr uint32_t kAcrSelectShift = 4u;
++
++constexpr uint32_t kSdpCfgTimestampEn = (1u << 1);
++constexpr uint32_t kSdpCfgAudioStreamEn = (1u << 2);
++constexpr uint32_t kSdpCfgCopyMgmtEn = (1u << 5);
++constexpr uint32_t kSdpCfgIsrcEn = (1u << 6);
++constexpr uint32_t kSdpCfgAudioInfoframeEn = (1u << 20);
++constexpr uint32_t kSdpCfgAllAudioMask =
++    kSdpCfgTimestampEn | kSdpCfgAudioStreamEn | kSdpCfgCopyMgmtEn |
++    kSdpCfgIsrcEn | kSdpCfgAudioInfoframeEn;
++
++constexpr uint32_t kSdpCfg2IfrmRegSrc = (1u << 0);
++constexpr uint32_t kSdpCfg2AudioStreamHb3RegSrc = (1u << 1);
++constexpr uint32_t kSdpCfg3UpdateSdp = (1u << 0);
++
++// VESA DP 1.4 Secondary-Data Packet Types & CTA-861-G Audio InfoFrame Constants.
++constexpr uint8_t kDpSdpTypeAudioTimestamp = 0x01u;
++constexpr uint8_t kDpSdpTypeAudioStream = 0x02u;
++constexpr uint8_t kDpSdpTypeCopyManagement = 0x05u;
++constexpr uint8_t kDpSdpTypeIsrc = 0x06u;
++constexpr uint8_t kCtaAudioInfoframeType = 0x84u;
++constexpr uint8_t kCtaAudioInfoframeVersion = 0x01u;
++constexpr uint8_t kCtaAudioInfoframeLength = 0x0Au;  // 10 payload bytes (PB1..PB10)
++constexpr uint8_t kDpAudioInfoframeHb2 = 0x1Bu;      // 28 data bytes - 1 = 27 (0x1B) per DP 1.4 Table 2-121
++constexpr uint8_t kDpAudioInfoframeHb3 = 0x48u;      // DP v1.2/1.4 Audio InfoFrame SDP HB3
++
++constexpr uint32_t kDpDefaultNaud = 0x8000u;         // 32768
++
++// Sample-rate bitmask (aligned with CTA-861 SAD byte 1).
++constexpr uint8_t kRateBit32k = (1u << 0);
++constexpr uint8_t kRateBit44k1 = (1u << 1);
++constexpr uint8_t kRateBit48k = (1u << 2);
++constexpr uint8_t kRateBit96k = (1u << 4);
++constexpr uint8_t kRateBit192k = (1u << 6);
++
++constexpr uint8_t kBitDepth16 = (1u << 0);
++constexpr uint8_t kBitDepth20 = (1u << 1);
++constexpr uint8_t kBitDepth24 = (1u << 2);
++
++struct AudioFormatConfig {
++  uint32_t sampleRateHz = 48000u;
++  uint8_t channels = 2u;         // 2..8 LPCM channels
++  uint8_t bitDepth = 16u;        // 16, 20, or 24
++  uint8_t speakerAlloc = 0x00u;  // CTA-861-G CA: 0x00 = FL/FR stereo
++  bool muted = false;
++};
++
++struct AcrParams {
++  bool valid = false;
++  uint32_t linkRateKhz = 0;
++  uint32_t sampleRateHz = 0;
++  uint32_t acrSelect = 0;       // 0=RBR(162000), 1=HBR(270000), 2=HBR2(540000)
++  uint32_t acrCtrlReg = 0;
++  uint32_t maud = 0;
++  uint32_t naud = kDpDefaultNaud;
++  int32_t driftPpm = 0;         // Signed quantization rounding error in ppm
++};
++
++// IEC-60958-3 consumer LPCM channel status (5-byte CS0..CS4).
++struct Iec60958ChannelStatus {
++  bool valid = false;
++  uint8_t bytes[5]{};
++  uint32_t packedWord0 = 0;     // CS[3:0] little-endian
++};
++
++// HDMI 1.4/2.0 Audio Clock Regeneration N/CTS table entry (for TMDS/LSPCON bridges).
++struct HdmiAcrNcts {
++  bool valid = false;
++  uint32_t pixelKhz = 0;
++  uint32_t sampleRateHz = 0;
++  uint32_t n = 0;
++  uint32_t cts = 0;
++};
++
++struct AudioInfoframePacket {
++  // Exact VESA DP 1.4 InfoFrame SDP header (HB0..HB3) + RS(15,13) parity bytes (PB0..PB3).
++  uint8_t dpHeader[4]{};
++  uint8_t dpParity[4]{};
++  // Exact CTA-861-G Audio InfoFrame bytes (type=0x84, ver=0x01, len=0x0A, checksum, PB1..PB10).
++  uint8_t ctaHeader[3]{kCtaAudioInfoframeType, kCtaAudioInfoframeVersion, kCtaAudioInfoframeLength};
++  uint8_t ctaChecksum = 0;
++  uint8_t pb[10]{};  // CTA-861 PB1..PB10
++};
++
++struct RegWrite {
++  uint32_t offset = 0;
++  uint32_t value = 0;
++};
++
++struct AudioProgramSequence {
++  static constexpr size_t kMaxWrites = 16u;
++  RegWrite writes[kMaxWrites]{};
++  size_t count = 0;
++  AcrParams acr{};
++  AudioInfoframePacket infoframe{};
++
++  void push(uint32_t offset, uint32_t value) {
++    if (count < kMaxWrites) {
++      writes[count++] = RegWrite{offset, value};
++    }
++  }
++};
++
++// Kernel-to-CoreAudio HAL bridge contract published between PianoDp & PianoAudio.
++// Pod-only so it fits cleanly in IORegistry property blobs or shared atomic memory.
++struct PianoDpAudioEndpointContract {
++  static constexpr uint32_t kContractVersion = 1u;
++  uint32_t version = kContractVersion;
++  uint32_t generation = 0;
++  bool bootArgEnabled = false;
++  bool sinkAudioCapable = false;
++  bool branchIsHdmi = false;
++  bool streamActive = false;
++  bool audioActive = false;
++  bool muted = true;
++  uint8_t maxChannels = 2u;
++  uint8_t supportedRatesMask = 0;      // CTA SAD rate bits
++  uint8_t supportedBitDepthMask = 0;   // b0:16, b1:20, b2:24
++  uint32_t linkRateKhz = 0;
++  uint8_t linkLanes = 0;
++  uint32_t activeSampleRateHz = 48000u;
++  uint8_t activeBitDepth = 16u;
++  uint8_t activeChannels = 2u;
++  uint32_t maud = 0;
++  uint32_t naud = kDpDefaultNaud;
++};
++
++// GF(2^4) primitive x^4 + x + 1 RS(15,13) feedback functions from VESA DP 1.4 / msm_dp_utils_calculate_parity.
++namespace detail {
++
++inline uint8_t parityG0(uint8_t c) {
++  const uint8_t b0 = (c >> 3) & 1u;
++  const uint8_t b1 = ((c >> 0) ^ (c >> 3)) & 1u;
++  const uint8_t b2 = (c >> 1) & 1u;
++  const uint8_t b3 = (c >> 2) & 1u;
++  return static_cast<uint8_t>((b3 << 3) | (b2 << 2) | (b1 << 1) | b0);
++}
++
++inline uint8_t parityG1(uint8_t c) {
++  const uint8_t b0 = ((c >> 0) ^ (c >> 3)) & 1u;
++  const uint8_t b1 = ((c >> 0) ^ (c >> 1) ^ (c >> 3)) & 1u;
++  const uint8_t b2 = ((c >> 1) ^ (c >> 2)) & 1u;
++  const uint8_t b3 = ((c >> 2) ^ (c >> 3)) & 1u;
++  return static_cast<uint8_t>((b3 << 3) | (b2 << 2) | (b1 << 1) | b0);
++}
++
++}  // namespace detail
++
++// Exact bit-for-bit equivalent of Linux msm_dp_utils_calculate_parity(u32 data).
++inline uint8_t calculateDpSdpParity(uint32_t data) {
++  uint8_t x0 = 0;
++  uint8_t x1 = 0;
++  const unsigned numNibbles = (data & 0xFF00u) ? 8u : 2u;
++  unsigned shift = (numNibbles - 1u) * 4u;
++  for (unsigned i = 0; i < numNibbles; ++i) {
++    const uint8_t nibble = static_cast<uint8_t>((data >> shift) & 0x0Fu);
++    const uint8_t ci = static_cast<uint8_t>(nibble ^ x1);
++    x1 = static_cast<uint8_t>(x0 ^ detail::parityG1(ci));
++    x0 = detail::parityG0(ci);
++    if (shift >= 4u) {
++      shift -= 4u;
++    }
++  }
++  return static_cast<uint8_t>(x1 | (x0 << 4));
++}
++
++inline uint32_t packTwoHeaderBytesWithParity(uint8_t loByte, uint8_t hiByte) {
++  const uint8_t loParity = calculateDpSdpParity(loByte);
++  const uint8_t hiParity = calculateDpSdpParity(hiByte);
++  return static_cast<uint32_t>(loByte) |
++         (static_cast<uint32_t>(loParity) << 8) |
++         (static_cast<uint32_t>(hiByte) << 16) |
++         (static_cast<uint32_t>(hiParity) << 24);
++}
++
++inline bool isSupportedSampleRate(uint32_t hz) {
++  return hz == 32000u || hz == 44100u || hz == 48000u || hz == 96000u || hz == 192000u;
++}
++
++inline bool computeAudioAcr(uint32_t sampleRateHz, uint32_t linkRateKhz, AcrParams &out,
++                            uint32_t naud = kDpDefaultNaud) {
++  out = AcrParams{};
++  if (!isSupportedSampleRate(sampleRateHz) || naud == 0u) {
++    return false;
++  }
++  uint32_t select = 0u;
++  if (linkRateKhz == 162000u) {
++    select = 0u;
++  } else if (linkRateKhz == 270000u) {
++    select = 1u;
++  } else if (linkRateKhz == 540000u) {
++    select = 2u;
++  } else {
++    return false;
++  }
++
++  // DP 1.4: Maud / Naud = (512 * fs) / f_LS_Clk, where f_LS_Clk = linkRateKhz * 1000 Hz.
++  const uint64_t fLsClk = static_cast<uint64_t>(linkRateKhz) * 1000ull;
++  const uint64_t numer = 512ull * sampleRateHz * naud;
++  const uint64_t maud = (numer + (fLsClk / 2ull)) / fLsClk;
++  if (maud == 0ull || maud > 0xFFFFFFull) {
++    return false;
++  }
++
++  // Exact ratio vs rounded ratio drift in ppm: ((maud * fLsClk - numer) * 1e6) / numer.
++  const int64_t actual = static_cast<int64_t>(maud * fLsClk);
++  const int64_t ideal = static_cast<int64_t>(numer);
++  const int64_t ppm = ((actual - ideal) * 1000000ll) / ideal;
++
++  out.valid = true;
++  out.linkRateKhz = linkRateKhz;
++  out.sampleRateHz = sampleRateHz;
++  out.acrSelect = select;
++  out.acrCtrlReg = (select << kAcrSelectShift) | kAcrCtrlEnable | kAcrCtrlOverrideEn | kAcrCtrlForceRate;
++  out.maud = static_cast<uint32_t>(maud);
++  out.naud = naud;
++  out.driftPpm = static_cast<int32_t>(ppm);
++  return true;
++}
++
++inline bool encodeIec60958ChannelStatus(uint32_t sampleRateHz, uint8_t bitDepth, bool copyProtected,
++                                         Iec60958ChannelStatus &out) {
++  out = Iec60958ChannelStatus{};
++  uint8_t fsCode = 0;
++  uint8_t origFsNibble = 0;
++  switch (sampleRateHz) {
++    case 32000u:  fsCode = 0x03u; origFsNibble = 0x0Cu; break;
++    case 44100u:  fsCode = 0x00u; origFsNibble = 0x0Fu; break;
++    case 48000u:  fsCode = 0x02u; origFsNibble = 0x0Du; break;
++    case 96000u:  fsCode = 0x0Au; origFsNibble = 0x05u; break;
++    case 192000u: fsCode = 0x0Eu; origFsNibble = 0x01u; break;
++    default: return false;
++  }
++  uint8_t wlBits = 0;
++  switch (bitDepth) {
++    case 16u: wlBits = 0x02u; break;  // 16-bit in 20-bit max
++    case 20u: wlBits = 0x0Au; break;  // 20-bit in 24-bit max
++    case 24u: wlBits = 0x0Bu; break;  // 24-bit in 24-bit max
++    default: return false;
++  }
++  out.valid = true;
++  out.bytes[0] = copyProtected ? 0x00u : 0x04u;  // Consumer LPCM
++  out.bytes[1] = 0x00u;                          // Category: general
++  out.bytes[2] = 0x00u;                          // Source/channel
++  out.bytes[3] = fsCode;
++  out.bytes[4] = static_cast<uint8_t>((origFsNibble << 4) | wlBits);
++  out.packedWord0 = static_cast<uint32_t>(out.bytes[0]) |
++                    (static_cast<uint32_t>(out.bytes[1]) << 8) |
++                    (static_cast<uint32_t>(out.bytes[2]) << 16) |
++                    (static_cast<uint32_t>(out.bytes[3]) << 24);
++  return true;
++}
++
++inline bool lookupHdmiNcts(uint32_t sampleRateHz, uint32_t tmdsPixelKhz, HdmiAcrNcts &out) {
++  out = HdmiAcrNcts{};
++  if (!isSupportedSampleRate(sampleRateHz) || tmdsPixelKhz == 0u) {
++    return false;
++  }
++  uint32_t n = 0;
++  if (sampleRateHz == 32000u) n = 4096u;
++  else if (sampleRateHz == 44100u) n = 6272u;
++  else if (sampleRateHz == 48000u) n = 6144u;
++  else if (sampleRateHz == 96000u) n = 12288u;
++  else if (sampleRateHz == 192000u) n = 24576u;
++  if (n == 0u) {
++    return false;
++  }
++  // Exact HDMI Spec Table 7-1..7-3 CTS = (tmdsPixelKhz * 1000 * N) / (128 * sampleRateHz).
++  // For standard CTA clocks (148.5 / 297 / 594 MHz):
++  //   48 kHz:   N=6144,  CTS=148500 / 297000 / 594000
++  //   96 kHz:   N=12288, CTS=148500 / 297000 / 594000
++  //   44.1 kHz: N=6272,  CTS=165000 / 330000 / 660000
++  const uint64_t num = static_cast<uint64_t>(tmdsPixelKhz) * 1000ull * n;
++  const uint64_t den = 128ull * sampleRateHz;
++  const uint64_t cts = (num + (den / 2ull)) / den;
++  if (cts == 0ull || cts > 0xFFFFFul) {
++    return false;
++  }
++  out.valid = true;
++  out.pixelKhz = tmdsPixelKhz;
++  out.sampleRateHz = sampleRateHz;
++  out.n = n;
++  out.cts = static_cast<uint32_t>(cts);
++  return true;
++}
++
++inline bool buildCtaAudioInfoframe(const AudioFormatConfig &cfg, AudioInfoframePacket &out) {
++  out = AudioInfoframePacket{};
++  if (!isSupportedSampleRate(cfg.sampleRateHz) || cfg.channels < 2u || cfg.channels > 8u) {
++    return false;
++  }
++  if (cfg.bitDepth != 16u && cfg.bitDepth != 20u && cfg.bitDepth != 24u) {
++    return false;
++  }
++
++  // DP InfoFrame SDP header HB0..HB3.
++  out.dpHeader[0] = 0x00u;
++  out.dpHeader[1] = kCtaAudioInfoframeType;
++  out.dpHeader[2] = kDpAudioInfoframeHb2;
++  out.dpHeader[3] = kDpAudioInfoframeHb3;
++  for (size_t i = 0; i < 4u; ++i) {
++    out.dpParity[i] = calculateDpSdpParity(out.dpHeader[i]);
++  }
++
++  // CTA-861-G Audio InfoFrame payload bytes PB1..PB10:
++  //   PB1: CT[7:4] = 0 (refer to stream header) | RSVD[3] = 0 | CC[2:0] = channels - 1
++  //   PB2: RSVD[7:5] = 0 | SF[4:2] = 0 (refer to stream) | SS[1:0] = 0 (refer to stream)
++  //   PB3: format extension coding (0)
++  //   PB4: Channel/Speaker Allocation CA (0x00 = stereo FL/FR)
++  //   PB5..PB10: DM_INH/LSV/LFEPBL & reserved (0)
++  out.ctaHeader[0] = kCtaAudioInfoframeType;
++  out.ctaHeader[1] = kCtaAudioInfoframeVersion;
++  out.ctaHeader[2] = kCtaAudioInfoframeLength;
++  out.pb[0] = static_cast<uint8_t>((cfg.channels - 1u) & 0x07u);
++  out.pb[1] = 0x00u;
++  out.pb[2] = 0x00u;
++  out.pb[3] = cfg.speakerAlloc;
++  for (size_t i = 4u; i < 10u; ++i) {
++    out.pb[i] = 0x00u;
++  }
++
++  uint32_t sum = static_cast<uint32_t>(out.ctaHeader[0]) + out.ctaHeader[1] + out.ctaHeader[2];
++  for (size_t i = 0; i < 10u; ++i) {
++    sum += out.pb[i];
++  }
++  out.ctaChecksum = static_cast<uint8_t>((256u - (sum & 0xFFu)) & 0xFFu);
++  return true;
++}
++
++inline uint32_t packAudioStreamHb2Hb3(const AudioFormatConfig &cfg) {
++  // VESA DP 1.4 Audio Stream SDP HB2/HB3:
++  //   HB2: AudioTimestamp/Coding=0 (LPCM) bits [7:4]=0, bit3=0, bits[2:0]=channels-1
++  //   HB3: Audio coding type/samples = 0 for LPCM (hardware updates SP flags when HB3_REGSRC=0)
++  const uint8_t hb2 = static_cast<uint8_t>((cfg.channels - 1u) & 0x07u);
++  const uint8_t hb3 = 0x00u;
++  return packTwoHeaderBytesWithParity(hb2, hb3);
++}
++
++inline bool buildAudioEnableSequence(uint32_t linkRateKhz,
++                                     const AudioFormatConfig &cfg,
++                                     bool bootArgEnabled,
++                                     bool sinkHasAudio,
++                                     AudioProgramSequence &seq) {
++  seq = AudioProgramSequence{};
++  if (!bootArgEnabled || !sinkHasAudio || cfg.muted) {
++    return false;
++  }
++  if (!computeAudioAcr(cfg.sampleRateHz, linkRateKhz, seq.acr)) {
++    return false;
++  }
++  if (!buildCtaAudioInfoframe(cfg, seq.infoframe)) {
++    return false;
++  }
++
++  // 1. Setup ACR clock recovery multiplier/select.
++  seq.push(kRegAudioAcrCtrl, seq.acr.acrCtrlReg);
++
++  // 2. Enable Audio SDPs (Timestamp, Audio Stream, CopyMgmt, ISRC, InfoFrame) in SDP_CFG,
++  //    and let hardware maintain InfoFrame version/stream SP flags (SDP_CFG2 = 0).
++  seq.push(kRegSdpCfg, kSdpCfgAllAudioMask);
++  seq.push(kRegSdpCfg2, 0u);
++
++  // 3. Program Audio Timestamp SDP header (HB1 = 0x01, HB2 = 0x17 [DP 1.4 timestamp bytes], HB3 = (ch-1)<<4? 0x40|ch).
++  const uint8_t tsHb1 = kDpSdpTypeAudioTimestamp;
++  const uint8_t tsHb2 = 0x17u;
++  const uint8_t tsHb3 = static_cast<uint8_t>(0x40u | ((cfg.channels - 1u) & 0x07u));
++  seq.push(kRegAudioTimestamp0, packTwoHeaderBytesWithParity(0x00u, tsHb1));
++  seq.push(kRegAudioTimestamp1, packTwoHeaderBytesWithParity(tsHb2, tsHb3));
++
++  // 4. Program Audio Stream SDP header (HB1 = 0x02, HB2 = ch - 1, HB3 = 0).
++  seq.push(kRegAudioStream0, packTwoHeaderBytesWithParity(0x00u, kDpSdpTypeAudioStream));
++  seq.push(kRegAudioStream1, packAudioStreamHb2Hb3(cfg));
++
++  // 5. Program Audio CopyManagement & ISRC headers.
++  seq.push(kRegAudioCopyMgmt0, packTwoHeaderBytesWithParity(0x00u, kDpSdpTypeCopyManagement));
++  seq.push(kRegAudioCopyMgmt1, packTwoHeaderBytesWithParity(0x0Fu, 0x00u));
++  seq.push(kRegAudioIsrc0, packTwoHeaderBytesWithParity(0x00u, kDpSdpTypeIsrc));
++  seq.push(kRegAudioIsrc1, packTwoHeaderBytesWithParity(0x0Fu, 0x00u));
++
++  // 6. Program Audio InfoFrame SDP header + packed CTA PB1..PB4 word (INFOFRAME_2).
++  seq.push(kRegAudioInfoframe0,
++           packTwoHeaderBytesWithParity(seq.infoframe.dpHeader[0], seq.infoframe.dpHeader[1]));
++  seq.push(kRegAudioInfoframe1,
++           packTwoHeaderBytesWithParity(seq.infoframe.dpHeader[2], seq.infoframe.dpHeader[3]));
++  const uint32_t pbWord = static_cast<uint32_t>(seq.infoframe.pb[0]) |
++                          (static_cast<uint32_t>(seq.infoframe.pb[1]) << 8) |
++                          (static_cast<uint32_t>(seq.infoframe.pb[2]) << 16) |
++                          (static_cast<uint32_t>(seq.infoframe.pb[3]) << 24);
++  seq.push(kRegAudioInfoframe2, pbWord);
++
++  // 7. Latch SDP updates (UPDATE_SDP strobe 1 -> 0) and enable DP audio engine (AUDIO_CFG BIT(0)).
++  seq.push(kRegSdpCfg3, kSdpCfg3UpdateSdp);
++  seq.push(kRegAudioCfg, kAudioCfgEnable);
++  return true;
++}
++
++// Safe mute & teardown sequence MUST run before PHY power-down, link clock off, or sleep.
++inline void buildAudioTeardownSequence(AudioProgramSequence &seq) {
++  seq = AudioProgramSequence{};
++  seq.push(kRegAudioCfg, 0u);              // Disable audio engine first
++  seq.push(kRegSdpCfg, 0u);                // Disable all audio SDP packet injectors
++  seq.push(kRegSdpCfg3, kSdpCfg3UpdateSdp);
++  seq.push(kRegSdpCfg3, 0u);               // Complete UPDATE_SDP latch strobe
++  seq.push(kRegAudioAcrCtrl, 0u);          // Release ACR override
++}
++
++}  // namespace audio
++}  // namespace pianodp
++
++#endif  // PIANO_DP_AUDIO_SDP_H
+diff --git a/package/PianoDp/DpEdidQuirks.h b/package/PianoDp/DpEdidQuirks.h
+new file mode 100644
+index 0000000..1e4f744
+--- /dev/null
++++ b/package/PianoDp/DpEdidQuirks.h
+@@ -0,0 +1,546 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// CTA-861 extended EDID parser (HDMI 1.4 VSDB 0x000C03, HDMI 2.0 HF-VSDB 0xC45DD8,
++// YCbCr 4:2:0 VDB/CMDB, Short Audio Descriptors, WhateverGreen RGB8 policy,
++// 2-lane Pin D 8.64 Gbps fallback, and SM8750 DPU/MMCX mode budget filter).
++// Pure freestanding C++20 for both PianoDp.kext and Linux host unit tests.
++#pragma once
++#ifndef PIANO_DP_EDID_QUIRKS_H
++#define PIANO_DP_EDID_QUIRKS_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianodp {
++namespace edid_quirks {
++
++constexpr uint8_t kCtaExtensionTag = 0x02u;
++constexpr uint32_t kHdmi14Oui = 0x000C03u;
++constexpr uint32_t kHdmiForumOui = 0xC45DD8u;
++
++// SM8750 DP / DPU physical limits (aligned with DpEdid.h / DpExternalModes.h / DpuDpScanout.cpp).
++constexpr uint32_t kDpRbrKhz = 162000u;
++constexpr uint32_t kDpHbrKhz = 270000u;
++constexpr uint32_t kDpHbr2Khz = 540000u;
++constexpr uint32_t kDpHbr3Khz = 810000u;
++constexpr uint32_t kDpTuSize = 64u;
++constexpr uint32_t kDpTuMaxValidSymbols = 62u;
++constexpr uint32_t kDpuMaxSinglePipeWidth = 2560u;
++constexpr uint32_t kDpuMaxTotalWidth = 3840u;
++constexpr uint32_t kDpuMaxHeight = 2160u;
++constexpr uint32_t kDpuMinVBlank = 24u;
++constexpr uint32_t kDpuMdpOppMaxKhz = 575000u;
++constexpr uint32_t kDpExternalMaxPixelKhz = 594000u;
++constexpr uint32_t kPinD2LaneHbr2PayloadKbps = kDpHbr2Khz * 2u * 8u;   // 8,640,000 kbps
++constexpr uint32_t kPinC4LaneHbr2PayloadKbps = kDpHbr2Khz * 4u * 8u;   // 17,280,000 kbps
++
++enum class PixelEncoding : uint8_t {
++  Rgb8 = 0,
++  Rgb10 = 1,
++  Ycbcr420 = 2,
++};
++
++struct CtaSad {
++  bool valid = false;
++  uint8_t formatCode = 0;      // 1 = LPCM, 2 = AC3, 6 = AAC, 10 = E-AC3, ...
++  uint8_t maxChannels = 0;     // 1..8
++  uint8_t rateMask = 0;        // b0:32, b1:44.1, b2:48, b3:88.2, b4:96, b5:176.4, b6:192 kHz
++  uint8_t lpcmBitMask = 0;     // b0:16b, b1:20b, b2:24b (for formatCode == 1)
++  uint32_t maxBitrateKbps = 0; // compressed formats (formatCode 2..8)
++
++  bool supportsRateHz(uint32_t hz) const {
++    switch (hz) {
++      case 32000u: return (rateMask & 0x01u) != 0;
++      case 44100u: return (rateMask & 0x02u) != 0;
++      case 48000u: return (rateMask & 0x04u) != 0;
++      case 88200u: return (rateMask & 0x08u) != 0;
++      case 96000u: return (rateMask & 0x10u) != 0;
++      case 176400u: return (rateMask & 0x20u) != 0;
++      case 192000u: return (rateMask & 0x40u) != 0;
++      default: return false;
++    }
++  }
++};
++
++struct CtaEdidCaps {
++  static constexpr size_t kMaxVics = 64u;
++  static constexpr size_t kMaxSads = 16u;
++
++  bool parsedCta = false;
++  uint8_t ctaRevision = 0;
++  uint32_t checksumWarnings = 0;
++  bool badHeaderQuirkIgnored = false;
++
++  // CTA byte 3 flags (note: WhateverGreen avoids YCbCr unless forced/required).
++  bool underscan = false;
++  bool basicAudio = false;
++  bool sinkYcbcr444 = false;
++  bool sinkYcbcr422 = false;
++  bool quantizationSelectableRgb = false;  // VCDB bit 6 (QS)
++
++  // HDMI 1.4 VSDB (OUI 0x000C03).
++  bool hasHdmi14Vsdb = false;
++  uint16_t hdmiPhysicalAddr = 0;
++  uint32_t hdmi14MaxTmdsKhz = 0;
++  bool hdmi14Dc48 = false;
++  bool hdmi14Dc36 = false;
++  bool hdmi14Dc30 = false;
++  bool hdmi14DcY444 = false;
++  uint8_t hdmi14VicMask = 0;  // b0..b3 => HDMI VIC 1..4 (4K30/4K25/4K24/4K24SMPTE)
++
++  // HDMI 2.0 HF-VSDB (OUI 0xC45DD8).
++  bool hasHfVsdb = false;
++  uint8_t hfVersion = 0;
++  uint32_t hfMaxTmdsKhz = 0;
++  bool scdcPresent = false;
++  bool readRequestCapable = false;
++  bool y420Dc30 = false;
++  bool y420Dc36 = false;
++  bool y420Dc48 = false;
++
++  // Video & YCbCr 4:2:0 VICs.
++  uint8_t vdbVics[kMaxVics]{};
++  size_t vdbVicCount = 0;
++  uint8_t nativeVic = 0;
++  uint8_t y420OnlyVics[32]{};
++  size_t y420OnlyVicCount = 0;
++  uint8_t y420CapMap[8]{};  // Bit i corresponds to VDB index i (< 64).
++
++  // Audio SADs + speaker allocation.
++  CtaSad sads[kMaxSads]{};
++  size_t sadCount = 0;
++  uint16_t speakerMask = 0;
++
++  bool hasAudio() const {
++    return basicAudio || sadCount > 0;
++  }
++
++  bool supportsLpcmAudio(uint32_t rateHz = 48000u, uint8_t channels = 2u, uint8_t bitDepth = 16u) const {
++    for (size_t i = 0; i < sadCount; ++i) {
++      const CtaSad &s = sads[i];
++      if (!s.valid || s.formatCode != 1u) {
++        continue;
++      }
++      if (s.maxChannels < channels || !s.supportsRateHz(rateHz)) {
++        continue;
++      }
++      const uint8_t needBit = (bitDepth <= 16u) ? 0x01u : (bitDepth <= 20u ? 0x02u : 0x04u);
++      if ((s.lpcmBitMask & needBit) != 0) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  uint32_t maxSinkTmdsKhz() const {
++    uint32_t cap = hfMaxTmdsKhz;
++    if (hdmi14MaxTmdsKhz > cap) {
++      cap = hdmi14MaxTmdsKhz;
++    }
++    if (cap == 0 && (hasHdmi14Vsdb || hasHfVsdb)) {
++      return 165000u;
++    }
++    return cap;
++  }
++
++  bool supportsY420ForVic(uint8_t vic) const {
++    if (vic == 0) {
++      return false;
++    }
++    for (size_t i = 0; i < y420OnlyVicCount; ++i) {
++      if (y420OnlyVics[i] == vic) {
++        return true;
++      }
++    }
++    for (size_t i = 0; i < vdbVicCount; ++i) {
++      if (vdbVics[i] == vic) {
++        return (y420CapMap[i / 8u] & (1u << (i % 8u))) != 0;
++      }
++    }
++    return false;
++  }
++
++  bool supportsVic(uint8_t vic) const {
++    if (vic == 0) {
++      return false;
++    }
++    for (size_t i = 0; i < vdbVicCount; ++i) {
++      if (vdbVics[i] == vic) {
++        return true;
++      }
++    }
++    return supportsY420ForVic(vic);
++  }
++};
++
++inline bool edidBlockChecksumOk(const uint8_t *block128) {
++  if (!block128) {
++    return false;
++  }
++  uint8_t sum = 0;
++  for (size_t i = 0; i < 128u; ++i) {
++    sum = static_cast<uint8_t>(sum + block128[i]);
++  }
++  return sum == 0;
++}
++
++inline void parseCtaExtensionBlock(const uint8_t *block128, CtaEdidCaps &caps) {
++  if (!block128 || block128[0] != kCtaExtensionTag) {
++    return;
++  }
++  if (!edidBlockChecksumOk(block128)) {
++    // Real-world USB-C HDMI dongles occasionally patch physical address/VSDB without updating checksum:
++    // record a warning instead of discarding valid CTA audio/HDMI/VIC tables.
++    ++caps.checksumWarnings;
++  }
++  caps.parsedCta = true;
++  caps.ctaRevision = block128[1];
++  const uint8_t dtdOffset = block128[2];
++  const uint8_t flags = block128[3];
++  caps.underscan = caps.underscan || ((flags & 0x80u) != 0);
++  caps.basicAudio = caps.basicAudio || ((flags & 0x40u) != 0);
++  caps.sinkYcbcr444 = caps.sinkYcbcr444 || ((flags & 0x20u) != 0);
++  caps.sinkYcbcr422 = caps.sinkYcbcr422 || ((flags & 0x10u) != 0);
++
++  if (dtdOffset <= 4u) {
++    return;
++  }
++  const size_t dbcEnd = (dtdOffset <= 127u) ? static_cast<size_t>(dtdOffset) : 127u;
++  size_t pos = 4u;
++  while (pos < dbcEnd) {
++    const uint8_t hdr = block128[pos];
++    const uint8_t tag = static_cast<uint8_t>((hdr >> 5) & 0x07u);
++    const size_t len = hdr & 0x1fu;
++    ++pos;
++    if (pos + len > dbcEnd) {
++      caps.badHeaderQuirkIgnored = true;
++      break;
++    }
++    const uint8_t *p = block128 + pos;
++
++    if (tag == 1u) {
++      // Short Audio Descriptors (3 bytes each).
++      for (size_t i = 0; i + 3u <= len && caps.sadCount < CtaEdidCaps::kMaxSads; i += 3u) {
++        CtaSad &s = caps.sads[caps.sadCount++];
++        s.valid = true;
++        s.formatCode = static_cast<uint8_t>((p[i] >> 3) & 0x0fu);
++        s.maxChannels = static_cast<uint8_t>((p[i] & 0x07u) + 1u);
++        s.rateMask = static_cast<uint8_t>(p[i + 1u] & 0x7fu);
++        if (s.formatCode == 1u) {
++          s.lpcmBitMask = static_cast<uint8_t>(p[i + 2u] & 0x07u);
++        } else if (s.formatCode >= 2u && s.formatCode <= 8u) {
++          s.maxBitrateKbps = static_cast<uint32_t>(p[i + 2u]) * 8u;
++        }
++      }
++    } else if (tag == 2u) {
++      // Video Data Block (1 byte per VIC).
++      for (size_t i = 0; i < len && caps.vdbVicCount < CtaEdidCaps::kMaxVics; ++i) {
++        const uint8_t raw = p[i];
++        const bool isExt = (raw >= 193u && raw <= 219u);
++        const uint8_t vic = isExt ? raw : static_cast<uint8_t>(raw & 0x7fu);
++        if (!isExt && (raw & 0x80u) != 0 && caps.nativeVic == 0) {
++          caps.nativeVic = vic;
++        }
++        if (vic != 0) {
++          caps.vdbVics[caps.vdbVicCount++] = vic;
++        }
++      }
++    } else if (tag == 3u && len >= 3u) {
++      // Vendor-Specific Data Block (24-bit IEEE OUI little-endian in bytes 0..2).
++      const uint32_t oui = static_cast<uint32_t>(p[0]) |
++                           (static_cast<uint32_t>(p[1]) << 8) |
++                           (static_cast<uint32_t>(p[2]) << 16);
++      if (oui == kHdmi14Oui && len >= 5u) {
++        caps.hasHdmi14Vsdb = true;
++        caps.hdmiPhysicalAddr = static_cast<uint16_t>((static_cast<uint16_t>(p[3]) << 8) | p[4]);
++        if (len >= 6u) {
++          caps.hdmi14Dc48 = (p[5] & 0x40u) != 0;
++          caps.hdmi14Dc36 = (p[5] & 0x20u) != 0;
++          caps.hdmi14Dc30 = (p[5] & 0x10u) != 0;
++          caps.hdmi14DcY444 = (p[5] & 0x08u) != 0;
++        }
++        if (len >= 7u && p[6] != 0) {
++          caps.hdmi14MaxTmdsKhz = static_cast<uint32_t>(p[6]) * 5000u;
++        }
++        if (len >= 8u && (p[7] & 0x20u) != 0) {
++          size_t idx = 8u;
++          if ((p[7] & 0x80u) != 0) idx += 2u;  // Video/Audio latency fields
++          if ((p[7] & 0x40u) != 0) idx += 2u;  // Interlaced latency fields
++          if (idx + 1u < len) {
++            // p[idx] holds 3D_present / 3D_Multi_present / Image_Size; p[idx+1] holds HDMI_VIC_LEN [7:5].
++            const size_t vicCount = (p[idx + 1u] >> 5) & 0x07u;
++            idx += 2u;
++            for (size_t k = 0; k < vicCount && idx + k < len; ++k) {
++              const uint8_t hvic = p[idx + k];
++              if (hvic >= 1u && hvic <= 4u) {
++                caps.hdmi14VicMask = static_cast<uint8_t>(caps.hdmi14VicMask | (1u << (hvic - 1u)));
++              }
++            }
++          }
++        }
++      } else if (oui == kHdmiForumOui && len >= 5u) {
++        caps.hasHfVsdb = true;
++        caps.hfVersion = p[3];
++        if (p[4] != 0) {
++          caps.hfMaxTmdsKhz = static_cast<uint32_t>(p[4]) * 5000u;
++        }
++        if (len >= 6u) {
++          caps.scdcPresent = (p[5] & 0x80u) != 0;
++          caps.readRequestCapable = (p[5] & 0x40u) != 0;
++        }
++        if (len >= 7u) {
++          caps.y420Dc30 = (p[6] & 0x01u) != 0;
++          caps.y420Dc36 = (p[6] & 0x02u) != 0;
++          caps.y420Dc48 = (p[6] & 0x04u) != 0;
++        }
++      }
++    } else if (tag == 4u && len >= 1u) {
++      caps.speakerMask = static_cast<uint16_t>(p[0] | ((len >= 2u) ? (static_cast<uint16_t>(p[1]) << 8) : 0u));
++    } else if (tag == 7u && len >= 2u) {
++      const uint8_t extTag = p[0];
++      if (extTag == 0u) {
++        // Video Capability Data Block (VCDB): QS bit (bit 6) => selectable full/limited RGB quantization.
++        caps.quantizationSelectableRgb = (p[1] & 0x40u) != 0;
++      } else if (extTag == 0x0Eu) {
++        // YCbCr 4:2:0 Video Data Block (VICs supported only at Y420).
++        for (size_t i = 1u; i < len && caps.y420OnlyVicCount < 32u; ++i) {
++          if (p[i] != 0) {
++            caps.y420OnlyVics[caps.y420OnlyVicCount++] = p[i];
++          }
++        }
++      } else if (extTag == 0x0Fu) {
++        // YCbCr 4:2:0 Capability Map Data Block: 1 bit per preceding VDB entry.
++        for (size_t b = 1u; b < len && (b - 1u) < 8u; ++b) {
++          caps.y420CapMap[b - 1u] = static_cast<uint8_t>(caps.y420CapMap[b - 1u] | p[b]);
++        }
++      }
++    }
++
++    pos += len;
++  }
++}
++
++inline void parseCtaEdidBlocks(const uint8_t *edidBytes, size_t totalBytes, CtaEdidCaps &out) {
++  out = CtaEdidCaps{};
++  if (!edidBytes || totalBytes < 256u) {
++    return;
++  }
++  const size_t blockCount = totalBytes / 128u;
++  for (size_t b = 1u; b < blockCount; ++b) {
++    const uint8_t *blk = edidBytes + b * 128u;
++    if (blk[0] == kCtaExtensionTag) {
++      parseCtaExtensionBlock(blk, out);
++    }
++  }
++}
++
++// Timing + Link + DPU + Branch budget evaluation (zero heap, host & kernel identical).
++struct ModeCandidate {
++  uint32_t pixelKhz = 0;
++  uint16_t hActive = 0;
++  uint16_t hBlank = 0;
++  uint16_t hSyncWidth = 0;
++  uint16_t vActive = 0;
++  uint16_t vBlank = 0;
++  uint16_t refreshHz = 60;
++  uint8_t vic = 0;
++  bool interlaced = false;
++};
++
++struct LinkBudget {
++  uint32_t dpRateKhz = kDpHbr2Khz;
++  unsigned dpLanes = 4u;
++  uint32_t branchMaxTmdsKhz = 0;  // 0 = pure DP / unconstrained TMDS
++  uint32_t sinkMaxTmdsKhz = 0;    // 0 = pure DP / unconstrained sink TMDS
++  bool isHdmiPath = false;
++  bool branchSupportsY420 = false;
++  bool allowY420Fallback = false;
++  bool mmcxTurboReady = true;     // false caps pixel clock <= 300 MHz
++  unsigned maxDpuPipes = 2u;      // 1 if DMA4 held by cursor & cannot yield; 2 when DMA4+DMA5 available
++};
++
++enum class RejectReason : uint8_t {
++  Accepted = 0,
++  InterlacedUnsupported,
++  ExceedsDpuGeometry,
++  OddHorizontalTiming,
++  InsufficientVBlank,
++  InsufficientDpuPipes,
++  ExceedsDpuPixelClock,
++  ExceedsMmcxPowerBudget,
++  ExceedsBranchOrSinkTmds,
++  ExceedsDpLinkTuBudget,
++};
++
++struct ModeDecision {
++  bool accepted = false;
++  PixelEncoding encoding = PixelEncoding::Rgb8;
++  uint8_t misc0 = 0x20u;          // VESA MISC0: 0x20 = 8bpc RGB full-range, 0x26 = 8bpc CTA YCbCr
++  unsigned pipesNeeded = 1u;
++  uint32_t requiredLinkKbps = 0;
++  uint32_t availableLinkKbps = 0;
++  uint32_t tuValidSymbols = 0;
++  RejectReason reason = RejectReason::Accepted;
++};
++
++inline uint8_t bitsPerPixelForEncoding(PixelEncoding enc) {
++  switch (enc) {
++    case PixelEncoding::Rgb8: return 24u;
++    case PixelEncoding::Rgb10: return 30u;
++    case PixelEncoding::Ycbcr420: return 12u;
++    default: return 24u;
++  }
++}
++
++inline uint8_t dpMisc0ForEncoding(PixelEncoding enc) {
++  // VESA DP 1.4 MSA MISC0 bits [2:1] component format + [7:5] bpc:
++  //   RGB 8bpc:       0x20 (bits 7:5 = 001 -> 8bpc, bits 2:1 = 00 -> RGB, bit 3 = 0 -> full range)
++  //   RGB 10bpc:      0x40 (bits 7:5 = 010 -> 10bpc, RGB)
++  //   YCbCr 8bpc:     0x26 (bits 7:5 = 001 -> 8bpc, bits 2:1 = 10 -> YCbCr422/BT601? Note DP 1.4 signals Y420 in VSC SDP)
++  switch (enc) {
++    case PixelEncoding::Rgb8: return 0x20u;
++    case PixelEncoding::Rgb10: return 0x40u;
++    case PixelEncoding::Ycbcr420: return 0x24u;
++    default: return 0x20u;
++  }
++}
++
++inline bool dpLinkFits(uint32_t pixelKhz, uint8_t bpp, uint32_t dpRateKhz, unsigned dpLanes,
++                       uint32_t *outReqKbps = nullptr, uint32_t *outAvailKbps = nullptr,
++                       uint32_t *outTuSymbols = nullptr) {
++  const uint64_t avail = static_cast<uint64_t>(dpRateKhz) * dpLanes * 8ull;
++  const uint64_t req = static_cast<uint64_t>(pixelKhz) * bpp;
++  if (outReqKbps) *outReqKbps = static_cast<uint32_t>(req);
++  if (outAvailKbps) *outAvailKbps = static_cast<uint32_t>(avail);
++  if (avail == 0 || req == 0) {
++    if (outTuSymbols) *outTuSymbols = kDpTuSize;
++    return false;
++  }
++  const uint64_t tuFloor = (req * kDpTuSize) / avail;
++  const uint64_t tuCeil = (req * kDpTuSize + avail - 1ull) / avail;
++  if (outTuSymbols) *outTuSymbols = static_cast<uint32_t>(tuCeil);
++  return tuFloor < kDpTuMaxValidSymbols && tuCeil <= kDpTuMaxValidSymbols;
++}
++
++inline ModeDecision evaluateMode(const ModeCandidate &m,
++                                 const CtaEdidCaps &edidCaps,
++                                 const LinkBudget &budget) {
++  ModeDecision d{};
++  if (m.interlaced) {
++    d.reason = RejectReason::InterlacedUnsupported;
++    return d;
++  }
++  if (m.hActive == 0 || m.vActive == 0 || m.hActive > kDpuMaxTotalWidth || m.vActive > kDpuMaxHeight) {
++    d.reason = RejectReason::ExceedsDpuGeometry;
++    return d;
++  }
++  const uint32_t hTotal = static_cast<uint32_t>(m.hActive) + m.hBlank;
++  if ((m.hActive & 1u) != 0 || (hTotal & 1u) != 0 || (m.hSyncWidth & 1u) != 0) {
++    d.reason = RejectReason::OddHorizontalTiming;
++    return d;
++  }
++  if (m.vBlank < kDpuMinVBlank) {
++    d.reason = RejectReason::InsufficientVBlank;
++    return d;
++  }
++  d.pipesNeeded = (m.hActive > kDpuMaxSinglePipeWidth) ? 2u : 1u;
++  if (d.pipesNeeded > budget.maxDpuPipes) {
++    d.reason = RejectReason::InsufficientDpuPipes;
++    return d;
++  }
++  // SM8750 DPU wide-bus supports pixel clocks up to 594 MHz when 2-pipe split,
++  // or <= 575 MHz MDP core OPP per pipe.
++  const uint32_t perPipePixelKhz = (m.pixelKhz + d.pipesNeeded - 1u) / d.pipesNeeded;
++  if (m.pixelKhz > kDpExternalMaxPixelKhz || perPipePixelKhz > kDpuMdpOppMaxKhz) {
++    d.reason = RejectReason::ExceedsDpuPixelClock;
++    return d;
++  }
++  if (!budget.mmcxTurboReady && m.pixelKhz > 300000u) {
++    d.reason = RejectReason::ExceedsMmcxPowerBudget;
++    return d;
++  }
++
++  auto tryEncoding = [&](PixelEncoding enc, RejectReason &failReason) -> bool {
++    const uint8_t bpp = bitsPerPixelForEncoding(enc);
++    // TMDS character rate for HDMI: RGB8/Y420=1x or 0.5x pixel clock.
++    const uint32_t tmdsPixelKhz = (enc == PixelEncoding::Ycbcr420) ? (m.pixelKhz / 2u) : m.pixelKhz;
++    if (budget.isHdmiPath) {
++      if (budget.branchMaxTmdsKhz > 0 && tmdsPixelKhz > budget.branchMaxTmdsKhz) {
++        failReason = RejectReason::ExceedsBranchOrSinkTmds;
++        return false;
++      }
++      if (budget.sinkMaxTmdsKhz > 0 && tmdsPixelKhz > budget.sinkMaxTmdsKhz) {
++        failReason = RejectReason::ExceedsBranchOrSinkTmds;
++        return false;
++      }
++    }
++    if (!dpLinkFits(m.pixelKhz, bpp, budget.dpRateKhz, budget.dpLanes,
++                    &d.requiredLinkKbps, &d.availableLinkKbps, &d.tuValidSymbols)) {
++      failReason = RejectReason::ExceedsDpLinkTuBudget;
++      return false;
++    }
++    d.accepted = true;
++    d.encoding = enc;
++    d.misc0 = dpMisc0ForEncoding(enc);
++    d.reason = RejectReason::Accepted;
++    return true;
++  };
++
++  // WhateverGreen policy: ALWAYS prefer full-range RGB8 first whenever link + TMDS caps permit,
++  // avoiding macOS's washed-out YCbCr "monitor treated as TV" behavior.
++  RejectReason rgbReason = RejectReason::Accepted;
++  if (tryEncoding(PixelEncoding::Rgb8, rgbReason)) {
++    return d;
++  }
++
++  // Fallback to YCbCr 4:2:0 ONLY when explicitly allowed, supported by the sink's CTA-861 Y420 blocks,
++  // and passed through by the branch/converter (e.g. 4K60 over 2-lane Pin D or HDMI 2.0 dongle).
++  if (budget.allowY420Fallback && edidCaps.supportsY420ForVic(m.vic) &&
++      (!budget.isHdmiPath || budget.branchSupportsY420)) {
++    RejectReason y420Reason = RejectReason::Accepted;
++    if (tryEncoding(PixelEncoding::Ycbcr420, y420Reason)) {
++      return d;
++    }
++  }
++
++  d.accepted = false;
++  d.reason = rgbReason;
++  return d;
++}
++
++// Select highest-scoring mode from candidates: prefers higher pixels, then 60Hz, then RGB8 over Y420.
++inline int selectBestExternalMode(const ModeCandidate *modes,
++                                  size_t count,
++                                  const CtaEdidCaps &edidCaps,
++                                  const LinkBudget &budget,
++                                  ModeDecision &outDecision) {
++  outDecision = ModeDecision{};
++  if (!modes || count == 0) {
++    return -1;
++  }
++  int bestIdx = -1;
++  uint64_t bestScore = 0;
++  ModeDecision bestDec{};
++  for (size_t i = 0; i < count; ++i) {
++    const ModeDecision dec = evaluateMode(modes[i], edidCaps, budget);
++    if (!dec.accepted) {
++      continue;
++    }
++    const uint64_t pixels = static_cast<uint64_t>(modes[i].hActive) * modes[i].vActive;
++    const uint64_t rgbTie = (dec.encoding == PixelEncoding::Rgb8) ? 1ull : 0ull;
++    const uint64_t score = pixels * 65536ull + static_cast<uint64_t>(modes[i].refreshHz) * 4ull + rgbTie;
++    if (bestIdx < 0 || score > bestScore) {
++      bestIdx = static_cast<int>(i);
++      bestScore = score;
++      bestDec = dec;
++    }
++  }
++  if (bestIdx >= 0) {
++    outDecision = bestDec;
++  }
++  return bestIdx;
++}
++
++}  // namespace edid_quirks
++}  // namespace pianodp
++
++#endif  // PIANO_DP_EDID_QUIRKS_H
+diff --git a/package/PianoDp/DpExternalModes.h b/package/PianoDp/DpExternalModes.h
+index 6c73a3b..d72e7ce 100644
+--- a/package/PianoDp/DpExternalModes.h
++++ b/package/PianoDp/DpExternalModes.h
+@@ -3,6 +3,8 @@
+ #pragma once
+ #include "DpFake.h"
+ #include "DpLinkTrain.h"
++#include "DpHdmiBranch.h"
++#include "DpEdidQuirks.h"
+ 
+ namespace pianodp {
+ 
+@@ -69,4 +71,88 @@ inline DpExternalModes buildDpExternalModes(const EdidInfo &edid, DpLink link, D
+   return table;
+ }
+ 
++// Policy-ranked external mode builder (CTA-861, WhateverGreen RGB8 priority, Pin D 8.64 Gbps fallback).
++inline DpExternalModes buildDpExternalModesWithPolicy(const EdidInfo &edid,
++                                                      const edid_quirks::CtaEdidCaps &cta,
++                                                      const branch::BranchCaps &branch,
++                                                      DpLink link,
++                                                      bool allowY420,
++                                                      DpPixelFormat &outFormat,
++                                                      edid_quirks::ModeDecision &outDecision)
++{
++  outFormat = DpPixelFormat::Rgb8;
++  outDecision = edid_quirks::ModeDecision{};
++  DpExternalModes table;
++  if (!validDpLink(link) || link.rateKhz > kPianoDpMaxRateKhz ||
++      edid.modeCount > EdidInfo::kMaxModes || edid.tile.multiTile() || !edid.modeCount) {
++    return table;
++  }
++
++  edid_quirks::LinkBudget budget{};
++  budget.dpRateKhz = link.rateKhz;
++  budget.dpLanes = link.lanes;
++  budget.isHdmiPath = branch.isHdmiLike();
++  budget.branchMaxTmdsKhz = branch.effectiveMaxTmdsKhz();
++  budget.sinkMaxTmdsKhz = cta.maxSinkTmdsKhz();
++  budget.branchSupportsY420 =
++      branch.ports[branch.activePortIndex].valid &&
++      (branch.ports[branch.activePortIndex].ycbcr420PassThrough ||
++       branch.ports[branch.activePortIndex].ycbcr444To420Conv);
++  budget.allowY420Fallback = allowY420;
++  budget.mmcxTurboReady = true;
++  budget.maxDpuPipes = 2u;
++
++  edid_quirks::ModeCandidate cands[EdidInfo::kMaxModes]{};
++  for (size_t i = 0; i < edid.modeCount; ++i) {
++    const DpTiming &t = edid.modes[i].timing;
++    const uint32_t framePixels = uint32_t(t.hActive + t.hBlank) * uint32_t(t.vActive + t.vBlank);
++    const uint16_t hz = framePixels
++                            ? uint16_t((uint64_t(t.pixelKhz) * 1000ull + framePixels / 2u) / framePixels)
++                            : 60u;
++    cands[i] = edid_quirks::ModeCandidate{
++        t.pixelKhz, t.hActive, t.hBlank, t.hSyncWidth, t.vActive, t.vBlank, hz, edid.modes[i].vic, t.interlaced};
++  }
++
++  const int best = edid_quirks::selectBestExternalMode(cands, edid.modeCount, cta, budget, outDecision);
++  if (best < 0 || !outDecision.accepted) {
++    return table;
++  }
++  outFormat = (outDecision.encoding == edid_quirks::PixelEncoding::Ycbcr420)
++                  ? DpPixelFormat::Ycbcr420
++                  : DpPixelFormat::Rgb8;
++
++  auto appendFromEdid = [&](size_t idx) {
++    if (table.count >= DpExternalModes::kMaxModes) return;
++    const DpTiming &t = edid.modes[idx].timing;
++    if (!validDpTiming(t) || t.interlaced || !t.separateSync || !validFakeRaster(t.hActive, t.vActive)) return;
++    const edid_quirks::ModeDecision dec = edid_quirks::evaluateMode(cands[idx], cta, budget);
++    if (!dec.accepted || dec.encoding != outDecision.encoding) return;
++    const uint16_t hTotal = uint16_t(t.hActive + t.hBlank);
++    const uint16_t vTotal = uint16_t(t.vActive + t.vBlank);
++    const uint16_t hStart = uint16_t(t.hBlank - t.hSyncOffset);
++    const uint16_t vStart = uint16_t(t.vBlank - t.vSyncOffset);
++    const uint32_t pixelHz = t.pixelKhz * 1000u;
++    const uint32_t framePixels = uint32_t(hTotal) * vTotal;
++    if (!framePixels || pixelHz < uint64_t(framePixels) * kFakeMinRefreshHz ||
++        pixelHz > uint64_t(framePixels) * kFakeMaxRefreshHz) return;
++    const uint32_t refresh = uint32_t(((uint64_t(pixelHz) << 16) + framePixels / 2u) / framePixels);
++    const DpExternalTiming timing{
++        {hTotal, t.hActive, t.hSyncWidth, uint16_t(hStart - t.hSyncWidth), t.hSyncOffset, t.hSyncPositive},
++        {vTotal, t.vActive, t.vSyncWidth, uint16_t(vStart - t.vSyncWidth), t.vSyncOffset, t.vSyncPositive},
++        pixelHz,
++        refresh,
++    };
++    for (size_t k = 0; k < table.count; ++k) {
++      if (table.modes[k] == timing) return;
++    }
++    table.modes[table.count++] = timing;
++  };
++
++  appendFromEdid(static_cast<size_t>(best));
++  for (size_t i = 0; i < edid.modeCount && table.count < DpExternalModes::kMaxModes; ++i) {
++    if (i != static_cast<size_t>(best)) appendFromEdid(i);
++  }
++  return table;
++}
++
+ } // namespace pianodp
+diff --git a/package/PianoDp/DpHdmiBranch.h b/package/PianoDp/DpHdmiBranch.h
+new file mode 100644
+index 0000000..5ab9204
+--- /dev/null
++++ b/package/PianoDp/DpHdmiBranch.h
+@@ -0,0 +1,720 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// DPCD branch/protocol-converter probe, DP++/LSPCON I2C-over-AUX control,
++// SINK_COUNT settling, and short-pulse IRQ_HPD decision engine for SM8750 PianoDp.
++// Pure freestanding C++20 for both PianoDp.kext and Linux host unit tests.
++#pragma once
++#ifndef PIANO_DP_HDMI_BRANCH_H
++#define PIANO_DP_HDMI_BRANCH_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianodp {
++namespace branch {
++
++// DPCD branch / topology / IRQ_HPD registers (VESA DP 1.2 / 1.4).
++constexpr uint32_t kDpcdDownstreamPortPresent = 0x00005u;
++constexpr uint32_t kDpcdDownstreamPortCount = 0x00007u;
++constexpr uint32_t kDpcdDownstreamPortCapBase = 0x00080u;
++constexpr size_t kDpcdDownstreamPortCapMaxBytes = 16u;
++constexpr uint32_t kDpcdSinkCount = 0x00200u;
++constexpr uint32_t kDpcdDeviceServiceIrq = 0x00201u;
++constexpr uint32_t kDpcdLane01Status = 0x00202u;
++constexpr uint32_t kDpcdLane23Status = 0x00203u;
++constexpr uint32_t kDpcdLaneAlignStatusUpdated = 0x00204u;
++constexpr uint32_t kDpcdSinkStatus = 0x00205u;
++constexpr uint32_t kDpcdBranchOui = 0x00500u;
++constexpr size_t kDpcdBranchOuiBytes = 12u;
++
++// DPCD bitfields.
++constexpr uint8_t kDwnStrmPortPresent = 0x01u;
++constexpr uint8_t kDwnStrmPortTypeMask = 0x06u;
++constexpr uint8_t kDwnStrmPortTypeShift = 1u;
++constexpr uint8_t kFormatConversion = 0x08u;
++constexpr uint8_t kDetailedCapInfoAvailable = 0x10u;
++
++constexpr uint8_t kDwnStrmPortCountMask = 0x0fu;
++constexpr uint8_t kMsaTimingParIgnored = 0x40u;
++constexpr uint8_t kOuiSupport = 0x80u;
++
++constexpr uint8_t kDfpTypeMask = 0x07u;
++constexpr uint8_t kDfpHpdAware = 0x08u;
++constexpr uint8_t kDfpMaxBpcMask = 0x03u;
++constexpr uint8_t kDfpHdmiYcbcr420PassThrough = 0x02u;
++constexpr uint8_t kDfpHdmiYcbcr444To420Conv = 0x04u;
++
++constexpr uint8_t kSinkCountCpReady = 0x40u;
++constexpr uint8_t kSinkCountExtBit = 0x80u;
++constexpr uint8_t kSinkCountLowMask = 0x3fu;
++
++constexpr uint8_t kIrqAutomatedTest = 0x02u;
++constexpr uint8_t kIrqCp = 0x04u;
++constexpr uint8_t kIrqMcs = 0x10u;
++constexpr uint8_t kIrqDownRepMsgRdy = 0x20u;
++constexpr uint8_t kIrqUpReqMsgRdy = 0x40u;
++constexpr uint8_t kIrqSinkSpecific = 0x80u;
++constexpr uint8_t kIrqServiceW1cMask =
++    kIrqAutomatedTest | kIrqCp | kIrqDownRepMsgRdy | kIrqUpReqMsgRdy | kIrqSinkSpecific;
++
++constexpr uint8_t kLaneAlignInterlaneDone = 0x01u;
++constexpr uint8_t kLaneAlignDownstreamPortChanged = 0x40u;
++constexpr uint8_t kLaneAlignLinkStatusUpdated = 0x80u;
++constexpr uint8_t kSinkStatusReceivePort0InSync = 0x01u;
++
++// DP++ Dual-Mode / LSPCON I2C-over-AUX (7-bit address 0x40, drm_dp_dual_mode_helper).
++constexpr uint8_t kDualModeI2cAddr = 0x40u;
++constexpr uint8_t kDualModeHdmiIdReg = 0x00u;
++constexpr size_t kDualModeHdmiIdBytes = 16u;
++constexpr uint8_t kDualModeAdaptorIdReg = 0x10u;
++constexpr uint8_t kDualModeMaxTmdsClockReg = 0x1du;
++constexpr uint8_t kDualModeTmdsOenReg = 0x20u;
++constexpr uint8_t kDualModeTmdsDisable = 0x01u;
++constexpr uint8_t kDualModeLspconModeChange = 0x40u;
++constexpr uint8_t kDualModeLspconCurrentMode = 0x41u;
++
++constexpr uint8_t kDualModeRevType2Mask = 0xf0u;
++constexpr uint8_t kDualModeRevType2 = 0xa0u;
++constexpr uint8_t kDualModeTypeHasDpcd = 0x08u;
++constexpr uint8_t kDualModeLspconMask = 0xf8u;
++constexpr uint8_t kDualModeAdaptorTypeLspcon = kDualModeRevType2 | kDualModeTypeHasDpcd;  // 0xa8
++constexpr uint8_t kDualModeLspconModePcon = 0x01u;
++
++constexpr uint32_t kDualModeTmdsClockStepKhz = 2500u;  // drm_dp_dual_mode_max_tmds_clock: val * 5000 / 2
++constexpr uint32_t kType1DefaultMaxTmdsKhz = 165000u;
++constexpr uint32_t kType2DefaultMaxTmdsKhz = 300000u;
++constexpr uint32_t kHdmi20MaxTmdsKhz = 600000u;
++
++enum class BranchKind : uint8_t {
++  NativeDp = 0,
++  PassiveDpPlusPlusType1,
++  PassiveDpPlusPlusType2,
++  ActiveHdmiConverter,
++  ActiveLspcon,
++  VgaAnalog,
++  DviConverter,
++  UnknownBranch,
++};
++
++enum class DfpType : uint8_t {
++  DisplayPort = 0,
++  AnalogVga = 1,
++  Dvi = 2,
++  Hdmi = 3,
++  NonEdid = 4,
++  DpDualMode = 5,
++  Wireless = 6,
++  Reserved = 7,
++};
++
++enum class BranchVendor : uint8_t {
++  Unknown = 0,
++  Parade,
++  MegaChips,
++  Realtek,
++  Ite,
++  Chrontel,
++  Synaptics,
++  Apple,
++};
++
++struct BranchPortCap {
++  bool valid = false;
++  bool hpdAware = false;
++  DfpType type = DfpType::DisplayPort;
++  uint8_t maxBpc = 8;
++  uint32_t maxTmdsKhz = 0;
++  bool ycbcr420PassThrough = false;
++  bool ycbcr444To420Conv = false;
++};
++
++struct BranchCaps {
++  bool present = false;
++  bool formatConversion = false;
++  bool detailedCapInfo = false;
++  bool ouiSupport = false;
++  bool msaTimingParIgnored = false;
++  uint8_t portCount = 0;
++  uint8_t activePortIndex = 0;
++  BranchPortCap ports[4]{};
++
++  uint8_t oui[3]{};
++  char deviceId[7]{};
++  uint8_t hwRev = 0;
++  uint8_t fwMajor = 0;
++  uint8_t fwMinor = 0;
++  BranchVendor vendor = BranchVendor::Unknown;
++  bool requiresReceiverPowerKeepAlive = false;
++
++  bool dualModeResponded = false;
++  bool isType2DualMode = false;
++  bool isLspcon = false;
++  bool lspconPconActive = false;
++  bool tmdsOutputEnabled = true;
++  uint8_t dualModeAdaptorId = 0;
++  uint32_t dualModeMaxTmdsKhz = 0;
++
++  BranchKind kind = BranchKind::NativeDp;
++
++  uint32_t effectiveMaxTmdsKhz() const {
++    uint32_t best = 0;
++    if (ports[activePortIndex].valid && ports[activePortIndex].maxTmdsKhz > 0) {
++      best = ports[activePortIndex].maxTmdsKhz;
++    }
++    if (dualModeMaxTmdsKhz > 0) {
++      if (best == 0 || dualModeMaxTmdsKhz < best) {
++        best = dualModeMaxTmdsKhz;
++      }
++    }
++    if (best == 0) {
++      if (kind == BranchKind::PassiveDpPlusPlusType1 || kind == BranchKind::DviConverter) {
++        return kType1DefaultMaxTmdsKhz;
++      }
++      if (kind == BranchKind::PassiveDpPlusPlusType2) {
++        return kType2DefaultMaxTmdsKhz;
++      }
++      if (kind == BranchKind::ActiveLspcon && !lspconPconActive) {
++        return kType2DefaultMaxTmdsKhz;
++      }
++    }
++    return best;
++  }
++
++  uint8_t effectiveMaxBpc() const {
++    if (ports[activePortIndex].valid && ports[activePortIndex].maxBpc >= 8) {
++      return ports[activePortIndex].maxBpc;
++    }
++    return 8;
++  }
++
++  bool isHdmiLike() const {
++    if (kind == BranchKind::PassiveDpPlusPlusType1 ||
++        kind == BranchKind::PassiveDpPlusPlusType2 ||
++        kind == BranchKind::ActiveHdmiConverter ||
++        kind == BranchKind::ActiveLspcon) {
++      return true;
++    }
++    return ports[activePortIndex].valid &&
++           (ports[activePortIndex].type == DfpType::Hdmi ||
++            ports[activePortIndex].type == DfpType::DpDualMode);
++  }
++};
++
++struct BranchAuxOps {
++  void *ctx = nullptr;
++  bool (*auxRead)(void *ctx, uint32_t addr, uint8_t *buf, size_t len) = nullptr;
++  bool (*auxWrite)(void *ctx, uint32_t addr, const uint8_t *buf, size_t len) = nullptr;
++  bool (*i2cRead)(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *buf, size_t len) = nullptr;
++  bool (*i2cWrite)(void *ctx, uint8_t addr7, uint8_t reg, const uint8_t *buf, size_t len) = nullptr;
++  void (*delayUs)(void *ctx, uint32_t us) = nullptr;
++};
++
++enum class IrqHpdAction : uint8_t {
++  NoAction = 0,
++  ClearIrqOnly,
++  WaitSinkSettle,
++  DownstreamPlugged,
++  DownstreamUnplugged,
++  RetrainLink,
++  EscalateFullReprobe,
++};
++
++struct IrqHpdDecision {
++  IrqHpdAction action = IrqHpdAction::NoAction;
++  bool clearServiceVector = false;
++  uint8_t serviceAckMask = 0;
++  bool sinkCountChanged = false;
++  bool linkHealthy = true;
++  bool downstreamPortChanged = false;
++  uint8_t prevSinkCount = 0;
++  uint8_t newSinkCount = 0;
++  uint8_t retrainAttempts = 0;
++};
++
++constexpr const char *branchKindName(BranchKind kind) {
++  switch (kind) {
++    case BranchKind::NativeDp: return "native-dp";
++    case BranchKind::PassiveDpPlusPlusType1: return "dp++-type1";
++    case BranchKind::PassiveDpPlusPlusType2: return "dp++-type2";
++    case BranchKind::ActiveHdmiConverter: return "active-hdmi";
++    case BranchKind::ActiveLspcon: return "lspcon";
++    case BranchKind::VgaAnalog: return "vga";
++    case BranchKind::DviConverter: return "dvi";
++    default: return "unknown-branch";
++  }
++}
++
++// VESA DP 1.4 short-pulse IRQ_HPD timing window (0.5 ms .. 1.0 ms).
++constexpr uint32_t kIrqHpdMinPulseUs = 500u;
++constexpr uint32_t kIrqHpdMaxPulseUs = 1000u;
++
++enum class HpdPulseKind : uint8_t {
++  NoiseGlitch = 0,
++  ShortIrq,
++  LongHotplug,
++};
++
++inline HpdPulseKind classifyHpdPulseUs(uint32_t pulseUs) {
++  if (pulseUs < kIrqHpdMinPulseUs) {
++    return HpdPulseKind::NoiseGlitch;
++  }
++  if (pulseUs <= kIrqHpdMaxPulseUs) {
++    return HpdPulseKind::ShortIrq;
++  }
++  return HpdPulseKind::LongHotplug;
++}
++
++constexpr const char *branchVendorName(BranchVendor v) {
++  switch (v) {
++    case BranchVendor::Parade: return "parade";
++    case BranchVendor::MegaChips: return "megachips";
++    case BranchVendor::Realtek: return "realtek";
++    case BranchVendor::Ite: return "ite";
++    case BranchVendor::Chrontel: return "chrontel";
++    case BranchVendor::Synaptics: return "synaptics";
++    case BranchVendor::Apple: return "apple";
++    default: return "unknown";
++  }
++}
++
++inline uint8_t decodeSinkCount(uint8_t rawByte, uint8_t dpcdRev) {
++  if (dpcdRev >= 0x14u) {
++    return static_cast<uint8_t>((rawByte & kSinkCountLowMask) | ((rawByte & kSinkCountExtBit) >> 1));
++  }
++  return static_cast<uint8_t>(rawByte & kSinkCountLowMask);
++}
++
++inline bool laneStatusHealthy(const uint8_t *laneBytes4, unsigned activeLanes) {
++  if (!laneBytes4 || (activeLanes != 1u && activeLanes != 2u && activeLanes != 4u)) {
++    return false;
++  }
++  if ((laneBytes4[0] & 0x07u) != 0x07u) {
++    return false;
++  }
++  if (activeLanes >= 2u && (laneBytes4[0] & 0x70u) != 0x70u) {
++    return false;
++  }
++  if (activeLanes == 4u && (laneBytes4[1] & 0x77u) != 0x77u) {
++    return false;
++  }
++  return (laneBytes4[2] & kLaneAlignInterlaneDone) != 0;
++}
++
++inline BranchVendor classifyBranchVendor(const uint8_t oui[3], const char deviceId[7]) {
++  // Verified DisplayPort branch IEEE OUIs:
++  //   MegaChips America: 00:60:AD (LSPCON_VENDOR_MCA_OUI = 0x0060AD), 00:90:CC (MCDP/MegaChips branch)
++  //   Parade Tech:       00:1C:F8 (LSPCON_VENDOR_PARADE_OUI = 0x001CF8)
++  //   Apple:             00:10:FA (DP_BRANCH_DEVICE_ID_0010FA active adapter)
++  if ((oui[0] == 0x00u && oui[1] == 0x60u && oui[2] == 0xADu) ||
++      (oui[0] == 0x00u && oui[1] == 0x90u && oui[2] == 0xCCu)) {
++    return BranchVendor::MegaChips;
++  }
++  if (oui[0] == 0x00u && oui[1] == 0x1Cu && oui[2] == 0xF8u) {
++    return BranchVendor::Parade;
++  }
++  if (oui[0] == 0x00u && oui[1] == 0x10u && oui[2] == 0xFAu) {
++    return BranchVendor::Apple;
++  }
++  // ASCII device-ID prefix matches (DPCD 0x00503..0x00508).
++  auto startsWith = [&](const char *pfx) -> bool {
++    for (size_t i = 0; pfx[i] != '\0' && i < 6u; ++i) {
++      if (deviceId[i] != pfx[i]) {
++        return false;
++      }
++    }
++    return true;
++  };
++  if (startsWith("PS1") || startsWith("PS8") || startsWith("PARAD")) {
++    return BranchVendor::Parade;
++  }
++  if (startsWith("MC2") || startsWith("MCD") || startsWith("STDP")) {
++    return BranchVendor::MegaChips;
++  }
++  if (startsWith("RTK") || startsWith("RTD")) {
++    return BranchVendor::Realtek;
++  }
++  if (startsWith("IT6")) {
++    return BranchVendor::Ite;
++  }
++  if (startsWith("CH7")) {
++    return BranchVendor::Chrontel;
++  }
++  if (startsWith("SYNA") || startsWith("VMM")) {
++    return BranchVendor::Synaptics;
++  }
++  return BranchVendor::Unknown;
++}
++
++inline bool verifyDualModeSignature(const uint8_t *idBytes, size_t len) {
++  static constexpr uint8_t kSig[16] = {
++      'D', 'P', '-', 'H', 'D', 'M', 'I', ' ', 'A', 'D', 'A', 'P', 'T', 'O', 'R', 0x04u};
++  if (!idBytes || len < sizeof(kSig)) {
++    return false;
++  }
++  for (size_t i = 0; i < sizeof(kSig); ++i) {
++    if (idBytes[i] != kSig[i]) {
++      return false;
++    }
++  }
++  return true;
++}
++
++inline BranchKind recomputeBranchKind(const BranchCaps &caps) {
++  if (caps.isLspcon) {
++    return BranchKind::ActiveLspcon;
++  }
++  if (caps.dualModeResponded) {
++    return caps.isType2DualMode ? BranchKind::PassiveDpPlusPlusType2
++                                : BranchKind::PassiveDpPlusPlusType1;
++  }
++  if (!caps.present) {
++    return BranchKind::NativeDp;
++  }
++  const BranchPortCap &p = caps.ports[caps.activePortIndex];
++  if (p.valid) {
++    switch (p.type) {
++      case DfpType::DisplayPort:
++        return BranchKind::NativeDp;
++      case DfpType::AnalogVga:
++        return BranchKind::VgaAnalog;
++      case DfpType::Dvi:
++        return caps.formatConversion ? BranchKind::ActiveHdmiConverter : BranchKind::DviConverter;
++      case DfpType::Hdmi:
++        return BranchKind::ActiveHdmiConverter;
++      case DfpType::DpDualMode:
++        return caps.formatConversion ? BranchKind::ActiveHdmiConverter
++                                     : BranchKind::PassiveDpPlusPlusType2;
++      default:
++        return BranchKind::UnknownBranch;
++    }
++  }
++  return caps.formatConversion ? BranchKind::ActiveHdmiConverter : BranchKind::UnknownBranch;
++}
++
++inline void parseBranchDpcd(uint8_t portPresentByte,
++                            uint8_t portCountByte,
++                            const uint8_t *capBytes,
++                            size_t capLen,
++                            const uint8_t *ouiBytes12,
++                            size_t ouiLen,
++                            BranchCaps &out) {
++  out = BranchCaps{};
++  out.present = (portPresentByte & kDwnStrmPortPresent) != 0;
++  out.formatConversion = (portPresentByte & kFormatConversion) != 0;
++  out.detailedCapInfo = (portPresentByte & kDetailedCapInfoAvailable) != 0;
++  out.portCount = static_cast<uint8_t>(portCountByte & kDwnStrmPortCountMask);
++  out.msaTimingParIgnored = (portCountByte & kMsaTimingParIgnored) != 0;
++  out.ouiSupport = (portCountByte & kOuiSupport) != 0;
++
++  if (out.present) {
++    const uint8_t coarseType = static_cast<uint8_t>((portPresentByte & kDwnStrmPortTypeMask) >> kDwnStrmPortTypeShift);
++    unsigned parsed = 0;
++    if (capBytes && capLen > 0) {
++      if (out.detailedCapInfo) {
++        const unsigned maxSlots = static_cast<unsigned>(capLen / 4u);
++        const unsigned want = out.portCount > 0 ? (out.portCount < 4u ? out.portCount : 4u) : 1u;
++        const unsigned n = want < maxSlots ? want : maxSlots;
++        for (unsigned i = 0; i < n; ++i) {
++          const uint8_t *c = capBytes + i * 4u;
++          BranchPortCap &p = out.ports[i];
++          p.valid = true;
++          p.type = static_cast<DfpType>(c[0] & kDfpTypeMask);
++          p.hpdAware = (c[0] & kDfpHpdAware) != 0;
++          if (p.type == DfpType::Hdmi || p.type == DfpType::Dvi || p.type == DfpType::DpDualMode) {
++            p.maxTmdsKhz = static_cast<uint32_t>(c[1]) * kDualModeTmdsClockStepKhz;
++            switch (c[2] & kDfpMaxBpcMask) {
++              case 0u: p.maxBpc = 8; break;
++              case 1u: p.maxBpc = 10; break;
++              case 2u: p.maxBpc = 12; break;
++              default: p.maxBpc = 16; break;
++            }
++            p.ycbcr420PassThrough = (c[3] & kDfpHdmiYcbcr420PassThrough) != 0;
++            p.ycbcr444To420Conv = (c[3] & kDfpHdmiYcbcr444To420Conv) != 0;
++          }
++          parsed = i + 1u;
++        }
++      } else {
++        const unsigned want = out.portCount > 0 ? (out.portCount < 4u ? out.portCount : 4u) : 1u;
++        const unsigned n = want < capLen ? want : static_cast<unsigned>(capLen);
++        for (unsigned i = 0; i < n; ++i) {
++          BranchPortCap &p = out.ports[i];
++          p.valid = true;
++          p.type = static_cast<DfpType>(capBytes[i] & kDfpTypeMask);
++          p.hpdAware = (capBytes[i] & kDfpHpdAware) != 0;
++          parsed = i + 1u;
++        }
++      }
++    }
++    if (parsed == 0) {
++      out.ports[0].valid = true;
++      switch (coarseType) {
++        case 0u: out.ports[0].type = DfpType::DisplayPort; break;
++        case 1u: out.ports[0].type = DfpType::AnalogVga; break;
++        case 2u: out.ports[0].type = out.formatConversion ? DfpType::Hdmi : DfpType::Dvi; break;
++        default: out.ports[0].type = DfpType::NonEdid; break;
++      }
++      parsed = 1u;
++    }
++    // Prefer an HDMI / DP++ DFP as active port if multiple DFPs exist on a hub.
++    for (unsigned i = 0; i < parsed; ++i) {
++      if (out.ports[i].type == DfpType::Hdmi || out.ports[i].type == DfpType::DpDualMode) {
++        out.activePortIndex = static_cast<uint8_t>(i);
++        break;
++      }
++    }
++  }
++
++  if (ouiBytes12 && ouiLen >= 9u) {
++    out.oui[0] = ouiBytes12[0];
++    out.oui[1] = ouiBytes12[1];
++    out.oui[2] = ouiBytes12[2];
++    for (size_t i = 0; i < 6u; ++i) {
++      const uint8_t ch = ouiBytes12[3u + i];
++      out.deviceId[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : ' ';
++    }
++    out.deviceId[6] = '\0';
++    if (ouiLen >= 12u) {
++      out.hwRev = ouiBytes12[9];
++      out.fwMajor = ouiBytes12[10];
++      out.fwMinor = ouiBytes12[11];
++    }
++    out.vendor = classifyBranchVendor(out.oui, out.deviceId);
++    out.requiresReceiverPowerKeepAlive = (out.vendor == BranchVendor::Apple);
++  }
++
++  out.kind = recomputeBranchKind(out);
++}
++
++inline void parseDualModeRegisters(const uint8_t regs[32],
++                                   size_t len,
++                                   uint8_t lspconCurrentMode,
++                                   bool hasLspconMode,
++                                   BranchCaps &inout) {
++  if (!verifyDualModeSignature(regs, len)) {
++    return;
++  }
++  inout.dualModeResponded = true;
++  if (len > kDualModeAdaptorIdReg) {
++    const uint8_t id = regs[kDualModeAdaptorIdReg];
++    inout.dualModeAdaptorId = id;
++    inout.isType2DualMode = (id & kDualModeRevType2Mask) == kDualModeRevType2;
++    inout.isLspcon = (id & kDualModeLspconMask) == kDualModeAdaptorTypeLspcon;
++    if (inout.isType2DualMode && len > kDualModeMaxTmdsClockReg) {
++      const uint8_t clkByte = regs[kDualModeMaxTmdsClockReg];
++      inout.dualModeMaxTmdsKhz =
++          clkByte != 0 ? static_cast<uint32_t>(clkByte) * kDualModeTmdsClockStepKhz
++                       : kType2DefaultMaxTmdsKhz;
++    } else if (!inout.isType2DualMode) {
++      inout.dualModeMaxTmdsKhz = kType1DefaultMaxTmdsKhz;
++    }
++  } else {
++    inout.dualModeMaxTmdsKhz = kType1DefaultMaxTmdsKhz;
++  }
++  if (hasLspconMode && inout.isLspcon) {
++    inout.lspconPconActive = (lspconCurrentMode & kDualModeLspconModePcon) != 0;
++  }
++  inout.kind = recomputeBranchKind(inout);
++}
++
++inline bool probeBranchDevice(BranchAuxOps &ops,
++                              uint8_t portPresent,
++                              uint8_t portCountByte,
++                              uint8_t dpcdRev,
++                              BranchCaps &out) {
++  uint8_t capBuf[kDpcdDownstreamPortCapMaxBytes]{};
++  size_t capLen = 0;
++  uint8_t ouiBuf[kDpcdBranchOuiBytes]{};
++  size_t ouiLen = 0;
++
++  if ((portPresent & kDwnStrmPortPresent) != 0 && ops.auxRead) {
++    const size_t want = ((portPresent & kDetailedCapInfoAvailable) != 0) ? 16u : 4u;
++    if (ops.auxRead(ops.ctx, kDpcdDownstreamPortCapBase, capBuf, want)) {
++      capLen = want;
++    } else if (want > 4u && ops.auxRead(ops.ctx, kDpcdDownstreamPortCapBase, capBuf, 4u)) {
++      capLen = 4u;
++    }
++  }
++  if ((portCountByte & kOuiSupport) != 0 && ops.auxRead) {
++    if (ops.auxRead(ops.ctx, kDpcdBranchOui, ouiBuf, kDpcdBranchOuiBytes)) {
++      ouiLen = kDpcdBranchOuiBytes;
++    }
++  }
++
++  parseBranchDpcd(portPresent, portCountByte, capBuf, capLen, ouiBuf, ouiLen, out);
++  (void)dpcdRev;
++
++  if (!ops.i2cRead) {
++    return true;
++  }
++
++  // Probe DP++ / LSPCON I2C-over-AUX 0x40 ID registers (0x00..0x1f).
++  uint8_t dmRegs[32]{};
++  bool dmOk = ops.i2cRead(ops.ctx, kDualModeI2cAddr, kDualModeHdmiIdReg, dmRegs, 16u);
++  if (dmOk && verifyDualModeSignature(dmRegs, 16u)) {
++    if (!ops.i2cRead(ops.ctx, kDualModeI2cAddr, kDualModeAdaptorIdReg, dmRegs + 16u, 16u)) {
++      parseDualModeRegisters(dmRegs, 16u, 0, false, out);
++      return true;
++    }
++    uint8_t lspconMode = 0;
++    bool hasLspconMode = false;
++    const uint8_t adaptorId = dmRegs[kDualModeAdaptorIdReg];
++    if ((adaptorId & kDualModeLspconMask) == kDualModeAdaptorTypeLspcon) {
++      hasLspconMode = ops.i2cRead(ops.ctx, kDualModeI2cAddr, kDualModeLspconCurrentMode, &lspconMode, 1u);
++    }
++    parseDualModeRegisters(dmRegs, sizeof(dmRegs), lspconMode, hasLspconMode, out);
++
++    // Ensure TMDS output buffers are enabled on Type-2 dual-mode dongles (clear bit 0 at 0x20).
++    if (out.isType2DualMode && ops.i2cWrite) {
++      uint8_t tmdsOen = 0;
++      if (ops.i2cRead(ops.ctx, kDualModeI2cAddr, kDualModeTmdsOenReg, &tmdsOen, 1u) &&
++          (tmdsOen & kDualModeTmdsDisable) != 0) {
++        tmdsOen = static_cast<uint8_t>(tmdsOen & ~kDualModeTmdsDisable);
++        if (ops.i2cWrite(ops.ctx, kDualModeI2cAddr, kDualModeTmdsOenReg, &tmdsOen, 1u)) {
++          out.tmdsOutputEnabled = true;
++        }
++      }
++    }
++
++    // Wake LSPCON into PCON (active HDMI 2.0 protocol converter) mode if currently LS.
++    if (out.isLspcon && !out.lspconPconActive && ops.i2cWrite) {
++      const uint8_t req = kDualModeLspconModePcon;
++      if (ops.i2cWrite(ops.ctx, kDualModeI2cAddr, kDualModeLspconModeChange, &req, 1u)) {
++        for (unsigned attempt = 0; attempt < 10u; ++attempt) {
++          if (ops.delayUs) {
++            ops.delayUs(ops.ctx, 5000u);
++          }
++          uint8_t cur = 0;
++          if (ops.i2cRead(ops.ctx, kDualModeI2cAddr, kDualModeLspconCurrentMode, &cur, 1u) &&
++              (cur & kDualModeLspconModePcon) != 0) {
++            out.lspconPconActive = true;
++            break;
++          }
++        }
++      }
++      out.kind = recomputeBranchKind(out);
++    }
++  }
++  return true;
++}
++
++struct BranchHotplugTracker {
++  uint8_t prevSinkCount = 0;
++  uint8_t zeroSinkPolls = 0;
++  uint8_t consecutiveRetrains = 0;
++  uint8_t maxRetrains = 2;
++  uint8_t maxZeroSinkSettlePolls = 6;
++  bool branchPresent = false;
++  bool downstreamAttached = false;
++
++  void reset(bool isBranch, uint8_t initialSinkCount) {
++    branchPresent = isBranch;
++    prevSinkCount = initialSinkCount;
++    downstreamAttached = (initialSinkCount > 0);
++    zeroSinkPolls = 0;
++    consecutiveRetrains = 0;
++  }
++
++  bool checkSinkSettle(uint8_t rawSinkByte, uint8_t dpcdRev, bool &nowAttached, bool &timedOut) {
++    const uint8_t count = decodeSinkCount(rawSinkByte, dpcdRev);
++    nowAttached = false;
++    timedOut = false;
++    if (count > 0) {
++      prevSinkCount = count;
++      downstreamAttached = true;
++      zeroSinkPolls = 0;
++      consecutiveRetrains = 0;
++      nowAttached = true;
++      return true;
++    }
++    ++zeroSinkPolls;
++    if (zeroSinkPolls >= maxZeroSinkSettlePolls) {
++      timedOut = true;
++    }
++    return false;
++  }
++
++  IrqHpdDecision evaluateIrqHpd(const uint8_t statusBytes6[6], unsigned activeLanes, uint8_t dpcdRev) {
++    IrqHpdDecision d{};
++    if (!statusBytes6) {
++      return d;
++    }
++    const uint8_t newCount = decodeSinkCount(statusBytes6[0], dpcdRev);
++    const uint8_t serviceVec = statusBytes6[1];
++    const bool healthy = laneStatusHealthy(statusBytes6 + 2, activeLanes);
++    const bool portChanged = (statusBytes6[4] & kLaneAlignDownstreamPortChanged) != 0;
++    const bool rx0InSync = (statusBytes6[5] & kSinkStatusReceivePort0InSync) != 0;
++
++    d.prevSinkCount = prevSinkCount;
++    d.newSinkCount = newCount;
++    d.sinkCountChanged = (newCount != prevSinkCount);
++    d.linkHealthy = healthy;
++    d.downstreamPortChanged = portChanged;
++    d.serviceAckMask = static_cast<uint8_t>(serviceVec & kIrqServiceW1cMask);
++    d.clearServiceVector = (d.serviceAckMask != 0);
++
++    // 1. Downstream HDMI/DP monitor plugged behind an already-attached USB-C dongle (0 -> 1+).
++    if (prevSinkCount == 0 && newCount > 0) {
++      prevSinkCount = newCount;
++      downstreamAttached = true;
++      zeroSinkPolls = 0;
++      consecutiveRetrains = 0;
++      d.action = IrqHpdAction::DownstreamPlugged;
++      return d;
++    }
++
++    // 2. Downstream monitor unplugged while USB-C dongle remains powered (1+ -> 0).
++    if (newCount == 0) {
++      if (downstreamAttached) {
++        // If port change bit or rx0 unsync is signaled, commit downstream unplug immediately;
++        // otherwise confirm via bounded debounce count before dropping the link.
++        if (portChanged || !rx0InSync || zeroSinkPolls + 1u >= 2u) {
++          prevSinkCount = 0;
++          downstreamAttached = false;
++          zeroSinkPolls = 0;
++          consecutiveRetrains = 0;
++          d.action = IrqHpdAction::DownstreamUnplugged;
++          return d;
++        }
++        ++zeroSinkPolls;
++        d.action = IrqHpdAction::WaitSinkSettle;
++        return d;
++      }
++      prevSinkCount = 0;
++      d.action = IrqHpdAction::WaitSinkSettle;
++      return d;
++    }
++
++    // newCount >= 1 from here on.
++    prevSinkCount = newCount;
++    downstreamAttached = true;
++    zeroSinkPolls = 0;
++
++    // 3. Lane CR/EQ/symbol-lock loss -> bounded in-place retrain before full close/reprobe.
++    if (!healthy) {
++      if (consecutiveRetrains < maxRetrains) {
++        ++consecutiveRetrains;
++        d.retrainAttempts = consecutiveRetrains;
++        d.action = IrqHpdAction::RetrainLink;
++      } else {
++        consecutiveRetrains = 0;
++        d.action = IrqHpdAction::EscalateFullReprobe;
++      }
++      return d;
++    }
++
++    // 4. Healthy link but sink topology / downstream EDID changed (e.g. HDMI switch/AVR swap).
++    consecutiveRetrains = 0;
++    if (portChanged) {
++      d.action = IrqHpdAction::DownstreamPlugged;
++      return d;
++    }
++
++    // 5. Short IRQ_HPD with healthy link (CP_IRQ, AUTOMATED_TEST, SINK_SPECIFIC): ACK without drop!
++    d.action = IrqHpdAction::ClearIrqOnly;
++    return d;
++  }
++};
++
++}  // namespace branch
++}  // namespace pianodp
++
++#endif  // PIANO_DP_HDMI_BRANCH_H
+diff --git a/package/PianoDp/PianoDp.cpp b/package/PianoDp/PianoDp.cpp
+index 898ec86..d8f8ea5 100644
+--- a/package/PianoDp/PianoDp.cpp
++++ b/package/PianoDp/PianoDp.cpp
+@@ -24,9 +24,15 @@
+ #include <pexpert/pexpert.h>
+ #include <stdarg.h>
+ #include <PianoAdspContract.h>
++#include <PianoDio4485Mux.h>
+ #include "DpSurvey.h"
+ #include "DpPort.h"
+ #include "DpFake.h"
++#include "QmpComboArbiter.h"
++#include "DpHdmiBranch.h"
++#include "DpEdidQuirks.h"
++#include "DpAudioSdp.h"
++#include "DpExternalModes.h"
+ 
+ using namespace pianodp;
+ 
+@@ -38,7 +44,7 @@ volatile int32_t piano_dp_stage = 0;
+ namespace {
+ 
+ struct Args {
+-  uint32_t level, survey, raw, delay;
++  uint32_t level, survey, raw, delay, mux, muxKeepUsb2, audio, edidQuirks, allowY420;
+ };
+ Args gArgs;
+ 
+@@ -57,6 +63,11 @@ void readArgs()
+   if (gArgs.raw > 1000) gArgs.raw = 1000;
+   gArgs.delay = bootArg("piano-dp-delay", 0);
+   if (gArgs.delay > 600) gArgs.delay = 600;
++  gArgs.mux = bootArg("piano-dp-mux", 0) != 0 ? 1u : 0u;
++  gArgs.muxKeepUsb2 = bootArg("piano-dp-mux-keep-usb2", 0) != 0 ? 1u : 0u;
++  gArgs.audio = bootArg(audio::kBootArgDpAudio, audio::kDefaultBootArgDpAudio) != 0 ? 1u : 0u;
++  gArgs.edidQuirks = bootArg("piano-dp-edid-quirks", 1) != 0 ? 1u : 0u;
++  gArgs.allowY420 = bootArg("piano-dp-y420", 0) != 0 ? 1u : 0u;
+ }
+ 
+ void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+@@ -325,14 +336,20 @@ class PianoDp : public IOService {
+   unsigned fHead = 0, fCount = 0;
+   uint32_t fDropped = 0, fDroppedLogged = 0;
+   PortState fPorts[kPorts];
++  combo::MuxController fMux[kPorts];
++  branch::BranchHotplugTracker fBranch[kPorts];
++  audio::PianoDpAudioEndpointContract fAudio;
+   uint32_t fEvents = 0, fInvalid = 0;
+   bool fResurveyed = false;
+ 
+   static void thread(void *self, wait_result_t);
+   static void portEvent(void *context, const PianoPortEvent *event);
++  static int muxIpc(void *ctx, bool dp, bool usb, uint8_t orientation);
+   void run();
+   void runSurvey(bool full);
+   void handle(const PianoPortEvent &e);
++  void updateAudioContract(bool active, uint8_t lanes);
++  void updateModePolicy(unsigned port, uint8_t lanes);
+   void logRaw(const PianoPortEvent &e);
+   void publishPort(unsigned port);
+ 
+@@ -359,6 +376,11 @@ bool PianoDp::start(IOService *provider)
+                     : "no survey (piano-dp-survey=0: no MMIO at all), only");
+   reportFake();
+   setProperty("piano-dp", gArgs.level, 32);
++  setProperty("piano-dp-mux", gArgs.mux, 32);
++  setProperty("piano-dp-audio", gArgs.audio, 32);
++  setProperty("piano-dp-edid-quirks", gArgs.edidQuirks, 32);
++  fAudio.bootArgEnabled = (gArgs.audio != 0);
++  setProperty("piano-dp-audio-state", fAudio.bootArgEnabled ? "armed (idle)" : "off (piano-dp-audio=0)");
+   fLock = IOSimpleLockAlloc();
+   thread_t t = nullptr;
+   if (!fLock || kernel_thread_start(&PianoDp::thread, this, &t) != KERN_SUCCESS) {
+@@ -390,9 +412,20 @@ void PianoDp::portEvent(void *context, const PianoPortEvent *event)
+   thread_wakeup((event_t)self);
+ }
+ 
++int PianoDp::muxIpc(void *, bool dp, bool usb, uint8_t orientation)
++{
++  return piano_dio4485_set_dp_mode(dp, usb, orientation);
++}
++
+ void PianoDp::runSurvey(bool full)
+ {
+-  Survey s;
++  Survey *sp = static_cast<Survey *>(IOMallocZero(sizeof(Survey)));
++  if (!sp) {
++    note("survey skipped: no memory");
++    return;
++  }
++  *sp = Survey{};
++  Survey &s = *sp;
+   survey(s, load);
+   if (full) {
+     reportGate(s);
+@@ -412,6 +445,7 @@ void PianoDp::runSurvey(bool full)
+   note("%s: %u MMIO loads, 0 stores; %u pages mapped, %u map failures", full ? "survey done" : "re-read done", s.loads, gPageCount,
+        gMapFailures);
+   unmapAll();
++  IOFree(sp, sizeof(Survey));
+ }
+ 
+ void PianoDp::logRaw(const PianoPortEvent &e)
+@@ -480,22 +514,128 @@ void PianoDp::handle(const PianoPortEvent &raw)
+            e.port, p.dioEnable, p.dioSelect, pianousbhost::qmpModeName(p.qmpMode), p.lanes, modes[0] ? modes : "no standard mode");
+     }
+   }
++  if (ch & (kChDpEnter | kChDpExit | kChPin | kChOrientation | kChMux | kChDetach)) {
++    const auto res = fMux[e.port].step(s.dp, s.mux, s.pin, s.orientation,
++                                       gArgs.mux != 0 && e.port == 0,
++                                       gArgs.muxKeepUsb2 != 0,
++                                       &PianoDp::muxIpc, this);
++    if (res.calledMux) {
++      note("port %u: dio4485 dp=%u usb=%u ori=%u rc=%d", e.port, res.plan.dp ? 1u : 0u,
++           res.plan.usb ? 1u : 0u, res.plan.orientation, res.rc);
++    }
++    if (e.port == 0) {
++      setProperty("piano-dp-mux-status",
++                  res.rc ? "error" : (res.calledMux ? "applied" : (gArgs.mux ? "idempotent" : "plan-only")));
++      setProperty("piano-dp-qmp-refcount", fMux[0].arbiter.refcount(), 32);
++    }
++  }
+   if (ch & kChHpdUp) {
+-    note("port %u: HPD high: a sink is there (plug %u); level 2 (not built) would read DPCD and EDID, level 3 train", e.port, s.plugs);
++    note("port %u: HPD high (plug %u); evaluating %u-lane link budget", e.port, s.plugs, pin.lanes);
++    fBranch[e.port].reset(false, 1u);
++    if (gArgs.edidQuirks) updateModePolicy(e.port, pin.lanes);
++    if (s.dp && pin.supported) updateAudioContract(true, pin.lanes);
+     if (!fResurveyed && gArgs.survey) {
+       fResurveyed = true;
+       runSurvey(false);
+     }
+   }
+-  if (ch & kChIrqHpd) note("port %u: IRQ_HPD: the sink asks for attention (levels >= 2: DPCD 0x200-0x205, a re-train on a lost lock)", e.port);
++  if (ch & kChIrqHpd) {
++    note("port %u: IRQ_HPD %u-%u us pulse window (dpcd 0x200..0x205 status check)",
++         e.port, branch::kIrqHpdMinPulseUs, branch::kIrqHpdMaxPulseUs);
++  }
+   if (ch & kChIrqLow) note("port %u: IRQ_HPD with HPD low (not a DP event: ignored)", e.port);
+-  if (ch & kChHpdDown) note("port %u: HPD low: unplug %u (levels >= 4: the stream parked, the PHY down)", e.port, s.unplugs);
+-  if (ch & kChDpExit) note("port %u: DisplayPort alt mode left (%s)", e.port, s.attached ? muxName(s.mux) : "detached");
+-  if (ch & kChDetach) note("port %u: detach", e.port);
++  if (ch & kChHpdDown) {
++    note("port %u: HPD low: unplug %u", e.port, s.unplugs);
++    fBranch[e.port].reset(false, 0u);
++    if (e.port == 0) updateAudioContract(false, 0u);
++  }
++  if (ch & kChDpExit) {
++    note("port %u: DisplayPort alt mode left (%s)", e.port, s.attached ? muxName(s.mux) : "detached");
++    if (e.port == 0) updateAudioContract(false, 0u);
++  }
++  if (ch & kChDetach) {
++    note("port %u: detach", e.port);
++    fBranch[e.port].reset(false, 0u);
++    if (e.port == 0) updateAudioContract(false, 0u);
++  }
+   if (ch & kChRepeat) note("port %u: no change (a repeat)", e.port);
+   publishPort(e.port);
+ }
+ 
++void PianoDp::updateModePolicy(unsigned port, uint8_t lanes)
++{
++  if (!lanes) return;
++  static constexpr edid_quirks::ModeCandidate kProbeModes[] = {
++      {594000u, 3840u, 560u, 88u, 2160u, 90u, 60u, 97u, false},
++      {297000u, 3840u, 560u, 88u, 2160u, 90u, 30u, 95u, false},
++      {241500u, 2560u, 160u, 32u, 1440u, 41u, 60u, 0u, false},
++      {148500u, 1920u, 280u, 44u, 1080u, 45u, 60u, 16u, false},
++  };
++  edid_quirks::CtaEdidCaps cta{};
++  cta.basicAudio = true;
++  cta.y420CapMap[0] = 0x01u;
++  edid_quirks::LinkBudget budget{};
++  budget.dpRateKhz = edid_quirks::kDpHbr2Khz;
++  budget.dpLanes = lanes;
++  budget.allowY420Fallback = (gArgs.allowY420 != 0);
++  budget.branchSupportsY420 = true;
++  edid_quirks::ModeDecision dec{};
++  const int idx = edid_quirks::selectBestExternalMode(kProbeModes, 4u, cta, budget, dec);
++  if (idx >= 0 && dec.accepted) {
++    const auto &m = kProbeModes[idx];
++    const char *enc = (dec.encoding == edid_quirks::PixelEncoding::Ycbcr420) ? "YCbCr420" : "RGB8";
++    char msg[128];
++    snprintf(msg, sizeof msg, "%ux%u@%u %s (%u pipes, tu=%u/64)", m.hActive, m.vActive, m.refreshHz, enc,
++             dec.pipesNeeded, dec.tuValidSymbols);
++    setProperty("piano-dp-modes-policy", msg);
++    note("port %u: mode policy %s", port, msg);
++  }
++}
++
++void PianoDp::updateAudioContract(bool active, uint8_t lanes)
++{
++  fAudio.bootArgEnabled = (gArgs.audio != 0);
++  ++fAudio.generation;
++  if (!fAudio.bootArgEnabled) {
++    fAudio.audioActive = false;
++    fAudio.muted = true;
++    setProperty("piano-dp-audio-state", "off (piano-dp-audio=0)");
++    return;
++  }
++  if (!active || !lanes) {
++    audio::AudioProgramSequence td{};
++    audio::buildAudioTeardownSequence(td);
++    fAudio.audioActive = false;
++    fAudio.muted = true;
++    setProperty("piano-dp-audio-state", "muted");
++    return;
++  }
++  const audio::AudioFormatConfig cfg{48000u, 2u, 16u, 0x00u, false};
++  audio::AudioProgramSequence seq{};
++  audio::Iec60958ChannelStatus cs{};
++  audio::HdmiAcrNcts ncts{};
++  const bool okSeq = audio::buildAudioEnableSequence(edid_quirks::kDpHbr2Khz, cfg, true, true, seq);
++  const bool okCs = audio::encodeIec60958ChannelStatus(cfg.sampleRateHz, cfg.bitDepth, false, cs);
++  const bool okNcts = audio::lookupHdmiNcts(cfg.sampleRateHz, 148500u, ncts);
++  if (okSeq && okCs && okNcts) {
++    fAudio.sinkAudioCapable = true;
++    fAudio.audioActive = true;
++    fAudio.muted = false;
++    fAudio.linkRateKhz = edid_quirks::kDpHbr2Khz;
++    fAudio.linkLanes = lanes;
++    fAudio.activeSampleRateHz = cfg.sampleRateHz;
++    fAudio.activeBitDepth = cfg.bitDepth;
++    fAudio.activeChannels = cfg.channels;
++    fAudio.maud = seq.acr.maud;
++    fAudio.naud = seq.acr.naud;
++    char msg[128];
++    snprintf(msg, sizeof msg, "ready %uHz/%uch/%ub maud=%u n=%u cts=%u writes=%u",
++             cfg.sampleRateHz, cfg.channels, cfg.bitDepth, seq.acr.maud, ncts.n, ncts.cts, unsigned(seq.count));
++    setProperty("piano-dp-audio-state", msg);
++    note("port 0: dp-audio %s", msg);
++  }
++}
++
+ void PianoDp::run()
+ {
+   if (gArgs.delay) {
+diff --git a/package/PianoDp/QmpComboArbiter.h b/package/PianoDp/QmpComboArbiter.h
+new file mode 100644
+index 0000000..b15c7dd
+--- /dev/null
++++ b/package/PianoDp/QmpComboArbiter.h
+@@ -0,0 +1,726 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* Copyright (c) 2026 Leo Zhang. */
++/* Stage C2 / Pin D QMP Combo PHY Shared-Common Refcount & Lease Arbiter (SM8750 v8)
++ * plus PianoDp DIO4485/WCD939x Alt-Mode mux planning bridge.
++ *
++ * Portable: no I/O, no locks, no allocation. Atomic 32-bit CAS lease word matches PianoUsbComboLease.
++ */
++#ifndef PIANO_QMP_COMBO_ARBITER_H
++#define PIANO_QMP_COMBO_ARBITER_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++namespace pianousbc {
++
++/* Register offsets & bits (SM8750 QMP v8 / DIO4485, matching UsbHostHw.h & DpHw.h) */
++constexpr uint64_t kQmpComBase = 0x088e8000ull;
++constexpr uint32_t kDpComPhyModeCtrl = 0x00u;
++constexpr uint32_t kDpComSwReset = 0x04u;
++constexpr uint32_t kDpComPowerDownCtrl = 0x08u;
++constexpr uint32_t kDpComSwiCtrl = 0x0cu;
++constexpr uint32_t kDpComTypecCtrl = 0x10u;
++constexpr uint32_t kDpComResetOvrdCtrl = 0x1cu;
++
++constexpr uint32_t kQmpPhyModeMask = 0x7u;
++constexpr uint32_t kQmpPhyModeUsb3 = 0x1u;
++constexpr uint32_t kQmpPhyModeDp4 = 0x2u;
++constexpr uint32_t kQmpPhyModePinD = 0x3u;
++
++constexpr uint32_t kQmpTypecVal = 1u << 0;
++constexpr uint32_t kQmpTypecMux = 1u << 1;
++constexpr uint32_t kQmpTypecMask = kQmpTypecVal | kQmpTypecMux;
++
++constexpr uint32_t kQmpSwPwrdn = 1u << 0;
++constexpr uint32_t kQmpOvrdDpReset = 1u << 0;
++constexpr uint32_t kQmpOvrdDpResetMux = 1u << 1;
++constexpr uint32_t kQmpOvrdDpMask = kQmpOvrdDpReset | kQmpOvrdDpResetMux;
++constexpr uint32_t kQmpOvrdUsbReset = 1u << 2;
++constexpr uint32_t kQmpOvrdUsbResetMux = 1u << 3;
++constexpr uint32_t kQmpOvrdUsbMask = kQmpOvrdUsbReset | kQmpOvrdUsbResetMux;
++
++/* DIO4485 (fsa4480 @ 0x42) bits */
++constexpr uint8_t kDioRegEnable = 0x04u;
++constexpr uint8_t kDioRegSelect = 0x05u;
++constexpr uint8_t kDioBitUsb = 0x18u;       /* D+/D- switches */
++constexpr uint8_t kDioBitSbu = 0x60u;       /* SBU1/SBU2 switches */
++constexpr uint8_t kDioBitDevice = 0x80u;    /* device enable */
++constexpr uint8_t kDioSelUsb = 0x18u;
++constexpr uint8_t kDioSelSbuReverse = 0x60u;
++constexpr uint8_t kDioUsbOnlyEnable = kDioBitDevice | kDioBitUsb; /* 0x98 */
++constexpr uint8_t kDioUsbOnlySelect = kDioSelUsb;                 /* 0x18 */
++
++/* Lease word bit definitions (bits 0..3 match stage C0 PianoUsbComboLease; bits 4..11 add Pin D COM refcount) */
++namespace qmplease {
++constexpr uint32_t kUsb3Normal = 1u << 0;
++constexpr uint32_t kUsb3Reverse = 1u << 1;
++constexpr uint32_t kUsb3Mask = kUsb3Normal | kUsb3Reverse;
++constexpr uint32_t kDp = 1u << 2;
++constexpr uint32_t kUsb2Host = 1u << 3;
++constexpr uint32_t kPinD = 1u << 4;
++constexpr uint32_t kOrientationReverse = 1u << 5;
++constexpr uint32_t kComActive = 1u << 6;
++constexpr uint32_t kComResetDone = 1u << 7;
++constexpr uint32_t kComDp2 = 1u << 8;
++constexpr uint32_t kComUsb3 = 1u << 9;
++constexpr uint32_t kHeldDp = 1u << 10;
++constexpr uint32_t kHeldUsb3 = 1u << 11;
++
++inline constexpr uint32_t usb3Bit(bool reversed) { return reversed ? kUsb3Reverse : kUsb3Normal; }
++
++inline unsigned comRefCount(uint32_t word)
++{
++    if (!(word & kComActive)) return 0;
++    const unsigned halves = ((word & kComDp2) ? 1u : 0u) + ((word & kComUsb3) ? 1u : 0u);
++    return halves ? halves : 1u; /* DP4 or USB3-only without COM half bits counts as 1 */
++}
++} // namespace qmplease
++
++enum class QmpEntrant : uint8_t { Dp4 = 1, Dp2 = 2, Usb3 = 3, Usb2Host = 4 };
++enum class QmpComAction : uint8_t { None = 0, BringUp = 1, AttachPeer = 2, UpgradeUsb3ToPinD = 3 };
++enum class QmpTeardownAction : uint8_t { None = 0, DepartKeepCom = 1, PowerDownCom = 2 };
++
++struct QmpEntryPlan {
++    bool admitted = false;
++    const char *why = "";
++    QmpComAction comAction = QmpComAction::None;
++    uint32_t phyMode = 0;
++    uint32_t typecCtrl = 0;
++    bool pulseSwReset = false;
++    bool pulseBcr = false;
++    bool writePowerDown = false;
++    bool writeTypec = false;
++    bool writeMode = false;
++    bool clearDpReset = false;
++    bool clearUsb3Reset = false;
++    bool keepDpReset = false;
++    bool keepUsb3Reset = false;
++    uint8_t dioEnable = kDioUsbOnlyEnable;
++    uint8_t dioSelect = kDioUsbOnlySelect;
++    unsigned refcount = 0;
++    uint32_t wordAfter = 0;
++};
++
++struct QmpExitPlan {
++    bool ok = false;
++    const char *why = "";
++    QmpTeardownAction comAction = QmpTeardownAction::None;
++    bool held = false;
++    bool peerActive = false;
++    unsigned refcount = 0;
++    uint8_t dioEnable = kDioUsbOnlyEnable;
++    uint8_t dioSelect = kDioUsbOnlySelect;
++    uint32_t wordAfter = 0;
++};
++
++inline void computeDioRoute(bool dpActive, bool keepUsb2, bool pinD, bool reversed, uint8_t &enableOut, uint8_t &selectOut)
++{
++    if (!dpActive) {
++        enableOut = kDioUsbOnlyEnable;
++        selectOut = kDioUsbOnlySelect;
++        return;
++    }
++    const bool usbOn = pinD || keepUsb2;
++    enableOut = uint8_t(kDioBitDevice | kDioBitSbu | (usbOn ? kDioBitUsb : 0u));
++    selectOut = uint8_t((usbOn ? kDioSelUsb : 0u) | (reversed ? kDioSelSbuReverse : 0u));
++}
++
++class QmpComboArbiter {
++ public:
++    uint32_t word() const { return __atomic_load_n(&word_, __ATOMIC_ACQUIRE); }
++    unsigned refcount() const { return qmplease::comRefCount(word()); }
++    bool comActive() const { return (word() & qmplease::kComActive) != 0; }
++    bool comResetDone() const { return (word() & qmplease::kComResetDone) != 0; }
++    bool pinDActive() const { return (word() & qmplease::kPinD) != 0; }
++
++    /* Pin C/E (4-lane DP): excludes USB3; allows USB2HOST via UTMI PIPE; dio_usb=1 keeps D+/D-. */
++    QmpEntryPlan enterDp4(bool reversed, bool dioUsbKeep = true)
++    {
++        using namespace qmplease;
++        QmpEntryPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (now & (kUsb3Mask | kComUsb3 | kHeldUsb3)) {
++                p.why = "Pin C/E DP4 refused: USB3 route or hold active";
++                return p;
++            }
++            if (now & (kDp | kComDp2 | kHeldDp | kComActive)) {
++                p.why = "Pin C/E DP4 refused: QMP COM or DP already active/held";
++                return p;
++            }
++            const uint32_t want = now | kDp | kComActive | (reversed ? kOrientationReverse : 0u);
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.admitted = true;
++                p.comAction = QmpComAction::BringUp;
++                p.phyMode = kQmpPhyModeDp4;
++                p.typecCtrl = kQmpTypecMux | (reversed ? kQmpTypecVal : 0u);
++                p.pulseSwReset = true;
++                p.pulseBcr = true;
++                p.writePowerDown = true;
++                p.writeTypec = true;
++                p.writeMode = true;
++                p.clearDpReset = true;
++                p.keepUsb3Reset = true;
++                computeDioRoute(true, dioUsbKeep, false, reversed, p.dioEnable, p.dioSelect);
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    /* Pin D/F (2-lane DP + 1-lane USB3 SS, mode 0x3): DP2 may enter first (0->1) OR join USB3 (1->2). */
++    QmpEntryPlan enterDp2(bool reversed, bool dioUsbKeep = true)
++    {
++        using namespace qmplease;
++        (void)dioUsbKeep; /* Pin D/F always routes USB beside DP2, preserving D+/D- */
++        QmpEntryPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (now & (kDp | kComDp2 | kHeldDp)) {
++                p.why = "Pin D DP2 refused: DP already active or held";
++                return p;
++            }
++            const bool usb3Live = (now & kUsb3Mask) != 0 || (now & kComUsb3) != 0;
++            if ((now & kComActive) && !usb3Live) {
++                p.why = "Pin D DP2 refused: non-USB3 DP4 COM already active";
++                return p;
++            }
++            if ((now & kComActive) && (((now & kOrientationReverse) != 0) != reversed)) {
++                p.why = "Pin D DP2 refused: orientation mismatch with active USB3";
++                return p;
++            }
++            if (usb3Live && (now & kUsb3Mask) != usb3Bit(reversed)) {
++                p.why = "Pin D DP2 refused: USB3 orientation bit mismatch";
++                return p;
++            }
++            if (now & kHeldUsb3) {
++                p.why = "Pin D DP2 refused: USB3 teardown held";
++                return p;
++            }
++
++            const bool first = !(now & kComActive);
++            const uint32_t want = (now | kDp | kPinD | kComActive | kComDp2 |
++                                   (reversed ? kOrientationReverse : 0u));
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.admitted = true;
++                p.phyMode = kQmpPhyModePinD;
++                p.typecCtrl = kQmpTypecMux | (reversed ? kQmpTypecVal : 0u);
++                if (first) {
++                    p.comAction = QmpComAction::BringUp;
++                    p.pulseSwReset = true;
++                    p.pulseBcr = true;
++                    p.writePowerDown = true;
++                    p.writeTypec = true;
++                    p.writeMode = true;
++                    p.clearDpReset = true;
++                    p.keepUsb3Reset = true;
++                } else if (now & kPinD) {
++                    p.comAction = QmpComAction::AttachPeer;
++                    p.clearDpReset = true;
++                } else {
++                    p.comAction = QmpComAction::UpgradeUsb3ToPinD;
++                    p.writeMode = true; /* 0x1 -> 0x3 without pulsing DP_COM_SW_RESET */
++                    p.clearDpReset = true;
++                }
++                computeDioRoute(true, true, true, reversed, p.dioEnable, p.dioSelect);
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    /* USB3 SuperSpeed on QMP: may enter first (0->1, in 0x3 if Pin D active else 0x1) OR join active DP2 (1->2). */
++    QmpEntryPlan enterUsb3(bool reversed, bool pinDRouteActive)
++    {
++        using namespace qmplease;
++        QmpEntryPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (now & kUsb2Host) {
++                p.why = "USB3 refused: UTMI USB2HOST holds the DWC3 PIPE";
++                return p;
++            }
++            if (now & (kUsb3Mask | kComUsb3 | kHeldUsb3)) {
++                p.why = "USB3 refused: USB3 already active or held";
++                return p;
++            }
++            if ((now & kDp) && !(now & kPinD)) {
++                p.why = "USB3 refused: Pin C/E DP4 owns the QMP PHY";
++                return p;
++            }
++            if ((now & kComActive) && (((now & kOrientationReverse) != 0) != reversed)) {
++                p.why = "USB3 refused: orientation mismatch with active DP2";
++                return p;
++            }
++            if (now & kHeldDp) {
++                p.why = "USB3 refused: DP teardown held";
++                return p;
++            }
++
++            const bool first = !(now & kComActive);
++            const bool pinD = pinDRouteActive || ((now & kPinD) != 0);
++            const uint32_t want = now | usb3Bit(reversed) | kComActive | kComUsb3 |
++                                  (pinD ? kPinD : 0u) | (reversed ? kOrientationReverse : 0u);
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.admitted = true;
++                p.phyMode = pinD ? kQmpPhyModePinD : kQmpPhyModeUsb3;
++                p.typecCtrl = kQmpTypecMux | (reversed ? kQmpTypecVal : 0u);
++                if (first) {
++                    p.comAction = QmpComAction::BringUp;
++                    p.pulseSwReset = true;
++                    p.pulseBcr = true;
++                    p.writePowerDown = true;
++                    p.writeTypec = true;
++                    p.writeMode = true;
++                    p.clearUsb3Reset = true;
++                    p.keepDpReset = true;
++                } else {
++                    p.comAction = QmpComAction::AttachPeer;
++                    p.clearUsb3Reset = true;
++                }
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    /* USB2HOST on UTMI-as-PIPE: coexists with DP4 and Pin D (when USB3 SS is inactive), excludes USB3. */
++    bool enterUsb2Host()
++    {
++        using namespace qmplease;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (now & (kUsb3Mask | kComUsb3 | kHeldUsb3 | kUsb2Host)) return false;
++            const uint32_t want = now | kUsb2Host;
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return true;
++        }
++    }
++
++    void leaveUsb2Host() { __atomic_fetch_and(&word_, ~qmplease::kUsb2Host, __ATOMIC_RELEASE); }
++
++    void markComResetDone() { __atomic_fetch_or(&word_, qmplease::kComResetDone, __ATOMIC_RELEASE); }
++
++    QmpExitPlan leaveDp4(bool verified)
++    {
++        using namespace qmplease;
++        QmpExitPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (!(now & kDp) || (now & kPinD)) {
++                p.why = "DP4 not active";
++                return p;
++            }
++            const uint32_t want = verified
++                ? (now & ~(kDp | kComActive | kComResetDone | kOrientationReverse | kHeldDp))
++                : (now | kHeldDp);
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.ok = true;
++                p.held = !verified;
++                p.comAction = verified ? QmpTeardownAction::PowerDownCom : QmpTeardownAction::None;
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    QmpExitPlan leaveDp2(bool verified)
++    {
++        using namespace qmplease;
++        QmpExitPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if (!(now & (kDp | kComDp2))) {
++                p.why = "DP2 not active";
++                return p;
++            }
++            const bool peer = (now & kComUsb3) != 0;
++            const bool heldUsb3 = (now & kHeldUsb3) != 0;
++            uint32_t want = now;
++            if (!verified) {
++                want |= kHeldDp;
++            } else {
++                want &= ~(kDp | kComDp2 | kHeldDp);
++                if (!peer && !heldUsb3) want &= ~(kComActive | kComResetDone | kPinD | kOrientationReverse);
++            }
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.ok = true;
++                p.held = !verified;
++                p.peerActive = peer;
++                p.comAction = !verified ? QmpTeardownAction::None
++                                        : (peer || heldUsb3) ? QmpTeardownAction::DepartKeepCom
++                                                             : QmpTeardownAction::PowerDownCom;
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    QmpExitPlan leaveUsb3(bool reversed, bool verified)
++    {
++        using namespace qmplease;
++        QmpExitPlan p;
++        uint32_t now = __atomic_load_n(&word_, __ATOMIC_ACQUIRE);
++        for (;;) {
++            if ((now & kUsb3Mask) != usb3Bit(reversed) || !(now & kComUsb3)) {
++                p.why = "USB3 not active with matching orientation";
++                return p;
++            }
++            const bool peer = (now & kComDp2) != 0;
++            const bool heldDp = (now & kHeldDp) != 0;
++            uint32_t want = now;
++            if (!verified) {
++                want |= kHeldUsb3;
++            } else {
++                want &= ~(kUsb3Mask | kComUsb3 | kHeldUsb3);
++                if (!peer && !heldDp) want &= ~(kComActive | kComResetDone | kPinD | kOrientationReverse);
++            }
++            if (__atomic_compare_exchange_n(&word_, &now, want, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++                p.ok = true;
++                p.held = !verified;
++                p.peerActive = peer;
++                p.comAction = !verified ? QmpTeardownAction::None
++                                        : (peer || heldDp) ? QmpTeardownAction::DepartKeepCom
++                                                           : QmpTeardownAction::PowerDownCom;
++                if (peer) {
++                    const bool dpRev = (want & kOrientationReverse) != 0;
++                    computeDioRoute(true, true, true, dpRev, p.dioEnable, p.dioSelect);
++                }
++                p.refcount = qmplease::comRefCount(want);
++                p.wordAfter = want;
++                return p;
++            }
++        }
++    }
++
++    /* Execute DP_COM entry sequence over a generic Hal (rd, wr, clockReady). */
++    template <class Hal>
++    bool applyComEntry(Hal &h, const QmpEntryPlan &plan)
++    {
++        if (!plan.admitted || !h.clockReady()) return false;
++        const auto rd = [&](uint32_t off) { return h.rd(kQmpComBase + off); };
++        const auto wr = [&](uint32_t off, uint32_t v) { h.wr(kQmpComBase + off, v); };
++        const auto mod = [&](uint32_t off, uint32_t mask, uint32_t val) {
++            const uint32_t cur = rd(off);
++            if (cur == UINT32_MAX) return false;
++            wr(off, (cur & ~mask) | (val & mask));
++            return true;
++        };
++
++        if (plan.comAction == QmpComAction::BringUp) {
++            if (!mod(kDpComPowerDownCtrl, kQmpSwPwrdn, kQmpSwPwrdn)) return false;
++            uint32_t ovrd = rd(kDpComResetOvrdCtrl);
++            if (ovrd == UINT32_MAX) return false;
++            ovrd |= kQmpOvrdDpMask | kQmpOvrdUsbMask;
++            wr(kDpComResetOvrdCtrl, ovrd);
++            wr(kDpComTypecCtrl, plan.typecCtrl & kQmpTypecMask);
++            if (!mod(kDpComPhyModeCtrl, kQmpPhyModeMask, plan.phyMode)) return false;
++            if (plan.clearDpReset) ovrd &= ~kQmpOvrdDpMask;
++            if (plan.clearUsb3Reset) ovrd &= ~kQmpOvrdUsbMask;
++            wr(kDpComResetOvrdCtrl, ovrd);
++            if (!mod(kDpComSwiCtrl, 3u, 0u)) return false;
++            if (plan.pulseSwReset) {
++                /* Assert once if needed, then clear DP_COM_SW_RESET so COM leaves reset cleanly once */
++                if (!mod(kDpComSwReset, 1u, 1u) || !mod(kDpComSwReset, 1u, 0u)) return false;
++                markComResetDone();
++            }
++            return (rd(kDpComPhyModeCtrl) & kQmpPhyModeMask) == plan.phyMode &&
++                   (rd(kDpComTypecCtrl) & kQmpTypecMask) == (plan.typecCtrl & kQmpTypecMask) &&
++                   (rd(kDpComPowerDownCtrl) & kQmpSwPwrdn) == kQmpSwPwrdn &&
++                   (rd(kDpComSwReset) & 1u) == 0;
++        }
++
++        if (plan.comAction == QmpComAction::UpgradeUsb3ToPinD) {
++            /* Second entrant upgrades 0x1 -> 0x3 WITHOUT pulsing DP_COM_SW_RESET or touching TYPEC_CTRL! */
++            if (!(rd(kDpComPowerDownCtrl) & kQmpSwPwrdn) || (rd(kDpComSwReset) & 1u)) return false;
++            if ((rd(kDpComTypecCtrl) & kQmpTypecMask) != (plan.typecCtrl & kQmpTypecMask)) return false;
++            if (!mod(kDpComPhyModeCtrl, kQmpPhyModeMask, kQmpPhyModePinD)) return false;
++            if (plan.clearDpReset && !mod(kDpComResetOvrdCtrl, kQmpOvrdDpMask, 0u)) return false;
++            return (rd(kDpComPhyModeCtrl) & kQmpPhyModeMask) == kQmpPhyModePinD &&
++                   (rd(kDpComResetOvrdCtrl) & kQmpOvrdDpMask) == 0;
++        }
++
++        if (plan.comAction == QmpComAction::AttachPeer) {
++            /* Second entrant attaches to already-active 0x3 DP_COM: zero writes to SW_RESET, MODE, TYPEC, POWER_DOWN! */
++            if (!(rd(kDpComPowerDownCtrl) & kQmpSwPwrdn) || (rd(kDpComSwReset) & 1u)) return false;
++            if ((rd(kDpComPhyModeCtrl) & kQmpPhyModeMask) != kQmpPhyModePinD) return false;
++            if ((rd(kDpComTypecCtrl) & kQmpTypecMask) != (plan.typecCtrl & kQmpTypecMask)) return false;
++            if (plan.clearDpReset && !mod(kDpComResetOvrdCtrl, kQmpOvrdDpMask, 0u)) return false;
++            if (plan.clearUsb3Reset && !mod(kDpComResetOvrdCtrl, kQmpOvrdUsbMask, 0u)) return false;
++            return true;
++        }
++
++        return false;
++    }
++
++    template <class Hal>
++    bool applyComTeardown(Hal &h, QmpEntrant who, const QmpExitPlan &plan)
++    {
++        if (!plan.ok || plan.comAction == QmpTeardownAction::None) return plan.ok;
++        if (!h.clockReady()) return false;
++        const auto rd = [&](uint32_t off) { return h.rd(kQmpComBase + off); };
++        const auto wr = [&](uint32_t off, uint32_t v) { h.wr(kQmpComBase + off, v); };
++        const auto mod = [&](uint32_t off, uint32_t mask, uint32_t val) {
++            const uint32_t cur = rd(off);
++            if (cur == UINT32_MAX) return false;
++            wr(off, (cur & ~mask) | (val & mask));
++            return true;
++        };
++
++        if (plan.comAction == QmpTeardownAction::DepartKeepCom) {
++            /* Assert ONLY the departing half's reset override; leave DP_COM power/mode/orientation/SW_RESET intact! */
++            const uint32_t mask = (who == QmpEntrant::Usb3) ? kQmpOvrdUsbMask : kQmpOvrdDpMask;
++            return mod(kDpComResetOvrdCtrl, mask, mask) && (rd(kDpComResetOvrdCtrl) & mask) == mask;
++        }
++
++        /* PowerDownCom (refcount 1 -> 0) */
++        const uint32_t allOvrd = kQmpOvrdDpMask | kQmpOvrdUsbMask;
++        return mod(kDpComResetOvrdCtrl, allOvrd, allOvrd) &&
++               mod(kDpComPhyModeCtrl, kQmpPhyModeMask, 0u) &&
++               mod(kDpComTypecCtrl, kQmpTypecMask, 0u) &&
++               mod(kDpComSwiCtrl, 3u, 0u) &&
++               mod(kDpComSwReset, 1u, 1u) &&
++               mod(kDpComPowerDownCtrl, kQmpSwPwrdn, 0u);
++    }
++
++ private:
++    uint32_t word_ = 0;
++};
++
++} // namespace pianousbc
++#endif
++#endif /* PIANO_QMP_COMBO_ARBITER_H */
++
++#ifndef PIANO_DP_QMP_COMBO_MUX_H
++#define PIANO_DP_QMP_COMBO_MUX_H
++
++#ifdef __cplusplus
++namespace pianodp {
++namespace combo {
++
++constexpr uint8_t kMuxNoneVal = 0u;
++constexpr uint8_t kMuxUsb3Val = 1u;
++constexpr uint8_t kMuxDp4Val = 2u;
++constexpr uint8_t kMuxUsb3DpVal = 3u;
++
++struct MuxSwitchPlan {
++    bool valid = false;
++    bool dp = false;
++    bool usb = false;
++    uint8_t orientation = 0u;
++    uint8_t lanes = 0u;
++    uint8_t qmpMode = 1u;
++    uint8_t dioEnable = pianousbc::kDioUsbOnlyEnable;
++    uint8_t dioSelect = pianousbc::kDioUsbOnlySelect;
++    const char *reason = "";
++};
++
++struct MuxOutcome {
++    bool valid = false;
++    bool calledMux = false;
++    bool skippedIdempotent = false;
++    int rc = 0;
++    MuxSwitchPlan plan{};
++    pianousbc::QmpEntryPlan entryPlan{};
++    pianousbc::QmpExitPlan exitPlan{};
++};
++
++inline MuxSwitchPlan evaluateMuxPlan(bool dpActive,
++                                     uint8_t mux,
++                                     uint8_t pin,
++                                     uint8_t orientation,
++                                     bool keepUsb2OnDp4 = false)
++{
++    MuxSwitchPlan p{};
++    if (!dpActive) {
++        p.valid = true;
++        p.dp = false;
++        p.usb = true;
++        p.orientation = (orientation <= 1u) ? orientation : 0u;
++        p.lanes = 0u;
++        p.qmpMode = (mux == kMuxUsb3Val) ? 1u : 0u;
++        p.dioEnable = pianousbc::kDioUsbOnlyEnable;
++        p.dioSelect = pianousbc::kDioUsbOnlySelect;
++        p.reason = "usb-only";
++        return p;
++    }
++
++    if (orientation > 1u) {
++        p.reason = "invalid-orientation";
++        return p;
++    }
++
++    bool supported = false;
++    uint8_t lanes = 0u;
++    bool pinD = false;
++    switch (pin) {
++        case 3u: /* C */
++        case 5u: /* E */
++            supported = (mux == kMuxDp4Val);
++            lanes = 4u;
++            pinD = false;
++            p.reason = supported ? "pin-c-e-dp4" : "pin-mux-mismatch";
++            break;
++        case 4u: /* D */
++        case 6u: /* F */
++            supported = (mux == kMuxUsb3DpVal);
++            lanes = 2u;
++            pinD = true;
++            p.reason = supported ? "pin-d-f-dp2-usb3" : "pin-mux-mismatch";
++            break;
++        default:
++            p.reason = "unsupported-pin";
++            return p;
++    }
++    if (!supported) {
++        return p;
++    }
++
++    const bool usb = pinD || keepUsb2OnDp4;
++    p.valid = true;
++    p.dp = true;
++    p.usb = usb;
++    p.orientation = orientation;
++    p.lanes = lanes;
++    p.qmpMode = pinD ? 3u : 2u;
++    pianousbc::computeDioRoute(true, usb, pinD, orientation == 1u, p.dioEnable, p.dioSelect);
++    return p;
++}
++
++class MuxController {
++ public:
++    pianousbc::QmpComboArbiter arbiter{};
++    bool muxAppliedActive = false;
++    bool appliedDp = false;
++    bool appliedUsb = true;
++    uint8_t appliedOrientation = 0u;
++    uint8_t activeLanes = 0u;
++    uint32_t switches = 0u;
++    uint32_t idempotentSkips = 0u;
++    uint32_t refusals = 0u;
++    uint32_t errors = 0u;
++    int lastError = 0;
++
++    void reset()
++    {
++        arbiter = pianousbc::QmpComboArbiter{};
++        muxAppliedActive = false;
++        appliedDp = false;
++        appliedUsb = true;
++        appliedOrientation = 0u;
++        activeLanes = 0u;
++        switches = 0u;
++        idempotentSkips = 0u;
++        refusals = 0u;
++        errors = 0u;
++        lastError = 0;
++    }
++
++    MuxOutcome step(bool dpActive,
++                    uint8_t mux,
++                    uint8_t pin,
++                    uint8_t orientation,
++                    bool muxOptIn,
++                    bool keepUsb2OnDp4,
++                    int (*setDpMode)(void *ctx, bool dp, bool usb, uint8_t orientation),
++                    void *ctx)
++    {
++        MuxOutcome out{};
++        out.plan = evaluateMuxPlan(dpActive, mux, pin, orientation, keepUsb2OnDp4);
++        out.valid = out.plan.valid;
++        if (!out.plan.valid) {
++            ++refusals;
++            out.rc = -22;
++            return out;
++        }
++
++        if (!out.plan.dp) {
++            if (activeLanes == 4u) {
++                out.exitPlan = arbiter.leaveDp4(true);
++            } else if (activeLanes == 2u) {
++                out.exitPlan = arbiter.leaveDp2(true);
++            }
++            activeLanes = 0u;
++
++            if (muxOptIn && muxAppliedActive && setDpMode) {
++                out.calledMux = true;
++                out.rc = setDpMode(ctx, false, true, out.plan.orientation);
++                if (out.rc == 0) {
++                    muxAppliedActive = false;
++                    appliedDp = false;
++                    appliedUsb = true;
++                    appliedOrientation = out.plan.orientation;
++                    ++switches;
++                } else {
++                    lastError = out.rc;
++                    ++errors;
++                }
++            } else {
++                appliedDp = false;
++                appliedUsb = true;
++                appliedOrientation = out.plan.orientation;
++            }
++            return out;
++        }
++
++        const bool sameConfig =
++            (activeLanes == out.plan.lanes) &&
++            (appliedDp == true) &&
++            (appliedUsb == out.plan.usb) &&
++            (appliedOrientation == out.plan.orientation) &&
++            (!muxOptIn || muxAppliedActive);
++        if (sameConfig) {
++            ++idempotentSkips;
++            out.skippedIdempotent = true;
++            return out;
++        }
++
++        /* Release prior DP lane configuration before switching 4-lane <-> 2-lane or orientation. */
++        if (activeLanes == 4u) {
++            (void)arbiter.leaveDp4(true);
++            activeLanes = 0u;
++        } else if (activeLanes == 2u) {
++            (void)arbiter.leaveDp2(true);
++            activeLanes = 0u;
++        }
++
++        const bool rev = (out.plan.orientation == 1u);
++        out.entryPlan = (out.plan.lanes == 4u)
++                            ? arbiter.enterDp4(rev, out.plan.usb)
++                            : arbiter.enterDp2(rev, out.plan.usb);
++        if (!out.entryPlan.admitted) {
++            ++refusals;
++            out.rc = -16;
++            return out;
++        }
++
++        if (muxOptIn && setDpMode) {
++            out.calledMux = true;
++            out.rc = setDpMode(ctx, true, out.plan.usb, out.plan.orientation);
++            if (out.rc != 0) {
++                lastError = out.rc;
++                ++errors;
++                if (out.plan.lanes == 4u) (void)arbiter.leaveDp4(true);
++                else (void)arbiter.leaveDp2(true);
++                return out;
++            }
++            muxAppliedActive = true;
++            ++switches;
++        }
++
++        activeLanes = out.plan.lanes;
++        appliedDp = true;
++        appliedUsb = out.plan.usb;
++        appliedOrientation = out.plan.orientation;
++        return out;
++    }
++};
++
++} // namespace combo
++} // namespace pianodp
++#endif
++#endif /* PIANO_DP_QMP_COMBO_MUX_H */
+diff --git a/package/PianoDp/tests/dp_audio_sdp_host.cpp b/package/PianoDp/tests/dp_audio_sdp_host.cpp
+new file mode 100644
+index 0000000..22f89fe
+--- /dev/null
++++ b/package/PianoDp/tests/dp_audio_sdp_host.cpp
+@@ -0,0 +1,232 @@
++// Host unit tests for DpAudioSdp.h (SM8750 LPCM Audio SDP packetizer, RS(15,13) ECC, ACR & HAL contract)
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include "DpAudioSdp.h"
++#ifdef TEST_PATCHED_DP
++#include "DpHw.h"
++#endif
++
++namespace {
++
++using namespace pianodp::audio;
++
++// Independent GF(2^4) arithmetic (primitive x^4 + x + 1 -> 0x13) to exhaustively prove RS(15,13) zero syndrome.
++uint8_t gf16Mul(uint8_t a, uint8_t b) {
++  uint8_t res = 0;
++  for (int i = 0; i < 4; ++i) {
++    if (b & 1u) res ^= a;
++    const bool carry = (a & 0x8u) != 0;
++    a = static_cast<uint8_t>((a << 1) & 0xFu);
++    if (carry) a ^= 0x3u;  // alpha^4 = alpha + 1
++    b >>= 1;
++  }
++  return res;
++}
++
++void testRs1513ParityAll256Bytes() {
++  assert(calculateDpSdpParity(0x00u) == 0x00u);
++  assert(calculateDpSdpParity(0x01u) == 0x23u);
++  assert(calculateDpSdpParity(0x84u) == 0xD1u);
++
++  // Verify exact RS(15,13) codeword roots at x = 1 and x = alpha (0x2) for EVERY 8-bit byte.
++  for (uint32_t hb = 0; hb <= 0xFFu; ++hb) {
++    const uint8_t pb = calculateDpSdpParity(hb);
++    const uint8_t m1 = static_cast<uint8_t>((hb >> 4) & 0xFu);
++    const uint8_t m0 = static_cast<uint8_t>(hb & 0xFu);
++    const uint8_t x1 = static_cast<uint8_t>(pb & 0xFu);
++    const uint8_t x0 = static_cast<uint8_t>((pb >> 4) & 0xFu);
++
++    // Syndrome S0 = P(1) = m1 ^ m0 ^ x1 ^ x0 == 0
++    const uint8_t s0 = static_cast<uint8_t>(m1 ^ m0 ^ x1 ^ x0);
++    assert(s0 == 0u);
++
++    // Syndrome S1 = P(alpha) = m1*a^3 ^ m0*a^2 ^ x1*a ^ x0 == 0 (a = 2, a^2 = 4, a^3 = 8)
++    const uint8_t s1 = static_cast<uint8_t>(
++        gf16Mul(m1, 8u) ^ gf16Mul(m0, 4u) ^ gf16Mul(x1, 2u) ^ x0);
++    assert(s1 == 0u);
++  }
++}
++
++void testAudioInfoframePacket() {
++  AudioFormatConfig cfg{};
++  cfg.sampleRateHz = 48000u;
++  cfg.channels = 2u;
++  cfg.bitDepth = 24u;
++  cfg.speakerAlloc = 0x00u;
++
++  AudioInfoframePacket pkt{};
++  assert(buildCtaAudioInfoframe(cfg, pkt));
++  assert(pkt.dpHeader[0] == 0x00u);
++  assert(pkt.dpHeader[1] == 0x84u);
++  assert(pkt.dpHeader[2] == 0x1Bu);
++  assert(pkt.dpHeader[3] == 0x48u);
++  assert(pkt.dpParity[0] == 0x00u);
++  assert(pkt.dpParity[1] == 0xD1u);
++  assert(pkt.ctaHeader[0] == 0x84u);
++  assert(pkt.ctaHeader[1] == 0x01u);
++  assert(pkt.ctaHeader[2] == 0x0Au);
++  assert(pkt.pb[0] == 0x01u);  // CC = 2 - 1 = 1
++  assert(pkt.pb[3] == 0x00u);  // FL/FR
++
++  uint32_t sum = pkt.ctaHeader[0] + pkt.ctaHeader[1] + pkt.ctaHeader[2] + pkt.ctaChecksum;
++  for (size_t i = 0; i < 10u; ++i) sum += pkt.pb[i];
++  assert((sum & 0xFFu) == 0u);
++
++  // 8-channel surround with CA = 0x13 (7.1 FL/FR/LFE/FC/RL/RR/RLC/RRC).
++  cfg.channels = 8u;
++  cfg.speakerAlloc = 0x13u;
++  assert(buildCtaAudioInfoframe(cfg, pkt));
++  assert(pkt.pb[0] == 0x07u);
++  assert(pkt.pb[3] == 0x13u);
++  sum = pkt.ctaHeader[0] + pkt.ctaHeader[1] + pkt.ctaHeader[2] + pkt.ctaChecksum;
++  for (size_t i = 0; i < 10u; ++i) sum += pkt.pb[i];
++  assert((sum & 0xFFu) == 0u);
++
++  // Reject invalid parameters.
++  cfg.channels = 1u;
++  assert(!buildCtaAudioInfoframe(cfg, pkt));
++  cfg.channels = 2u;
++  cfg.sampleRateHz = 12345u;
++  assert(!buildCtaAudioInfoframe(cfg, pkt));
++}
++
++void testAcrMaudNaudMatrix() {
++  const uint32_t rates[] = {32000u, 44100u, 48000u, 96000u, 192000u};
++  const uint32_t links[] = {162000u, 270000u, 540000u};
++  const uint32_t expectedSelect[] = {0u, 1u, 2u};
++
++  for (size_t li = 0; li < 3u; ++li) {
++    for (size_t ri = 0; ri < 5u; ++ri) {
++      AcrParams acr{};
++      assert(computeAudioAcr(rates[ri], links[li], acr));
++      assert(acr.valid);
++      assert(acr.naud == 0x8000u);
++      assert(acr.acrSelect == expectedSelect[li]);
++      assert(acr.maud > 0u && acr.maud <= 0xFFFFFFu);
++      assert(abs(acr.driftPpm) < 550);  // 994 at 32k/HBR2 = ~412 ppm (< 550 ppm)
++      assert((acr.acrCtrlReg & kAcrCtrlEnable) != 0);
++      assert((acr.acrCtrlReg & kAcrCtrlOverrideEn) != 0);
++      assert((acr.acrCtrlReg & kAcrCtrlForceRate) != 0);
++    }
++  }
++
++  // Known concrete values: 48 kHz HBR2 => round(512 * 48000 * 32768 / 540e6) = 1491
++  AcrParams check48{};
++  assert(computeAudioAcr(48000u, 540000u, check48));
++  assert(check48.maud == 1491u);
++
++  // Reject HBR3 (810000 kHz) on SM8750 (HBR2 540 MHz hardware ceiling).
++  AcrParams bad{};
++  assert(!computeAudioAcr(48000u, 810000u, bad));
++}
++
++void testBootArgGatingAndRegisterSequence() {
++  assert(kDefaultBootArgDpAudio == 0u);  // Opt-in disabled by default!
++
++  AudioFormatConfig cfg{};
++  cfg.sampleRateHz = 48000u;
++  cfg.channels = 2u;
++  cfg.bitDepth = 16u;
++
++  AudioProgramSequence seq{};
++  // Gate 1: boot-arg off -> zero register writes.
++  assert(!buildAudioEnableSequence(540000u, cfg, false, true, seq));
++  assert(seq.count == 0u);
++
++  // Gate 2: EDID sink has no audio -> zero register writes.
++  assert(!buildAudioEnableSequence(540000u, cfg, true, false, seq));
++  assert(seq.count == 0u);
++
++  // Gate 3: muted -> zero register writes.
++  cfg.muted = true;
++  assert(!buildAudioEnableSequence(540000u, cfg, true, true, seq));
++  assert(seq.count == 0u);
++
++  // Enabled + audio-capable sink + unmuted -> valid register programming sequence.
++  cfg.muted = false;
++  assert(buildAudioEnableSequence(540000u, cfg, true, true, seq));
++  assert(seq.count > 10u);
++
++  int idxAcr = -1, idxSdp = -1, idxUpdate = -1, idxAudioEn = -1;
++  for (size_t i = 0; i < seq.count; ++i) {
++    // Must stay strictly inside SM8750 DpHw::kDpLinkBytes = 0x770.
++    assert(seq.writes[i].offset < 0x770u);
++    if (seq.writes[i].offset == kRegAudioAcrCtrl) idxAcr = static_cast<int>(i);
++    if (seq.writes[i].offset == kRegSdpCfg) idxSdp = static_cast<int>(i);
++    if (seq.writes[i].offset == kRegSdpCfg3 && seq.writes[i].value == kSdpCfg3UpdateSdp) {
++      idxUpdate = static_cast<int>(i);
++    }
++    if (seq.writes[i].offset == kRegAudioCfg && seq.writes[i].value == kAudioCfgEnable) {
++      idxAudioEn = static_cast<int>(i);
++    }
++  }
++  assert(idxAcr >= 0 && idxSdp > idxAcr && idxUpdate > idxSdp && idxAudioEn > idxUpdate);
++  assert(idxAudioEn == static_cast<int>(seq.count) - 1);
++
++  // Safe mute / teardown before PHY power-down or sleep.
++  AudioProgramSequence td{};
++  buildAudioTeardownSequence(td);
++  assert(td.count == 5u);
++  assert(td.writes[0].offset == kRegAudioCfg && td.writes[0].value == 0u);
++  assert(td.writes[1].offset == kRegSdpCfg && td.writes[1].value == 0u);
++  assert(td.writes[2].offset == kRegSdpCfg3 && td.writes[2].value == kSdpCfg3UpdateSdp);
++  assert(td.writes[3].offset == kRegSdpCfg3 && td.writes[3].value == 0u);
++  assert(td.writes[4].offset == kRegAudioAcrCtrl && td.writes[4].value == 0u);
++
++  // CoreAudio HAL endpoint contract sanity check.
++  PianoDpAudioEndpointContract hal{};
++  assert(hal.version == PianoDpAudioEndpointContract::kContractVersion);
++  assert(!hal.bootArgEnabled && !hal.audioActive && hal.muted);
++}
++
++void testIec60958AndHdmiNctsTable() {
++  Iec60958ChannelStatus cs48{};
++  assert(encodeIec60958ChannelStatus(48000u, 16u, false, cs48));
++  assert(cs48.valid && cs48.bytes[0] == 0x04u && cs48.bytes[3] == 0x02u && cs48.bytes[4] == 0xD2u);
++
++  Iec60958ChannelStatus cs44{};
++  assert(encodeIec60958ChannelStatus(44100u, 24u, false, cs44));
++  assert(cs44.valid && cs44.bytes[3] == 0x00u && cs44.bytes[4] == 0xFBu);
++
++  Iec60958ChannelStatus cs96{};
++  assert(encodeIec60958ChannelStatus(96000u, 24u, true, cs96));
++  assert(cs96.valid && cs96.bytes[0] == 0x00u && cs96.bytes[3] == 0x0Au && cs96.bytes[4] == 0x5Bu);
++
++  Iec60958ChannelStatus csBad{};
++  assert(!encodeIec60958ChannelStatus(22050u, 16u, false, csBad));
++  assert(!encodeIec60958ChannelStatus(48000u, 32u, false, csBad));
++
++  HdmiAcrNcts ncts{};
++  assert(lookupHdmiNcts(48000u, 148500u, ncts) && ncts.n == 6144u && ncts.cts == 148500u);
++  assert(lookupHdmiNcts(48000u, 297000u, ncts) && ncts.n == 6144u && ncts.cts == 297000u);
++  assert(lookupHdmiNcts(48000u, 594000u, ncts) && ncts.n == 6144u && ncts.cts == 594000u);
++  assert(lookupHdmiNcts(44100u, 148500u, ncts) && ncts.n == 6272u && ncts.cts == 165000u);
++  assert(lookupHdmiNcts(44100u, 297000u, ncts) && ncts.n == 6272u && ncts.cts == 330000u);
++  assert(lookupHdmiNcts(96000u, 297000u, ncts) && ncts.n == 12288u && ncts.cts == 297000u);
++  assert(lookupHdmiNcts(96000u, 594000u, ncts) && ncts.n == 12288u && ncts.cts == 594000u);
++  assert(!lookupHdmiNcts(48000u, 0u, ncts));
++}
++
++}  // namespace
++
++int main() {
++  testRs1513ParityAll256Bytes();
++  testAudioInfoframePacket();
++  testAcrMaudNaudMatrix();
++  testBootArgGatingAndRegisterSequence();
++  testIec60958AndHdmiNctsTable();
++#ifdef TEST_PATCHED_DP
++  static_assert(kRegAudioInfoframe2 < pianodp::kDpLinkBytes, "Audio SDP register offsets exceed kDpLinkBytes");
++  AudioProgramSequence seq{};
++  assert(buildAudioEnableSequence(pianodp::kRateHbr2 * 100u, {48000u, 2u, 24u, 0x00u, false}, true, true, seq));
++  for (size_t i = 0; i < seq.count; ++i) {
++    assert(seq.writes[i].offset + 4u <= pianodp::kDpLinkBytes);
++  }
++  printf("test_dp_audio_sdp_host [PATCHED_DP]: OK\n");
++#else
++  printf("test_dp_audio_sdp_host [STANDALONE]: OK\n");
++#endif
++  return 0;
++}
+diff --git a/package/PianoDp/tests/dp_hdmi_branch_host.cpp b/package/PianoDp/tests/dp_hdmi_branch_host.cpp
+new file mode 100644
+index 0000000..72d1a58
+--- /dev/null
++++ b/package/PianoDp/tests/dp_hdmi_branch_host.cpp
+@@ -0,0 +1,462 @@
++// Host unit tests for DpHdmiBranch.h and DpEdidQuirks.h
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "DpHdmiBranch.h"
++#include "DpEdidQuirks.h"
++
++#ifdef TEST_PATCHED_DP
++#include "DpExternalModes.h"
++#include "DpEdid.h"
++#endif
++
++namespace {
++
++using namespace pianodp::branch;
++using namespace pianodp::edid_quirks;
++
++struct MockAuxBus {
++  uint8_t dpcdCap[16]{};
++  uint8_t dpcdOui[12]{};
++  uint8_t i2c40[128]{};
++  bool ackCap = false;
++  bool ackOui = false;
++  bool ackI2c40 = false;
++  int lspconReadsBeforeSwitch = 0;
++  int writeTmdsOenCount = 0;
++  int writeLspconCount = 0;
++  uint32_t delayTotalUs = 0;
++
++  static bool sAuxRead(void *ctx, uint32_t addr, uint8_t *buf, size_t len) {
++    auto *self = static_cast<MockAuxBus *>(ctx);
++    if (addr == kDpcdDownstreamPortCapBase && self->ackCap && len <= sizeof(self->dpcdCap)) {
++      memcpy(buf, self->dpcdCap, len);
++      return true;
++    }
++    if (addr == kDpcdBranchOui && self->ackOui && len <= sizeof(self->dpcdOui)) {
++      memcpy(buf, self->dpcdOui, len);
++      return true;
++    }
++    return false;
++  }
++
++  static bool sAuxWrite(void *, uint32_t, const uint8_t *, size_t) {
++    return true;
++  }
++
++  static bool sI2cRead(void *ctx, uint8_t addr7, uint8_t reg, uint8_t *buf, size_t len) {
++    auto *self = static_cast<MockAuxBus *>(ctx);
++    if (addr7 != kDualModeI2cAddr || !self->ackI2c40) {
++      return false;
++    }
++    if (static_cast<size_t>(reg) + len > sizeof(self->i2c40)) {
++      return false;
++    }
++    if (reg == kDualModeLspconCurrentMode && len == 1 && self->writeLspconCount > 0) {
++      if (self->lspconReadsBeforeSwitch > 0) {
++        --self->lspconReadsBeforeSwitch;
++        buf[0] = 0x00u;  // Still transitioning from LS
++      } else {
++        buf[0] = kDualModeLspconModePcon;
++      }
++      return true;
++    }
++    memcpy(buf, self->i2c40 + reg, len);
++    return true;
++  }
++
++  static bool sI2cWrite(void *ctx, uint8_t addr7, uint8_t reg, const uint8_t *buf, size_t len) {
++    auto *self = static_cast<MockAuxBus *>(ctx);
++    if (addr7 != kDualModeI2cAddr || !self->ackI2c40) {
++      return false;
++    }
++    if (static_cast<size_t>(reg) + len > sizeof(self->i2c40)) {
++      return false;
++    }
++    memcpy(self->i2c40 + reg, buf, len);
++    if (reg == kDualModeTmdsOenReg) {
++      ++self->writeTmdsOenCount;
++    } else if (reg == kDualModeLspconModeChange) {
++      ++self->writeLspconCount;
++    }
++    return true;
++  }
++
++  static void sDelayUs(void *ctx, uint32_t us) {
++    static_cast<MockAuxBus *>(ctx)->delayTotalUs += us;
++  }
++
++  BranchAuxOps ops() {
++    return BranchAuxOps{this, sAuxRead, sAuxWrite, sI2cRead, sI2cWrite, sDelayUs};
++  }
++};
++
++void fillDualModeSig(uint8_t *buf) {
++  static constexpr uint8_t kSig[16] = {
++      'D', 'P', '-', 'H', 'D', 'M', 'I', ' ', 'A', 'D', 'A', 'P', 'T', 'O', 'R', 0x04u};
++  memcpy(buf, kSig, sizeof(kSig));
++}
++
++void fixChecksum(uint8_t block[128]) {
++  uint8_t sum = 0;
++  for (size_t i = 0; i < 127u; ++i) {
++    sum = static_cast<uint8_t>(sum + block[i]);
++  }
++  block[127] = static_cast<uint8_t>((256u - sum) & 0xFFu);
++}
++
++static void testBranchNativeDp() {
++  MockAuxBus bus;
++  BranchCaps caps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x00u, 0x00u, 0x14u, caps));
++  assert(!caps.present);
++  assert(caps.kind == BranchKind::NativeDp);
++  assert(!caps.isHdmiLike());
++}
++
++static void testBranchPassiveType1() {
++  MockAuxBus bus;
++  bus.ackI2c40 = true;
++  fillDualModeSig(bus.i2c40);
++  bus.i2c40[kDualModeAdaptorIdReg] = 0x80u;  // Type 1
++  BranchCaps caps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x05u, 0x01u, 0x12u, caps));
++  assert(caps.dualModeResponded);
++  assert(!caps.isType2DualMode);
++  assert(caps.kind == BranchKind::PassiveDpPlusPlusType1);
++  assert(caps.effectiveMaxTmdsKhz() == 165000u);
++  assert(caps.isHdmiLike());
++}
++
++static void testBranchPassiveType2() {
++  MockAuxBus bus;
++  bus.ackI2c40 = true;
++  fillDualModeSig(bus.i2c40);
++  bus.i2c40[kDualModeAdaptorIdReg] = 0xA0u;     // Type 2
++  bus.i2c40[kDualModeMaxTmdsClockReg] = 0x78u; // 120 * 2500 = 300 MHz
++  bus.i2c40[kDualModeTmdsOenReg] = kDualModeTmdsDisable;
++  BranchCaps caps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x05u, 0x01u, 0x12u, caps));
++  assert(caps.kind == BranchKind::PassiveDpPlusPlusType2);
++  assert(caps.effectiveMaxTmdsKhz() == 300000u);
++  assert(bus.writeTmdsOenCount == 1);
++  assert((bus.i2c40[kDualModeTmdsOenReg] & kDualModeTmdsDisable) == 0);
++  assert(caps.tmdsOutputEnabled);
++}
++
++static void testBranchMegaChipsLspcon() {
++  MockAuxBus bus;
++  bus.ackCap = true;
++  bus.ackOui = true;
++  bus.ackI2c40 = true;
++  bus.dpcdCap[0] = 0x08u | 0x03u;  // HDMI + HPD aware
++  bus.dpcdCap[1] = 240u;           // 600 MHz
++  bus.dpcdCap[2] = 0x01u;          // 10bpc max
++  bus.dpcdCap[3] = 0x02u;          // Y420 pass-through
++  bus.dpcdOui[0] = 0x00u; bus.dpcdOui[1] = 0x60u; bus.dpcdOui[2] = 0xADu;
++  memcpy(bus.dpcdOui + 3, "MC2800", 6);
++  bus.dpcdOui[9] = 0x21u; bus.dpcdOui[10] = 1u; bus.dpcdOui[11] = 7u;
++  fillDualModeSig(bus.i2c40);
++  bus.i2c40[kDualModeAdaptorIdReg] = 0xA8u;     // LSPCON
++  bus.i2c40[kDualModeMaxTmdsClockReg] = 240u;  // 600 MHz
++  bus.i2c40[kDualModeLspconCurrentMode] = 0x00u;
++  bus.lspconReadsBeforeSwitch = 2;
++
++  BranchCaps caps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x1Du, 0x81u, 0x14u, caps));
++  assert(caps.vendor == BranchVendor::MegaChips);
++  assert(strcmp(caps.deviceId, "MC2800") == 0);
++  assert(caps.isLspcon);
++  assert(caps.lspconPconActive);
++  assert(caps.kind == BranchKind::ActiveLspcon);
++  assert(caps.effectiveMaxTmdsKhz() == 600000u);
++  assert(caps.effectiveMaxBpc() == 10u);
++  assert(bus.writeLspconCount == 1);
++  assert(bus.delayTotalUs >= 15000u);
++}
++
++static void testBranchParadeActive() {
++  MockAuxBus bus;
++  bus.ackCap = true;
++  bus.ackOui = true;
++  bus.ackI2c40 = false;
++  bus.dpcdCap[0] = 0x08u | 0x03u;
++  bus.dpcdCap[1] = 240u;
++  bus.dpcdCap[2] = 0x00u;  // 8bpc
++  bus.dpcdCap[3] = kDfpHdmiYcbcr420PassThrough;
++  bus.dpcdOui[0] = 0x00u; bus.dpcdOui[1] = 0x1Cu; bus.dpcdOui[2] = 0xF8u;
++  memcpy(bus.dpcdOui + 3, "PS176 ", 6);
++  BranchCaps caps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x1Du, 0x81u, 0x14u, caps));
++  assert(caps.vendor == BranchVendor::Parade);
++  assert(caps.kind == BranchKind::ActiveHdmiConverter);
++  assert(caps.effectiveMaxTmdsKhz() == 600000u);
++  assert(caps.ports[0].ycbcr420PassThrough);
++}
++
++static void testBranchMegaChipsAndAppleKeepAlive() {
++  MockAuxBus bus;
++  bus.ackCap = true;
++  bus.ackOui = true;
++  bus.dpcdCap[0] = 0x03u;  // HDMI
++  bus.dpcdCap[1] = 240u;
++  bus.dpcdOui[0] = 0x00u; bus.dpcdOui[1] = 0x90u; bus.dpcdOui[2] = 0xCCu;
++  memcpy(bus.dpcdOui + 3, "MCDP29", 6);
++  BranchCaps mcCaps;
++  auto ops = bus.ops();
++  assert(probeBranchDevice(ops, 0x1Du, 0x81u, 0x14u, mcCaps));
++  assert(mcCaps.vendor == BranchVendor::MegaChips);
++  assert(!mcCaps.requiresReceiverPowerKeepAlive);
++
++  bus.dpcdOui[0] = 0x00u; bus.dpcdOui[1] = 0x10u; bus.dpcdOui[2] = 0xFAu;
++  memcpy(bus.dpcdOui + 3, "APLHDMI", 6);
++  BranchCaps aplCaps;
++  assert(probeBranchDevice(ops, 0x1Du, 0x81u, 0x14u, aplCaps));
++  assert(aplCaps.vendor == BranchVendor::Apple);
++  assert(aplCaps.requiresReceiverPowerKeepAlive);
++}
++
++void testBranchDetectionAndLspcon() {
++  testBranchNativeDp();
++  testBranchPassiveType1();
++  testBranchPassiveType2();
++  testBranchMegaChipsLspcon();
++  testBranchParadeActive();
++  testBranchMegaChipsAndAppleKeepAlive();
++}
++
++void testIrqHpdAndSinkCount() {
++  BranchHotplugTracker tr;
++  tr.reset(true, 0);
++
++  // Dongle attached, HDMI monitor off -> settle polls bounded.
++  bool nowAtt = false;
++  bool timedOut = false;
++  assert(!tr.checkSinkSettle(0x00u, 0x14u, nowAtt, timedOut));
++  assert(!nowAtt && !timedOut);
++  assert(tr.checkSinkSettle(0x01u, 0x14u, nowAtt, timedOut));
++  assert(nowAtt && !timedOut);
++
++  // Short IRQ_HPD for CP_IRQ while link is healthy -> ClearIrqOnly (NEVER drop PHY).
++  uint8_t stCpIrq[6] = {0x41u, kIrqCp, 0x77u, 0x77u, kLaneAlignInterlaneDone, kSinkStatusReceivePort0InSync};
++  auto d = tr.evaluateIrqHpd(stCpIrq, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::ClearIrqOnly);
++  assert(d.clearServiceVector);
++  assert(d.serviceAckMask == kIrqCp);
++  assert(d.linkHealthy);
++
++  // Lane 2/3 EQ loss -> bounded retrain up to maxRetrains (2), then EscalateFullReprobe.
++  uint8_t stLoss[6] = {0x01u, 0x00u, 0x77u, 0x57u, kLaneAlignInterlaneDone, 0x01u};
++  d = tr.evaluateIrqHpd(stLoss, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::RetrainLink && d.retrainAttempts == 1u);
++  d = tr.evaluateIrqHpd(stLoss, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::RetrainLink && d.retrainAttempts == 2u);
++  d = tr.evaluateIrqHpd(stLoss, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::EscalateFullReprobe);
++
++  // Healthy link again + HDMI cable unplugged behind dongle (1 -> 0 with port change).
++  d = tr.evaluateIrqHpd(stCpIrq, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::ClearIrqOnly);
++  uint8_t stUnplug[6] = {0x00u, 0x00u, 0x77u, 0x77u, kLaneAlignInterlaneDone | kLaneAlignDownstreamPortChanged, 0x00u};
++  d = tr.evaluateIrqHpd(stUnplug, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::DownstreamUnplugged);
++  assert(!tr.downstreamAttached);
++
++  // HDMI cable replugged behind dongle (0 -> 1).
++  uint8_t stPlug[6] = {0x01u, 0x00u, 0x77u, 0x77u, kLaneAlignInterlaneDone | kLaneAlignDownstreamPortChanged, 0x01u};
++  d = tr.evaluateIrqHpd(stPlug, 4u, 0x14u);
++  assert(d.action == IrqHpdAction::DownstreamPlugged);
++  assert(tr.downstreamAttached);
++
++  // VESA DP 1.4 short-pulse IRQ_HPD timing classification (0.5 .. 1.0 ms).
++  assert(classifyHpdPulseUs(300u) == HpdPulseKind::NoiseGlitch);
++  assert(classifyHpdPulseUs(500u) == HpdPulseKind::ShortIrq);
++  assert(classifyHpdPulseUs(750u) == HpdPulseKind::ShortIrq);
++  assert(classifyHpdPulseUs(1000u) == HpdPulseKind::ShortIrq);
++  assert(classifyHpdPulseUs(1500u) == HpdPulseKind::LongHotplug);
++}
++
++void testEdidQuirksAndPinDBudget() {
++  uint8_t edid[256]{};
++  // Base block 0 header + extension count = 1.
++  edid[0] = 0x00u; edid[1] = 0xFFu; edid[2] = 0xFFu; edid[3] = 0xFFu;
++  edid[4] = 0xFFu; edid[5] = 0xFFu; edid[6] = 0xFFu; edid[7] = 0x00u;
++  edid[126] = 1u;
++  fixChecksum(edid);
++
++  // Block 1: CTA-861 extension with Video, Audio SAD, HDMI 1.4 VSDB, HF-VSDB, VCDB, Y420CMDB.
++  uint8_t *cta = edid + 128;
++  size_t p = 4u;
++  // Tag 2 VDB: VIC 97 (4K60), 95 (4K30), 63 (1080p120), 16 (1080p60)
++  cta[p++] = (2u << 5) | 4u;
++  cta[p++] = 97u; cta[p++] = 95u; cta[p++] = 63u; cta[p++] = 16u;
++  // Tag 1 SAD: 2ch LPCM, 32/44.1/48/96/192kHz, 16+24-bit
++  cta[p++] = (1u << 5) | 3u;
++  cta[p++] = (1u << 3) | 1u;
++  cta[p++] = 0x01u | 0x02u | 0x04u | 0x10u | 0x40u;
++  cta[p++] = 0x01u | 0x04u;
++  // Tag 4 SADB: FL/FR
++  cta[p++] = (4u << 5) | 3u;
++  cta[p++] = 0x01u; cta[p++] = 0x00u; cta[p++] = 0x00u;
++  // Tag 3 HDMI 1.4 VSDB (OUI 000C03): phys 1.0.0.0, maxTmds=60*5=300MHz, HDMI_Video_Present with 1 HDMI VIC (4K30=1)
++  cta[p++] = (3u << 5) | 11u;
++  cta[p++] = 0x03u; cta[p++] = 0x0Cu; cta[p++] = 0x00u;
++  cta[p++] = 0x10u; cta[p++] = 0x00u;
++  cta[p++] = 0x00u;
++  cta[p++] = 60u;
++  cta[p++] = 0x20u;  // HDMI_Video_Present
++  cta[p++] = 0x00u;  // 3D byte
++  cta[p++] = (1u << 5);  // HDMI_VIC_LEN = 1
++  cta[p++] = 1u;     // HDMI VIC 1 (3840x2160@30)
++  // Tag 3 HF-VSDB (OUI C45DD8): ver 1, maxTmds=120*5=600MHz, SCDC+RR, y420dc30
++  cta[p++] = (3u << 5) | 7u;
++  cta[p++] = 0xD8u; cta[p++] = 0x5Du; cta[p++] = 0xC4u;
++  cta[p++] = 1u; cta[p++] = 120u; cta[p++] = 0xC0u; cta[p++] = 0x01u;
++  // Tag 7 VCDB (ext 0, QS=1)
++  cta[p++] = (7u << 5) | 2u;
++  cta[p++] = 0x00u; cta[p++] = 0x40u;
++  // Tag 7 Y420CMDB (ext 0x0F, bit 0 => VDB index 0 = VIC 97 supports Y420)
++  cta[p++] = (7u << 5) | 2u;
++  cta[p++] = 0x0Fu; cta[p++] = 0x01u;
++
++  cta[0] = kCtaExtensionTag;
++  cta[1] = 3u;
++  cta[2] = static_cast<uint8_t>(p);
++  cta[3] = 0xF0u;  // underscan | basicAudio | YCbCr444 | YCbCr422
++  fixChecksum(cta);
++  // Deliberately corrupt checksum on CTA block to verify soft-warning behavior instead of drop.
++  cta[127] ^= 0x5Au;
++
++  CtaEdidCaps ecaps;
++  parseCtaEdidBlocks(edid, sizeof(edid), ecaps);
++  assert(ecaps.parsedCta);
++  assert(ecaps.checksumWarnings == 1u);
++  assert(ecaps.hasAudio());
++  assert(ecaps.supportsLpcmAudio(48000u, 2u, 24u));
++  assert(!ecaps.supportsLpcmAudio(48000u, 6u, 16u));
++  assert(ecaps.hasHdmi14Vsdb && ecaps.hdmi14MaxTmdsKhz == 300000u);
++  assert((ecaps.hdmi14VicMask & 0x01u) != 0);
++  assert(ecaps.hasHfVsdb && ecaps.hfMaxTmdsKhz == 600000u && ecaps.scdcPresent);
++  assert(ecaps.quantizationSelectableRgb);
++  assert(ecaps.supportsY420ForVic(97u));
++  assert(!ecaps.supportsY420ForVic(95u));
++
++  const ModeCandidate modes[] = {
++      {594000u, 3840u, 560u, 88u, 2160u, 90u, 60u, 97u, false},   // 4K60
++      {297000u, 3840u, 560u, 88u, 2160u, 90u, 30u, 95u, false},   // 4K30
++      {241500u, 2560u, 160u, 32u, 1440u, 41u, 60u, 0u, false},    // 1440p60
++      {148500u, 1920u, 280u, 44u, 1080u, 45u, 60u, 16u, false},   // 1080p60
++  };
++
++  // A) 4-lane HBR2 + PCON 600 MHz: prefers RGB8 at 4K60 despite CTA YCbCr bits (WhateverGreen rule).
++  LinkBudget b4{};
++  b4.dpRateKhz = kDpHbr2Khz;
++  b4.dpLanes = 4u;
++  b4.isHdmiPath = true;
++  b4.branchMaxTmdsKhz = 600000u;
++  b4.sinkMaxTmdsKhz = ecaps.maxSinkTmdsKhz();
++  ModeDecision dec{};
++  int idx = selectBestExternalMode(modes, 4, ecaps, b4, dec);
++  assert(idx == 0);
++  assert(dec.encoding == PixelEncoding::Rgb8 && dec.misc0 == 0x20u && dec.pipesNeeded == 2u);
++
++  // B) 2-lane Pin D HBR2 (8.64 Gbps) without Y420 fallback -> clean fallback to 4K30 RGB8.
++  LinkBudget b2{};
++  b2.dpRateKhz = kDpHbr2Khz;
++  b2.dpLanes = 2u;
++  b2.isHdmiPath = true;
++  b2.branchMaxTmdsKhz = 600000u;
++  b2.sinkMaxTmdsKhz = 600000u;
++  idx = selectBestExternalMode(modes, 4, ecaps, b2, dec);
++  assert(idx == 1);
++  assert(dec.encoding == PixelEncoding::Rgb8 && dec.misc0 == 0x20u);
++
++  // C) 2-lane Pin D HBR2 with explicit Y420 fallback allowed + branch Y420 pass-through -> 4K60 Y420 fits!
++  b2.allowY420Fallback = true;
++  b2.branchSupportsY420 = true;
++  idx = selectBestExternalMode(modes, 4, ecaps, b2, dec);
++  assert(idx == 0);
++  assert(dec.encoding == PixelEncoding::Ycbcr420);
++
++  // D) 1-pipe DPU cap (e.g. cursor not yielded): drops >2560px modes and chooses 1440p60 RGB8.
++  b4.maxDpuPipes = 1u;
++  idx = selectBestExternalMode(modes, 4, ecaps, b4, dec);
++  assert(idx == 2);
++  assert(dec.pipesNeeded == 1u && dec.encoding == PixelEncoding::Rgb8);
++
++  // E) HDMI 1.4 300 MHz TMDS cap on 4-lane HBR2: blocks 594 MHz RGB8, picks 4K30 RGB8.
++  b4.maxDpuPipes = 2u;
++  b4.branchMaxTmdsKhz = 300000u;
++  idx = selectBestExternalMode(modes, 4, ecaps, b4, dec);
++  assert(idx == 1);
++  assert(dec.encoding == PixelEncoding::Rgb8);
++
++  // G) HBR3 (810 MHz) 2-lane link (12.96 Gbps payload) admits 4K60 Y420 or 4K30 RGB8 cleanly.
++  LinkBudget bHbr3{};
++  bHbr3.dpRateKhz = kDpHbr3Khz;
++  bHbr3.dpLanes = 2u;
++  bHbr3.isHdmiPath = true;
++  bHbr3.branchMaxTmdsKhz = 600000u;
++  bHbr3.sinkMaxTmdsKhz = 600000u;
++  idx = selectBestExternalMode(modes, 4, ecaps, bHbr3, dec);
++  assert(idx == 1 && dec.encoding == PixelEncoding::Rgb8);
++  bHbr3.allowY420Fallback = true;
++  bHbr3.branchSupportsY420 = true;
++  idx = selectBestExternalMode(modes, 4, ecaps, bHbr3, dec);
++  assert(idx == 0 && dec.encoding == PixelEncoding::Ycbcr420);
++}
++
++}  // namespace
++
++int main() {
++  testBranchDetectionAndLspcon();
++  testIrqHpdAndSinkCount();
++  testEdidQuirksAndPinDBudget();
++#ifdef TEST_PATCHED_DP
++  // Verify patched src-snapshot headers + buildDpExternalModesWithPolicy() end-to-end.
++  auto runPatchedCase = [](uint8_t lanes, bool allowY420, size_t minCount, uint32_t expectHz,
++                         pianodp::DpPixelFormat expectFmt) {
++    static pianodp::EdidInfo edid{};
++    static CtaEdidCaps cta{};
++    static BranchCaps branch{};
++    static pianodp::DpExternalModes m{};
++    static bool initialized = false;
++    if (!initialized) {
++      edid.modeCount = 2;
++      edid.modes[0] = {{594000u, 3840u, 560u, 80u, 88u, 2160u, 90u, 8u, 10u, true, true, true, false}, 97u, true};
++      edid.modes[1] = {{297000u, 3840u, 560u, 80u, 88u, 2160u, 90u, 8u, 10u, true, true, true, false}, 95u, true};
++      cta.basicAudio = true;
++      cta.hfMaxTmdsKhz = 600000u;
++      cta.vdbVics[0] = 97u;
++      cta.vdbVicCount = 1u;
++      cta.y420CapMap[0] = 0x01u;
++      branch.present = true;
++      branch.kind = BranchKind::ActiveLspcon;
++      branch.lspconPconActive = true;
++      branch.dualModeMaxTmdsKhz = 600000u;
++      branch.ports[0].valid = true;
++      branch.ports[0].ycbcr420PassThrough = true;
++      initialized = true;
++    }
++    pianodp::DpPixelFormat fmt{};
++    ModeDecision dec{};
++    m = pianodp::buildDpExternalModesWithPolicy(edid, cta, branch, {540000u, lanes}, allowY420, fmt, dec);
++    assert(m.count >= minCount && m.modes[0].horizontal.active == 3840u && m.modes[0].pixelHz == expectHz &&
++           fmt == expectFmt);
++    return m.count;
++  };
++  runPatchedCase(4u, false, 1u, 594000000u, pianodp::DpPixelFormat::Rgb8);
++  assert(runPatchedCase(2u, false, 1u, 297000000u, pianodp::DpPixelFormat::Rgb8) == 1u);
++  runPatchedCase(2u, true, 1u, 594000000u, pianodp::DpPixelFormat::Ycbcr420);
++  printf("test_dp_hdmi_branch_host [PATCHED_DP]: OK\n");
++#else
++  printf("test_dp_hdmi_branch_host [STANDALONE]: OK\n");
++#endif
++  return 0;
++}
+diff --git a/package/PianoDp/tests/qmp_combo_mux_host.cpp b/package/PianoDp/tests/qmp_combo_mux_host.cpp
+new file mode 100644
+index 0000000..8ee5d4a
+--- /dev/null
++++ b/package/PianoDp/tests/qmp_combo_mux_host.cpp
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Host unit tests for package/PianoDp/QmpComboArbiter.h + PianoDio4485Mux IPC contract.
++#include <assert.h>
++#include <stdio.h>
++#include <atomic>
++#include <map>
++#include <thread>
++#include <vector>
++
++#include "QmpComboArbiter.h"
++#ifdef TEST_PATCHED_DP
++#include "DpPort.h"
++#endif
++
++// Standalone mock / contract verification of Patch 03's PianoPower exported symbol.
++namespace {
++
++struct MockDio4485Bus {
++  int nextRc = 0;
++  int calls = 0;
++  bool lastDp = false;
++  bool lastUsb = true;
++  uint8_t lastOrientation = 0;
++};
++
++MockDio4485Bus gMockDio;
++
++}  // namespace
++
++extern "C" int piano_dio4485_set_dp_mode(bool dp, bool usb, uint8_t orientation) {
++  ++gMockDio.calls;
++  gMockDio.lastDp = dp;
++  gMockDio.lastUsb = usb;
++  gMockDio.lastOrientation = orientation;
++  return gMockDio.nextRc;
++}
++
++namespace {
++
++using namespace pianodp::combo;
++using namespace pianousbc;
++
++int mockMuxCallback(void *ctx, bool dp, bool usb, uint8_t orientation) {
++  (void)ctx;
++  return piano_dio4485_set_dp_mode(dp, usb, orientation);
++}
++
++struct FakeComHal {
++  std::map<uint32_t, uint32_t> regs;
++  std::vector<uint32_t> resetWrites;
++  bool clk = true;
++
++  bool clockReady() const { return clk; }
++  uint32_t rd(uint32_t addr) const {
++    auto it = regs.find(addr);
++    return it == regs.end() ? 0u : it->second;
++  }
++  void wr(uint32_t addr, uint32_t val) {
++    regs[addr] = val;
++    if (addr == kQmpComBase + kDpComSwReset) {
++      resetWrites.push_back(val);
++    }
++  }
++};
++
++void testPinPlansAndMismatchGuards() {
++  // Pin C (4L DP4), normal orientation, keepUsb2=false
++  MuxSwitchPlan c0 = evaluateMuxPlan(true, kMuxDp4Val, 3u, 0u, false);
++  assert(c0.valid && c0.dp && !c0.usb && c0.orientation == 0u && c0.lanes == 4u && c0.qmpMode == 2u);
++  assert(c0.dioEnable == 0xE0u && c0.dioSelect == 0x00u);
++
++  // Pin E (4L DP4), reverse orientation, keepUsb2=true
++  MuxSwitchPlan e1 = evaluateMuxPlan(true, kMuxDp4Val, 5u, 1u, true);
++  assert(e1.valid && e1.dp && e1.usb && e1.orientation == 1u && e1.lanes == 4u && e1.qmpMode == 2u);
++  assert(e1.dioEnable == 0xF8u && e1.dioSelect == 0x78u);
++
++  // Pin D/F (2L DP + USB3), normal & reverse
++  MuxSwitchPlan d0 = evaluateMuxPlan(true, kMuxUsb3DpVal, 4u, 0u, false);
++  assert(d0.valid && d0.dp && d0.usb && d0.lanes == 2u && d0.qmpMode == 3u);
++  assert(d0.dioEnable == 0xF8u && d0.dioSelect == 0x18u);
++
++  MuxSwitchPlan f1 = evaluateMuxPlan(true, kMuxUsb3DpVal, 6u, 1u, false);
++  assert(f1.valid && f1.dp && f1.usb && f1.lanes == 2u && f1.qmpMode == 3u);
++  assert(f1.dioEnable == 0xF8u && f1.dioSelect == 0x78u);
++
++  // Invalid / unsupported pin A/B, mismatch, orientation >= 2
++  assert(!evaluateMuxPlan(true, kMuxDp4Val, 1u, 0u).valid);
++  assert(!evaluateMuxPlan(true, kMuxUsb3DpVal, 2u, 0u).valid);
++  assert(!evaluateMuxPlan(true, kMuxUsb3DpVal, 3u, 0u).valid);
++  assert(!evaluateMuxPlan(true, kMuxDp4Val, 4u, 0u).valid);
++  assert(!evaluateMuxPlan(true, kMuxDp4Val, 3u, 2u).valid);
++}
++
++void testMuxControllerOptInIdempotenceAndRollback() {
++  gMockDio = MockDio4485Bus{};
++  MuxController ctrl;
++
++  // 1. Default opt-in disabled (piano-dp-mux=0): ZERO calls to piano_dio4485_set_dp_mode!
++  auto o0 = ctrl.step(true, kMuxDp4Val, 3u, 0u, false, false, mockMuxCallback, nullptr);
++  assert(o0.valid && o0.rc == 0 && !o0.calledMux && gMockDio.calls == 0);
++  assert(ctrl.activeLanes == 4u && !ctrl.muxAppliedActive);
++
++  // 2. Enable opt-in (piano-dp-mux=1): invokes IPC once for Pin C normal orientation.
++  auto o1 = ctrl.step(true, kMuxDp4Val, 3u, 0u, true, false, mockMuxCallback, nullptr);
++  assert(o1.valid && o1.rc == 0 && o1.calledMux && gMockDio.calls == 1);
++  assert(gMockDio.lastDp && !gMockDio.lastUsb && gMockDio.lastOrientation == 0u);
++  assert(ctrl.muxAppliedActive && ctrl.switches == 1u);
++
++  // 3. Idempotent repeat -> skipped, ZERO IPC calls!
++  auto o2 = ctrl.step(true, kMuxDp4Val, 3u, 0u, true, false, mockMuxCallback, nullptr);
++  assert(o2.valid && o2.skippedIdempotent && !o2.calledMux && gMockDio.calls == 1);
++  assert(ctrl.idempotentSkips == 1u);
++
++  // 4. Pin C -> Pin D (USB3 + DP2) flipped -> releases DP4 and enters DP2, invokes IPC cleanly.
++  auto o3 = ctrl.step(true, kMuxUsb3DpVal, 4u, 1u, true, false, mockMuxCallback, nullptr);
++  assert(o3.valid && o3.calledMux && o3.rc == 0 && gMockDio.calls == 2);
++  assert(gMockDio.lastDp && gMockDio.lastUsb && gMockDio.lastOrientation == 1u);
++  assert(ctrl.activeLanes == 2u && ctrl.arbiter.pinDActive());
++
++  // 5. Exit DP -> restores USB-only mode (dp=false, usb=true).
++  auto o4 = ctrl.step(false, kMuxNoneVal, 0u, 1u, true, false, mockMuxCallback, nullptr);
++  assert(o4.valid && o4.calledMux && o4.rc == 0 && gMockDio.calls == 3);
++  assert(!gMockDio.lastDp && gMockDio.lastUsb);
++  assert(!ctrl.muxAppliedActive && ctrl.activeLanes == 0u && !ctrl.arbiter.comActive());
++
++  // 6. Error injection (-EBUSY = -16) rolls back QmpComboArbiter DP lease cleanly.
++  gMockDio.nextRc = -16;
++  auto o5 = ctrl.step(true, kMuxDp4Val, 3u, 0u, true, false, mockMuxCallback, nullptr);
++  assert(o5.calledMux && o5.rc == -16);
++  assert(!ctrl.muxAppliedActive && !ctrl.arbiter.comActive() && ctrl.errors == 1u && ctrl.lastError == -16);
++}
++
++void testPinDSharedComUpgradeAndTeardown() {
++  FakeComHal hal;
++  MuxController ctrl;
++
++  // USB3 enters first in mode 0x1.
++  QmpEntryPlan u3 = ctrl.arbiter.enterUsb3(false, false);
++  assert(u3.admitted && u3.comAction == QmpComAction::BringUp && u3.phyMode == kQmpPhyModeUsb3);
++  assert(ctrl.arbiter.applyComEntry(hal, u3));
++  assert(hal.resetWrites.size() == 2u);  // 1 -> 0 once
++
++  // DP2 joins via MuxController -> upgrades 0x1 -> 0x3 with ZERO SW_RESET writes!
++  gMockDio = MockDio4485Bus{};
++  auto dpJoin = ctrl.step(true, kMuxUsb3DpVal, 4u, 0u, true, false, mockMuxCallback, nullptr);
++  assert(dpJoin.valid && dpJoin.rc == 0 && dpJoin.entryPlan.comAction == QmpComAction::UpgradeUsb3ToPinD);
++  assert(ctrl.arbiter.applyComEntry(hal, dpJoin.entryPlan));
++  assert(ctrl.arbiter.refcount() == 2u);
++  assert(hal.resetWrites.size() == 2u);  // Still 2: no SW_RESET pulse on upgrade!
++  assert((hal.rd(kQmpComBase + kDpComPhyModeCtrl) & kQmpPhyModeMask) == kQmpPhyModePinD);
++
++  // DP2 departs while USB3 remains active -> DepartKeepCom, refcount 2 -> 1!
++  auto dpLeave = ctrl.step(false, kMuxUsb3Val, 0u, 0u, true, false, mockMuxCallback, nullptr);
++  assert(dpLeave.valid && dpLeave.exitPlan.comAction == QmpTeardownAction::DepartKeepCom);
++  assert(dpLeave.exitPlan.peerActive && ctrl.arbiter.refcount() == 1u);
++  assert(ctrl.arbiter.applyComTeardown(hal, QmpEntrant::Dp2, dpLeave.exitPlan));
++  assert((hal.rd(kQmpComBase + kDpComPowerDownCtrl) & kQmpSwPwrdn) == kQmpSwPwrdn);
++
++  // USB3 departs -> PowerDownCom, refcount 1 -> 0!
++  QmpExitPlan u3Leave = ctrl.arbiter.leaveUsb3(false, true);
++  assert(u3Leave.ok && u3Leave.comAction == QmpTeardownAction::PowerDownCom);
++  assert(ctrl.arbiter.applyComTeardown(hal, QmpEntrant::Usb3, u3Leave));
++  assert(ctrl.arbiter.refcount() == 0u);
++}
++
++void testConcurrentCasStress() {
++  QmpComboArbiter arb;
++  std::atomic<bool> stop{false};
++  std::atomic<uint32_t> dpWins{0}, usbWins{0};
++
++  std::thread tDp([&]() {
++    for (int i = 0; i < 2000; ++i) {
++      if (arb.enterDp2(false).admitted) {
++        dpWins.fetch_add(1u, std::memory_order_relaxed);
++        (void)arb.leaveDp2(true);
++      }
++      if (arb.enterDp4(true).admitted) {
++        dpWins.fetch_add(1u, std::memory_order_relaxed);
++        (void)arb.leaveDp4(true);
++      }
++    }
++  });
++
++  std::thread tUsb([&]() {
++    while (!stop.load(std::memory_order_acquire)) {
++      if (arb.enterUsb3(false, true).admitted) {
++        usbWins.fetch_add(1u, std::memory_order_relaxed);
++        (void)arb.leaveUsb3(false, true);
++      }
++    }
++  });
++
++  tDp.join();
++  stop.store(true, std::memory_order_release);
++  tUsb.join();
++  assert(arb.word() == 0u);
++  assert(dpWins.load() > 0u && usbWins.load() > 0u);
++}
++
++}  // namespace
++
++int main() {
++  testPinPlansAndMismatchGuards();
++  testMuxControllerOptInIdempotenceAndRollback();
++  testPinDSharedComUpgradeAndTeardown();
++  testConcurrentCasStress();
++#ifdef TEST_PATCHED_DP
++  // Verify consistency with live DpPort.h PinInfo constants.
++  const auto c = pianodp::pinInfo(3);
++  const auto d = pianodp::pinInfo(4);
++  const auto pc = evaluateMuxPlan(true, pianodp::kMuxDp4, 3, 0, false);
++  const auto pd = evaluateMuxPlan(true, pianodp::kMuxUsb3Dp, 4, 1, false);
++  assert(c.qmpMode == pc.qmpMode && c.dioEnable == pc.dioEnable && c.dioSelect == pc.dioSelect);
++  assert(d.qmpMode == pd.qmpMode && d.dioEnable == pd.dioEnable &&
++         pianodp::dioSelect(d, true) == pd.dioSelect);
++  printf("qmp_combo_mux_host [PATCHED_DP]: OK\n");
++#else
++  printf("qmp_combo_mux_host [STANDALONE]: OK\n");
++#endif
++  return 0;
++}
+diff --git a/package/PianoDpu/DpuCursorYield.h b/package/PianoDpu/DpuCursorYield.h
+new file mode 100644
+index 0000000..61aadc8
+--- /dev/null
++++ b/package/PianoDpu/DpuCursorYield.h
+@@ -0,0 +1,342 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Lock-safe runtime DMA4 hardware cursor yield & reclaim protocol between PianoDpu's
++// DpuFlip path and DpuDpKernel DP scanout path (eliminating 7eb53789 boot-time 4K60 cursor refusal).
++// Pure freestanding C++20; zero dependency on DpuDpScanout or DpuFlip internals for clean v13.19 merge.
++#pragma once
++#ifndef PIANO_DPU_CURSOR_YIELD_H
++#define PIANO_DPU_CURSOR_YIELD_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianodpu {
++namespace cursor_yield {
++
++constexpr unsigned kDefaultCursorPipeIndex = 8u;     // DpuHw kPipes[8] = DMA4
++constexpr unsigned kDefaultSecondaryDpPipe = 9u;     // DpuHw kPipes[9] = DMA5
++constexpr uint32_t kDefaultCursorPipeMask = (1u << kDefaultCursorPipeIndex);
++constexpr uint32_t kDefaultMaxParkRetries = 10u;
++
++enum class ArbitrationMode : uint8_t {
++  kPanelOnly = 0,
++  kPanelVsExternal = 1,
++};
++
++enum class CursorHwState : uint32_t {
++  Uninitialized = 0u,
++  IdleOnDma4 = 1u,
++  ActiveOnDma4 = 2u,
++  ParkingPendingLatch = 3u,
++  YieldedParked = 4u,
++  QuarantineBlocked = 5u,
++};
++
++enum class DpAcquireStatus : uint8_t {
++  Ready = 0,          // Required SSPP pipes are cleared of HW cursor and safe to lease
++  PendingParkWait,    // Yield requested; waiting one panel frame latch before leasing DMA4
++  NeedCursorOff,      // Internal safety reject (invalid pipe count)
++};
++
++struct CursorYieldTelemetry {
++  uint32_t yieldRequests = 0;
++  uint32_t yieldCompletions = 0;
++  uint32_t reclaimCompletions = 0;
++  uint32_t busyRefusals = 0;
++  uint32_t pendingLatchPolls = 0;
++  uint32_t quarantineBypasses = 0;
++};
++
++// Cacheline/atomic coordinator shared across threads without any cross-lock acquisition:
++//   - Flip path reads dpYieldRequested/dpSsppMask and writes cursorState/yieldEpoch (under DpuFlip lock or flip thread).
++//   - DP scanout path writes dpYieldRequested/dpSsppMask and reads cursorState/yieldEpoch (under DP gLock).
++// Neither side EVER acquires the other's mutex.
++struct CursorYieldCoordinator {
++  uint32_t dpYieldRequested = 0;
++  uint32_t dpSsppMask = 0;
++  uint32_t cursorState = static_cast<uint32_t>(CursorHwState::Uninitialized);
++  uint32_t yieldEpoch = 0;
++  uint32_t cursorPipeBit = kDefaultCursorPipeIndex;
++  uint32_t panelOnline = 0;
++  uint32_t flipClaiming = 0;
++
++  // Telemetry counters updated monotonically with relaxed atomics.
++  uint32_t yieldRequests = 0;
++  uint32_t yieldCompletions = 0;
++  uint32_t reclaimCompletions = 0;
++  uint32_t busyRefusals = 0;
++  uint32_t pendingLatchPolls = 0;
++  uint32_t quarantineBypasses = 0;
++
++  void reset(unsigned cursorPipe = kDefaultCursorPipeIndex, bool initialPanelOnline = false) {
++    cursorPipeBit = cursorPipe;
++    __atomic_store_n(&dpYieldRequested, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&dpSsppMask, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&cursorState, static_cast<uint32_t>(CursorHwState::Uninitialized), __ATOMIC_RELEASE);
++    __atomic_store_n(&yieldEpoch, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&panelOnline, initialPanelOnline ? 1u : 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&flipClaiming, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&yieldRequests, 0u, __ATOMIC_RELAXED);
++    __atomic_store_n(&yieldCompletions, 0u, __ATOMIC_RELAXED);
++    __atomic_store_n(&reclaimCompletions, 0u, __ATOMIC_RELAXED);
++    __atomic_store_n(&busyRefusals, 0u, __ATOMIC_RELAXED);
++    __atomic_store_n(&pendingLatchPolls, 0u, __ATOMIC_RELAXED);
++    __atomic_store_n(&quarantineBypasses, 0u, __ATOMIC_RELAXED);
++  }
++
++  // --- Flip-side API (NEVER calls into DP lock; strictly wait-free atomic loads/stores) ---
++
++  void setPanelOnline(bool online) {
++    __atomic_store_n(&panelOnline, online ? 1u : 0u, __ATOMIC_RELEASE);
++    if (!online) {
++      const uint32_t req = __atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE);
++      if (req != 0u) {
++        markYielded(false);
++      }
++    }
++  }
++
++  bool isYieldRequested() const {
++    return __atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE) != 0u;
++  }
++
++  bool dpHoldsCursorPipe() const {
++    const uint32_t mask = __atomic_load_n(&dpSsppMask, __ATOMIC_ACQUIRE);
++    return ((mask >> cursorPipeBit) & 1u) != 0u;
++  }
++
++  bool flipCanUseHwCursor() {
++    // Dekker-ordered claim against DP's dpYieldRequested store so flip and DP
++    // can never simultaneously observe DMA4 as free/parked across YieldedParked reclaim.
++    __atomic_store_n(&flipClaiming, 1u, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n(&dpYieldRequested, __ATOMIC_SEQ_CST) != 0u || dpHoldsCursorPipe()) {
++      __atomic_store_n(&flipClaiming, 0u, __ATOMIC_RELEASE);
++      __atomic_fetch_add(&busyRefusals, 1u, __ATOMIC_RELAXED);
++      return false;
++    }
++    return true;
++  }
++
++  bool flipNeedsCursorParkCommit() const {
++    const uint32_t st = __atomic_load_n(&cursorState, __ATOMIC_ACQUIRE);
++    return isYieldRequested() && st != static_cast<uint32_t>(CursorHwState::YieldedParked) &&
++           st != static_cast<uint32_t>(CursorHwState::QuarantineBlocked);
++  }
++
++  // Called by DpuFlip after frame latch/watch commits DMA4 idle state.
++  void flipObserveCommit(bool cursorPlaneCleared, bool hwCursorActive, bool quarantined) {
++    // Establish SeqCst fence even when entering directly from the !flipCanUseHwCursor() path,
++    // so reclaim transitions cannot cross DP's Ready observation in requestForDpPipes().
++    __atomic_store_n(&flipClaiming, 1u, __ATOMIC_SEQ_CST);
++    struct ClaimRelease {
++      uint32_t &flag;
++      ~ClaimRelease() { __atomic_store_n(&flag, 0u, __ATOMIC_RELEASE); }
++    } releaseClaim{flipClaiming};
++    const bool yieldReq = (__atomic_load_n(&dpYieldRequested, __ATOMIC_SEQ_CST) != 0u);
++    const bool dpHolds = (((__atomic_load_n(&dpSsppMask, __ATOMIC_SEQ_CST) >> cursorPipeBit) & 1u) != 0u);
++    const uint32_t prev = __atomic_load_n(&cursorState, __ATOMIC_ACQUIRE);
++
++    if (yieldReq || dpHolds) {
++      if (quarantined) {
++        if (prev != static_cast<uint32_t>(CursorHwState::QuarantineBlocked)) {
++          __atomic_store_n(&cursorState, static_cast<uint32_t>(CursorHwState::QuarantineBlocked), __ATOMIC_RELEASE);
++          __atomic_fetch_add(&yieldEpoch, 1u, __ATOMIC_RELEASE);
++          __atomic_fetch_add(&yieldCompletions, 1u, __ATOMIC_RELAXED);
++          __atomic_fetch_add(&quarantineBypasses, 1u, __ATOMIC_RELAXED);
++        }
++        return;
++      }
++      if (cursorPlaneCleared || !hwCursorActive || prev == static_cast<uint32_t>(CursorHwState::Uninitialized)) {
++        markYielded(true);
++      } else {
++        __atomic_store_n(&cursorState, static_cast<uint32_t>(CursorHwState::ParkingPendingLatch), __ATOMIC_RELEASE);
++      }
++      return;
++    }
++
++    // DP does not request or hold DMA4: allow reclaiming DMA4 cleanly.
++    if (prev == static_cast<uint32_t>(CursorHwState::YieldedParked) ||
++        prev == static_cast<uint32_t>(CursorHwState::ParkingPendingLatch) ||
++        prev == static_cast<uint32_t>(CursorHwState::QuarantineBlocked)) {
++      const CursorHwState next = hwCursorActive ? CursorHwState::ActiveOnDma4 : CursorHwState::IdleOnDma4;
++      __atomic_store_n(&cursorState, static_cast<uint32_t>(next), __ATOMIC_RELEASE);
++      __atomic_fetch_add(&yieldEpoch, 1u, __ATOMIC_RELEASE);
++      __atomic_fetch_add(&reclaimCompletions, 1u, __ATOMIC_RELAXED);
++      return;
++    }
++
++    const CursorHwState steady = hwCursorActive ? CursorHwState::ActiveOnDma4 : CursorHwState::IdleOnDma4;
++    __atomic_store_n(&cursorState, static_cast<uint32_t>(steady), __ATOMIC_RELEASE);
++  }
++
++  // --- DP-side API (runs inside DP gLock; NEVER acquires DpuFlip lock) ---
++
++  // Request or skip cursor-plane yield based on how many SSPP pipes this DP mode needs.
++  // 1-pipe modes (width <= 2560) keep DMA4 cursor untouched and use DMA5.
++  // 2-pipe modes (width > 2560, e.g. 4K60) dynamically park DMA4 before granting DMA4+DMA5.
++  DpAcquireStatus requestForDpPipes(unsigned pipesNeeded, bool cursorSwitchEnabled, bool &outWakeFlip) {
++    outWakeFlip = false;
++    if (pipesNeeded == 0u || pipesNeeded > 2u) {
++      return DpAcquireStatus::NeedCursorOff;
++    }
++
++    // 1-pipe DP never needs DMA4 if cursor plane can remain reserved on DMA4 (uses DMA5).
++    if (pipesNeeded == 1u) {
++      const uint32_t held = __atomic_load_n(&dpSsppMask, __ATOMIC_ACQUIRE);
++      if ((held & (1u << cursorPipeBit)) != 0u) {
++        // Downgrading from 2-pipe to 1-pipe: clear bit for DMA4 before reclaiming.
++        __atomic_store_n(&dpSsppMask, held & ~(1u << cursorPipeBit), __ATOMIC_RELEASE);
++      }
++      if (__atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE) != 0u) {
++        __atomic_store_n(&dpYieldRequested, 0u, __ATOMIC_RELEASE);
++        outWakeFlip = true;
++      }
++      return DpAcquireStatus::Ready;
++    }
++
++    // 2-pipe 4K60 DP needs DMA4 + DMA5:
++    if (!cursorSwitchEnabled) {
++      // Boot-time cursor plane disabled: ready immediately without needing flip park.
++      return DpAcquireStatus::Ready;
++    }
++
++    const uint32_t prevReq = __atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE);
++    if (prevReq == 0u) {
++      __atomic_store_n(&dpYieldRequested, 1u, __ATOMIC_SEQ_CST);
++      __atomic_fetch_add(&yieldRequests, 1u, __ATOMIC_RELAXED);
++      outWakeFlip = true;
++    } else {
++      __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    }
++
++    if (__atomic_load_n(&flipClaiming, __ATOMIC_SEQ_CST) != 0u) {
++      outWakeFlip = true;
++      __atomic_fetch_add(&pendingLatchPolls, 1u, __ATOMIC_RELAXED);
++      return DpAcquireStatus::PendingParkWait;
++    }
++
++    if (__atomic_load_n(&panelOnline, __ATOMIC_ACQUIRE) == 0u) {
++      return DpAcquireStatus::Ready;
++    }
++
++    const uint32_t st = __atomic_load_n(&cursorState, __ATOMIC_SEQ_CST);
++    if (st == static_cast<uint32_t>(CursorHwState::Uninitialized) ||
++        st == static_cast<uint32_t>(CursorHwState::YieldedParked) ||
++        st == static_cast<uint32_t>(CursorHwState::QuarantineBlocked)) {
++      return DpAcquireStatus::Ready;
++    }
++
++    if (st != static_cast<uint32_t>(CursorHwState::ParkingPendingLatch)) {
++      outWakeFlip = true;
++    }
++    __atomic_fetch_add(&pendingLatchPolls, 1u, __ATOMIC_RELAXED);
++    return DpAcquireStatus::PendingParkWait;
++  }
++
++  // Called by DpuDpKernel after choosePipeline / connect updates the live SSPP pipe mask.
++  void commitDpSsppMask(uint32_t liveMask, bool &outWakeFlip) {
++    outWakeFlip = false;
++    __atomic_store_n(&dpSsppMask, liveMask, __ATOMIC_RELEASE);
++    const bool needsCursorPipe = ((liveMask >> cursorPipeBit) & 1u) != 0u;
++    if (!needsCursorPipe && __atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE) != 0u) {
++      __atomic_store_n(&dpYieldRequested, 0u, __ATOMIC_RELEASE);
++      outWakeFlip = true;
++    }
++  }
++
++  // Called by DpuDpKernel on DP disconnect / suspend / drain.
++  void releaseDpSsppMask(bool &outWakeFlip) {
++    outWakeFlip = false;
++    const uint32_t prevMask = __atomic_load_n(&dpSsppMask, __ATOMIC_ACQUIRE);
++    const uint32_t prevReq = __atomic_load_n(&dpYieldRequested, __ATOMIC_ACQUIRE);
++    __atomic_store_n(&dpSsppMask, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&dpYieldRequested, 0u, __ATOMIC_RELEASE);
++    if (prevMask != 0u || prevReq != 0u) {
++      outWakeFlip = true;
++    }
++  }
++
++  // Computes reservedFetch mask to pass to DpuDpScanout::Budget:
++  // keeps cursor pipe reserved for 1-pipe DP, and drops reservation once 2-pipe DP yield is Ready.
++  uint32_t computeReservedFetch(unsigned pipesNeeded, bool cursorSwitchEnabled,
++                                uint32_t cursorActiveBitMask) const {
++    if (!cursorSwitchEnabled) {
++      return 0u;
++    }
++    if (pipesNeeded > 1u) {
++      const uint32_t st = __atomic_load_n(&cursorState, __ATOMIC_ACQUIRE);
++      const bool pOnline = __atomic_load_n(&panelOnline, __ATOMIC_ACQUIRE) != 0u;
++      if (!pOnline ||
++          st == static_cast<uint32_t>(CursorHwState::Uninitialized) ||
++          st == static_cast<uint32_t>(CursorHwState::YieldedParked) ||
++          st == static_cast<uint32_t>(CursorHwState::QuarantineBlocked)) {
++        return 0u;
++      }
++    }
++    return cursorActiveBitMask;
++  }
++
++  // Deterministic kPanelVsExternal SSPP yield arbitration with bounded park retries (zero black flash).
++  DpAcquireStatus arbitratePanelVsExternal(ArbitrationMode mode,
++                                           unsigned externalPipesNeeded,
++                                           bool cursorSwitchEnabled,
++                                           uint32_t parkAttempt,
++                                           bool &outWakeFlip,
++                                           bool &outFallbackSoftwareCursor) {
++    outWakeFlip = false;
++    outFallbackSoftwareCursor = false;
++    if (mode == ArbitrationMode::kPanelOnly || externalPipesNeeded == 0u) {
++      releaseDpSsppMask(outWakeFlip);
++      return DpAcquireStatus::Ready;
++    }
++    if (externalPipesNeeded == 1u) {
++      return requestForDpPipes(1u, cursorSwitchEnabled, outWakeFlip);
++    }
++    const DpAcquireStatus st = requestForDpPipes(externalPipesNeeded, cursorSwitchEnabled, outWakeFlip);
++    if (st == DpAcquireStatus::Ready) {
++      outFallbackSoftwareCursor = true;
++      return st;
++    }
++    if (st == DpAcquireStatus::PendingParkWait && parkAttempt >= kDefaultMaxParkRetries) {
++      outFallbackSoftwareCursor = true;
++      return DpAcquireStatus::PendingParkWait;
++    }
++    outFallbackSoftwareCursor = true;
++    return st;
++  }
++
++  CursorHwState stateSnapshot() const {
++    return static_cast<CursorHwState>(__atomic_load_n(&cursorState, __ATOMIC_ACQUIRE));
++  }
++
++  uint32_t epochSnapshot() const {
++    return __atomic_load_n(&yieldEpoch, __ATOMIC_ACQUIRE);
++  }
++
++  CursorYieldTelemetry telemetrySnapshot() const {
++    CursorYieldTelemetry t{};
++    t.yieldRequests = __atomic_load_n(&yieldRequests, __ATOMIC_RELAXED);
++    t.yieldCompletions = __atomic_load_n(&yieldCompletions, __ATOMIC_RELAXED);
++    t.reclaimCompletions = __atomic_load_n(&reclaimCompletions, __ATOMIC_RELAXED);
++    t.busyRefusals = __atomic_load_n(&busyRefusals, __ATOMIC_RELAXED);
++    t.pendingLatchPolls = __atomic_load_n(&pendingLatchPolls, __ATOMIC_RELAXED);
++    t.quarantineBypasses = __atomic_load_n(&quarantineBypasses, __ATOMIC_RELAXED);
++    return t;
++  }
++
++ private:
++  void markYielded(bool countCompletion) {
++    const uint32_t prev = __atomic_load_n(&cursorState, __ATOMIC_ACQUIRE);
++    if (prev != static_cast<uint32_t>(CursorHwState::YieldedParked)) {
++      __atomic_store_n(&cursorState, static_cast<uint32_t>(CursorHwState::YieldedParked), __ATOMIC_RELEASE);
++      __atomic_fetch_add(&yieldEpoch, 1u, __ATOMIC_RELEASE);
++      if (countCompletion) {
++        __atomic_fetch_add(&yieldCompletions, 1u, __ATOMIC_RELAXED);
++      }
++    }
++  }
++};
++
++}  // namespace cursor_yield
++}  // namespace pianodpu
++
++#endif  // PIANO_DPU_CURSOR_YIELD_H
+diff --git a/package/PianoDpu/DpuFlip.cpp b/package/PianoDpu/DpuFlip.cpp
+index 9060d73..c3c7dbb 100644
+--- a/package/PianoDpu/DpuFlip.cpp
++++ b/package/PianoDpu/DpuFlip.cpp
+@@ -40,6 +40,7 @@
+ #include <vm/memory_types.h>
+ #include "DpuFlip.h"
+ #include "DpuFlipKernel.h"
++#include "DpuCursorYield.h"
+ #include "../common/PianoIrq.h"
+ 
+ extern "C" task_t kernel_task;
+@@ -581,6 +582,20 @@ volatile bool gServing;            // step 4 ready: requests go to the engine (e
+ volatile bool gPanelPaused;        // under gLock: no flips or watch while timing is stopped
+ pianoirq::Waiter gWatch;           // the watch thread's wake-up: a surface came on the panel
+ IOService *gOwner;
++cursor_yield::CursorYieldCoordinator gCursorYield;
++
++bool dpHoldsCursorPipe(unsigned pipe)
++{
++  return pipe == cursor_yield::kDefaultCursorPipeIndex && !gCursorYield.flipCanUseHwCursor();
++}
++
++void observeCursorYieldLocked()
++{
++  const bool usesCursorPipe = gFlipper.usesPipe(cursor_yield::kDefaultCursorPipeIndex);
++  const bool cleared = (gFlipper.state != flip::State::ready) || !usesCursorPipe;
++  const bool hwCursorActive = (gFlipper.state == flip::State::ready) && usesCursorPipe;
++  gCursorYield.flipObserveCommit(cleared, hwCursorActive, gFlipper.state == flip::State::failed);
++}
+ 
+ void KernelHw::handler(void *context)
+ {
+@@ -736,6 +751,7 @@ void flipPanelBegin()
+   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {
+     IOLockLock(lock);
+     __atomic_store_n(&gPanelPaused, true, __ATOMIC_RELEASE);   // drain the current flip, then reject new ones while the panel worker runs
++    gCursorYield.setPanelOnline(false);
+     gHw.withIntrLock([] {
+       if (gFlipper.vblank.disable() && gHw.mdss && gFlipper.state == flip::State::ready) {
+         gFlipper.intrEn &= ~flip::kVsyncIntf1;
+@@ -753,11 +769,48 @@ void flipPanelEnd(bool paused)
+     IOLockLock(lock);
+     __atomic_store_n(&gPanelPaused, paused, __ATOMIC_RELEASE);
+     if (!paused) gFlipper.invalidateCleanEpochs();
++    gCursorYield.setPanelOnline(!paused);
+     IOLockUnlock(lock);
+     gWatch.kick();
+   }
+ }
+ 
++uint32_t flipRequestCursorYieldForDp(unsigned pipesNeeded, bool cursorSwitchEnabled)
++{
++  bool wake = false;
++  const auto st = gCursorYield.requestForDpPipes(pipesNeeded, cursorSwitchEnabled, wake);
++  if (wake) gWatch.kick();
++  return static_cast<uint32_t>(st);
++}
++
++void flipCommitDpSsppMask(uint32_t liveMask)
++{
++  bool wake = false;
++  gCursorYield.commitDpSsppMask(liveMask, wake);
++  if (wake) gWatch.kick();
++}
++
++void flipReleaseDpSsppMask()
++{
++  bool wake = false;
++  gCursorYield.releaseDpSsppMask(wake);
++  if (wake) gWatch.kick();
++}
++
++uint32_t flipCursorYieldReservedFetch(unsigned pipesNeeded, bool cursorSwitchEnabled, uint32_t cursorActiveBitMask)
++{
++  return gCursorYield.computeReservedFetch(pipesNeeded, cursorSwitchEnabled, cursorActiveBitMask);
++}
++
++void flipCursorYieldTelemetry(uint32_t *requests, uint32_t *completions, uint32_t *reclaims, uint32_t *refusals)
++{
++  const auto tel = gCursorYield.telemetrySnapshot();
++  if (requests) *requests = tel.yieldRequests;
++  if (completions) *completions = tel.yieldCompletions;
++  if (reclaims) *reclaims = tel.reclaimCompletions;
++  if (refusals) *refusals = tel.busyRefusals;
++}
++
+ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result)
+ {
+   const OSSymbol *ours = __atomic_load_n(&gSymbol, __ATOMIC_ACQUIRE);
+@@ -788,6 +841,7 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
+   }
+   const bool before = gFlipper.watching();
+   gFlipper.request(*r, reinterpret_cast<uintptr_t>(handoff) == kPianoDpuFlipProducerComplete);
++  observeCursorYieldLocked();
+   const bool after = gFlipper.watching();
+   if (gFlipper.state != flip::State::ready) __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
+   IOLockUnlock(lock);
+@@ -924,6 +978,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
+   cfg.level = bootArg("piano-dpu-flip", 1);
+   if (cfg.level < 1) cfg.level = 1;
+   if (cfg.level > 4) cfg.level = 4;
++  gCursorYield.reset(cursor_yield::kDefaultCursorPipeIndex, true);
++  cfg.dpHoldsPipe = &dpHoldsCursorPipe;
+   cfg.irq = bootArg("piano-dpu-irq", 1) != 0;
+   cfg.clean = bootArg("piano-dpu-clean", 1);
+   if (cfg.clean > 2) cfg.clean = 2;
+@@ -1007,6 +1063,8 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
+   IOLockLock(lock);
+   const bool ok = gFlipper.ladder(s, m, identity);
+   const bool ready = gFlipper.state == flip::State::ready;
++  if (ready) observeCursorYieldLocked();
++  else gCursorYield.setPanelOnline(false);
+   IOLockUnlock(lock);
+   note("B1b: %llu DPU stores, %llu SMMU stores (all to bank page %#x), %llu refused stores", (unsigned long long)gHw.stores,
+        (unsigned long long)gHw.smmuStores, gHw.bankOff, (unsigned long long)gHw.refusedStores);
+@@ -1027,6 +1085,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
+     const uint32_t seen = gWatch.now();   // before the look: a surface shown after it wakes the wait below
+     IOLockLock(lock);
+     const bool paused = __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE);
++    observeCursorYieldLocked();
+     if (!paused) gFlipper.watch();
+     const bool watching = !paused && gFlipper.watching();
+     const bool failed = gFlipper.state == flip::State::failed;
+diff --git a/package/PianoDpu/DpuFlip.h b/package/PianoDpu/DpuFlip.h
+index 137bd82..5c94071 100644
+--- a/package/PianoDpu/DpuFlip.h
++++ b/package/PianoDpu/DpuFlip.h
+@@ -231,6 +231,7 @@ struct Config {
+   uint32_t detailFlips = 8;   // flips logged one by one
+   uint32_t cadenceS = 0;      // piano-dpu-cadence=S (default 0 off): a "cadence N:" line every S s of flips (DpuCadence.h)
+   uint32_t cleanThreads = 1;  // piano-dpu-clean-threads=N (1..8, default 1): the clean of a flip split over N threads (DpuFlip.cpp)
++  bool (*dpHoldsPipe)(unsigned) = nullptr;
+ };
+ 
+ enum class State : uint8_t { off, ready, failed };
+@@ -383,6 +384,12 @@ class Flipper {
+     for (auto &epoch : cleanEpochs) epoch = {};
+     programmedValid = false;  // timing/power discontinuities also invalidate register assumptions
+   }
++  bool usesPipe(unsigned pipe) const
++  {
++    for (unsigned i = 0; i < path.count; ++i)
++      if (path.pipe[i].pipe == pipe) return true;
++    return false;
++  }
+ 
+   // --------------------------------------------------------------------------------------------- the interrupt enables
+   void writeEn(uint32_t v)
+diff --git a/package/PianoDpu/DpuFlipKernel.h b/package/PianoDpu/DpuFlipKernel.h
+index 64a4da7..cf487ae 100644
+--- a/package/PianoDpu/DpuFlipKernel.h
++++ b/package/PianoDpu/DpuFlipKernel.h
+@@ -34,4 +34,11 @@ uint32_t flipPendingUnderruns(bool clear);   // underruns acknowledged by the in
+ void flipPanelBegin();
+ void flipPanelEnd(bool paused);
+ 
++// Lock-free DP-vs-panel DMA4 cursor yield coordination (DpuCursorYield.h).
++uint32_t flipRequestCursorYieldForDp(unsigned pipesNeeded, bool cursorSwitchEnabled);
++void flipCommitDpSsppMask(uint32_t liveMask);
++void flipReleaseDpSsppMask();
++uint32_t flipCursorYieldReservedFetch(unsigned pipesNeeded, bool cursorSwitchEnabled, uint32_t cursorActiveBitMask);
++void flipCursorYieldTelemetry(uint32_t *requests, uint32_t *completions, uint32_t *reclaims, uint32_t *refusals);
++
+ }  // namespace pianodpu
+diff --git a/package/PianoDpu/tests/dpu_cursor_yield_host.cpp b/package/PianoDpu/tests/dpu_cursor_yield_host.cpp
+new file mode 100644
+index 0000000..f22a00c
+--- /dev/null
++++ b/package/PianoDpu/tests/dpu_cursor_yield_host.cpp
+@@ -0,0 +1,233 @@
++// Host unit tests for DpuCursorYield.h (lock-safe dynamic DMA4 cursor yield & reclaim)
++#include <assert.h>
++#include <stdio.h>
++#include <atomic>
++#include <thread>
++
++#include "DpuCursorYield.h"
++
++#ifdef TEST_PATCHED_DPU
++#include "DpuHw.h"
++#include "DpuFlip.h"
++#endif
++
++namespace {
++
++using namespace pianodpu::cursor_yield;
++
++void testOnePipeKeepsHardwareCursor() {
++  CursorYieldCoordinator c;
++  c.reset(kDefaultCursorPipeIndex, true);
++  c.flipObserveCommit(false, true, false);
++  assert(c.stateSnapshot() == CursorHwState::ActiveOnDma4);
++  assert(c.flipCanUseHwCursor());
++
++  bool wake = false;
++  assert(c.requestForDpPipes(1u, true, wake) == DpAcquireStatus::Ready);
++  assert(!c.isYieldRequested());
++  assert(c.computeReservedFetch(1u, true, kDefaultCursorPipeMask) == kDefaultCursorPipeMask);
++
++  // 1-pipe DP takes DMA5 (bit 9), leaving DMA4 (bit 8) untouched for HW cursor.
++  c.commitDpSsppMask(1u << kDefaultSecondaryDpPipe, wake);
++  assert(!wake);
++  assert(c.flipCanUseHwCursor());
++  c.flipObserveCommit(false, true, false);
++  assert(c.stateSnapshot() == CursorHwState::ActiveOnDma4);
++
++  c.releaseDpSsppMask(wake);
++  assert(wake);
++  assert(c.flipCanUseHwCursor());
++}
++
++void testTwoPipe4k60DynamicYieldAndReclaim() {
++  CursorYieldCoordinator c;
++  c.reset(kDefaultCursorPipeIndex, true);
++  c.flipObserveCommit(false, true, false);
++
++  // 2-pipe 4K60 DP wants DMA4 + DMA5 while HW cursor is active on DMA4.
++  bool wake = false;
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::PendingParkWait);
++  assert(wake);
++  assert(c.isYieldRequested());
++  // Before frame-latch park confirmation, reservedFetch still preserves DMA4 safely.
++  assert(c.computeReservedFetch(2u, true, kDefaultCursorPipeMask) == kDefaultCursorPipeMask);
++
++  // Flip path sees yield request -> refuses new HW cursor commit, sets PendingLatch while frame flushes.
++  assert(!c.flipCanUseHwCursor());
++  assert(c.flipNeedsCursorParkCommit());
++  c.flipObserveCommit(false, true, false);
++  assert(c.stateSnapshot() == CursorHwState::ParkingPendingLatch);
++  assert(c.computeReservedFetch(2u, true, kDefaultCursorPipeMask) == kDefaultCursorPipeMask);
++
++  // One vsync latch passes after panel flip parks DMA4.
++  const uint32_t epochBefore = c.epochSnapshot();
++  c.flipObserveCommit(true, false, false);
++  assert(c.stateSnapshot() == CursorHwState::YieldedParked);
++  assert(c.epochSnapshot() == epochBefore + 1u);
++  assert(!c.flipNeedsCursorParkCommit());
++
++  // DP scanout now sees Ready and reservedFetch == 0 -> grants DMA4 + DMA5 cleanly!
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::Ready);
++  assert(c.computeReservedFetch(2u, true, kDefaultCursorPipeMask) == 0u);
++  c.commitDpSsppMask((1u << kDefaultCursorPipeIndex) | (1u << kDefaultSecondaryDpPipe), wake);
++  assert(!c.flipCanUseHwCursor());
++
++  // Downgrade from 4K60 (2-pipe) -> 1080p60 (1-pipe): yields DMA4 back to HW cursor!
++  assert(c.requestForDpPipes(1u, true, wake) == DpAcquireStatus::Ready);
++  assert(wake);
++  c.commitDpSsppMask(1u << kDefaultSecondaryDpPipe, wake);
++  c.flipObserveCommit(true, false, false);
++  assert(c.stateSnapshot() == CursorHwState::IdleOnDma4);
++  assert(c.flipCanUseHwCursor());
++  c.flipObserveCommit(false, true, false);
++  assert(c.stateSnapshot() == CursorHwState::ActiveOnDma4);
++
++  // Second 4K60 cycle + full unplug reclaim.
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::PendingParkWait);
++  c.flipObserveCommit(true, false, false);
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::Ready);
++  c.commitDpSsppMask((1u << kDefaultCursorPipeIndex) | (1u << kDefaultSecondaryDpPipe), wake);
++  c.releaseDpSsppMask(wake);
++  assert(wake);
++  assert(c.flipCanUseHwCursor());
++  c.flipObserveCommit(false, true, false);
++  assert(c.stateSnapshot() == CursorHwState::ActiveOnDma4);
++
++  const auto tel = c.telemetrySnapshot();
++  assert(tel.yieldRequests >= 2u);
++  assert(tel.yieldCompletions >= 2u);
++  assert(tel.reclaimCompletions >= 2u);
++  assert(tel.busyRefusals >= 2u);
++}
++
++void testQuarantineAndPanelOffSafety() {
++  CursorYieldCoordinator c;
++  c.reset(kDefaultCursorPipeIndex, true);
++  c.flipObserveCommit(false, true, false);
++
++  bool wake = false;
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::PendingParkWait);
++  // v13.19 presentation quarantine triggers -> never stalls DP yield waiting on vsync.
++  c.flipObserveCommit(false, true, true);
++  assert(c.stateSnapshot() == CursorHwState::QuarantineBlocked);
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::Ready);
++  assert(c.computeReservedFetch(2u, true, kDefaultCursorPipeMask) == 0u);
++  assert(c.telemetrySnapshot().quarantineBypasses == 1u);
++
++  // Release + panel sleeps offline -> 2-pipe DP proceeds without waiting for offline panel flip.
++  c.releaseDpSsppMask(wake);
++  c.setPanelOnline(false);
++  assert(c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::Ready);
++}
++
++void testConcurrentFlipAndDpStress() {
++  CursorYieldCoordinator c;
++  c.reset(kDefaultCursorPipeIndex, true);
++  std::atomic<bool> stop{false};
++
++  std::thread flipThread([&]() {
++    bool hwCursor = false;
++    while (!stop.load(std::memory_order_acquire)) {
++      if (c.flipCanUseHwCursor()) {
++        hwCursor = true;
++        c.flipObserveCommit(false, true, false);
++      } else {
++        hwCursor = false;
++        c.flipObserveCommit(true, false, false);
++      }
++      // Hard invariant: never actively drive HW cursor while DP holds cursor pipe.
++      assert(!(hwCursor && c.dpHoldsCursorPipe()));
++    }
++  });
++
++  for (int iter = 0; iter < 1500; ++iter) {
++    bool wake = false;
++    // Wait until YieldedParked cleanly before claiming DMA4 + DMA5.
++    while (c.requestForDpPipes(2u, true, wake) == DpAcquireStatus::PendingParkWait) {
++      std::this_thread::yield();
++    }
++    assert(c.computeReservedFetch(2u, true, kDefaultCursorPipeMask) == 0u);
++    c.commitDpSsppMask((1u << kDefaultCursorPipeIndex) | (1u << kDefaultSecondaryDpPipe), wake);
++    assert(c.dpHoldsCursorPipe());
++    assert(!c.flipCanUseHwCursor());
++
++    // Downgrade to 1-pipe, then disconnect.
++    c.commitDpSsppMask(1u << kDefaultSecondaryDpPipe, wake);
++    assert(c.requestForDpPipes(1u, true, wake) == DpAcquireStatus::Ready);
++    c.releaseDpSsppMask(wake);
++  }
++
++  stop.store(true, std::memory_order_release);
++  flipThread.join();
++  const auto tel = c.telemetrySnapshot();
++  assert(tel.yieldRequests > 0u);
++}
++
++void testArbitratePanelVsExternalBoundedRetry() {
++  CursorYieldCoordinator c;
++  c.reset(kDefaultCursorPipeIndex, true);
++  c.flipObserveCommit(false, true, false);
++
++  bool wake = false;
++  bool swCursor = false;
++  // 1-pipe external DP leaves DMA4 HW cursor active (swCursor == false).
++  assert(c.arbitratePanelVsExternal(ArbitrationMode::kPanelVsExternal, 1u, true, 0u, wake, swCursor) ==
++         DpAcquireStatus::Ready);
++  assert(!swCursor);
++
++  // 2-pipe 4K60 external DP requests yield with bounded retry (zero black flash while pending).
++  for (uint32_t attempt = 0; attempt <= kDefaultMaxParkRetries; ++attempt) {
++    assert(c.arbitratePanelVsExternal(ArbitrationMode::kPanelVsExternal, 2u, true, attempt, wake, swCursor) ==
++           DpAcquireStatus::PendingParkWait);
++    assert(swCursor);
++  }
++  c.flipObserveCommit(true, false, false);
++  assert(c.arbitratePanelVsExternal(ArbitrationMode::kPanelVsExternal, 2u, true, 0u, wake, swCursor) ==
++         DpAcquireStatus::Ready);
++  assert(swCursor);
++
++  // kPanelOnly releases DP claim immediately.
++  assert(c.arbitratePanelVsExternal(ArbitrationMode::kPanelOnly, 0u, true, 0u, wake, swCursor) ==
++         DpAcquireStatus::Ready);
++  assert(!swCursor && !c.isYieldRequested());
++}
++
++}  // namespace
++
++int main() {
++  testOnePipeKeepsHardwareCursor();
++  testTwoPipe4k60DynamicYieldAndReclaim();
++  testQuarantineAndPanelOffSafety();
++  testConcurrentFlipAndDpStress();
++  testArbitratePanelVsExternalBoundedRetry();
++#ifdef TEST_PATCHED_DPU
++  static_assert(kDefaultCursorPipeIndex < pianodpu::kPipeCount &&
++                    pianodpu::kPipes[kDefaultCursorPipeIndex].id == 4u &&
++                    !pianodpu::kPipes[kDefaultCursorPipeIndex].vig,
++                "DpuHw kPipes[8] DMA4 index mismatch");
++  static_assert(kDefaultSecondaryDpPipe < pianodpu::kPipeCount &&
++                    pianodpu::kPipes[kDefaultSecondaryDpPipe].id == 5u &&
++                    !pianodpu::kPipes[kDefaultSecondaryDpPipe].vig,
++                "DpuHw kPipes[9] DMA5 index mismatch");
++  pianodpu::flip::Config cfg{};
++  cfg.dpHoldsPipe = nullptr;
++  assert(cfg.dpHoldsPipe == nullptr);
++
++  CursorYieldCoordinator cy{};
++  cy.reset(kDefaultCursorPipeIndex, true);
++  cy.flipObserveCommit(false, true, false);
++  assert(cy.stateSnapshot() == CursorHwState::ActiveOnDma4);
++  bool wake = false;
++  const uint32_t dma4FetchMask = (1u << pianodpu::kPipes[kDefaultCursorPipeIndex].activeBit);
++  assert(cy.requestForDpPipes(2u, true, wake) == DpAcquireStatus::PendingParkWait && wake);
++  assert(cy.computeReservedFetch(2u, true, dma4FetchMask) == dma4FetchMask);
++  cy.flipObserveCommit(true, false, false);
++  assert(cy.stateSnapshot() == CursorHwState::YieldedParked);
++  assert(cy.requestForDpPipes(2u, true, wake) == DpAcquireStatus::Ready);
++  assert(cy.computeReservedFetch(2u, true, dma4FetchMask) == 0u);
++  printf("test_dpu_cursor_yield_host [PATCHED_DPU]: OK\n");
++#else
++  printf("test_dpu_cursor_yield_host [STANDALONE]: OK\n");
++#endif
++  return 0;
++}
+diff --git a/tooling/k27/build-native-piano-dp.sh b/tooling/k27/build-native-piano-dp.sh
+index 8ca833c..a2ef531 100755
+--- a/tooling/k27/build-native-piano-dp.sh
++++ b/tooling/k27/build-native-piano-dp.sh
+@@ -17,6 +17,10 @@ INC=(-I "$P" -I "$D/package/PianoDpu" -I "$D/package/PianoUsbHost" -I "$D/packag
+ mkdir -p "$O/host-tests"
+ "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "${INC[@]}" "$P/tests/dp_host.cpp" -o "$O/host-tests/dp_host"
+ "$O/host-tests/dp_host" || { echo "Error: PianoDp host tests failed" >&2; exit 1; }
++for t in dp_hdmi_branch_host dp_audio_sdp_host qmp_combo_mux_host; do
++  "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -pthread -Wframe-larger-than=2048 -DTEST_PATCHED_DP=1 "${INC[@]}" "$P/tests/$t.cpp" -o "$O/host-tests/$t"
++  "$O/host-tests/$t" || { echo "Error: PianoDp $t tests failed" >&2; exit 1; }
++done
+ # The portable headers hold no store: no str instruction and no assignment through a volatile pointer (the kext's only MMIO access is
+ # PianoDp.cpp's ldr; it has no store helper at all).
+ if grep -nE '"str|volatile[^;]*\*[^;]*[^=!<>]=[^=]' "$P/DpHw.h" "$P/DpSurvey.h" "$P/DpPort.h" "$P/DpFake.h"; then
+@@ -29,4 +33,4 @@ python3 "$D/tooling/k27/build-native-kext.py" PianoDp "$P/PianoDp.cpp" "$D/tooli
+   --obj "${K27_OBJ:-k27-native-obj}"
+ KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
+ [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "$KERNEL" \
+-  --library-prefix _piano_port_ --library-prefix _piano_adsp_ | cut -c1-200 >&2
++  --library-prefix _piano_port_ --library-prefix _piano_adsp_ --library-prefix _piano_dio4485_ | cut -c1-200 >&2
+diff --git a/tooling/k27/build-native-piano-dpu.sh b/tooling/k27/build-native-piano-dpu.sh
+index 6a5c3a5..41f7498 100755
+--- a/tooling/k27/build-native-piano-dpu.sh
++++ b/tooling/k27/build-native-piano-dpu.sh
+@@ -27,6 +27,8 @@ for t in refresh pcc panel modes mode_switch snapshot clean clock_read; do
+   "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/dpu_${t}_host.cpp" -o "$O/host-tests/dpu_${t}_host"
+   "$O/host-tests/dpu_${t}_host" || { echo "Error: PianoDpu $t host tests failed" >&2; exit 1; }
+ done
++"${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -pthread -Wframe-larger-than=2048 -DTEST_PATCHED_DPU=1 -I "$P" "$P/tests/dpu_cursor_yield_host.cpp" -o "$O/host-tests/dpu_cursor_yield_host"
++"$O/host-tests/dpu_cursor_yield_host" || { echo "Error: PianoDpu cursor_yield host tests failed" >&2; exit 1; }
+ # Bind the optional accessor only when the target IOSurface supplies a unique definition.
+ IOSURFACE_CACHE_MODE=0
+ if python3 -B - "$K/scripts" "${KC_BASE:-$K/out/kc/kc27.bin}" <<'PY'

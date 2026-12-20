@@ -1,0 +1,463 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: piano-macos contributors <piano@local>
+Date: Wed, 9 Dec 2026 20:50:00 +0800
+Subject: [PATCH] macf: surgical Sandbox EPERM filter for CloudKit/HomeKit caches and homed listpids (M3)
+
+Targets Debian k273 xnu-12377 (100% read-only verification):
+  /home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/k273/k27-tree/out/k27/xnu
+
+Problem observed on piano macOS 27.3 (26C5035r):
+- `0040-k27-the-26.5-Sandbox-bring-up-workarounds-go-the-27-.patch` removed global
+  `mac-sandbox-permissive` so Sandbox.kext profiles enforce natively.
+- Under macOS 27.3 Sandbox enforcement, CloudKit/HomeKit daemons fail creating
+  `~/Library/Caches/CloudKit/<matched-dir>/<hash>/FrameworkCaches/CloudKit`
+  (`vg7_step5_health_diag.log:9`, `vg8_homed_wifi.log:99`: Code=4 ENOENT ->
+  Sandbox `file-write-create` EPERM -> NSCocoaErrorDomain Code=513), and
+  `homed` hits `Sandbox: homed(...) deny(1) process-info-listpids`
+  (`vg8_triage_wifi_cam.log:33`).
+
+Design invariants (NO global mac-sandbox-permissive, ZERO boot-arg bytes):
+1. Runtime sysctl `security.mac.piano_ck_sandbox_allow` (`CTLFLAG_RW | CTLFLAG_LOCKED`,
+   default `1`) gates the filter dynamically without consuming kern.bootargs.
+2. Only triggers on `mpc->mpc_name` == `"Sandbox"` as a **pre-filter** BEFORE invoking
+   `Sandbox.kext`'s hook (so `Sandbox.kext` neither returns `EPERM` nor emits
+   per-call `Sandbox: ... deny(1)` telemetry spam); all other MACF policies
+   (AMFI/Quarantine/EndpointSecurity) still execute normally.
+3. In `mac_vnode_check_create()` (and `mac_vnode_check_open()` ONLY when
+   `O_CREAT | FWRITE` is set on regular files): permits ONLY when:
+   - `kauth_cred_getuid(cred) >= 500` (never UID 0 / system daemons < 500),
+   - `proc_best_name(p)` matches the daemon allowlist (`homed`, `willowd`, `suggestd`,
+     `donotdisturbd`, or `MAXCOMLEN=16`-safe `findmydevice-us` / `findmydevice-user-agent`),
+   - parent vnode `dvp` (or `vp` for `O_CREAT | FWRITE` open) resolves via `vn_getpath` with a
+     512-byte stack buffer (zero MAXPATHLEN stack allocation) strictly under
+     `[/System/Volumes/Data]/Users/<single-user-component>/Library/Caches/CloudKit/<matched-dir>/<hash>`,
+     rejecting `..`, symlinks/devices (`VLNK`/`VCHR`/`VBLK`), `/System`, `/Library`,
+     `/private`, `/var`, and non-`/Users/` `/System/Volumes/Data/` prefixes,
+   - target is strictly `"FrameworkCaches"` (VDIR in `<hash>`), `"CloudKit"` (VDIR in
+     `FrameworkCaches`), or regular/dir cache items strictly under `.../FrameworkCaches/CloudKit/`.
+4. In `mac_proc_check_proc_info()`: bypasses the `"Sandbox"` hook BEFORE it runs
+   (eliminating the 15s `Sandbox: homed(...) deny(1) process-info-listpids` fault)
+   ONLY when `callnum == PROC_INFO_CALL_LISTPIDS`, `target == PROC_NULL`,
+   `kauth_cred_getuid(cred) >= 500`, and `proc_best_name(curp)` is `"homed"`.
+
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 280712d..e5fbd24 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -227,6 +227,11 @@ unsigned int    mac_vnode_enforce = 1;
+ SYSCTL_UINT(_security_mac, OID_AUTO, vnode_enforce, SECURITY_MAC_CTLFLAGS,
+     &mac_vnode_enforce, 0, "Enforce MAC policy on vnode operations");
+ 
++int piano_ck_sandbox_allow = 1;
++SYSCTL_INT(_security_mac, OID_AUTO, piano_ck_sandbox_allow,
++    CTLFLAG_RW | CTLFLAG_LOCKED, &piano_ck_sandbox_allow, 0,
++    "Allow CloudKit/HomeKit cache writes and homed listpids when Sandbox returns EPERM");
++
+ /*
+  * mac_policy_list holds the list of policy modules.  Modules with a
+  * handle lower than staticmax are considered "static" and cannot be
+diff --git a/security/mac_internal.h b/security/mac_internal.h
+index f0b46f6..446dfff 100644
+--- a/security/mac_internal.h
++++ b/security/mac_internal.h
+@@ -263,6 +263,7 @@ enum mac_iterate_types {
+  */
+ /* Bring-up (boot-arg mac-amfi-launch-permissive=1): AMFI's launch constraints name macOS launch categories; its denials there are dropped. */
+ extern bool virt_mac_amfi_launch_permissive;
++extern int piano_ck_sandbox_allow;
+ 
+ #define MAC_CHECK(check, args...) do {                                   \
+     error = 0;                                                           \
+diff --git a/security/mac_process.c b/security/mac_process.c
+index f86e54a..44813a0 100644
+--- a/security/mac_process.c
++++ b/security/mac_process.c
+@@ -70,6 +70,9 @@
+ #include <sys/vnode.h>
+ #include <sys/proc.h>
+ #include <sys/proc_internal.h>
++#ifndef PROC_INFO_CALL_LISTPIDS
++#define PROC_INFO_CALL_LISTPIDS 0x1
++#endif
+ #include <sys/kauth.h>
+ #include <sys/imgact.h>
+ #include <sys/reason.h>
+@@ -90,6 +93,29 @@ virt_mac_launch_filter(struct mac_policy_conf *mpc, int error)
+ 	}
+ 	return error;
+ }
++
++static inline bool
++piano_ck_sandbox_should_bypass_proc_info(struct mac_policy_conf *mpc,
++    kauth_cred_t cred, proc_t curp, proc_t target, int callnum)
++{
++	const char *pname;
++
++	if (__improbable(!piano_ck_sandbox_allow)) {
++		return false;
++	}
++	if (callnum != PROC_INFO_CALL_LISTPIDS || target != PROC_NULL) {
++		return false;
++	}
++	if (mpc == NULL || mpc->mpc_name == NULL ||
++	    strcmp(mpc->mpc_name, "Sandbox") != 0) {
++		return false;
++	}
++	if (cred == NOCRED || kauth_cred_getuid(cred) < 500 || curp == PROC_NULL) {
++		return false;
++	}
++	pname = proc_best_name(curp);
++	return pname != NULL && strcmp(pname, "homed") == 0;
++}
+ #include <security/mac_mach_internal.h>
+ 
+ #include <bsd/security/audit/audit.h>
+@@ -717,6 +743,7 @@ mac_proc_check_ledger(proc_t curp, proc_t proc, int ledger_op)
+ int
+ mac_proc_check_proc_info(proc_t curp, proc_t target, int callnum, int flavor)
+ {
++	kauth_cred_t cred;
+ 	int error = 0;
+ 
+ #if SECURITY_MAC_CHECK_ENFORCE
+@@ -729,8 +756,20 @@ mac_proc_check_proc_info(proc_t curp, proc_t target, int callnum, int flavor)
+ 		return 0;
+ 	}
+ 
+-	MAC_CHECK(proc_check_proc_info, current_cached_proc_cred(curp),
+-	    target, callnum, flavor);
++	cred = current_cached_proc_cred(curp);
++	MAC_POLICY_ITERATE({
++		if (mpc->mpc_ops->mpo_proc_check_proc_info != NULL) {
++			if (__improbable(piano_ck_sandbox_should_bypass_proc_info(mpc,
++			    cred, curp, target, callnum))) {
++				continue;
++			}
++			MAC_CHECK_CALL(proc_check_proc_info, mpc);
++			error = mac_error_select(
++			    mpc->mpc_ops->mpo_proc_check_proc_info(cred, target,
++			    callnum, flavor), error);
++			MAC_CHECK_RSLT(proc_check_proc_info, mpc);
++		}
++	});
+ 
+ 	return error;
+ }
+diff --git a/security/mac_vfs.c b/security/mac_vfs.c
+index 8239514..8d2086a 100644
+--- a/security/mac_vfs.c
++++ b/security/mac_vfs.c
+@@ -92,6 +92,266 @@
+ /* convert {R,W,X}_OK values to V{READ,WRITE,EXEC} */
+ #define ACCESS_MODE_TO_VNODE_MASK(m)    (m << 6)
+ 
++static const char *
++piano_ck_sandbox_matched_dir(const char *proc_name)
++{
++	static const struct {
++		const char *proc_name;
++		const char *cloudkit_dir;
++	} kAllow[] = {
++		{ "homed", "com.apple.willowd" },
++		{ "willowd", "com.apple.willowd" },
++		{ "suggestd", "com.apple.suggestd" },
++		{ "donotdisturbd", "com.apple.donotdisturbd" },
++		{ "findmydevice-us", "com.apple.icloud.findmydeviced" },
++		{ "findmydevice-user-agent", "com.apple.icloud.findmydeviced" },
++	};
++	size_t idx;
++
++	if (proc_name == NULL || proc_name[0] == '\0') {
++		return NULL;
++	}
++	for (idx = 0; idx < sizeof(kAllow) / sizeof(kAllow[0]); idx++) {
++		if (strcmp(proc_name, kAllow[idx].proc_name) == 0) {
++			return kAllow[idx].cloudkit_dir;
++		}
++	}
++	return NULL;
++}
++
++static const char *
++piano_ck_sandbox_resolve_daemon(vfs_context_t ctx, kauth_cred_t cred)
++{
++	proc_t p;
++
++	if (ctx == NULL || cred == NOCRED || kauth_cred_getuid(cred) < 500) {
++		return NULL;
++	}
++	p = vfs_context_proc(ctx);
++	if (p == NULL) {
++		return NULL;
++	}
++	return piano_ck_sandbox_matched_dir(proc_best_name(p));
++}
++
++static bool
++piano_ck_is_safe_component(const char *name, size_t len)
++{
++	size_t i;
++
++	if (len == 0 || len > 255) {
++		return false;
++	}
++	if (len == 1 && name[0] == '.') {
++		return false;
++	}
++	if (len == 2 && name[0] == '.' && name[1] == '.') {
++		return false;
++	}
++	for (i = 0; i < len; i++) {
++		if (name[i] == '/' || name[i] == '\0') {
++			return false;
++		}
++	}
++	return true;
++}
++
++static size_t
++piano_ck_seg_len(const char *s)
++{
++	size_t len = 0;
++
++	while (s[len] != '\0' && s[len] != '/') {
++		len++;
++	}
++	return len;
++}
++
++static bool
++piano_ck_path_matches_cache_policy(const char *parent_path,
++    const char *target_name, size_t target_len, const char *matched_dir,
++    bool allow_dir_creation, enum vtype target_vtype)
++{
++	static const char kDataUsersPrefix[] = "/System/Volumes/Data/Users/";
++	static const char kUsersPrefix[] = "/Users/";
++	static const char kCloudKitSubpath[] = "/Library/Caches/CloudKit/";
++	static const char kFrameworkCaches[] = "/FrameworkCaches";
++	static const char kCloudKitLeaf[] = "/CloudKit";
++	static const char kTargetFrameworkCaches[] = "FrameworkCaches";
++	static const char kTargetCloudKit[] = "CloudKit";
++	const char *p;
++	size_t matched_len;
++	size_t seg_len;
++
++	if (parent_path == NULL || target_name == NULL || matched_dir == NULL) {
++		return false;
++	}
++	if (!piano_ck_is_safe_component(target_name, target_len)) {
++		return false;
++	}
++
++	/* Require canonical [/System/Volumes/Data]/Users/<single-user-component>/Library/Caches/CloudKit/<matched_dir>/<hash>... */
++	if (strncmp(parent_path, kDataUsersPrefix,
++	    sizeof(kDataUsersPrefix) - 1) == 0) {
++		p = parent_path + (sizeof(kDataUsersPrefix) - 1);
++	} else if (strncmp(parent_path, kUsersPrefix,
++	    sizeof(kUsersPrefix) - 1) == 0) {
++		p = parent_path + (sizeof(kUsersPrefix) - 1);
++	} else {
++		return false;
++	}
++	seg_len = piano_ck_seg_len(p);
++	if (p[seg_len] != '/' || !piano_ck_is_safe_component(p, seg_len)) {
++		return false;
++	}
++	p += seg_len;
++
++	if (strncmp(p, kCloudKitSubpath, sizeof(kCloudKitSubpath) - 1) != 0) {
++		return false;
++	}
++	p += (sizeof(kCloudKitSubpath) - 1);
++
++	matched_len = strlen(matched_dir);
++	if (strncmp(p, matched_dir, matched_len) != 0 || p[matched_len] != '/') {
++		return false;
++	}
++	p += matched_len + 1;
++
++	/* Next component must be a single <account-hash> directory component. */
++	seg_len = piano_ck_seg_len(p);
++	if (!piano_ck_is_safe_component(p, seg_len)) {
++		return false;
++	}
++	p += seg_len;
++
++	if (*p == '\0') {
++		/* Creating FrameworkCaches directly inside <hash> */
++		if (!allow_dir_creation) {
++			return false;
++		}
++		if (target_vtype != VNON && target_vtype != VDIR) {
++			return false;
++		}
++		return target_len == (sizeof(kTargetFrameworkCaches) - 1) &&
++		    memcmp(target_name, kTargetFrameworkCaches,
++		    sizeof(kTargetFrameworkCaches) - 1) == 0;
++	}
++
++	if (strncmp(p, kFrameworkCaches, sizeof(kFrameworkCaches) - 1) != 0) {
++		return false;
++	}
++	p += (sizeof(kFrameworkCaches) - 1);
++
++	if (*p == '\0') {
++		/* Creating CloudKit directly inside .../FrameworkCaches */
++		if (!allow_dir_creation) {
++			return false;
++		}
++		if (target_vtype != VNON && target_vtype != VDIR) {
++			return false;
++		}
++		return target_len == (sizeof(kTargetCloudKit) - 1) &&
++		    memcmp(target_name, kTargetCloudKit,
++		    sizeof(kTargetCloudKit) - 1) == 0;
++	}
++
++	if (strncmp(p, kCloudKitLeaf, sizeof(kCloudKitLeaf) - 1) != 0) {
++		return false;
++	}
++	p += (sizeof(kCloudKitLeaf) - 1);
++
++	/*
++	 * Parent must be either .../FrameworkCaches/CloudKit or a clean relative
++	 * subdirectory chain beneath it (no empty segments, '.' or '..').
++	 */
++	while (*p != '\0') {
++		if (*p != '/') {
++			return false;
++		}
++		p++;
++		seg_len = piano_ck_seg_len(p);
++		if (!piano_ck_is_safe_component(p, seg_len)) {
++			return false;
++		}
++		p += seg_len;
++	}
++
++	/* Never permit creating symlinks, devices, FIFOs, or sockets. */
++	if (allow_dir_creation) {
++		return target_vtype == VNON || target_vtype == VREG ||
++		    target_vtype == VDIR;
++	}
++	return target_vtype == VREG;
++}
++
++static __attribute__((noinline)) bool
++piano_ck_sandbox_should_allow_create(vfs_context_t ctx, kauth_cred_t cred,
++    struct vnode *dvp, struct componentname *cnp, struct vnode_attr *vap)
++{
++	char pathbuf[512];
++	int pathlen = (int)sizeof(pathbuf);
++	const char *matched_dir;
++	enum vtype target_vtype = VNON;
++
++	matched_dir = piano_ck_sandbox_resolve_daemon(ctx, cred);
++	if (matched_dir == NULL) {
++		return false;
++	}
++	if (dvp == NULLVP || !vnode_isdir(dvp) || cnp == NULL ||
++	    cnp->cn_nameptr == NULL || cnp->cn_namelen <= 0 ||
++	    cnp->cn_namelen > 255 || (cnp->cn_flags & ISDOTDOT) != 0) {
++		return false;
++	}
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_type)) {
++		target_vtype = vap->va_type;
++	}
++	if (vn_getpath(dvp, pathbuf, &pathlen) != 0 || pathlen <= 1 ||
++	    pathlen > (int)sizeof(pathbuf) || pathbuf[pathlen - 1] != '\0') {
++		return false;
++	}
++	return piano_ck_path_matches_cache_policy(pathbuf, cnp->cn_nameptr,
++	    (size_t)cnp->cn_namelen, matched_dir, true, target_vtype);
++}
++
++static __attribute__((noinline)) bool
++piano_ck_sandbox_should_allow_open(vfs_context_t ctx, kauth_cred_t cred,
++    struct vnode *vp, int acc_mode)
++{
++	char pathbuf[512];
++	int pathlen = (int)sizeof(pathbuf);
++	const char *matched_dir;
++	int last_slash = -1;
++	int i;
++
++	if ((acc_mode & (O_CREAT | FWRITE)) == 0) {
++		return false;
++	}
++	matched_dir = piano_ck_sandbox_resolve_daemon(ctx, cred);
++	if (matched_dir == NULL) {
++		return false;
++	}
++	if (vp == NULLVP || !vnode_isreg(vp)) {
++		return false;
++	}
++	if (vn_getpath(vp, pathbuf, &pathlen) != 0 || pathlen <= 1 ||
++	    pathlen > (int)sizeof(pathbuf) || pathbuf[pathlen - 1] != '\0') {
++		return false;
++	}
++	for (i = pathlen - 2; i >= 0; i--) {
++		if (pathbuf[i] == '/') {
++			last_slash = i;
++			break;
++		}
++	}
++	if (last_slash <= 0) {
++		return false;
++	}
++	pathbuf[last_slash] = '\0';
++	return piano_ck_path_matches_cache_policy(pathbuf,
++	    &pathbuf[last_slash + 1],
++	    (size_t)(pathlen - 1 - (last_slash + 1)), matched_dir, false, VREG);
++}
++
+ 
+ /*
+  * Optional tracing of policy operations. Define VFS_TRACE_POLICY_OPS to trace the operations.
+@@ -1043,7 +1303,21 @@ mac_vnode_check_create(vfs_context_t ctx, struct vnode *dvp,
+ 		return 0;
+ 	}
+ 	VFS_KERNEL_DEBUG_START1(33, dvp);
+-	MAC_CHECK(vnode_check_create, cred, dvp, mac_vnode_label(dvp), cnp, vap);
++	error = 0;
++	MAC_POLICY_ITERATE({
++		if (mpc->mpc_ops->mpo_vnode_check_create != NULL) {
++			if (__improbable(piano_ck_sandbox_allow != 0) &&
++			    mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "Sandbox") == 0 &&
++			    piano_ck_sandbox_should_allow_create(ctx, cred, dvp, cnp, vap)) {
++				continue;
++			}
++			MAC_CHECK_CALL(vnode_check_create, mpc);
++			error = mac_error_select(
++			    mpc->mpc_ops->mpo_vnode_check_create(cred, dvp,
++			    mac_vnode_label(dvp), cnp, vap), error);
++			MAC_CHECK_RSLT(vnode_check_create, mpc);
++		}
++	});
+ 	VFS_KERNEL_DEBUG_END1(33, dvp);
+ 	return error;
+ }
+@@ -1670,7 +1944,22 @@ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)
+ 		return 0;
+ 	}
+ 	VFS_KERNEL_DEBUG_START1(52, vp);
+-	MAC_CHECK(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);
++	error = 0;
++	MAC_POLICY_ITERATE({
++		if (mpc->mpc_ops->mpo_vnode_check_open != NULL) {
++			if (__improbable(piano_ck_sandbox_allow != 0 &&
++			    (acc_mode & (O_CREAT | FWRITE)) != 0) &&
++			    mpc->mpc_name != NULL && strcmp(mpc->mpc_name, "Sandbox") == 0 &&
++			    piano_ck_sandbox_should_allow_open(ctx, cred, vp, acc_mode)) {
++				continue;
++			}
++			MAC_CHECK_CALL(vnode_check_open, mpc);
++			error = mac_error_select(
++			    mpc->mpc_ops->mpo_vnode_check_open(cred, vp,
++			    mac_vnode_label(vp), acc_mode), error);
++			MAC_CHECK_RSLT(vnode_check_open, mpc);
++		}
++	});
+ 	VFS_KERNEL_DEBUG_END1(52, vp);
+ 	return error;
+ }

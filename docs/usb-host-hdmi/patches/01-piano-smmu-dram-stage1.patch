@@ -1,0 +1,925 @@
+From 48e5266ee85f23e070865d2e3d1bf5b1dd4b066c Mon Sep 17 00:00:00 2001
+From: piano <piano@local>
+Date: Wed, 9 Dec 2026 17:01:21 +0800
+Subject: [PATCH] 01-piano-smmu-dram-stage1: dynamic Stage-1 DRAM map &
+ Sm8750AppsSmmuGuard
+
+---
+ package/ARMPlatformStandIn/Sm8750SmmuLock.cpp |   6 +
+ package/PianoDwc3/PianoDwc3.cpp               | 112 ++++++++---
+ package/PianoUsbHost/AppleDmaReadback.h       |   8 +-
+ package/PianoUsbHost/PianoUsbHost.cpp         |  73 ++++---
+ package/PianoUsbHost/SmmuIdentity.h           |  15 +-
+ .../PianoUsbHost/tests/dram_stage1_host.cpp   | 148 +++++++++++++++
+ .../PianoUsbHost/tests/smmu_identity_host.cpp |   2 -
+ package/PianoUsbHost/tests/xhcihost_host.cpp  |  17 +-
+ package/include/DramStage1.h                  | 179 ++++++++++++++++++
+ package/include/Sm8750SmmuLock.h              |  40 ++++
+ tooling/k27/build-native-piano-dwc3.sh        |   3 +-
+ tooling/k27/build-native-piano-usbhost.sh     |   6 +-
+ tooling/k27/build-native-standin.sh           |   1 +
+ tooling/k27/kext/PianoDwc3.json               |   1 +
+ tooling/k27/kext/PianoUsbHost.json            |   1 +
+ 15 files changed, 516 insertions(+), 96 deletions(-)
+ create mode 100644 package/ARMPlatformStandIn/Sm8750SmmuLock.cpp
+ create mode 100644 package/PianoUsbHost/tests/dram_stage1_host.cpp
+ create mode 100644 package/include/DramStage1.h
+ create mode 100644 package/include/Sm8750SmmuLock.h
+
+diff --git a/package/ARMPlatformStandIn/Sm8750SmmuLock.cpp b/package/ARMPlatformStandIn/Sm8750SmmuLock.cpp
+new file mode 100644
+index 0000000..9c44499
+--- /dev/null
++++ b/package/ARMPlatformStandIn/Sm8750SmmuLock.cpp
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <stdint.h>
++
++extern "C" {
++volatile uint32_t sm8750_apps_smmu_owner = 0;
++}
+diff --git a/package/PianoDwc3/PianoDwc3.cpp b/package/PianoDwc3/PianoDwc3.cpp
+index 76f9c2c..80fdeba 100644
+--- a/package/PianoDwc3/PianoDwc3.cpp
++++ b/package/PianoDwc3/PianoDwc3.cpp
+@@ -66,6 +66,7 @@
+ #include "PianoUsbHw.h"
+ #include "Dwc3Gadget.h"
+ #include "SmmuStream.h"
++#include <Sm8750SmmuLock.h>
+ #include "ByteRing.h"
+ #include "HidInput.h"
+ #include "HidDescriptors.h"   // package/PianoKeyboard: the keyboard (+ consumer) and pointer report descriptors, shared
+@@ -1324,6 +1325,7 @@ pianousb::DomainOwner gDomain;
+ pianousbhost::IdentityPlan gIdentity;
+ pianousbhost::IdentityTxn gIdentityTx;
+ IOBufferMemoryDescriptor *gIdentityTable;
++smmudram::Map gDram;   // what the table maps: the memory XNU manages
+ uint64_t gIdentityPa;
+ bool gIdentityQuiesced;
+ volatile uint32_t gDomainConfigured, gDomainNet;
+@@ -1355,54 +1357,94 @@ bool identitySetup()
+   while (!(rd32(gDwc.va + dwc3::DSTS) & dwc3::DSTS_DEVCTRLHLT) && waited++ < 1000) IODelay(100);
+   if (!(rd32(gDwc.va + dwc3::DSTS) & dwc3::DSTS_DEVCTRLHLT)) { note("usb-a2b domain: device halt failed; no SMMU writes"); return fail(); }
+   gIdentityQuiesced = true;
+-  gIdentity = planSmmuIdentity(pianohw::kUsbStream, pianohw::kSmmuBytes, smmuRead);
+-  note("usb-a2b domain: owner PianoDwc3 idr %08x/%08x/%08x scr0 %08x slot %u bank %u ASID %u old %08x/%08x",
+-       gIdentity.idr0, gIdentity.idr1, gIdentity.idr2, gIdentity.scr0, gIdentity.slot, gIdentity.bank, gIdentity.asid, gIdentity.smr, gIdentity.s2cr);
+-  if (gIdentity.error) { note("usb-a2b domain: %s", gIdentity.error); return fail(); }
+-  for (unsigned i = 0; i < 12; ++i) note("usb-a2b baseline off %x value %08x", identityWord(gIdentity, i), gIdentity.baseline[i]);
++  smmudram::collectXnu(gDram);
++  const unsigned pages = smmudram::buildTables(gDram, nullptr, 0, ~0u);
++  if (!pages) { note("usb-a2b domain: no stage-1 tables for the memory map (%u runs, overflow %u)", gDram.count, gDram.overflow); return fail(); }
++  const uint32_t bytes = pages * 4096;
+   gIdentityTable = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+-      IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 4096, 0x0000000ffffff000ull);
++      IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), bytes, 0x0000000ffffff000ull);
+   if (!gIdentityTable || gIdentityTable->prepare() != kIOReturnSuccess) return fail();
+   IOByteCount contiguous = 0;
+   gIdentityPa = gIdentityTable->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+   auto *table = static_cast<uint64_t *>(gIdentityTable->getBytesNoCopy());
+-  if (!table || contiguous < 4096 || !identityRange(gIdentityPa, 4096) || (gIdentityPa & 4095)) return fail();
+-  bzero(table, 4096);
+-  identityTable([&](unsigned i, uint64_t d) { table[i] = d; });
+-  for (unsigned off = 0; off < 4096; off += 64) __asm__ volatile("dc civac, %0" :: "r"(reinterpret_cast<uint8_t *>(table) + off) : "memory");
++  if (!table || contiguous < bytes || (gIdentityPa & 4095) || smmudram::buildTables(gDram, table, gIdentityPa, pages) != pages) return fail();
++  for (unsigned off = 0; off < bytes; off += 64) __asm__ volatile("dc civac, %0" :: "r"(reinterpret_cast<uint8_t *>(table) + off) : "memory");
+   dsb();
+   const auto wr = [](uint32_t o, uint32_t v) { wr32(gSmmu.va + o, v); dsb(); };
+-  const uint64_t start = nowNs();
+-  const char *failure = applySmmuIdentity(gIdentity, pianohw::kUsbStream, gIdentityPa, smmuRead, wr,
+-      [start] { return nowNs() - start >= 100000000ull; }, gIdentityTx, identityAudit);
++  bool lockTimedOut = false, verified = false, safe = false;
++  const char *failure = nullptr;
++  uint64_t start = 0, elapsedUs = 0;
++  uint32_t fsr = 0;
++  {
++    Sm8750AppsSmmuGuard smmuGuard(0x55534231u);
++    if (!smmuGuard.held) {
++      lockTimedOut = true;
++    } else {
++      gIdentity = planSmmuIdentity(pianohw::kUsbStream, pianohw::kSmmuBytes, smmuRead);
++      if (!gIdentity.error) {
++        start = nowNs();
++        failure = applySmmuIdentity(gIdentity, pianohw::kUsbStream, gIdentityPa, smmuRead, wr,
++            [start] { return nowNs() - start >= 100000000ull; }, gIdentityTx, identityAudit);
++        elapsedUs = (nowNs() - start) / 1000;
++        if (failure) {
++          const uint64_t end = nowNs() + 100000000ull;
++          safe = unwindSmmuIdentity(gIdentity, smmuRead, wr, [end] { return nowNs() >= end; }, gIdentityTx);
++        } else {
++          fsr = smmuRead(gIdentity.cb() + kCbFsr);
++          gDomain.finish(true, false);
++          verified = identityVerify();
++          if (!verified) {
++            const uint64_t end = nowNs() + 100000000ull;
++            safe = unwindSmmuIdentity(gIdentity, smmuRead, wr, [end] { return nowNs() >= end; }, gIdentityTx);
++          }
++        }
++      }
++    }
++  }
++  if (lockTimedOut) { note("usb-a2b domain: apps SMMU lock timeout"); return fail(); }
++  note("usb-a2b domain: owner PianoDwc3 idr %08x/%08x/%08x scr0 %08x slot %u bank %u ASID %u old %08x/%08x",
++       gIdentity.idr0, gIdentity.idr1, gIdentity.idr2, gIdentity.scr0, gIdentity.slot, gIdentity.bank, gIdentity.asid, gIdentity.smr, gIdentity.s2cr);
++  if (gIdentity.error) { note("usb-a2b domain: %s", gIdentity.error); return fail(); }
++  for (unsigned i = 0; i < 12; ++i) note("usb-a2b baseline off %x value %08x", identityWord(gIdentity, i), gIdentity.baseline[i]);
+   if (failure) {
+-    const uint64_t end = nowNs() + 100000000ull;
+-    const bool safe = unwindSmmuIdentity(gIdentity, smmuRead, wr, [end] { return nowNs() >= end; }, gIdentityTx);
+     note("usb-a2b domain FAILED: %s unwind %u DMA pinned %u", failure, safe, gIdentityTx.held);
+     // Retain even an unused table until reboot: no DMA-after-free on uncertain teardown.
+     return fail();
+   }
+-  gDomain.finish(true, false);
+-  const uint32_t fsr = smmuRead(gIdentity.cb() + kCbFsr);
+-  note("usb-a2b domain READY owner PianoDwc3 table %#llx ASID %u PASize 36 sync-us %llu fsr %08x fault_bits %08x",
+-       gIdentityPa, gIdentity.asid, (nowNs() - start) / 1000, fsr, fsr & kFsrFaults);
+-  if (identityVerify()) return true;
+-  const uint64_t end = nowNs() + 100000000ull;
+-  const bool safe = unwindSmmuIdentity(gIdentity, smmuRead, wr, [end] { return nowNs() >= end; }, gIdentityTx);
++  note("usb-a2b domain READY owner PianoDwc3 table %#llx pages %u mapped-mib %llu runs %u ASID %u PASize 36 sync-us %llu fsr %08x fault_bits %08x",
++       gIdentityPa, pages, gDram.bytes() >> 20, gDram.count, gIdentity.asid, elapsedUs, fsr, fsr & kFsrFaults);
++  if (verified) return true;
+   note("usb-a2b domain post-commit validation failed unwind %u", safe);
+   return fail();
+ }
+ 
+ bool smmuSetup()
+ {
+-  const SmmuPlan p = probeSmmu();
++  if (!mapRegion(gSmmu, pianohw::kSmmu, pianohw::kSmmuBytes)) { note("SMMU stream %#x: cannot map the SMMU", pianohw::kUsbStream); return false; }
++  SmmuPlan p;
++  const char *failure = nullptr;
++  uint32_t smr = 0, s2cr = 0;
++  {
++    Sm8750AppsSmmuGuard smmuGuard(0x55534230u);
++    if (!smmuGuard.held) { p.error = "apps SMMU lock timeout"; }
++    else {
++      p = planSmmuStream(pianohw::kUsbStream, pianohw::kSmmuBytes, smmuRead);
++      if (!p.error) {
++        const uint64_t deadline = nowNs() + 100000000ull;
++        failure = applySmmuStream(p, pianohw::kUsbStream, smmuRead,
++                                  [](uint32_t off, uint32_t v) { wr32(gSmmu.va + off, v); dsb(); },
++                                  [deadline] { return nowNs() >= deadline; });
++        smr = smmuRead(0x800 + 4 * p.slot);
++        s2cr = smmuRead(0xc00 + 4 * p.slot);
++      }
++    }
++  }
++  note("SMMU stream %#x: groups %u banks %u pages %u; %s slot %u (smr %08x s2cr %08x; bank sctlr %08x cbar %08x cba2r %08x) -> %s bank %u%s%s",
++       pianohw::kUsbStream, p.groups, p.banks, p.pages, p.reuse ? "existing entry" : "free", p.slot, p.smr, p.s2cr, p.sctlr, p.cbar, p.cba2r,
++       p.keep ? "keep" : "bypass", p.bank, p.error ? ": " : "", p.error ? p.error : "");
+   if (p.error) return false;
+-  const uint64_t deadline = nowNs() + 100000000ull;
+-  const char *failure = applySmmuStream(p, pianohw::kUsbStream, smmuRead,
+-                                        [](uint32_t off, uint32_t v) { wr32(gSmmu.va + off, v); dsb(); },
+-                                        [deadline] { return nowNs() >= deadline; });
+   note("SMMU stream %#x: %s (slot %u: smr %08x s2cr %08x)", pianohw::kUsbStream, failure ? failure : p.keep ? "left as it was" : "bypass set",
+-       p.slot, smmuRead(0x800 + 4 * p.slot), smmuRead(0xc00 + 4 * p.slot));
++       p.slot, smr, s2cr);
+   return failure == nullptr;
+ }
+ 
+@@ -1490,7 +1532,7 @@ bool dmaAlloc()
+   gDmaPa = gDma->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+   uint8_t *cached = static_cast<uint8_t *>(gDma->getBytesNoCopy());
+   if (!gDmaPa || (gDmaPa & 0xfff) || contiguous < Layout::kBytes || !cached) return false;
+-  if (gArgs.smmu == 2 && (!identityVerify() || !pianousbhost::identityRange(gDmaPa, Layout::kBytes))) return false;
++  if (gArgs.smmu == 2 && (!identityVerify() || !gDram.covers(gDmaPa, Layout::kBytes))) return false;
+   bzero(cached, Layout::kBytes);
+   // The core reaches this memory without cache coherence (SMMU bypass): the CPU uses a second, non-cacheable mapping only,
+   // after the cacheable one is cleaned and dropped from the caches.
+@@ -2182,6 +2224,18 @@ void handoffPark()
+       note("hand-off: reclaim %u: the core is back from PianoUsbHost: the takeover again", gHandoffReclaims);
+       gCoreClocked = true;
+       gWatch.disarm();   // the controller has two users now: no cold start behind PianoUsbHost's back
++      if (gArgs.smmu == 2 && gDomain.borrow()) {
++        // A DMA fault while the controller was lent: reported and cleared as Linux's arm_smmu_context_fault does
++        // (drivers/iommu/arm/arm-smmu/arm-smmu.c), so the domain verifies again for the device role.
++        using namespace pianousbhost;
++        const uint32_t cb = gIdentity.cb(), fsr = smmuRead(cb + kCbFsr);
++        if (fsr & kFsrFaults) {
++          note("hand-off: reclaim %u: SMMU context fault during the loan: FSR %08x FAR %08x%08x FSYNR0 %08x (cleared)", gHandoffReclaims,
++               fsr, smmuRead(cb + kCbFar + 4), smmuRead(cb + kCbFar), smmuRead(cb + kCbFsynr0));
++          wr32(gSmmu.va + cb + kCbFsr, fsr & kFsrFaults);
++          dsb();
++        }
++      }
+       if ((gArgs.smmu != 2 || identityVerify()) && takeover(false)) {
+         gRunning = true;
+         handoffSet(kHoDevice);
+diff --git a/package/PianoUsbHost/AppleDmaReadback.h b/package/PianoUsbHost/AppleDmaReadback.h
+index 96e6fd9..545ecec 100644
+--- a/package/PianoUsbHost/AppleDmaReadback.h
++++ b/package/PianoUsbHost/AppleDmaReadback.h
+@@ -10,11 +10,11 @@
+ namespace pianousbhost {
+ struct AppleDmaReadback {
+   uint64_t dcbaap, crcr, erstba, erdp;
+-  const char *failure() const
++  const char *failure(const smmudram::Map &mapped) const
+   {
+-    if (!identityRange(dcbaap & ~0x3full, 64)) return "apple-dma-dcbaap";
+-    if (!identityRange(erstba & ~0x3full, 16)) return "apple-dma-erstba";
+-    if (!identityRange(erdp & ~0xfull, 16)) return "apple-dma-erdp";
++    if (!mapped.covers(dcbaap & ~0x3full, 64)) return "apple-dma-dcbaap";
++    if (!mapped.covers(erstba & ~0x3full, 16)) return "apple-dma-erstba";
++    if (!mapped.covers(erdp & ~0xfull, 16)) return "apple-dma-erdp";
+     return nullptr;
+   }
+ };
+diff --git a/package/PianoUsbHost/PianoUsbHost.cpp b/package/PianoUsbHost/PianoUsbHost.cpp
+index cc072c6..ed1b97e 100644
+--- a/package/PianoUsbHost/PianoUsbHost.cpp
++++ b/package/PianoUsbHost/PianoUsbHost.cpp
+@@ -69,6 +69,7 @@
+ #include "UsbHostSurvey.h"
+ #include "XhciHost.h"
+ #include "SmmuIdentity.h"
++#include <Sm8750SmmuLock.h>
+ #include "AppleDmaReadback.h"
+ #include "SmmuStream.h"
+ #include "ChargerPmic.h"
+@@ -499,6 +500,7 @@ struct Dma {
+   bool below4g;
+ };
+ Dma gDma;
++smmudram::Map gDram;   // what PianoDwc3's stage-1 table for stream 0x40 maps (DramStage1.h): the memory XNU manages
+ 
+ void cleanToPoc(const void *start, size_t length)
+ {
+@@ -511,7 +513,7 @@ void cleanToPoc(const void *start, size_t length)
+ 
+ bool dmaAlloc(uint32_t bytes)
+ {
+-  if (gDma.va) return gDma.bytes >= bytes && (gArgs.smmu != 2 || identityRange(gDma.bus, gDma.bytes));
++  if (gDma.va) return gDma.bytes >= bytes && (gArgs.smmu != 2 || gDram.covers(gDma.bus, gDma.bytes));
+   const uint64_t masks[2] = {0x00000000ffff0000ull, 0x0000000fffff0000ull};
+   for (unsigned i = 0; i < 2 && !gDma.va; ++i) {
+     IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+@@ -524,7 +526,7 @@ bool dmaAlloc(uint32_t bytes)
+     IOByteCount contiguous = 0;
+     const uint64_t pa = b->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
+     uint8_t *cached = static_cast<uint8_t *>(b->getBytesNoCopy());
+-    if (!pa || (pa & (kRegionAlign - 1)) || contiguous < bytes || !cached || (gArgs.smmu == 2 && !identityRange(pa, bytes))) {
++    if (!pa || (pa & (kRegionAlign - 1)) || contiguous < bytes || !cached || (gArgs.smmu == 2 && !gDram.covers(pa, bytes))) {
+       b->complete();
+       b->release();
+       continue;
+@@ -565,11 +567,10 @@ struct KernelHal {
+ };
+ KernelHal gHal;
+ 
+-// The SMMU stream 0x40: 1 a bypass bank (PianoDwc3's SmmuStream.h: fine for our non-cacheable rings), 2 an identity-mapped stage 1
+-// bank, write-back (SmmuIdentity.h: coherent, for Apple's xHCI). In start(), on the matching thread, as PianoDwc3 does (the
+-// stream-match registers are not touched later from another thread).
++// The SMMU stream 0x40: 1 a bypass bank (PianoDwc3's SmmuStream.h: fine for our non-cacheable rings), 2 the identity-mapped stage 1
++// bank, write-back (SmmuIdentity.h: coherent, for Apple's xHCI), which only PianoDwc3 sets up (piano-usb=2): here it is borrowed.
++// In start(), on the matching thread, as PianoDwc3 does (the stream-match registers are not touched later from another thread).
+ Region gSmmu;
+-IOBufferMemoryDescriptor *gSmmuTable;
+ uint32_t smmuRd(uint32_t off) { return rd32(gSmmu.va + off); }
+ void smmuWr(uint32_t off, uint32_t v)
+ {
+@@ -579,45 +580,36 @@ void smmuWr(uint32_t off, uint32_t v)
+ bool smmuSetup(uint32_t mode)
+ {
+   using namespace pianohw;
++  if (mode != 1) {
++    note("smmu: stream %#x: the stage-1 domain is PianoDwc3's (piano-usb=2): left alone", kUsbStream);
++    return false;
++  }
+   if (!mapRegion(gSmmu, kSmmu, kSmmuBytes)) {
+     note("smmu: the apps SMMU does not map: stream %#x left alone", kUsbStream);
+     return false;
+   }
+-  const uint64_t deadline = nowMs() + 100;
+-  const auto expired = [deadline] { return nowMs() >= deadline; };
+-  if (mode == 1) {
+-    const pianousb::SmmuPlan p = pianousb::planSmmuStream(kUsbStream, kSmmuBytes, smmuRd);
+-    const char *failure = pianousb::applySmmuStream(p, kUsbStream, smmuRd, smmuWr, expired);
+-    note("smmu: stream %#x: %s (groups %u banks %u; slot %u bank %u%s; smr %08x s2cr %08x)", kUsbStream,
+-         failure ? failure : p.keep ? "kept: it already bypasses" : "through a bypass bank (non-coherent: our rings are non-cacheable)",
+-         p.groups, p.banks, p.slot, p.bank, p.reuse ? ", the existing entry" : "", p.slot < 128 ? smmuRd(0x800 + 4 * p.slot) : 0,
+-         p.slot < 128 ? smmuRd(0xc00 + 4 * p.slot) : 0);
+-    return failure == nullptr;
+-  }
+-  gSmmuTable = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+-      kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 4096, 0x0000000ffffff000ull);
+-  if (!gSmmuTable || gSmmuTable->prepare() != kIOReturnSuccess) {
+-    note("smmu: no page for the identity table: stream %#x left alone", kUsbStream);
++  bool lockHeld = false;
++  pianousb::SmmuPlan p;
++  const char *failure = nullptr;
++  uint32_t smr = 0, s2cr = 0;
++  {
++    Sm8750AppsSmmuGuard guard(0x55484231u);
++    lockHeld = guard.held;
++    if (lockHeld) {
++      const uint64_t deadline = nowMs() + 100;
++      const auto expired = [deadline] { return nowMs() >= deadline; };
++      p = pianousb::planSmmuStream(kUsbStream, kSmmuBytes, smmuRd);
++      failure = pianousb::applySmmuStream(p, kUsbStream, smmuRd, smmuWr, expired);
++      if (p.slot < 128) { smr = smmuRd(0x800 + 4 * p.slot); s2cr = smmuRd(0xc00 + 4 * p.slot); }
++    }
++  }
++  if (!lockHeld) {
++    note("smmu: stream %#x: apps SMMU lock timeout", kUsbStream);
+     return false;
+   }
+-  uint64_t *table = static_cast<uint64_t *>(gSmmuTable->getBytesNoCopy());
+-  const uint64_t tablePa = gSmmuTable->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+-  bzero(table, 4096);
+-  identityTable([table](unsigned i, uint64_t d) { table[i] = d; });
+-  cleanToPoc(table, 4096);
+-  const IdentityPlan p = planSmmuIdentity(kUsbStream, kSmmuBytes, smmuRd);
+-  IdentityTxn tx;
+-  const char *failure = applySmmuIdentity(p, kUsbStream, tablePa, smmuRd, smmuWr, expired, tx,
+-      [](uint32_t o, uint32_t w, uint32_t g, uint32_t m) { note("usb-a2b S1 off %x want %08x got %08x mask %08x", o, w, g, m); });
+-  if (failure && tx.bank) {
+-    const uint64_t end = nowMs() + 100;
+-    note("usb-a2b standalone unwind %u", unwindSmmuIdentity(p, smmuRd, smmuWr, [end] { return nowMs() >= end; }, tx));
+-  }
+-  const uint32_t cb = (p.pages + p.bank) * 4096;
+-  note("smmu: stream %#x: %s (groups %u banks %u; slot %u bank %u%s; table %#llx; sctlr %08x fsr %08x)", kUsbStream,
+-       failure ? failure : "identity map of DRAM from 2 GiB, write-back inner shareable (coherent)", p.groups, p.banks, p.slot, p.bank,
+-       p.reuse ? ", the existing entry redirected" : "", (unsigned long long)tablePa, p.bank < 128 ? smmuRd(cb + kCbSctlr) : 0,
+-       p.bank < 128 ? smmuRd(cb + kCbFsr) : 0);
++  note("smmu: stream %#x: %s (groups %u banks %u; slot %u bank %u%s; smr %08x s2cr %08x)", kUsbStream,
++       failure ? failure : p.keep ? "kept: it already bypasses" : "through a bypass bank (non-coherent: our rings are non-cacheable)",
++       p.groups, p.banks, p.slot, p.bank, p.reuse ? ", the existing entry" : "", smr, s2cr);
+   return failure == nullptr;
+ }
+ 
+@@ -1632,7 +1624,7 @@ bool liveUp(LiveHost &h)
+       return false;
+     }
+     const AppleDmaReadback dma = appleDmaReadback(gHal, h.x);
+-    const char *dmaFailure = dma.failure();
++    const char *dmaFailure = dma.failure(gDram);
+     note("usb-a2d Apple DMA readable-covered %u DCBAAP %#llx ERSTBA %#llx ERDP %#llx CRCR-raw %#llx (pointer read-as-zero; not an address) [PianoUsbDmaReadbackA2d]",
+          !dmaFailure, (unsigned long long)dma.dcbaap, (unsigned long long)dma.erstba, (unsigned long long)dma.erdp, (unsigned long long)dma.crcr);
+     if (dmaFailure) {
+@@ -2143,6 +2135,7 @@ bool PianoUsbHost::start(IOService *provider)
+       note("smmu: stream %#x left as the firmware left it (piano-usbhost-smmu=0)", pianohw::kUsbStream);
+     }
+   }
++  if (gArgs.smmu == 2) smmudram::collectXnu(gDram);
+   setProperty("piano-usbhost", gArgs.level, 32);
+   thread_t t = nullptr;
+   if (kernel_thread_start(&PianoUsbHost::thread, this, &t) != KERN_SUCCESS) {
+diff --git a/package/PianoUsbHost/SmmuIdentity.h b/package/PianoUsbHost/SmmuIdentity.h
+index 7e81494..6e670fe 100644
+--- a/package/PianoUsbHost/SmmuIdentity.h
++++ b/package/PianoUsbHost/SmmuIdentity.h
+@@ -4,24 +4,19 @@
+ // VideoSmmu.h (the apps SMMU's observed ASIDPNE/TBI and legal-release contract).
+ // One owner configures it with DWC3 halted; borrowers only verify it. Tables stay
+ // pinned across gadget/host loans. No restoration of unsupported reset CBAR words.
++// The table maps only the memory XNU manages (DramStage1.h): a stray DMA address takes a context
++// fault instead of reaching a firmware carveout.
+ #pragma once
+ #include <stdint.h>
++#include "../include/DramStage1.h"
+ 
+ namespace pianousbhost {
+ constexpr uint32_t kCbSctlr=0, kCbTcr2=0x10, kCbTtbr0=0x20, kCbTtbr1=0x28, kCbTcr=0x30,
+-  kCbContextIdr=0x34, kCbMair0=0x38, kCbMair1=0x3c, kCbFsr=0x58,
++  kCbContextIdr=0x34, kCbMair0=0x38, kCbMair1=0x3c, kCbFsr=0x58, kCbFar=0x60, kCbFsynr0=0x68,
+   kCbTlbiAll=0x618, kCbTlbSync=0x7f0, kCbTlbStatus=0x7f4;
+ constexpr uint32_t kSctlrIdentity=0x1027, kSctlrRequired=0x27, kCbarStage1=0x1f300,
+   kTcr2Identity=0x38001, kTcr2Fields=0x3801f, kTcrIdentity=0x80351c,
+   kFsrFaults=0xc00001fe, kS2crFields=0x300ff;
+-constexpr unsigned kIdentityEntries=64, kIdentityFirstGiB=2;
+-constexpr uint64_t identityBlock(uint64_t gib) { return gib<<30 | 0x741ull; }
+-constexpr bool identityRange(uint64_t pa, uint64_t bytes) {
+-  return bytes && pa >= (2ull<<30) && pa < (1ull<<36) && bytes <= (1ull<<36)-pa;
+-}
+-template<class Put> void identityTable(Put put) {
+-  for(unsigned i=0;i<kIdentityEntries;++i) put(i,i>=kIdentityFirstGiB?identityBlock(i):0);
+-}
+ struct IdentityPlan {
+   unsigned groups=0,banks=0,pages=0,slot=~0u,bank=~0u,asid=0;
+   uint16_t stream=0;
+@@ -116,7 +111,7 @@ template<class Read,class Write,class Expired,class Audit>
+ const char *applySmmuIdentity(const IdentityPlan &p,uint16_t stream,uint64_t table,Read rd,Write wr,Expired expired,IdentityTxn &tx,Audit audit) {
+   if(p.error)return p.error;
+   if(stream!=p.stream)return "stream ID differs from plan";
+-  if((table&4095)||!identityRange(table,4096))return "table outside identity DMA window";
++  if((table&4095)||table>=smmudram::kInputLimit)return "table outside the 36-bit window";
+   if(rd(0)!=p.scr0||rd(0x20)!=p.idr0||rd(0x24)!=p.idr1||rd(0x28)!=p.idr2||rd(0x800+4*p.slot)!=p.smr||rd(0xc00+4*p.slot)!=p.s2cr)
+     return "geometry or route changed since plan";
+   for(unsigned i=0;i<12;++i)if(rd(identityWord(p,i))!=p.baseline[i])return "bank changed since plan";
+diff --git a/package/PianoUsbHost/tests/dram_stage1_host.cpp b/package/PianoUsbHost/tests/dram_stage1_host.cpp
+new file mode 100644
+index 0000000..28ffebb
+--- /dev/null
++++ b/package/PianoUsbHost/tests/dram_stage1_host.cpp
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Host tests for Option A DramStage1.h: collect(), collectValidSpan() over piano's 0x8c0000000..0xe00000000 (21 GiB) physical window
++// with carveouts, < kInputLimit clamping, and VMSAv8-64 stage-1 page table build/walk verification.
++#include "DramStage1.h"
++#include <algorithm>
++#include <cassert>
++#include <cstdio>
++#include <memory>
++#include <vector>
++
++using namespace smmudram;
++
++struct Range { uint64_t base, end; };
++
++static uint64_t walk(const std::vector<uint64_t> &pages, uint64_t pa0, uint64_t iova)
++{
++  auto entry = [&](uint64_t table, uint64_t index) { return pages[(table - pa0) / 8 + index]; };
++  uint64_t d = entry(pa0, iova >> 30);
++  if ((d & 3) == 1) return (d & ~0xfffull) | (iova & (kL1Block - 1));
++  if ((d & 3) != 3) return ~0ull;
++  d = entry(d & ~0xfffull, (iova >> 21) & 511);
++  if ((d & 3) == 1) return (d & ~0xfffull) | (iova & (kL2Block - 1));
++  if ((d & 3) != 3) return ~0ull;
++  d = entry(d & ~0xfffull, (iova >> 12) & 511);
++  return (d & 3) == 3 ? (d & ~0xfffull) | (iova & (kPage - 1)) : ~0ull;
++}
++
++static void testCollectModel()
++{
++  static const std::vector<Range> granted = {
++    {0x81960000, 0x81a00000}, {0x81a40000, 0x81c00000}, {0x81cf4000, 0x81d00000}, {0x82460000, 0x824a0000},
++    {0x84800000, 0x84a00000}, {0x89d80000, 0x8ba00000}, {0x9b09c000, 0x9b0a0000}, {0x9eb80000, 0x9ec00000},
++    {0xa3e80000, 0xb8000000}, {0xb81c0000, 0xbd930000}, {0xbe360000, 0xd4e23000}, {0xd5100000, 0xd8000000},
++    {0xe3720000, 0xf3800000}, {0xfc800000, 0xff800000}, {0x880000000, 0x8af6fd000}, {0x8b0000000, 0x8b5500000},
++    {0x8c0000000, 0xc00000000}
++  };
++  static const std::vector<Range> reserved = {{0xfc800000, 0xff300000}, {0xafff00000, 0xb00000000}};
++
++  const uint64_t base = 0x880000000, end = 0xc00000000;
++  std::vector<Range> holes;
++  for (size_t i = 15; i < granted.size(); ++i) holes.push_back({granted[i - 1].end, granted[i].base});
++  holes.push_back(reserved[1]);
++  std::sort(holes.begin(), holes.end(), [](Range a, Range b) { return a.base < b.base; });
++  auto excluded = [&](uint64_t pa, uint64_t *b, uint64_t *e) {
++    for (const Range &h : holes) if (pa < h.end) { *b = h.base; *e = h.end; return true; }
++    return false;
++  };
++  auto outside = [](unsigned i, uint64_t *b, uint64_t *e) { *b = 0x81000000; *e = 0x100000000; return i == 0; };
++  auto valid = [](uint64_t pa) {
++    for (const Range &r : reserved) if (pa >= r.base && pa < r.end) return false;
++    for (const Range &r : granted) if (pa >= r.base && pa < r.end) return true;
++    return false;
++  };
++  auto m = std::make_unique<Map>();
++  collect(*m, base, end - base, excluded, outside, valid);
++  assert(!m->overflow);
++  uint64_t want = 0;
++  for (const Range &r : granted) want += r.end - r.base;
++  for (const Range &r : reserved) want -= r.end - r.base;
++  assert(m->bytes() == want);
++
++  const unsigned n = buildTables(*m, nullptr, 0, ~0u);
++  const uint64_t pa0 = 0x8d0000000;
++  std::vector<uint64_t> pages(512 * n, ~0ull);
++  assert(n && buildTables(*m, pages.data(), pa0, n) == n && buildTables(*m, pages.data(), pa0, n - 1) == 0);
++  for (const Range &r : granted)
++    for (uint64_t pa = r.base; pa < r.end; pa += kPage) assert(walk(pages, pa0, pa) == (valid(pa) ? pa : ~0ull));
++  for (uint64_t pa : {0x0ull, 0x0a600000ull, 0x80000000ull, 0x81a00000ull, 0xafffa0000ull, 0x8af700000ull, 0xbffffffffull + 1,
++                      0xfffffffffull})
++    assert(walk(pages, pa0, pa) == ~0ull);
++  assert(pages[0x8c0000000 >> 30] == (0x8c0000000 | kBlockDesc));
++}
++
++static void testPiano21GiBValidSpan()
++{
++  // piano physical DRAM span: 0x8c0000000..0xe00000000 (21 GiB), plus carveout holes & >kInputLimit clamp test.
++  constexpr uint64_t kBase = 0x8c0000000ull;   // 35 GiB
++  constexpr uint64_t kEnd  = 0xe00000000ull;   // 56 GiB (21 GiB total)
++  static const Range carveouts[] = {
++    {0x9c0000000ull, 0x9c0204000ull},   // 2 MiB + 16 KiB carveout splitting a 1 GiB L1 and 2 MiB L2
++    {0xbfff00000ull, 0xc00000000ull},   // 1 MiB ramoops-like carveout at boundary
++    {0xd40000000ull, 0xd40001000ull},   // single 4 KiB page hole
++  };
++  auto m = std::make_unique<Map>();
++  // Verify < kInputLimit clamping when span crosses 64 GiB.
++  collectValidSpan(*m, 0xf80000000ull, 0x200000000ull, [](uint64_t) { return true; });
++  assert(!m->overflow && m->count == 1 && m->runs[0].base == 0xf80000000ull && m->runs[0].end == kInputLimit);
++  assert(!m->covers(kInputLimit, kPage));
++
++  // Verify exact 21 GiB window with carveouts using collectValidSpan.
++  collectValidSpan(*m, kBase, kEnd - kBase, [](uint64_t pa) {
++    for (const Range &h : carveouts)
++      if (pa >= h.base && pa < h.end) return false;
++    return true;
++  });
++  assert(!m->overflow && m->count == 4);
++  uint64_t expectedBytes = kEnd - kBase;
++  for (const Range &h : carveouts) expectedBytes -= (h.end - h.base);
++  assert(m->bytes() == expectedBytes);
++  assert(!m->covers(0x9c0000000ull, kPage));
++  assert(!m->covers(0x9c0203000ull, kPage));
++  assert(m->covers(0x9c0204000ull, kPage));
++  assert(!m->covers(0xbfff00000ull, kPage));
++  assert(!m->covers(0xd40000000ull, kPage));
++  assert(m->covers(0xd40001000ull, kPage));
++
++  const unsigned n = buildTables(*m, nullptr, 0, ~0u);
++  const uint64_t pa0 = 0x8c0000000ull;
++  std::vector<uint64_t> pages(512 * n, ~0ull);
++  assert(n && buildTables(*m, pages.data(), pa0, n) == n);
++  // Spot-check untouched 1 GiB blocks (0x8c0000000, 0xa00000000) and carved regions.
++  assert(pages[0x8c0000000 >> 30] == (0x8c0000000 | kBlockDesc));
++  assert(pages[0xa00000000 >> 30] == (0xa00000000 | kBlockDesc));
++  for (const uint64_t good : {0x8c0000000ull, 0x9bffff000ull, 0x9c0204000ull, 0xbfefff000ull, 0xc00000000ull, 0xd3ffff000ull,
++                              0xd40001000ull, 0xdfffff000ull})
++    assert(walk(pages, pa0, good) == good);
++  static const uint64_t bads[] = {0x0ull, 0x0a600000ull, 0x80000000ull, 0x8bffff000ull, 0x9c0000000ull, 0x9c0200000ull,
++                                  0x9c0203000ull, 0xbfff00000ull, 0xbfffff000ull, 0xd40000000ull, 0xe00000000ull, kInputLimit};
++  for (const uint64_t bad : bads)
++    assert(walk(pages, pa0, bad) == ~0ull);
++
++  // Split, subtract, empty, and overflow edge cases.
++  auto s = std::make_unique<Map>();
++  s->add(0x80000000, 0x80400000);
++  s->subtract(0x80100800, 0x80200000);
++  assert(s->count == 2 && s->covers(0x80000000, 0x100000) && !s->covers(0x80100000, kPage) && s->covers(0x80200000, 0x200000));
++  s->subtract(0x80000000, 0x80100000);
++  assert(s->count == 1 && s->runs[0].base == 0x80200000);
++
++  auto empty = std::make_unique<Map>();
++  collectValidSpan(*empty, kBase, 0, [](uint64_t) { return true; });
++  assert(empty->count == 0 && !empty->overflow);
++  collectValidSpan(*empty, kInputLimit, 0x100000, [](uint64_t) { return true; });
++  assert(empty->count == 0 && !empty->overflow);
++
++  auto o = std::make_unique<Map>();
++  for (unsigned i = 0; i <= Map::kMaxRuns; ++i) o->add(uint64_t(i) * 2 * kPage, uint64_t(i) * 2 * kPage + kPage);
++  assert(o->overflow && !o->covers(0, kPage) && buildTables(*o, nullptr, 0, ~0u) == 0);
++  std::printf("PASS: 21 GiB span %llu MiB in %u table pages; holes and >kInputLimit unmapped\n",
++              (unsigned long long)(m->bytes() >> 20), n);
++}
++
++int main()
++{
++  testCollectModel();
++  testPiano21GiBValidSpan();
++  return 0;
++}
+diff --git a/package/PianoUsbHost/tests/smmu_identity_host.cpp b/package/PianoUsbHost/tests/smmu_identity_host.cpp
+index 1d04a5e..4aebcf3 100644
+--- a/package/PianoUsbHost/tests/smmu_identity_host.cpp
++++ b/package/PianoUsbHost/tests/smmu_identity_host.cpp
+@@ -97,8 +97,6 @@ int main(){
+     CHECK(!unwindSmmuIdentity(p,m.rd(),m.wr(),never,tx)&&tx.held);
+   }
+   for(uint32_t bit:{1u,0x10u,0x100u}) {Model m;m.r[0x28]&=~bit;CHECK(planSmmuIdentity(0x40,0x100000,m.rd()).error);}
+-  CHECK(identityRange(table,4096)&&!identityRange(1ull<<36,4096)&&!identityRange((1ull<<36)-4096,8192));
+-  uint64_t entries[64]={};identityTable([&](unsigned i,uint64_t d){entries[i]=d;});CHECK(!entries[1]&&entries[2]==0x80000741ull&&entries[63]==(63ull<<30|0x741));
+   { // There is no initialize request on the borrower contract, nor a retry into a live domain.
+     pianousb::DomainOwner owner;CHECK(!owner.borrow()&&owner.begin()&&!owner.begin());
+     owner.finish(true,false);CHECK(owner.borrow()&&!owner.begin());
+diff --git a/package/PianoUsbHost/tests/xhcihost_host.cpp b/package/PianoUsbHost/tests/xhcihost_host.cpp
+index aade131..13c1da2 100644
+--- a/package/PianoUsbHost/tests/xhcihost_host.cpp
++++ b/package/PianoUsbHost/tests/xhcihost_host.cpp
+@@ -738,26 +738,29 @@ void testAppleDmaReadback()
+   TestHal h{m};
+   const Run r = bringUp(m);
+   CHECK(r.noop.ok && m.cmdDeq > m.bus && m.doorbells != 0);
++  static smmudram::Map window;
++  window.count = 0; window.overflow = false;
++  window.add(2ull << 30, 1ull << 36);
+   AppleDmaReadback dma = appleDmaReadback(h, r.x);
+   CHECK(dma.dcbaap == m.dcbaap && dma.erstba == m.erstba && dma.erdp == m.erdp);
+-  CHECK((dma.crcr & ~0x3full) == 0 && !identityRange(dma.crcr & ~0x3full, 64));
+-  CHECK(dma.failure() == nullptr);
++  CHECK((dma.crcr & ~0x3full) == 0 && !window.covers(dma.crcr & ~0x3full, 64));
++  CHECK(dma.failure(window) == nullptr);
+   m.crcr |= kCrcrCrr;
+   CHECK(appleDmaReadback(h, r.x).crcr == kCrcrCrr);
+-  CHECK(appleDmaReadback(h, r.x).failure() == nullptr);
++  CHECK(appleDmaReadback(h, r.x).failure(window) == nullptr);
+   const uint64_t good = m.dcbaap;
+   for (uint64_t bad : {0ull, (2ull << 30) - 64, 1ull << 36}) {
+     m.dcbaap = bad;
+-    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(), "apple-dma-dcbaap") == 0);
++    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(window), "apple-dma-dcbaap") == 0);
+     m.dcbaap = good;
+     m.erstba = bad;
+-    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(), "apple-dma-erstba") == 0);
++    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(window), "apple-dma-erstba") == 0);
+     m.erstba = dma.erstba;
+     m.erdp = bad;
+-    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(), "apple-dma-erdp") == 0);
++    CHECK(std::strcmp(appleDmaReadback(h, r.x).failure(window), "apple-dma-erdp") == 0);
+     m.erdp = dma.erdp;
+   }
+-  CHECK(appleDmaReadback(h, r.x).failure() == nullptr && clean(m));
++  CHECK(appleDmaReadback(h, r.x).failure(window) == nullptr && clean(m));
+ }
+ 
+ }  // namespace
+diff --git a/package/include/DramStage1.h b/package/include/DramStage1.h
+new file mode 100644
+index 0000000..b60f5d7
+--- /dev/null
++++ b/package/include/DramStage1.h
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// A stage-1 identity map of the memory XNU manages, for an SMMU context bank whose master must reach nothing else: firmware
++// carveouts, the ramoops region and MMIO stay unmapped, so a stray DMA address takes a context fault in the SMMU (and the master
++// a bus error) instead of landing in another owner's memory. Linux maps only the buffers handed to the DMA API
++// (drivers/iommu/dma-iommu.c); a kext without an IOMMU mapper gets closest with a fixed map of all of XNU's memory.
++// On piano's prebuilt XNU kernels, gPhysBase, gPhysSize and pmap_valid_page enumerate every managed 4 KiB page inside the kernel's
++// physical window [gPhysBase, gPhysBase + gPhysSize) via collectValidSpan; collect() remains available for host tests.
++// The tables: VMSAv8-64, 4 KiB granule, 36-bit input (TCR.T0SZ 28: the walk starts at level 1), a block wherever a whole 1 GiB or
++// 2 MiB is memory and pages elsewhere, with the attributes of Linux's io-pgtable-arm (drivers/iommu/io-pgtable-arm.c,
++// ARM_LPAE_PTE_*): normal write-back memory (MAIR index 0), inner shareable, read/write, access flag set.
++#pragma once
++#include <stdint.h>
++
++namespace smmudram {
++constexpr uint64_t kPage = 1ull << 12, kL2Block = 1ull << 21, kL1Block = 1ull << 30, kInputLimit = 1ull << 36;
++constexpr uint64_t kTableDesc = 0x3, kBlockDesc = 0x741, kPageDesc = 0x743;   // AF | SH inner | AP[1] | AttrIndx 0 | type
++
++// Sorted, disjoint, page-aligned runs [base, end) below kInputLimit.
++struct Map {
++  static constexpr unsigned kMaxRuns = 128;
++  struct Run { uint64_t base, end; } runs[kMaxRuns];
++  unsigned count = 0;
++  bool overflow = false;
++
++  // Whole pages only.
++  void add(uint64_t base, uint64_t end)
++  {
++    base = (base + kPage - 1) & ~(kPage - 1);
++    end = (end < kInputLimit ? end : kInputLimit) & ~(kPage - 1);
++    if (base >= end) return;
++    unsigned lo = 0;
++    while (lo < count && runs[lo].end < base) ++lo;
++    unsigned hi = lo;
++    for (; hi < count && runs[hi].base <= end; ++hi) {
++      if (runs[hi].base < base) base = runs[hi].base;
++      if (runs[hi].end > end) end = runs[hi].end;
++    }
++    if (hi == lo) {
++      if (count == kMaxRuns) { overflow = true; return; }
++      for (unsigned i = count++; i > lo; --i) runs[i] = runs[i - 1];
++    } else {
++      for (unsigned i = hi; i < count; ++i) runs[i - (hi - lo - 1)] = runs[i];
++      count -= hi - lo - 1;
++    }
++    runs[lo] = {base, end};
++  }
++  // Every page the hole touches.
++  void subtract(uint64_t base, uint64_t end)
++  {
++    base &= ~(kPage - 1);
++    end = (end + kPage - 1) & ~(kPage - 1);
++    for (unsigned i = 0; i < count; ++i) {
++      const Run r = runs[i];
++      if (r.end <= base || r.base >= end) continue;
++      if (r.base < base && r.end > end) {   // split
++        if (count == kMaxRuns) { overflow = true; return; }
++        for (unsigned j = count++; j > i + 1; --j) runs[j] = runs[j - 1];
++        runs[i].end = base;
++        runs[i + 1] = {end, r.end};
++        return;
++      }
++      if (r.base < base) runs[i].end = base;
++      else if (r.end > end) runs[i].base = end;
++      else {
++        for (unsigned j = i + 1; j < count; ++j) runs[j - 1] = runs[j];
++        --count;
++        --i;
++      }
++    }
++  }
++  bool covers(uint64_t pa, uint64_t bytes) const
++  {
++    if (overflow || !bytes || pa >= kInputLimit || bytes > kInputLimit - pa) return false;
++    for (unsigned i = 0; i < count && runs[i].base <= pa; ++i)
++      if (pa + bytes <= runs[i].end) return true;
++    return false;
++  }
++  bool intersects(uint64_t base, uint64_t end) const
++  {
++    for (unsigned i = 0; i < count && runs[i].base < end; ++i)
++      if (runs[i].end > base) return true;
++    return false;
++  }
++  uint64_t bytes() const
++  {
++    uint64_t n = 0;
++    for (unsigned i = 0; i < count; ++i) n += runs[i].end - runs[i].base;
++    return n;
++  }
++};
++
++// Excluded(pa, &base, &end): the first excluded range that ends above pa; Outside(i, &base, &end): the i-th run outside the window;
++// Valid(pa): XNU manages that page.
++template <class Excluded, class Outside, class Valid>
++void collect(Map &m, uint64_t base, uint64_t size, Excluded excluded, Outside outside, Valid valid)
++{
++  m.count = 0;
++  m.overflow = false;
++  m.add(base, base + size);
++  uint64_t from = 0, to = 0;
++  for (uint64_t pa = base; excluded(pa, &from, &to) && to > pa; pa = to) m.subtract(from, to);
++  for (unsigned i = 0; outside(i, &from, &to); ++i) {
++    uint64_t run = 0;
++    bool in = false;
++    for (uint64_t pa = from & ~(kPage - 1); pa < to; pa += kPage) {
++      const bool v = valid(pa);
++      if (v && !in) run = pa;
++      if (!v && in) m.add(run, pa);
++      in = v;
++    }
++    if (in) m.add(run, to);
++  }
++}
++
++// Valid(pa): XNU manages that 4 KiB page inside [base, min(base + size, kInputLimit)).
++template <class Valid>
++void collectValidSpan(Map &m, uint64_t base, uint64_t size, Valid valid)
++{
++  m.count = 0;
++  m.overflow = false;
++  if (!size || base >= kInputLimit) return;
++  const uint64_t end = (size <= kInputLimit - base ? base + size : kInputLimit) & ~(kPage - 1);
++  uint64_t pa = (base + kPage - 1) & ~(kPage - 1);
++  if (pa >= end) return;
++  uint64_t run = 0;
++  bool in = false;
++  for (; pa < end; pa += kPage) {
++    const bool v = valid(pa);
++    if (v && !in) run = pa;
++    if (!v && in) m.add(run, pa);
++    in = v;
++  }
++  if (in) m.add(run, end);
++}
++
++// The tables for m in `pages` (page 0 the level-1 table, page i at physical address pa + i * kPage); returns the pages they take,
++// 0 when m is unusable or they need more than max. With pages null it only counts.
++inline unsigned buildTables(const Map &m, uint64_t *pages, uint64_t pa, unsigned max)
++{
++  if (m.overflow || !m.count) return 0;
++  unsigned used = 0;
++  const auto table = [&](uint64_t *&t) {
++    const unsigned i = used++;
++    t = pages && i < max ? pages + 512 * i : nullptr;
++    for (unsigned e = 0; t && e < 512; ++e) t[e] = 0;
++    return (pa + i * kPage) | kTableDesc;
++  };
++  const auto put = [](uint64_t *t, uint64_t index, uint64_t d) { if (t) t[index] = d; };
++  uint64_t *l1, *l2, *l3;
++  table(l1);
++  for (uint64_t a1 = 0; a1 < kInputLimit; a1 += kL1Block) {
++    if (!m.intersects(a1, a1 + kL1Block)) continue;
++    if (m.covers(a1, kL1Block)) { put(l1, a1 / kL1Block, a1 | kBlockDesc); continue; }
++    put(l1, a1 / kL1Block, table(l2));
++    for (uint64_t a2 = a1; a2 < a1 + kL1Block; a2 += kL2Block) {
++      if (!m.intersects(a2, a2 + kL2Block)) continue;
++      if (m.covers(a2, kL2Block)) { put(l2, (a2 - a1) / kL2Block, a2 | kBlockDesc); continue; }
++      put(l2, (a2 - a1) / kL2Block, table(l3));
++      for (uint64_t a3 = a2; a3 < a2 + kL2Block; a3 += kPage)
++        if (m.covers(a3, kPage)) put(l3, (a3 - a2) / kPage, a3 | kPageDesc);
++    }
++  }
++  return used <= max ? used : 0;
++}
++}  // namespace smmudram
++
++#ifdef KERNEL
++extern "C" {
++extern uint64_t gPhysBase, gPhysSize;
++boolean_t pmap_valid_page(ppnum_t pn);
++}
++namespace smmudram {
++inline void collectXnu(Map &m)
++{
++  collectValidSpan(m, gPhysBase, gPhysSize,
++                   [](uint64_t pa) { return pmap_valid_page(ppnum_t(pa / kPage)) != 0; });
++}
++}  // namespace smmudram
++#endif
+diff --git a/package/include/Sm8750SmmuLock.h b/package/include/Sm8750SmmuLock.h
+new file mode 100644
+index 0000000..e6a08df
+--- /dev/null
++++ b/package/include/Sm8750SmmuLock.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++#include <IOKit/IOLib.h>
++#include <stdint.h>
++
++extern "C" volatile uint32_t sm8750_apps_smmu_owner;
++
++inline bool sm8750AppsSmmuAcquire(uint32_t tag, uint32_t stepUs = 5, uint32_t maxSteps = 500000)
++{
++    if (!tag) return false;
++    for (uint32_t i = 0; i < maxSteps; ++i) {
++        uint32_t expected = 0;
++        if (__atomic_compare_exchange_n(&sm8750_apps_smmu_owner, &expected, tag, false,
++                                          __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
++            return true;
++        }
++        IODelay(stepUs);
++    }
++    return false;
++}
++
++inline void sm8750AppsSmmuRelease()
++{
++    __atomic_store_n(&sm8750_apps_smmu_owner, 0u, __ATOMIC_RELEASE);
++}
++
++struct Sm8750AppsSmmuGuard {
++    bool held = false;
++    explicit Sm8750AppsSmmuGuard(uint32_t tag, uint32_t stepUs = 5, uint32_t maxSteps = 500000)
++        : held(sm8750AppsSmmuAcquire(tag, stepUs, maxSteps)) {}
++    ~Sm8750AppsSmmuGuard() { release(); }
++    void release() {
++        if (held) {
++            sm8750AppsSmmuRelease();
++            held = false;
++        }
++    }
++    Sm8750AppsSmmuGuard(const Sm8750AppsSmmuGuard &) = delete;
++    Sm8750AppsSmmuGuard &operator=(const Sm8750AppsSmmuGuard &) = delete;
++};
+diff --git a/tooling/k27/build-native-piano-dwc3.sh b/tooling/k27/build-native-piano-dwc3.sh
+index 02b68b4..3de1ee5 100755
+--- a/tooling/k27/build-native-piano-dwc3.sh
++++ b/tooling/k27/build-native-piano-dwc3.sh
+@@ -31,7 +31,8 @@ KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
+   --library-prefix __ZN19IONetworkController --library-prefix __ZNK19IONetworkController --library-prefix __ZN15IONetworkMedium \
+   --library-prefix __ZN18IONetworkInterface --library-prefix __ZN19IOEthernetInterface \
+   --library-prefix __ZN18IOBasicOutputQueue \
+-  --library-prefix _sm8750_gcc_vote_owner --library-prefix _sm8750_rpmh_drv2_owner --library-prefix _piano_spmi_words | cut -c1-160
++  --library-prefix _sm8750_gcc_vote_owner --library-prefix _sm8750_rpmh_drv2_owner --library-prefix _piano_spmi_words \
++  --library-prefix _sm8750_apps_smmu_owner | cut -c1-160
+ # The KC builder checks one vtable per descriptor ("vtable": PianoUsbHID's, at every link). The descriptor's "extra_vtables"
+ # (PianoUsbNet against IOEthernetController) are checked here, each by a link of PianoDwc3 with its library PianoA830 (a few seconds)
+ # into out/k27/kext-check, removed again; a problem slot fails the build. Skipped without the kernel or the KC base, and (with a note)
+diff --git a/tooling/k27/build-native-piano-usbhost.sh b/tooling/k27/build-native-piano-usbhost.sh
+index ea17430..bba4486 100755
+--- a/tooling/k27/build-native-piano-usbhost.sh
++++ b/tooling/k27/build-native-piano-usbhost.sh
+@@ -13,9 +13,9 @@ set -euo pipefail
+ D=$(cd "$(dirname "$0")/../.." && pwd)
+ . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
+ P=$D/package/PianoUsbHost; O=$D/out/native-kexts/PianoUsbHost
+-INC=(-I "$P" -I "$D/package/PianoDwc3" -I "$D/package/PianoPower")
++INC=(-I "$P" -I "$D/package/PianoDwc3" -I "$D/package/PianoPower" -I "$D/package/include")
+ mkdir -p "$O/host-tests"
+-for t in usbhost_host xhcihost_host smmu_identity_host ucsi_host; do
++for t in usbhost_host xhcihost_host smmu_identity_host ucsi_host dram_stage1_host; do
+   "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "${INC[@]}" "$P/tests/$t.cpp" -o "$O/host-tests/$t"
+   "$O/host-tests/$t" || { echo "Error: PianoUsbHost host test $t failed" >&2; exit 1; }
+ done
+@@ -31,4 +31,4 @@ KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
+ # PianoPower's USB-C relay (package/include/PianoUsbcContract.h) and port-event functions (PianoAdspContract.h) come from PianoPower
+ # (listed before PianoUsbHost, named as a library by the descriptor): the KC link resolves them by name.
+ [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "$KERNEL" --library-prefix _piano_usbc_ \
+-  --library-prefix _piano_port_ --library-prefix _piano_spmi_words | cut -c1-200 >&2
++  --library-prefix _piano_port_ --library-prefix _piano_spmi_words --library-prefix _sm8750_apps_smmu_owner | cut -c1-200 >&2
+diff --git a/tooling/k27/build-native-standin.sh b/tooling/k27/build-native-standin.sh
+index 7e5e85a..ece2012 100755
+--- a/tooling/k27/build-native-standin.sh
++++ b/tooling/k27/build-native-standin.sh
+@@ -12,4 +12,5 @@ python3 "$D/tooling/k27/build-native-kext.py" ARMPlatformStandIn "$D/package/ARM
+   "$D/package/ARMPlatformStandIn/DiagnosticDataStandIn.cpp" \
+   "$D/package/ARMPlatformStandIn/SepManagerStandIn.cpp" \
+   "$D/package/ARMPlatformStandIn/KeyStoreStandIn.cpp" \
++  "$D/package/ARMPlatformStandIn/Sm8750SmmuLock.cpp" \
+   "$D/tooling/k27/NativeKextGlue.cpp" --obj "${K27_OBJ:-k27-native-obj}"
+diff --git a/tooling/k27/kext/PianoDwc3.json b/tooling/k27/kext/PianoDwc3.json
+index ec5c1a1..3c21f78 100644
+--- a/tooling/k27/kext/PianoDwc3.json
++++ b/tooling/k27/kext/PianoDwc3.json
+@@ -14,6 +14,7 @@
+     "com.apple.kpi.mach": "18.0.0",
+     "com.apple.kpi.private": "18.0.0",
+     "com.apple.kpi.unsupported": "18.0.0",
++    "com.unixnu.driver.ARMPlatformStandIn": "1.0.0",
+     "com.unixnu.driver.PianoA830": "1.0.0"
+   },
+   "personalities": {
+diff --git a/tooling/k27/kext/PianoUsbHost.json b/tooling/k27/kext/PianoUsbHost.json
+index 497f5a1..939984e 100644
+--- a/tooling/k27/kext/PianoUsbHost.json
++++ b/tooling/k27/kext/PianoUsbHost.json
+@@ -13,6 +13,7 @@
+     "com.apple.kpi.private": "18.0.0",
+     "com.apple.kpi.unsupported": "18.0.0",
+     "com.unixnu.driver.PianoPower": "1.0.0",
++    "com.unixnu.driver.ARMPlatformStandIn": "1.0.0",
+     "com.unixnu.driver.PianoA830": "1.0.0"
+   },
+   "personalities": {
+-- 
+2.55.0
+

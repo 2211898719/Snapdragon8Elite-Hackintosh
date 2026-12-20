@@ -1,0 +1,50 @@
+# Ignored working/reference trees & build/device directories
+src/
+reference/
+out/
+local/
+scratch/
+docs/handoff/
+
+# Local agent harness configs
+.claude/
+.opencode/
+opencode.jsonc
+
+# Proprietary / binary / signing artifacts (NEVER commit)
+*.img
+*.mbn
+*.bin
+*.dmg
+*.pkg
+*.ipsw
+*.tar.gz
+*.zip
+*.p12
+*.cer
+*.key
+*.pem
+bluetoothd
+*bluetoothd*
+sysextd
+
+# Per-machine identity & local evidence (NEVER commit)
+config/machine.env
+local/identity.json
+.archive-post-fix14-20261219/
+telemetry/
+native-metal-v2/
+fb_fetch_mask
+
+# Python & OS clutter
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Upstream snapshots & compiled host test objects (keep refs/INDEX.md only)
+refs/*
+!refs/INDEX.md
+reviews/test-evidence/
+*.o
+

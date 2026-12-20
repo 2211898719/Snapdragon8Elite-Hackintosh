@@ -1,0 +1,62 @@
+Snapdragon8Elite-Hackintosh — third-party notices
+==================================================
+
+This repository's own code and documentation are released under the MIT
+License (see LICENSE):
+Copyright (c) 2026 mccding and the Snapdragon8Elite-Hackintosh contributors.
+
+Third-party code keeps its original license. Each source file retains its
+original copyright header, SPDX identifier, and UPSTREAM attribution.
+Pinned revisions and preserved licenses for archived references are in
+refs/INDEX.md and docs/handoff/upstream/TASK-REFS-000.json.
+
+Upstream and referenced open-source projects (alphabetical)
+------------------------------------------------------------
+- AFK-surf/xnulinux (https://github.com/AFK-surf/xnulinux) — XNU/Linux
+  boot and kernel reference.
+- apple-oss-distributions/xnu (https://github.com/apple-oss-distributions/xnu)
+  — Apple open-source XNU, rel/xnu-12377, APSL 2.0. k27 kernel base.
+- Droid-VM/macOS-DroidVM (https://github.com/Droid-VM/macOS-DroidVM) —
+  k27 kernel, KC toolchain, and seed lineage (org.droidvm.run.0 boot job).
+- gdsjzh/SnapMetal (https://github.com/gdsjzh/SnapMetal) — native
+  zero-translation Metal reference.
+- IssacL04/UniXNU-sm8750-common (https://github.com/IssacL04/UniXNU-sm8750-common)
+  — Sm8750Platform kits; license as recorded in that repository.
+- lenzhang/UniXNU-xiaomipad8pro (https://github.com/lenzhang/UniXNU-xiaomipad8pro)
+  — device source base. BSD-2-Clause-Patent, Copyright (c) 2026 Leo
+  Zhang. Modifications in the mccding fork remain under the same license.
+- mesa/mesa (https://gitlab.freedesktop.org/mesa/mesa) — freedreno /
+  ir3 / adreno_pm4 userspace components; MIT and other licenses as
+  marked in the Mesa source tree.
+- mccding/UniXNU-sheng (https://github.com/mccding/UniXNU-sheng) —
+  UniXNU-sheng branch reference.
+- Project-Silicium/Mu-Silicium (https://github.com/Project-Silicium/Mu-Silicium)
+  — UEFI firmware framework.
+- ry-diffusion/Crimson (https://github.com/ry-diffusion/Crimson) — GPU /
+  shader pipeline reference.
+- slwyts/Project-SunUEFI (https://github.com/slwyts/Project-SunUEFI) —
+  SunUEFI boot and partition naming origin.
+- Snapintosh/air2ir3 (https://github.com/Snapintosh/air2ir3) — AIR → IR3
+  shader compilation reference.
+- Snapintosh/SnapAdreno (https://github.com/Snapintosh/SnapAdreno) —
+  Adreno driver reference.
+- sqlsec/Snapdragon-Hackintosh (https://github.com/sqlsec/Snapdragon-Hackintosh)
+  — MIT. tools/gen-identity.py ported from it (attribution kept);
+  documentation layout reference.
+- torvalds/linux (https://github.com/torvalds/linux) — GPL-2.0.
+  drm/msm, dma-buf and fastrpc used as design reference only; no
+  kernel code is distributed here.
+- UniXNU organization (https://github.com/UniXNU) — UniXNU,
+  NativeMetal (BSD-2-Clause-Patent), Ath12kWifi, DarwinBoot,
+  ArmDTPlatform, AdrenoMetal, GopFramebuffer, UniXNU-sm8550-common.
+- u0er/Unixnu-WCN7860-WiFiDriver (https://github.com/u0er/Unixnu-WCN7860-WiFiDriver)
+  — WCN7860 Wi-Fi driver reference.
+- yzddmr6/onepluspad-2pro-macos (https://github.com/yzddmr6/onepluspad-2pro-macos)
+  — Adreno 830 / SM8750 reference.
+- yzddmr6/xiaomipad-8pro-mainline (https://github.com/yzddmr6/xiaomipad-8pro-mainline)
+  — mainline Linux kernel reference.
+- zheznanohana/nekodrop (https://github.com/zheznanohana/nekodrop) —
+  AirDrop / AWDL protocol reference.
+
+No Apple system files, Qualcomm firmware, or Xiaomi firmware are
+distributed in this repository.

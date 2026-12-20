@@ -1,0 +1,35 @@
+{
+  "name": "bo-lifetime-r2-candidate",
+  "target_image_sha256": "b2d23c321ce0fdd90b63f4b8febb2611e2b4584f2f84f1b86af53a66ebd1fd8d",
+  "status": "built 2026-12-20 on Debian; NOT device-tested (no boot/fastboot). Round 2 sources.",
+  "build_scripts_fix14_era": {
+    "tooling-fix14/persist/common.py": "76f66d150f06c7549349fcba5d41c8810391c56b70b62c477227bf923b1538aa",
+    "tooling-fix14/bootimg/build-ram-images.py": "0e07584107bf294904273a7d76017fecf75a6d7af66ee24b717e932366714200",
+    "tooling-fix14/adt/boot_args.py": "f78ac9dc05096dec8fe808009d23b68b75ff2e7ca5f5ab52e11bc0a071c7ed2d",
+    "location": "~/bo-lifetime-validation/candidate-r2/tooling-fix14/ (copy of active tooling/ with only these three files replaced from local/v9-0098-test/src); active tree untouched"
+  },
+  "calibration": {
+    "result": "byte-for-byte identical to fix14-21g",
+    "sha256": "7a9253774d7276723ea9d504e09691d196860c5829be9d5eda5497e4dc68444d"
+  },
+  "components": {
+    "kc": "0f7f2025e9da4f01d7c9dbd658b4d558b3cdeb77da7b5a90d8171b115a906556",
+    "trustcache": "f42a11ee4533cedc233cb0b99df3f6289e50f1b577bdeb45d47d2b23b8693fd3",
+    "bundle_binary": "c4be1c51bae327d0a5eac75bf04bf46f2be21a28a49b1d788fbdadaf928fa480",
+    "bundle_cdhash": "f92c9d326575560cf4826a66c7ceb79edc7928d5",
+    "seed_sha256": "7ec2f7fbc9076b1f50856ca9b12788998890d61e4004782f53cf8a8ffd8ab089",
+    "seed_identity": "8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967",
+    "adt_sha256": "f3b514b367591e684954262cf877ceb8e35209ea720d297b9690f25a59a6721b",
+    "payload_sha256": "2b06f19ca5e09a5985c25e3a6af1f1936ce2c7842f3b7ca526ce9a5304574504",
+    "uefi_image_sha256": "ece6bd9fc1a796631a527bd6102e88548fd083f0cf89e5bbb671d610ebde4dd0",
+    "build_json_sha256": "f6639bc7c9da43a53decec6ceafa670a0bf3950db9deeeab1d9675fcfd18b390",
+    "PianoA830/NativeAdrenoSubmit.o": "4f7dd106b890996ca8ad69ea12e737a89189f614ff1d4464190e3ddb1a162a22",
+    "PianoA830/NativeAdrenoVm.o": "258abf2d13ebe5d7b7c9349011cb6486e1f2da32b90ca80181d49642d0314677",
+    "PianoA830/NativeAdrenoRing.o": "efb2543697be4f4ef36f6bde30de701ca8831e5b922b0a88955bac3ab583f922"
+  },
+  "bootargs": {
+    "source": "fix14-21g build-A-bundled.json boot_args.boot_args_8cpu minus tool-generated piano-boot-args=ram (input); 2934 bytes merged, tail 1953 bytes, 120 Hz only",
+    "boot_args_8cpu_sha256": "dd9948c40dedfaa814cb9df4e881f460b01ffac7be307477bbea38dc455756af",
+    "key_args": "native-ufs-root-part=macos data-store-lba=117005114 data-persist=2 piano-dpu-modes=120"
+  }
+}

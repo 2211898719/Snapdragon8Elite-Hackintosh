@@ -1,0 +1,615 @@
+From 018eaf1cc5550c28c9083d5eb836d79b4842d015 Mon Sep 17 00:00:00 2001
+From: piano <piano@local>
+Date: Wed, 9 Dec 2026 17:21:21 +0800
+Subject: [PATCH] 02-piano-dwc3-handoff-repeater-sleep: handoff cancel,
+ PMIH010x repeater save/restore, 8-branch sleep/GDSC
+
+---
+ package/PianoDwc3/Dwc3Gadget.h               |  26 +++-
+ package/PianoDwc3/PianoDwc3.cpp              | 130 ++++++++++++++++--
+ package/PianoDwc3/UsbHandoff.h               |   8 +-
+ package/PianoDwc3/UsbSleep.h                 | 131 +++++++++++++++++++
+ package/PianoDwc3/tests/usb_handoff_host.cpp |   4 +
+ package/PianoDwc3/tests/usb_sleep_host.cpp   |  89 +++++++++++++
+ 6 files changed, 374 insertions(+), 14 deletions(-)
+
+diff --git a/package/PianoDwc3/Dwc3Gadget.h b/package/PianoDwc3/Dwc3Gadget.h
+index c5eb3cc..6c4841d 100644
+--- a/package/PianoDwc3/Dwc3Gadget.h
++++ b/package/PianoDwc3/Dwc3Gadget.h
+@@ -224,7 +224,8 @@ public:
+     return !(h->rd(DSTS) & DSTS_DEVCTRLHLT);
+   }
+ 
+-  // RUN_STOP off, then wait for the halt (true when halted). Outside the device role nothing is touched (false).
++  // Stop the device controller (RUN_STOP=0) and wait for DSTS.DEVCTRLHLT while acknowledging
++  // pending events in GEVNTCOUNT per Linux drivers/usb/dwc3/gadget.c (dwc3_gadget_run_stop).
+   bool halt(unsigned waitMs)
+   {
+     using namespace dwc3;
+@@ -232,6 +233,7 @@ public:
+     h->wr(DCTL, h->rd(DCTL) & ~DCTL_RUN_STOP);
+     for (unsigned i = 0; i < waitMs * 10; ++i) {
+       if (h->rd(DSTS) & DSTS_DEVCTRLHLT) return true;
++      drainEvents(false);
+       h->udelay(100);
+     }
+     return (h->rd(DSTS) & DSTS_DEVCTRLHLT) != 0;
+@@ -322,11 +324,31 @@ public:
+   // A system sleep without a host kept (UsbSleep.h): RUN_STOP off (the host sees a detach), the endpoints and the address
+   // forgotten, the counters kept. sleepConnect() after the wake: what the halt produced drained, the device side set up again,
+   // RUN_STOP on (the host enumerates afresh). Together what reconnect() does, without its 300 ms wait (the sleep is the gap).
++  // Soft disconnect before suspend per Linux drivers/usb/dwc3/gadget.c
++  // (dwc3_gadget_soft_disconnect / dwc3_stop_active_transfers / dwc3_gadget_run_stop):
++  // wake PHYs, disable device events, ENDTRANSFER active transfers before clearing RUN_STOP,
++  // drain pending GEVNTCOUNT events until DSTS.DEVCTRLHLT asserts, then retire state.
+   bool sleepDisconnect()
+   {
++    using namespace dwc3;
+     if (!deviceRole()) return false;
+-    const bool halted = halt(100);
++    wakePhy();
++    h->wr(DEVTEN, 0);
++    drainEvents(false);
++    for (unsigned phys = 2; phys < kPhys; ++phys) {
++      endXfer(phys);
++      ep[phys].configured = false;
++    }
++    h->wr(DALEPENA, 3);
++    if (phase != kSetup && phase != kIdle) {
++      endXfer(0);
++      endXfer(1);
++    }
++    // Halt budget per Linux drivers/usb/dwc3/gadget.c (dwc3_gadget_run_stop).
++    bool halted = halt(250);
+     busReset(false);
++    if (!halted) halted = halt(50);
++    else drainEvents(false);
+     return halted;
+   }
+   bool sleepConnect()
+diff --git a/package/PianoDwc3/PianoDwc3.cpp b/package/PianoDwc3/PianoDwc3.cpp
+index 80fdeba..a6451bf 100644
+--- a/package/PianoDwc3/PianoDwc3.cpp
++++ b/package/PianoDwc3/PianoDwc3.cpp
+@@ -2090,6 +2090,16 @@ void irqOff(const char *why)
+ 
+ // The USB thread's side of a system sleep, at the top of each pass: carries out an off or an on asked by setPowerState (UsbSleep.h)
+ // and writes what QSCRATCH writes were recorded once awake and clocked. Returns whether the pass may touch the core.
++struct SleepPowerHal {
++  uint32_t gcc(uint32_t off) { return ::gcc(off); }
++  void gccWrite(uint32_t off, uint32_t v) { ::gccWrite(off, v); }
++  uint32_t tcsrUsb2() { return rd32(gTcsrUsb2.va); }
++  void tcsrUsb2Write(uint32_t v) { wr32(gTcsrUsb2.va, v); dsb(); }
++  uint32_t tcsrUsb3() { return rd32(gTcsrUsb3.va); }
++  void tcsrUsb3Write(uint32_t v) { wr32(gTcsrUsb3.va, v); dsb(); }
++  void udelay(unsigned us) { IODelay(us); }
++};
++
+ bool sleepStep()
+ {
+   using namespace dwc3;
+@@ -2106,9 +2116,20 @@ bool sleepStep()
+     }
+     if (o.halt) {
+       const bool halted = gGadget.sleepDisconnect();
+-      gHal.note("sleep %u: soft disconnect (%s): RUN_STOP off (%s), the endpoints and the address forgotten; the core is left alone "
+-                "until the wake", n, gArgs.sleepUsb ? "no host has the device configured" : "piano-sleep-usb=0",
+-                halted ? "halted" : "NOT halted within 100 ms");
++      __atomic_store_n(&gDomainConfigured, 0u, __ATOMIC_RELEASE);
++      __atomic_store_n(&gDomainNet, 0u, __ATOMIC_RELEASE);
++      dsb();
++      SleepPowerResult down;
++      if (halted) {
++        SleepPowerHal ph;
++        down = sleepPowerDown(ph);
++      } else {
++        gHal.note("sleep %u: halt timed out (DSTS %08x DCTL %08x GEVNTCOUNT %08x): clocks left on",
++                  n, gHal.rd(DSTS), gHal.rd(DCTL), gHal.rd(GEVNTCOUNT));
++      }
++      gHal.note("sleep %u: soft disconnect (%s): halt %u clocks off %u (%u gated) gdsc retention %u",
++                n, gArgs.sleepUsb ? "not configured" : "piano-sleep-usb=0", halted,
++                down.clocksOff, down.branchesGated, down.gdscCollapsed);
+     } else if (o.keepPolling) {
+       gHal.note("sleep %u: the Mac has the device configured: kept (the console survives the suspend; piano-sleep-usb=0 disconnects "
+                 "instead)%s", n, o.maskIrq ? "; the core's interrupt masked, polled until the freeze" : "");
+@@ -2117,7 +2138,18 @@ bool sleepStep()
+     gSleepDone = seq;
+     IOLockWakeup(gSleepLock, &gSleepDone, false);
+   } else if (ask == kAskOn) {
++    const bool wasQuiesced = gSleep.state() == SleepState::quiesced;
++    IOLockUnlock(gSleepLock);
++    if (wasQuiesced) {
++      SleepPowerHal ph;
++      const SleepWakeResult wake = sleepPowerUp(ph);
++      if (wake.ok() && wake.usb30WasCollapsed && coldMap()) {
++        ColdHal h;
++        (void)cold::coldStart(h, cold::kStepsDefault | cold::kStepBcr);
++      }
++    }
+     const bool clocked = glueClocked();
++    IOLockLock(gSleepLock);
+     const SleepOn o = gSleep.on(clocked);
+     const uint32_t n = gSleep.wakes();
+     IOLockUnlock(gSleepLock);
+@@ -2177,6 +2209,7 @@ void waitAwake()
+ // core's power domain and clocks and, only when they read on, runs the whole takeover again (PianoUsbHost has put the core back in
+ // device mode first). Without piano-usb-handoff nothing of this runs and the platform function answers unsupported.
+ volatile uint32_t gHandoffState = kHoOff, gHandoffAsk = kAskState;
++IOLock *gHandoffLock;   // an ask and the USB thread's taking of a release: a cancel finds the release either pending or releasing
+ uint32_t gHandoffReleases, gHandoffReclaims;
+ 
+ void handoffSet(uint32_t state)
+@@ -2186,6 +2219,67 @@ void handoffSet(uint32_t state)
+ }
+ uint32_t handoffTake() { return __atomic_exchange_n(&gHandoffAsk, uint32_t(kAskState), __ATOMIC_ACQ_REL); }
+ 
++// The repeater's tuning while the controller is lent: piano's verified PMIH010x host table ({0x51=0x0f, 0x54=0x01, 0x56=0x03,
++// 0x57=0x05}, matching UsbHostHw.h). The device role keeps what it found (the firmware's or UsbCold.h's bytes), so the release
++// saves those bytes before writing host tuning and the reclaim restores them.
++struct HostRepReg { uint8_t reg, value; };
++constexpr HostRepReg kHostRepTune[] = {{0x51, 0x0f}, {0x54, 0x01}, {0x56, 0x03}, {0x57, 0x05}};
++constexpr unsigned kHostRepTuneCount = sizeof kHostRepTune / sizeof kHostRepTune[0];
++uint8_t gRptFound[kHostRepTuneCount];
++bool gRptSaved;
++
++bool repeaterTuning(bool host)
++{
++  using namespace pianohw;
++  int r = 0;
++  if (host) {
++    gRptSaved = true;
++    for (unsigned i = 0; i < kHostRepTuneCount && gRptSaved; ++i)
++      gRptSaved = !coldSpmiRead(kRepeaterPpid, kHostRepTune[i].reg, &gRptFound[i]);
++    for (unsigned i = 0; i < kHostRepTuneCount && gRptSaved && !r; ++i)
++      r = coldSpmiWrite(kRepeaterPpid, kHostRepTune[i].reg, kHostRepTune[i].value);
++  } else if (gRptSaved) {
++    for (unsigned i = 0; i < kHostRepTuneCount; ++i) {
++      const int w = coldSpmiWrite(kRepeaterPpid, kHostRepTune[i].reg, gRptFound[i]);
++      if (!r) r = w;
++    }
++  }
++  char now[64] = "", found[64] = "";
++  size_t n = 0, f = 0;
++  bool ok = (host ? gRptSaved : true) && !r;
++  for (unsigned i = 0; i < kHostRepTuneCount; ++i) {
++    uint8_t v = 0xff;
++    const bool read = !coldSpmiRead(kRepeaterPpid, kHostRepTune[i].reg, &v);
++    const uint8_t want = host ? kHostRepTune[i].value : gRptFound[i];
++    if (gRptSaved && (!read || v != want)) ok = false;
++    if (n < sizeof now) n += size_t(snprintf(now + n, sizeof now - n, " %02x:%02x", kHostRepTune[i].reg, v));
++    if (f < sizeof found) f += size_t(snprintf(found + f, sizeof found - f, " %02x:%02x", kHostRepTune[i].reg, gRptFound[i]));
++  }
++  uint8_t status = 0xff;
++  (void)coldSpmiRead(kRepeaterPpid, kRepeaterStatus, &status);
++  note("hand-off: eUSB2 repeater %s tuning:%s (%s; found%s), status %02x", host ? "host" : "found", now,
++       !gRptSaved ? "NOT saved: nothing written" : ok ? "read back" : "NOT confirmed", found, status);
++  if (!host) gRptSaved = false;
++  return ok;
++}
++
++// The eUSB2 repeater's mode (phy-qcom-eusb2-repeater.c): host forces the 19.2 MHz clock on (FORCE_EN_5 and FORCE_VAL_5 bit 6),
++// device clears both on reclaim before the takeover.
++bool repeaterMode(bool host)
++{
++  using namespace pianohw;
++  const bool tuned = repeaterTuning(host);
++  const uint8_t value = host ? kRptClk19p2 : 0;
++  int r = coldSpmiWrite(kRepeaterPpid, kRptForceEn5, value);
++  if (!r) r = coldSpmiWrite(kRepeaterPpid, kRptForceVal5, value);
++  uint8_t en = 0xff, val = 0xff;
++  const bool read = !coldSpmiRead(kRepeaterPpid, kRptForceEn5, &en) && !coldSpmiRead(kRepeaterPpid, kRptForceVal5, &val);
++  const bool ok = !r && read && en == value && val == value;
++  note("hand-off: eUSB2 repeater %s mode: FORCE_EN_5 %02x FORCE_VAL_5 %02x (%s, write %d)", host ? "host" : "device", en, val,
++       ok ? "read back" : "NOT confirmed", r);
++  return ok && tuned;
++}
++
+ bool handoffRelease()
+ {
+   using namespace dwc3;
+@@ -2202,6 +2296,7 @@ bool handoffRelease()
+   gHal.note("hand-off: released to PianoUsbHost (%u): DCTL %08x DSTS %08x (halted); the console keeps its log for the replay",
+             gHandoffReleases, gHal.rd(DCTL), gHal.rd(DSTS));
+   __atomic_store_n(&gRoleSeen, 0xffu, __ATOMIC_RELAXED);   // PianoUsbHost changes the role: not known until GCTL is read again
++  repeaterMode(true);
+   handoffSet(kHoReleased);
+   return true;
+ }
+@@ -2222,6 +2317,7 @@ void handoffPark()
+         continue;
+       }
+       note("hand-off: reclaim %u: the core is back from PianoUsbHost: the takeover again", gHandoffReclaims);
++      repeaterMode(false);
+       gCoreClocked = true;
+       gWatch.disarm();   // the controller has two users now: no cold start behind PianoUsbHost's back
+       if (gArgs.smmu == 2 && gDomain.borrow()) {
+@@ -2406,8 +2502,13 @@ void usbThread(void *, wait_result_t)
+     }
+     // The hand-off (piano-usb-handoff=1): a release only while awake (not in a sleep's kept state); an ask it cannot act on is dropped.
+     if (gArgs.handoff && __atomic_load_n(&gHandoffAsk, __ATOMIC_ACQUIRE) != kAskState) {
++      IOLockLock(gHandoffLock);
+       const uint32_t ask = handoffTake();
+-      if (gSleep.state() == SleepState::awake && handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) == HandoffDo::release) {
++      const bool release = gSleep.state() == SleepState::awake &&
++                           handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) == HandoffDo::release;
++      if (release) handoffSet(kHoReleasing);
++      IOLockUnlock(gHandoffLock);
++      if (release) {
+         if (!handoffRelease()) { handoffPark(); continue; }
+         handoffPark();
+         gIrqMode = false;   // after a hand-off the thread polls (the line may be Apple's xHCI's by then)
+@@ -2772,14 +2873,21 @@ IOReturn PianoDwc3::callPlatformFunction(const OSSymbol *functionName, bool wait
+   uint32_t waitMs = uint32_t(uintptr_t(param3));
+   if (waitMs > 5000) waitMs = 5000;
+   // Only an ask the thread can act on now is left for it: a release asked while the takeover still runs, or during a system sleep,
+-  // is not kept for later (the caller may have changed its mind by then, and nobody would reclaim). "state" withdraws a pending ask.
+-  if (ask == kAskState) __atomic_store_n(&gHandoffAsk, uint32_t(kAskState), __ATOMIC_RELEASE);
++  // is not kept for later (the caller may have changed its mind by then, and nobody would reclaim). "state" and "cancel" withdraw a
++  // pending ask; a release the thread already took is waited out on a cancel, so the caller sees released or unsafe and acts on it.
++  IOLockLock(gHandoffLock);
++  if (ask == kAskState || ask == kAskCancel) __atomic_store_n(&gHandoffAsk, uint32_t(kAskState), __ATOMIC_RELEASE);
+   const bool awake = gSleep.state() == SleepState::awake;
+-  if ((ask != kAskRelease || awake) && handoffDecide(__atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE), ask) != HandoffDo::nothing) {
++  const uint32_t now = __atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE);
++  bool wait = ask == kAskCancel && now == kHoReleasing;
++  if ((ask != kAskRelease || awake) && handoffDecide(now, ask) != HandoffDo::nothing) {
+     if (ask == kAskReclaim) handoffSet(kHoReclaiming);
+     __atomic_store_n(&gHandoffAsk, ask, __ATOMIC_RELEASE);
+     gWake.kick();
+-  } else {
++    wait = true;
++  }
++  IOLockUnlock(gHandoffLock);
++  if (!wait) {
+     if (state) *state = __atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE);
+     return kIOReturnSuccess;
+   }
+@@ -2821,8 +2929,9 @@ bool PianoDwc3::start(IOService *provider)
+   bootflagStart();   // machdep.piano_sdam_survey / machdep.piano_bootflag, at every piano-usb level (T-16)
+   gLock = IOLockAlloc();
+   gSleepLock = IOLockAlloc();   // the sleep guard: QSCRATCH writes (the takeover, a monitor poke) and setPowerState
++  gHandoffLock = IOLockAlloc();
+   gSleep = UsbSleep(gArgs.sleepUsb != 0);
+-  if (!gLock || !gSleepLock) return false;
++  if (!gLock || !gSleepLock || !gHandoffLock) return false;
+   stage(1, "probe: GCC and TCSR (read only)");
+   if (!probeClocks()) { stage(-1, "probe: GCC map"); return true; }
+   if (gCoreClocked) {
+@@ -2933,7 +3042,8 @@ IOReturn PianoDwc3::setPowerState(unsigned long state, IOService *)
+     if (!gRunning) {
+       gSleep.off(false, false, false);
+       IOLockUnlock(gSleepLock);
+-      note("sleep: before the takeover: it runs after the wake");
++      note("sleep: gRunning=0 (handoff %u): skipping USB power-down; runs after wake",
++           __atomic_load_n(&gHandoffState, __ATOMIC_ACQUIRE));
+       return pianopower::kAckNow;
+     }
+     gSleepAsk = kAskOff;
+diff --git a/package/PianoDwc3/UsbHandoff.h b/package/PianoDwc3/UsbHandoff.h
+index 9186578..cacbe74 100644
+--- a/package/PianoDwc3/UsbHandoff.h
++++ b/package/PianoDwc3/UsbHandoff.h
+@@ -7,7 +7,8 @@
+ // ask: release (PianoDwc3 masks its event interrupt, stops the device controller and retires its transfers, then parks its USB thread;
+ // the console rings keep filling and are replayed later; only while awake) or reclaim (PianoDwc3 waits out a sleep, re-reads the core's
+ // power domain and clocks and, only when they read on, runs its whole takeover again: halt, soft reset, device mode, the VBUS/session
+-// override through its sleep guard, run), or state (which also withdraws a pending ask: a release not taken in time). It
++// override through its sleep guard, run), or state (which also withdraws a pending ask), or cancel (a release not done in time:
++// withdrawn if the USB thread has not taken it, else waited out until released or unsafe, so the caller lends or reclaims). It
+ // returns kIOReturnSuccess with *state once the USB thread has done it (or the state as it is after timeoutMs, at most 5 s),
+ // kIOReturnUnsupported when the switch is off. The caller (PianoUsbHost) returns the core to device mode (PRTCAPDIR, the override as
+ // it found it, each glue store behind its clock gate) before it asks for the reclaim. Portable (host-tested by
+@@ -18,7 +19,7 @@
+ namespace pianousb {
+ 
+ constexpr const char *kHandoffFunction = "piano-usb-handoff";
+-enum HandoffAsk : uint32_t { kAskState = 0, kAskRelease = 1, kAskReclaim = 2 };
++enum HandoffAsk : uint32_t { kAskState = 0, kAskRelease = 1, kAskReclaim = 2, kAskCancel = 3 };
+ enum HandoffState : uint32_t {
+   kHoOff = 0,        // piano-usb-handoff=0: never released
+   kHoStarting = 1,   // before (or during) PianoDwc3's takeover: ask again later
+@@ -27,6 +28,7 @@ enum HandoffState : uint32_t {
+   kHoReclaiming = 6, // request accepted; the USB thread owns recovery
+   kHoUnsafe = 5,     // device quiescence unconfirmed: never lend; only a device recovery is permitted
+   kHoFailed = 4,     // a takeover failed: idle; not permission for a host to borrow
++  kHoReleasing = 7,  // the USB thread took a release: released or unsafe next
+ };
+ inline const char *handoffStateName(uint32_t s)
+ {
+@@ -36,6 +38,7 @@ inline const char *handoffStateName(uint32_t s)
+     case kHoDevice: return "device (PianoDwc3 runs the controller)";
+     case kHoReleased: return "released";
+     case kHoReclaiming: return "reclaiming";
++    case kHoReleasing: return "releasing";
+     case kHoUnsafe: return "unsafe (device quiescence unconfirmed)";
+     case kHoFailed: return "failed (PianoDwc3 idle)";
+     default: return "?";
+@@ -56,6 +59,7 @@ inline bool handoffSettled(uint32_t ask, uint32_t state)
+ {
+   if (ask == kAskRelease) return state == kHoReleased || state == kHoFailed || state == kHoUnsafe || state == kHoOff;
+   if (ask == kAskReclaim) return state == kHoDevice || state == kHoFailed || state == kHoOff;
++  if (ask == kAskCancel) return state != kHoReleasing;
+   return true;
+ }
+ // The caller's view: may the core be switched to host now? (PianoDwc3 absent: yes; present: confirmed released only.)
+diff --git a/package/PianoDwc3/UsbSleep.h b/package/PianoDwc3/UsbSleep.h
+index db10208..099f0ae 100644
+--- a/package/PianoDwc3/UsbSleep.h
++++ b/package/PianoDwc3/UsbSleep.h
+@@ -21,6 +21,7 @@
+ //   QSCRATCH: a write goes to the glue only while awake with the glue clocked; otherwise it is recorded.
+ #pragma once
+ #include <stdint.h>
++#include "PianoUsbHw.h"
+ 
+ namespace pianousb {
+ 
+@@ -131,4 +132,134 @@ class UsbSleep {
+   uint32_t sleeps_ = 0, wakes_ = 0, deferred_ = 0, lost_ = 0;
+ };
+ 
++// SM8750 USB30/PHY GCC branches in suspend order (wake reverses) per Linux drivers/clk/qcom/gcc-sm8750.c
++// and clk-branch.c (clk_branch_wait): kHalt polls CLK_OFF; kSkip (phy_pipe) and kVoted disable (aggre/cfg_noc
++// AXI, BRANCH_HALT_VOTED + hwcg_bit=1) wait 10 us without polling CLK_OFF == 1.
++constexpr uint32_t kCbcrHwCtl = 1u << 1;
++enum class HaltCheck : uint8_t { kHalt, kSkip, kVoted };
++struct SleepBranch { uint32_t offset; HaltCheck halt; };
++constexpr SleepBranch kSleepBranches[] = {
++  {pianohw::kGccUsb30Master, HaltCheck::kHalt},   {pianohw::kGccUsb30MockUtmi, HaltCheck::kHalt},
++  {pianohw::kGccUsb30Sleep, HaltCheck::kHalt},    {pianohw::kGccUsb3PhyPipe, HaltCheck::kSkip},
++  {pianohw::kGccUsb3PhyAux, HaltCheck::kHalt},    {pianohw::kGccUsb3PhyComAux, HaltCheck::kHalt},
++  {pianohw::kGccAggreUsb3Axi, HaltCheck::kVoted}, {pianohw::kGccCfgNocUsb3Axi, HaltCheck::kVoted},
++};
++constexpr unsigned kSleepBranchCount = sizeof kSleepBranches / sizeof kSleepBranches[0];
++// Both GDSCs carry PWRSTS_RET_ON | RETAIN_FF_ENABLE in Linux drivers/clk/qcom/gcc-sm8750.c.
++constexpr uint32_t kSleepGdscs[] = {pianohw::kGccUsb30Gdsc, pianohw::kGccUsb3PhyGdsc};
++constexpr unsigned kSleepGdscCount = sizeof kSleepGdscs / sizeof kSleepGdscs[0];
++// Polling bounds per Linux drivers/clk/qcom/clk-branch.c (clk_branch2_wait) and gdsc.c (gdsc_poll_status).
++constexpr unsigned kSleepBranchPollUs = 1000, kSleepGdscPollUs = 10000, kSleepPollStepUs = 10;
++
++struct SleepPowerResult {
++  bool clocksOff = false, gdscCollapsed = false, rolledBack = false;
++  uint8_t branchesGated = 0, gdscsCollapsed = 0;
++  bool ok() const { return clocksOff && gdscCollapsed; }
++};
++struct SleepWakeResult {
++  bool gdscOn = false, clocksOn = false, usb30WasCollapsed = false;
++  uint8_t branchesEnabled = 0;
++  bool ok() const { return gdscOn && clocksOn; }
++};
++
++// Bounded GCC status poll per Linux drivers/clk/qcom/clk-branch.c and drivers/clk/qcom/gdsc.c.
++template <class H> bool waitSleepGcc(H &h, uint32_t off, uint32_t mask, uint32_t want, unsigned limitUs)
++{
++  for (unsigned t = 0; t < limitUs; t += kSleepPollStepUs) {
++    if ((h.gcc(off) & mask) == want) return true;
++    h.udelay(kSleepPollStepUs);
++  }
++  return (h.gcc(off) & mask) == want;
++}
++
++// Both USB GDSCs carry POLL_CFG_GDSCR in Linux drivers/clk/qcom/gcc-sm8750.c (gdsc.c gdsc_poll_status).
++template <class H> bool gdscIsOn(H &h, uint32_t gdsc)
++{
++  return (h.gcc(gdsc + pianohw::kGdscCfgOff) & pianohw::kGdscPowerUpComplete) != 0;
++}
++template <class H> bool waitGdscState(H &h, uint32_t gdsc, bool wantOn)
++{
++  using namespace pianohw;
++  return waitSleepGcc(h, gdsc + kGdscCfgOff, kGdscPowerUpComplete, wantOn ? kGdscPowerUpComplete : 0u, kSleepGdscPollUs);
++}
++template <class H> void uncollapseGdsc(H &h, uint32_t gdsc)
++{
++  using namespace pianohw;
++  const uint32_t g = h.gcc(gdsc);
++  if (gdsc == kGccUsb30Gdsc) h.gccWrite(gdsc, (g & ~(kGdscSwCollapse | kGdscWaitMask)) | kGdscWaits | kGdscRetainFf);
++  else h.gccWrite(gdsc, (g & ~kGdscSwCollapse) | kGdscRetainFf);
++}
++template <class H> void rollbackBranches(H &h, uint32_t gatedMask)
++{
++  using namespace pianohw;
++  for (unsigned j = kSleepBranchCount; j-- > 0;) {
++    if (!(gatedMask & (1u << j))) continue;
++    const SleepBranch &b = kSleepBranches[j];
++    const uint32_t v = h.gcc(b.offset);
++    h.gccWrite(b.offset, v | kCbcrClkEnable);
++    if (b.halt == HaltCheck::kHalt || (b.halt == HaltCheck::kVoted && !(v & kCbcrHwCtl)))
++      (void)waitSleepGcc(h, b.offset, kCbcrClkOff, 0, kSleepBranchPollUs);
++    else h.udelay(kSleepPollStepUs);
++  }
++}
++
++// Gate the 8 USB30/PHY GCC clocks (including aggre_usb3_prim_axi on aggre1_noc -> SN2 -> SN0),
++// preserve RETAIN_FF_ENABLE without SW_COLLAPSE on both PWRSTS_RET_ON GDSCs per Linux
++// drivers/clk/qcom/gcc-sm8750.c (gcc_usb30_prim_gdsc, gcc_usb3_phy_gdsc) and gdsc.c (gdsc_disable),
++// and clear TCSR USB2/USB3 clkref enables after DWC3 halt.
++template <class H> SleepPowerResult sleepPowerDown(H &h)
++{
++  using namespace pianohw;
++  SleepPowerResult res;
++  uint32_t gatedMask = 0;
++  for (unsigned i = 0; i < kSleepBranchCount; ++i) {
++    const SleepBranch &b = kSleepBranches[i];
++    const uint32_t v = h.gcc(b.offset);
++    if (v & kCbcrClkEnable) { h.gccWrite(b.offset, v & ~kCbcrClkEnable); gatedMask |= 1u << i; ++res.branchesGated; }
++    if (b.halt == HaltCheck::kHalt) {
++      if (!waitSleepGcc(h, b.offset, kCbcrClkOff, kCbcrClkOff, kSleepBranchPollUs)) {
++        rollbackBranches(h, gatedMask); res.rolledBack = true; return res;
++      }
++    } else h.udelay(kSleepPollStepUs);   // clk-branch.c: BRANCH_HALT_SKIP / BRANCH_HALT_VOTED disable -> 10 us
++  }
++  res.clocksOff = true;
++  // PWRSTS_RET_ON: hardware enters retention when CX collapses; do not set SW_COLLAPSE (Linux gdsc.c:383).
++  for (unsigned i = 0; i < kSleepGdscCount; ++i) {
++    const uint32_t gdsc = kSleepGdscs[i], g = h.gcc(gdsc);
++    if (!(g & kGdscRetainFf)) h.gccWrite(gdsc, (g & ~kGdscSwCollapse) | kGdscRetainFf);
++  }
++  res.gdscCollapsed = true;
++  if (const uint32_t u2 = h.tcsrUsb2(); u2 & 1u) h.tcsrUsb2Write(u2 & ~1u);
++  if (const uint32_t u3 = h.tcsrUsb3(); u3 & 1u) h.tcsrUsb3Write(u3 & ~1u);
++  return res;
++}
++
++// Re-enable TCSR USB2/USB3 clkrefs, un-collapse both GDSCs, and re-enable the 8 GCC clocks in reverse order.
++template <class H> SleepWakeResult sleepPowerUp(H &h)
++{
++  using namespace pianohw;
++  SleepWakeResult res;
++  if (const uint32_t u2 = h.tcsrUsb2(); !(u2 & 1u)) h.tcsrUsb2Write(u2 | 1u);
++  if (const uint32_t u3 = h.tcsrUsb3(); !(u3 & 1u)) h.tcsrUsb3Write(u3 | 1u);
++  if (!gdscIsOn(h, kGccUsb3PhyGdsc) || (h.gcc(kGccUsb3PhyGdsc) & kGdscSwCollapse)) uncollapseGdsc(h, kGccUsb3PhyGdsc);
++  const bool phyOn = waitGdscState(h, kGccUsb3PhyGdsc, true);
++  res.usb30WasCollapsed = !gdscIsOn(h, kGccUsb30Gdsc);
++  if (res.usb30WasCollapsed || (h.gcc(kGccUsb30Gdsc) & kGdscSwCollapse)) uncollapseGdsc(h, kGccUsb30Gdsc);
++  res.gdscOn = phyOn && waitGdscState(h, kGccUsb30Gdsc, true);
++  if (!res.gdscOn) return res;
++  res.clocksOn = true;
++  for (unsigned i = kSleepBranchCount; i-- > 0;) {
++    const SleepBranch &b = kSleepBranches[i];
++    const uint32_t v = h.gcc(b.offset);
++    const bool checkOn = b.halt == HaltCheck::kHalt || (b.halt == HaltCheck::kVoted && !(v & kCbcrHwCtl));
++    if (!(v & kCbcrClkEnable) || (checkOn && (v & kCbcrClkOff))) {
++      h.gccWrite(b.offset, v | kCbcrClkEnable);
++      ++res.branchesEnabled;
++    }
++    if (checkOn) { if (!waitSleepGcc(h, b.offset, kCbcrClkOff, 0, kSleepGdscPollUs)) res.clocksOn = false; }
++    else h.udelay(kSleepPollStepUs);
++  }
++  return res;
++}
++
+ }  // namespace pianousb
+diff --git a/package/PianoDwc3/tests/usb_handoff_host.cpp b/package/PianoDwc3/tests/usb_handoff_host.cpp
+index fc5d8bc..bc787b4 100644
+--- a/package/PianoDwc3/tests/usb_handoff_host.cpp
++++ b/package/PianoDwc3/tests/usb_handoff_host.cpp
+@@ -50,8 +50,12 @@ int main()
+   CHECK(handoffDecide(kHoFailed, kAskReclaim) == HandoffDo::reclaim);
+   CHECK(handoffDecide(kHoDevice, kAskReclaim) == HandoffDo::nothing);
+   CHECK(handoffDecide(kHoDevice, kAskState) == HandoffDo::nothing);
++  CHECK(handoffDecide(kHoReleasing, kAskRelease) == HandoffDo::nothing);
++  CHECK(handoffDecide(kHoReleasing, kAskReclaim) == HandoffDo::nothing);
+   CHECK(handoffSettled(kAskRelease, kHoReleased) && handoffSettled(kAskRelease, kHoFailed) && !handoffSettled(kAskRelease, kHoDevice));
+   CHECK(handoffSettled(kAskReclaim, kHoDevice) && !handoffSettled(kAskReclaim, kHoReleased));
++  CHECK(!handoffSettled(kAskCancel, kHoReleasing) && handoffSettled(kAskCancel, kHoReleased) && handoffSettled(kAskCancel, kHoUnsafe));
++  CHECK(handoffStateName(kHoReleasing)[0] == 'r');
+   CHECK(handoffCoreFree(false, kHoOff));                                     // no PianoDwc3: the core is ours
+   CHECK(!handoffCoreFree(true, kHoOff) && !handoffCoreFree(true, kHoDevice) && !handoffCoreFree(true, kHoStarting));
+   CHECK(handoffCoreFree(true, kHoReleased) && !handoffCoreFree(true, kHoFailed) && !handoffCoreFree(true, kHoUnsafe));
+diff --git a/package/PianoDwc3/tests/usb_sleep_host.cpp b/package/PianoDwc3/tests/usb_sleep_host.cpp
+index ec60262..d323c08 100644
+--- a/package/PianoDwc3/tests/usb_sleep_host.cpp
++++ b/package/PianoDwc3/tests/usb_sleep_host.cpp
+@@ -5,8 +5,13 @@
+ // per register, replayed at the wake; K:7dffd78b342d's SoC reset).
+ //   c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -I.. usb_sleep_host.cpp -o /tmp/usb_sleep_host && /tmp/usb_sleep_host
+ #include "UsbSleep.h"
++#include "Dwc3Gadget.h"
+ #include "PianoUsbHw.h"
++#include "tests/Dwc3FakeHal.h"
+ #include <cstdio>
++#include <cstring>
++#include <memory>
++#include <vector>
+ 
+ using namespace pianousb;
+ static int failures;
+@@ -100,10 +105,94 @@ static void testQscratch()
+   CHECK(m.recorded() == UsbSleep::kRecorded && m.lost() == 2 && m.deferred() == UsbSleep::kRecorded + 2);
+ }
+ 
++struct FakePowerHal {
++  uint32_t branch[8] = {}, gdsc[2] = {pianohw::kGdscRetainFf | pianohw::kGdscPwrOn, pianohw::kGdscRetainFf | pianohw::kGdscPwrOn};
++  uint32_t gdscCfg[2] = {pianohw::kGdscPowerUpComplete, pianohw::kGdscPowerUpComplete};
++  uint32_t tcsr2 = 1, tcsr3 = 1;
++  int failHaltIdx = -1;
++  std::vector<uint32_t> order;
++  bool swCollapseWritten = false;
++  FakePowerHal() {
++    for (unsigned i = 0; i < 8; ++i) branch[i] = pianohw::kCbcrClkEnable;
++    branch[6] |= kCbcrHwCtl;
++    branch[7] |= kCbcrHwCtl;
++  }
++  int branchIdx(uint32_t off) const {
++    for (unsigned i = 0; i < kSleepBranchCount; ++i) if (kSleepBranches[i].offset == off) return int(i);
++    return -1;
++  }
++  uint32_t gcc(uint32_t off) const {
++    if (off == pianohw::kGccUsb30Gdsc) return gdsc[0];
++    if (off == pianohw::kGccUsb3PhyGdsc) return gdsc[1];
++    if (off == pianohw::kGccUsb30Gdsc + pianohw::kGdscCfgOff) return gdscCfg[0];
++    if (off == pianohw::kGccUsb3PhyGdsc + pianohw::kGdscCfgOff) return gdscCfg[1];
++    int i = branchIdx(off);
++    return i >= 0 ? branch[i] : 0;
++  }
++  void gccWrite(uint32_t off, uint32_t v) {
++    if (off == pianohw::kGccUsb30Gdsc || off == pianohw::kGccUsb3PhyGdsc) {
++      if (v & pianohw::kGdscSwCollapse) swCollapseWritten = true;
++      int g = (off == pianohw::kGccUsb30Gdsc) ? 0 : 1;
++      gdsc[g] = v;
++      if (!(v & pianohw::kGdscSwCollapse)) { gdsc[g] |= pianohw::kGdscPwrOn; gdscCfg[g] |= pianohw::kGdscPowerUpComplete; }
++      return;
++    }
++    int i = branchIdx(off);
++    if (i < 0) return;
++    order.push_back(off);
++    branch[i] = (v & pianohw::kCbcrClkEnable) ? (v & ~pianohw::kCbcrClkOff)
++                                              : (i == failHaltIdx ? (v & ~pianohw::kCbcrClkOff) : (v | pianohw::kCbcrClkOff));
++  }
++  uint32_t tcsrUsb2() const { return tcsr2; }
++  void tcsrUsb2Write(uint32_t v) { tcsr2 = v; }
++  uint32_t tcsrUsb3() const { return tcsr3; }
++  void tcsrUsb3Write(uint32_t v) { tcsr3 = v; }
++  void udelay(unsigned) {}
++};
++
++static void testSleepPowerClocksGdsc()
++{
++  FakePowerHal ph;
++  const SleepPowerResult down = sleepPowerDown(ph);
++  CHECK(down.ok() && down.branchesGated == 8 && !down.rolledBack && !ph.swCollapseWritten);
++  CHECK((ph.gdsc[0] & pianohw::kGdscRetainFf) && (ph.gdsc[1] & pianohw::kGdscRetainFf));
++  CHECK(!(ph.tcsr2 & 1u) && !(ph.tcsr3 & 1u));
++  CHECK(ph.order.size() == 8 && ph.order[0] == pianohw::kGccUsb30Master && ph.order[7] == pianohw::kGccCfgNocUsb3Axi);
++
++  // Simulate GDSC collapse during CX off; wake must detect usb30WasCollapsed and reverse branch enable order.
++  ph.order.clear();
++  ph.gdscCfg[0] &= ~pianohw::kGdscPowerUpComplete;
++  ph.gdsc[0] &= ~pianohw::kGdscPwrOn;
++  const SleepWakeResult up = sleepPowerUp(ph);
++  CHECK(up.ok() && up.usb30WasCollapsed && up.branchesEnabled == 8 && (ph.tcsr2 & 1u) && (ph.tcsr3 & 1u));
++  CHECK(ph.order.size() == 8 && ph.order[0] == pianohw::kGccCfgNocUsb3Axi && ph.order[7] == pianohw::kGccUsb30Master);
++
++  // Branch halt failure rolls back all previously gated branches cleanly.
++  FakePowerHal bad;
++  bad.failHaltIdx = 4;   // kGccUsb3PhyAux
++  const SleepPowerResult failDown = sleepPowerDown(bad);
++  CHECK(!failDown.clocksOff && failDown.rolledBack && (bad.branch[0] & pianohw::kCbcrClkEnable) && (bad.tcsr2 & 1u));
++}
++
++static void testSleepDisconnectEndXfer()
++{
++  auto h = std::make_unique<pianousb::test::FakeHal>();
++  auto g = std::make_unique<Gadget<pianousb::test::FakeHal>>();
++  g->bind(h.get(), 2, 0x9999, 0, true);
++  CHECK(g->init() && g->run(50));
++  h->devEvent(dwc3::DEVT_CONNECT_DONE, 0);
++  CHECK(h->rd(dwc3::GEVNTCOUNT) != 0);
++  CHECK(g->sleepDisconnect());
++  CHECK(h->rd(dwc3::DEVTEN) == 0 && (h->rd(dwc3::DSTS) & dwc3::DSTS_DEVCTRLHLT) != 0 && (h->rd(dwc3::GEVNTCOUNT) & 0xffffu) == 0);
++  CHECK(g->sleepConnect() && (h->rd(dwc3::DSTS) & dwc3::DSTS_DEVCTRLHLT) == 0);
++}
++
+ int main()
+ {
+   testOffOn();
+   testQscratch();
++  testSleepPowerClocksGdsc();
++  testSleepDisconnectEndXfer();
+   std::printf("usb_sleep_host: %s (%d failures)\n", failures ? "FAILED" : "ok", failures);
+   return failures ? 1 : 0;
+ }
+-- 
+2.55.0
+

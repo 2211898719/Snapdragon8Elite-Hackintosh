@@ -1,0 +1,451 @@
+# TASK-REPRO-001 phase 0 — input inventory for `fix14-21g-ws-on`
+
+Target: RAM image `7a9253774d7276723ea9d504e09691d196860c5829be9d5eda5497e4dc68444d`
+(120 Hz, ws-on). Machine-readable form: `inventory.json` (same directory).
+Classes per `PLAN.md`: **A** open source, **B** proprietary user-extracted,
+**C** device-personal. Status: committed / untracked / backup-only /
+missing / generated.
+
+This inventory is read-only evidence gathered 2026-12-20 (Debian via
+`cindy_ssh`, local checks). It supersedes nothing; phase 1 must pin or
+recover every non-committed item below.
+
+## 1. Final artifact and kernel
+
+| Item | SHA-256 | Origin / status |
+|---|---|---|
+| RAM image (ws-on) | `7a925377…` | generated 2026-12-18 on Debian; contains class C data |
+| RAM image (ws-off) | `40851649…` | generated; translated path, excluded from profile |
+| Kernel `kernel-k273-v13.21-fix13-native.macho` | `2d8ad7fd…` | built from `UniXNU-xiaomipad8pro@5ba8df86` |
+| Kernel checkout | `5ba8df86…` (HEAD 2026-11-29) | committed; working tree has uncommitted Round-2/3 edits |
+| `NativeAdrenoSubmit.cpp` / `Vm.cpp` / `Ring.cpp` | `02f05be9…` / `48294fbb…` / `9808c73c…` | committed (fix14-era) |
+| `A830Fence.cpp` / `A830Recovery.cpp` | `668db098…` / `0b247432…` | committed |
+| `NativeAdrenoSubmit.o` (fix14) | `b5448d34…` (17,520 B) | generated; overwritten by Round-2 rebuild — **backup-only** |
+
+Today's Round-2/3 kernel edits (uncommitted, Debian working tree):
+`NativeAdrenoSubmit.cpp` `580fce31…` (old `02f05be9…`),
+`NativeAdrenoVm.cpp` `d5674046…` (old `48294fbb…`); `Ring.cpp` unchanged.
+
+## 2. Kernel collection (KC)
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| Base KC `kc273-mac17j.bin` | `d1003b51…` | **B**, untracked (Apple 27.3 ipsw extraction) |
+| fix14 KC | `19a5ab28…` | generated |
+| candidate-r2 KC (keeping 60) | `0f7f2025…` | generated today |
+| `kc-build273-piano.py` | `92193d7f…` | **untracked** (k27-tree HEAD Nov 10) |
+| `kc-build.py` / `kc_native.py` / `kc27-layout.py` | `f30d6dd3…` / `e2d276de…` / `20ab6053…` | modified vs HEAD |
+| `segaddrs.json` / `segaddrs.sh` | `4ac9ff47…` / `f146e1e1…` | modified vs HEAD |
+| `configs/kc-keep.txt` | `d90ac3c3…` | modified vs HEAD (23 roots) |
+| 27 descriptors (`tooling/k27/kext/*.json`) | per-file in `inventory.json` | committed; `ARMPlatformStandIn.json` repaired today to `d54995f5…` (old `00d4901b…`) |
+| `out/native-kexts/*/objects.json` | — | generated per kext (lists `.o` files) |
+
+## 3. Native kexts (objects)
+
+All 27 native kexts are compiled from `package/` sources on Debian; their
+`.o` files live in `out/native-kexts/<Name>/` and are **generated, not
+committed**. Special cases:
+
+- **NativeUfs** — fix14 linked the `local/v9-0098-test` backup
+  `NativeUfs.o` `c7750faa…` (built from `NativeUfs.cpp` `32f8509c…`,
+  Dec 10, not in git history). Current HEAD `NativeUfs.cpp` is
+  `b47e0383…` (different revision). Restoring the backup `.o` is
+  forbidden by PLAN principle 2; the v9 source + kits must be recovered
+  and pinned. **backup-only / missing** (see gaps).
+- **Sm8750Platform kits** — present only on the MacBook
+  (`reference/UniXNU-sm8750-common/kits/`); Debian research tree has
+  only `dts/`. GitHub: `IssacL04/UniXNU-sm8750-common`. **missing** on
+  Debian.
+- **Stand-ins** — `ARMPlatformStandIn` (incl. `SepManagerStandIn.cpp`)
+  and `PianoUsbHostStandIn`; sources committed, objects generated.
+- **PianoA830** — 55 objects; fix14 `NativeAdrenoSubmit.o` `b5448d34…`
+  (source attribution only indirect — `.o` has no debug info).
+
+## 4. F1 bundle (NativeAdrenoMetalV2)
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| fix14 bundle binary | `b580e735…` (CDHash `ae520765…`) | generated, kept in `.fix14-artifacts-keep/` |
+| `build-bundle-f1-a830-debian.sh` | `f6fb5d32…` | untracked; `f1-stage-c-work` has no `.git` |
+| `nmv2_transport_iokit.c` (fix14) | `92c2f13c…` | untracked snapshot (today: `41035eaa…`) |
+| `nmv2_transport_a830_ffi.c` (fix14) | `c3d23b1b…` | untracked snapshot (today: `1e86f290…`) |
+| `nmv2_pm4_encoder.c` | `6d894f8a…` | untracked snapshot |
+| Mesa / `unixnu-nativemetal` snapshots | — | no `.git`; upstream revisions unrecorded (Mesa expected `85fda3b`, NativeMetal `f884d7e` — unverified) |
+| Rust toolchain | rustc 1.102.0-nightly (2026-12-03), cargo 1.102.0-nightly | untracked; `~/.cargo` on Debian only |
+
+## 5. Seed, trustcache, FD
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| Base seed `8ce07faa…` (140,509,184 pages) | `7ec2f7fb…` | **B**, untracked; two byte-identical Debian copies; pinned 2026-12-20 |
+| Base trustcache (kernel-0098b) | `c5b6ebad…` (18,894 CDHashes) | **B**, untracked; full hash to verify in phase 1 |
+| fix14-21g trustcache | `0c8fc418…` | generated (base + bundle module) |
+| candidate-r2 trustcache | `f42a11ee…` | generated today (base + CDHash `f92c9d32…`) |
+| UEFI FD `piano-uefi-A-bundled.fd` | `946982d6…` | **B**, backup-only (`backups/neon-efi-pre/`); build chain not yet traced |
+
+## 6. ADT, firmware, sensor pack
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| `fix14-21g-piano-k27.adt` | `1534945f…` | generated (contains class C identity) |
+| ADT inputs (`configs/k27-adt.toml`, `tooling/adt/*`) | — | committed (hashes to fill in phase 1) |
+| `unit-fw/qcom/gen80000_sqe.fw` | `9c8f009b…` (111,892 B) | **B**; pin `30ee3301…` (111,476 B) is stale — predates fix14 |
+| `gen80000_gmu.bin` / `gen80000_aqe.fw` | `1ad8175e…` / `f04cb97e…` | **B** |
+| `PianoA830Firmware.c` | generated from the above via `build-native-piano-a830.sh` | generated |
+| Sensor pack `piano-sensors.pack` | `6c441219…` (331,076 B) | **C** (device-personal calibration) |
+
+## 7. Image scripts and bootargs
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| `build-ram-images.py` (fix14-era) | `0e075841…` | **backup-only** (parallel checkouts) |
+| `common.py` (fix14-era, `macos` guard) | `76f66d15…` | **backup-only** (parallel checkouts) |
+| `build-ram-images.py` (current) | `56cbf3f6…` | committed |
+| `common.py` (current, no `macos` branch) | `a1566fa8…` | committed |
+| `base-seed.py` / `build-esp.py` | — | committed |
+| `tools/mkbootimg.py` | `37d84b3d…` | untracked (Debian `tools/`) |
+| `tooling/k27/build-native-image.sh`, `tooling/kc/build-kc-k27.sh` | — | committed |
+
+Bootargs (fix14-21g, 8-CPU, 2,934 bytes; full text in
+`build-A-bundled.json`): `native-ufs-root-part=macos`,
+`data-store-lba=117005114`, `data-persist=2`, `piano-metal-v2-ws=1`,
+`piano-dpu-modes=120`, plus the 97-argument set. Environment:
+`PIANO_DATA_PERSIST=2`, `PIANO_INSTALLED_SEED=8ce07faa…`,
+`PIANO_SEED` = pinned base, `PIANO_FW_ADDON=1`, `PIANO_SENSOR_PACK`,
+`PIANO_K27_TREE`, `UNIXNU_RESEARCH`, `PIANO_MKBOOTIMG`.
+
+## 8. Toolchain (Containerfile inputs)
+
+Debian `forky/sid`, `aarch64`; Python 3.14.10; clang 23.1.7; rustc/cargo
+1.102.0-nightly; llvm-nm (version to capture). The Darwin cross toolchain
+source (`XNU_TOOLCHAIN_BIN`) is **not yet traced** — full kernel builds
+used it; incremental builds unset it. Package list for the Containerfile
+is not yet captured (phase 1/2).
+
+## 9. Gaps (sorted by risk)
+
+1. **NativeUfs v9 source + kits (HIGH — blocks clean-room KC).** The
+   fix14-linked `NativeUfs.cpp` (`32f8509c…`) exists only in the
+   non-git `local/v9-0098-test` checkout; `Sm8750Platform` kits are
+   absent on Debian. Without both, PLAN principle 2 (no prebuilt `.o`)
+   cannot be satisfied. Owner: NativeUfs/kits recovery (phase 1).
+2. **k27-tree uncommitted state (HIGH — blocks byte-identical KC).**
+   `kc-build273-piano.py` is untracked and `kc-build.py`, `kc_native.py`,
+   `kc27-layout.py`, `segaddrs.*`, `kc-keep.txt` are modified vs HEAD
+   (Nov 10). The exact fix14-era script hashes must be committed/pinned.
+3. **F1 bundle snapshots without provenance (HIGH — blocks bundle
+   reproduction).** `f1-stage-c-work` / `f1-stage/mesa` have no `.git`;
+   upstream commits unrecorded; Rust FFI source revision unknown.
+   Bundle script records no source hashes. Partially closed 2026-12-20
+   (Round 4): locked headers `nmv2_transport.h` `d1d59f23…` and
+   `nmv2_transport_a830_ffi.h` `b400afe5…`, plus `a830_ffi.rs`
+   `fd5298f3…` (unchanged through Round 2/3), are now registered in
+   `inventory.json` (owner: Lead). Remaining gap: upstream commits and
+   bundle-script source-hash recording.
+4. **fix14-era image scripts only in parallel checkouts (MEDIUM).**
+   `common.py` `76f66d15…` / `build-ram-images.py` `0e075841…` exist
+   only under `local/v9-0098-test` and `local/unixnu-efi-work` (non-git).
+   Copy into the repo (or restore the `macos` guard) and pin.
+5. **FD build chain untraced (MEDIUM).** `piano-uefi-A-bundled.fd`
+   `946982d6…` exists only in `backups/neon-efi-pre/`; its inputs
+   (neon-efi source, toolchain) are not inventoried.
+6. **Stale firmware pin (MEDIUM).** `gen80000_sqe.fw` pin
+   (`30ee3301…`) does not match any on-disk copy (`9c8f009b…`); decide
+   pin update vs firmware restoration and record the extraction source.
+7. **Toolchain provenance (MEDIUM).** Darwin cross toolchain source,
+   exact Debian package versions, and `llvm-nm` version not captured;
+   needed for the Containerfile.
+8. **Trustcache base full hash / ADT input hashes (LOW).** Base
+   trustcache `c5b6ebad…` prefix only; ADT input file hashes to fill in
+   phase 1.
+9. **Class C handling (LOW, by design).** Sensor pack and ADT embed
+   device-personal data; they must be supplied via `local/identity.json`
+   and never committed — verify `verify.sh` derives them reproducibly.
+
+## 9. Round 3 tests and `bo-lifetime-r2-candidate` profile (2026-12-20)
+
+Test sources (class A, untracked, owner: metal-cpu-tester; pre-Round-3
+backup `~/bo-lifetime-validation/round3-backup/`):
+
+| Item | Round 2 sha | Round 3 sha |
+|---|---|---|
+| `bo_lifetime_host/bo_lifetime_host.c` | `53fd55e2…` | `b6bb9229…` |
+| `bo_lifetime_host/harness_backend.c` | `ae4a1830…` | `91b6e9b4…` |
+| `bo_lifetime_host/harness_backend.h` | `0fce05fa…` | `127a6b7e…` |
+| `bo_lifetime_host/build_host.sh` | `a4095729…` | `a4095729…` (unchanged) |
+| `bo_lifetime_host/calloc_wrap.c` | `a68c6adc…` | `a68c6adc…` (unchanged) |
+| `bo_lifetime_host/README.md` | `ac68af2b…` | `ac68af2b…` (unchanged) |
+| `PianoA830/adreno830/tests/test_submit.cpp` | `9941cb37…` | `3e857a10…` |
+| `PianoA830/adreno830/tests/test_vm.cpp` | `328c408a…` | `328c408a…` (unchanged) |
+| `PianoA830/adreno830/tests/test_userclient.cpp` | `fcba45f1…` | `fcba45f1…` (unchanged) |
+| `PianoA830/adreno830/tests/run-host-tests.py` | `c11ccc4c…` | `4de83ed9…` |
+
+Both test directories are now in `inventory.json` `watch_dirs`.
+
+Profile `bo-lifetime-r2-candidate` (machine-readable:
+`profiles/bo-lifetime-r2-candidate.json`; component hashes:
+`releases/bo-lifetime-r2-candidate/SHA256SUMS`):
+
+| Item | SHA-256 | Status |
+|---|---|---|
+| macOS image | `b2d23c32…` | generated 2026-12-20 on Debian; not device-tested |
+| UEFI image | `ece6bd9f…` | generated; same as fix14-21g |
+| build record json | `f6639bc7…` | generated |
+| KC | `0f7f2025…` | generated (keeping 60) |
+| trustcache | `f42a11ee…` | base + bundle CDHash `f92c9d32…` |
+| bundle binary / CDHash | `c4be1c51…` / `f92c9d32…` | generated from Round 2 transport/FFI |
+| PianoA830 Submit/Vm/Ring `.o` | `4f7dd106…` / `258abf2d…` / `efb25436…` | generated |
+| fix14-era scripts | `76f66d15…` / `0e075841…` / `f78ac9dc…` | backup-only copy `~/bo-lifetime-validation/candidate-r2/tooling-fix14/` (active tree untouched); recovery: `local/v9-0098-test/src` |
+| Calibration | `7a925377…` | byte-for-byte reproduction of fix14-21g |
+| bootargs (8-CPU) | `dd9948c4…` (2934 B, tail 1953 B) | same as fix14-21g; 120 Hz only, `macos` + `data-store-lba=117005114` + `data-persist=2` |
+
+## 10. Multi-system switching (PLAN §8) — CORRECTED for the user's device
+
+> Correction (2026-12-20): the earlier version of this section described
+> upstream lenzhang's 512 GB reference unit (`docs/persistent-boot.md`).
+> That is **not** the user's device. The facts below are from read-only
+> inspection of the user's device (Debian piano-debian).
+
+**User's device:** RAM 24 GB (MemTotal 22,966,628 kB); UFS ~1 TB
+(`sda` 983.4G, Hynix HN8T371ZJKX154, LUN 0, 4096-byte blocks,
+2,062,245,888 x 512 B). Partition table (4K LBAs):
+
+| # | Name | Range | Size | Content |
+|---|---|---|---|---|
+| 33 | `super` | 224256–3632127 | ~13.3 GB | Android super |
+| 34 | `userdata` | 3632128–37186559 | 128 GB | Android userdata |
+| 35 | `sunuefi_esp` | 37186560–37710847 | 2 GB | vfat, mounted at `/boot/efi`; systemd-boot 262.2-1 entries for Linux |
+| 36 | `sunuefi_root` | 37710848–71265279 | 128 GB | ext4, **Debian root, on UFS** (not an SD card) |
+| 37 | `windows` | 71265280–110586879 | 150 GB | Windows |
+| 38 | **`macos`** | **110586880–257780730** | **561.5 GB** | macOS Data store window (see below) |
+
+There is **no `linux_rootfs` / `linux_data`**.
+
+**Boot chain: UniXNU, not SunUEFI.** `sunuefi_esp` / `sunuefi_root`
+and the `7.3.3-piano-sunuefi` kernel name are leftovers of the
+SunUEFI installation (github.com/slwyts/Project-SunUEFI, KernelSU
+module rewriting active BOOT to a SUNUEFI-SPLITv1 wrapper); the
+active chain is XBL → ABL → `boot_a` (BootShim + UniXNU FD) →
+UniXNU menu (`unixnu.toml`, on the vfat ESP #35 — backup-evidenced;
+live `/boot/efi` is not readable without sudo) → entry: `macOS`
+(xnu, `Payloads/kernel.macho`), `MiOS` (action → Android), `Linux`
+(`Linux/vmlinuz`, `LABEL=PIANOROOT`), `Windows` (efi `bootmgfw.efi`,
+**reserved, not installed**). Debian runs
+`root=PARTLABEL=sunuefi_root`; `7.4.0-rc2-piano113` is a later build
+in `/boot`. macOS uses the persistent Data store over the `macos`
+partition. **The `windows` partition #37 is reserved for a fourth
+system: never write to it; detection may only read its label and
+boundaries.**
+
+**Store LBA is device-specific.** `store_first(257780730, store_blocks)`
+in the fix14-era `common.py` `macos` branch hard-codes the end LBA of
+**this** device's `macos` partition, giving `data-store-lba=117005114`.
+It is not portable to other capacities. `native_ufs_store_open` /
+`store_first` / `check_store_size` all assume the absolute LBA.
+
+**Upstream reference unit (contrast only):** lenzhang's 512 GB unit
+uses #35 `linux_rootfs` 56060928–71527423 and #37 `esp`
+71527424–71789567, with a 200 GiB store over `linux_data` (first LBA
+71859642) — see `docs/persistent-boot.md` §1/§13.8. Do not apply
+those numbers to the user's device.
+
+**Reset to fastboot:** `piano-reset-after=N piano-reset-to=bootloader`
+(k27 0057: PMIC SDAM restart reason) routes resets to ABL fastboot.
+Boot-flag selection lives in `firmware/selector/` (SDAM `0x71:0x49`);
+the frozen `5ba8df86` encoding lacks `ONCE_LINUX` / `ONCE_FASTBOOT`.
+
+**Menu/keyboard DXE:** `PianoCoverKeyboardDxe` (WN8030 backlight
+`0x23 = 80` in v6.2); FD `piano-uefi-menu-keyboard-v6.2.fd`
+`747efae0…` (3,145,728 B); scripts/patches archived in
+`docs/handoff/menu-keyboard-v6.2/`.
+
+
+**Auto-adaptation (see `docs/testkit/PERSISTENT-DISK.md` §1):** XNU
+window is fixed per build (`make-piano-adt.py --ram-window`,
+`DARWIN_WINDOW_MAX` 13 GiB / `OLD_MAX` 8 GiB in
+`tooling/adt/check-ram-window.py`); volatile disk is a fixed
+`data-volatile-mib=3072` bootarg; GPU windows are generated from
+the boot DT (`gen-piano-gpu-inputs.py`). `native-ufs-root-part=macos`
+already finds the partition by name; `data-store-lba=117005114`
+is still an absolute LBA. Recommended: one generic image + a
+read-only `detect` script that re-parameterizes `--ram-window`
+and `data-store-lba` (no recompilation); boot-time GPT-label
+lookup in NativeUfs later.
+
+## 11. Three-system gaps (sorted by risk)
+
+1. **Store LBA hard-coded to one device (HIGH).** `data-store-lba`
+   117005114 derives from this device's `macos` end LBA 257780730;
+   any other capacity or layout needs a different value, and the
+   `macos` branch was lost from current `common.py` (see
+   `docs/handoff/kc-drift/STORE-GUARD.md`).
+2. **SunUEFI install not scripted in this repo (HIGH).** The
+   KernelSU module + SPLITv1 BOOT rewrite come from
+   Project-SunUEFI (upstream); this repo has no install script for
+   it. A first-time tester must follow upstream's flow.
+3. **Boot-flag encoding incomplete (MEDIUM).** Frozen `bootflag.h`
+   cannot express `ONCE_LINUX` / `ONCE_FASTBOOT`.
+4. **Debian install provenance missing (MEDIUM).** Image source,
+   kernel build recipe, and package list are unrecorded.
+5. **OS4.0.5 layout unverified (MEDIUM).** Partition numbers/LBAs
+   are pinned to OS3.0.303.0; an OS4.0.5 unit may differ (see
+   `docs/testkit/FEASIBILITY.md`).
+6. **Menu-keyboard v7/v8 state (LOW).** v7/v8 handoff dirs exist with
+   reports/scripts but no final FD hash recorded; v6.2 is the last
+   fully verified FD.
+
+## 12. Draft design: `tools/multiboot/` (§8.2)
+
+All three scripts are read-only until `apply.sh` is explicitly
+confirmed. Nothing in `detect-layout.py` or `plan.py` writes.
+
+### `detect-layout.py` (read-only)
+
+- Input: UFS GPT dump obtained by a maintenance RAM image or a
+  read-only `fastboot` / `dd` of the GPT header+tail (never writes).
+- Output: JSON report — partition table (numbers, names, first/last
+  LBA, sizes, GUIDs), Android slot state, presence of #35/#37, store
+  windows computed for the given seed.
+- Safety: accepts only layouts matching a registered template
+  (OS3.0.303.0 initial layout / §13.8 current layout). Any unrecognized
+  layout → refuse with the exact differing entry; no plan is produced.
+
+### `plan.py` (read-only, dry run)
+
+- Input: `detect-layout.py` report + target profile (e.g. ESP payload,
+  store mode).
+- Output: human-readable plan file — GPT byte diff (must be ≤ the
+  registered 100-byte shape), `dd` ranges, backup targets, SHA-256
+  read-back verification steps, rollback commands. Exits without
+  executing anything; requires the user to confirm explicitly.
+
+### `apply.sh` (writes, confirmation-gated)
+
+- Input: a confirmed plan file (hash-checked against `plan.py` output).
+- Steps, in order: (1) back up primary+backup GPT and every affected
+  partition to a timestamped directory; (2) verify backups by SHA-256
+  read-back; (3) apply GPT changes (`build-gpt.py` output only);
+  (4) write ESP payload; (5) verify every written range by SHA-256
+  read-back; (6) record rollback state. Any failure aborts and offers
+  rollback from the backups.
+- Forbidden always: writing `boot_a`/`boot_b`, `vendor_boot_*`,
+  `init_boot_*`, `xbl`, `abl`, `tz`, `hyp`, `vbmeta`, `dtbo`,
+  `persist`, `userdata`, `super`, `metadata`; `fastboot flash` in
+  default end-user scripts (RAM boot only).
+
+## 10. Round 4 production fixes (2026-12-20)
+
+| File | Previous SHA-256 | New SHA-256 |
+|---|---|---|
+| `native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/vendor_nmv2/src/nmv2_transport_iokit.c` | `41035eaa11114d9fb55bbf6a3185b810718ee7d9312318f5c03982be543aa100` | `57d5f084fa956fd1d7a5fc5b34ec81ad767ca68bcd20c71c75a6bca52519770e` |
+| `native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/src/nmv2_transport_a830_ffi.c` | `1e86f290e10a03cd5f31c11b14cee515925dfdb4ce547335b02925fd4da797a5` | `a58b10cc4b9d437c523fea9d98a8e2c5b0725a1f061e6781fea485f5a0beb84e` |
+| `native-metal-v2/f1-stage-c-work/unixnu-nativemetal/cpp/transport-a830-ffi/vendor_nmv2/include/nmv2_transport.h` | `d1d59f23…` | `bb4dc641af9f144dc9b13bdec03b9730a030e21e892aeab6e93e48ffdf735b39` |
+
+Owner: metal-phase2. Recovery: pre-round4 backups in
+`/home/piano/bo-lifetime-validation/pre-round4/`. Kernel sources unchanged
+this round (`NativeAdrenoSubmit.cpp` `580fce31…`, `NativeAdrenoVm.cpp`
+`d5674046…`, `NativeAdrenoRing.cpp` `9808c73c…`).
+
+## 13. Seed and GPU bundle origin
+
+### 13.1 How the base seed `8ce07faa` was made
+
+Chain (evidence: `docs/data-store.md` §9, `docs/data-store.md` §7,
+`tooling/persist/base-seed.py`):
+
+1. **Input seed** — the Data volume of a macOS **27.0.1** install,
+   `out/inputs/scratch-data.img`, identity `469ed440…` (file
+   `5b320c47…`). The 27.0.1 install itself is DroidVM-lineage: it
+   carries the `org.droidvm.run.0` boot job running `settime.sh`
+   (clock/timezone). **No script in the repo builds the 27.0.1 input
+   from an IPSW** — the install was made once, offline, and its Data
+   volume extracted as `out/inputs/scratch-data.img`. This is the
+   largest open-source gap in this chain (see §13.4).
+2. **Staging** — `tooling/k27/stage-soft-metal.py` (macOS-only: mounts
+   the APFS volume read-write) copies the input seed, puts the Metal
+   plugin into `/Library/GPUBundles` (IOGPU's first search directory;
+   `/Library` is a firmlink into Data), edits the boot job, and
+   prepends a trust module. `tooling/userland/stage.py` stages the
+   userland files the same way, with `--gpu-bundle` as one more unit.
+3. **Pinning** — `tooling/persist/base-seed.py pin --seed --trust`
+   records the pair in `out/persistent/installed.json` / `base-seed.json`.
+   The seed identity is SHA-256 over `SHNGSEED2`, the logical size,
+   and every nonzero 4 KiB page with its index (`common.seed_info` /
+   `SeedDisk.h seedIdentity`).
+4. **Result** — base seed `8ce07faa…` (`out/v13.20-erhai-seed/scratch-data.img`,
+   82,857,216 bytes sparse, file SHA-256 `7ec2f7fb…`). `cs-native4k-skip=1`
+   is a kernel flag (k27 0067), not a seed patch; no other system
+   patches are baked into the seed.
+
+**Byte-reproducible? No — by design.** `data-store.md` §9.1: every
+read-write APFS mount changes the container superblock, checkpoints
+and inode times, so "a seed is therefore never reproduced: neither
+from another checkout nor from the same one". Functional
+reproduction (stage your own 27.0.1 input the same way) is possible;
+byte-identical reproduction is impossible.
+
+### 13.2 Base trustcache `c5b6ebad…` (18,894 CDHashes)
+
+The base trustcache is the kernel's original trustcache plus **one
+prepended module** (`trust_bundle` in `stage-soft-metal.py:111`,
+`stage.py` uses the same): a version-2 module (identifier =
+uuid5 over `unixnu-piano-soft-metal:` + sorted CDHashes) holding the
+CDHashes of every staged Mach-O the base trustcache lacks (plugin,
+front-end, Rust bridge, dylib, userland binaries). It pairs with the
+seed by pinning (`base-seed.py pin --seed --trust`): `build-esp.py`
+refuses a `--layer` whose trustcache does not extend the base's, and
+`check_store_size` binds `data-store-lba` to the seed identity.
+
+### 13.3 GPU bundle injection paths
+
+| Path | Where the bundle lives | Scripts / parameters |
+|---|---|---|
+| Seed mode | Inside the seed copy at `/Library/GPUBundles/<name>.bundle`, trust via prepended module | `stage-soft-metal.py` (macOS APFS mount); `stage.py` seed mode `--gpu-bundle` |
+| ESP layer mode (persistent installs) | Layer files on the ESP; installed onto the running system by `install.sh`; seed untouched | `stage.py --live DIR --gpu-bundle BUNDLE --installed-trust <base trust>` → `build-esp.py --layer DIR` (uses the layer's trustcache) |
+| RAM image | Bundle inside the seed packed into the single image | `build-ram-images.py --seed S --trust T` packs FD + kernel + ADT + trustcache + seed |
+
+- **Volatile RAM boot (`data-persist=0`)**: the seed and bundle are
+  packed into the single RAM image — no extra file or partition
+  needed. `build-ram-images.py` picks `data-persist=0` automatically
+  for any seed that is not the installed one.
+- **candidate-r2 / fix14-21g**: fix14-21g's trustcache
+  (`0c8fc418…`) differs from the base (`c5b6ebad…`), consistent with
+  a layer trustcache (base + one module) rather than a restaged seed.
+  The exact candidate-r2 layer invocation was not re-verified in this
+  pass (its `run-image.sh` lives in a parallel checkout) — see gap
+  list. The GPU bundle CDHash on the candidate is `f92c9d32…`.
+
+### 13.4 Minimal reproducible path for open source
+
+Users generate the seed from their own IPSW download, then inject
+our bundle and trustcache:
+
+| Step | Script exists? |
+|---|---|
+| IPSW 27.0.1 → Data volume input seed (`out/inputs/scratch-data.img`) | **Missing** — no script; one-off manual install/extract (DroidVM-lineage) |
+| Stage bundle + userland into a seed copy (APFS mount) | Yes — `tooling/k27/stage-soft-metal.py`, `tooling/userland/stage.py` (macOS only for the APFS mount) |
+| Stage as ESP layer (Debian-compatible, no APFS mount) | Yes — `tooling/userland/stage.py --live` + `tooling/persist/build-esp.py --layer` |
+| Pin seed + trustcache | Yes — `tooling/persist/base-seed.py pin` |
+| Build RAM image / ESP | Yes — `tooling/bootimg/build-ram-images.py`, `tooling/persist/build-esp.py` |
+
+Comparable approaches (prior-art, not verified line-by-line):
+Droid-VM/macOS-DroidVM ports UniXNU to crosvm/Gunyah and ships
+encrypted kernelcache binaries — the seed's `org.droidvm.run.0` boot
+job originates from this lineage; X1's `install.md` uses the same
+ESP + trustcache pattern. The missing piece unique to piano is the
+IPSW→input-seed extraction script.
+
+### 13.5 Gaps (seed & bundle)
+
+1. **IPSW → input-seed script missing (HIGH).** 27.0.1 install and
+   Data-volume extraction were one-off manual steps; a first-time
+   teammate cannot reproduce `out/inputs/scratch-data.img` from the
+   repo alone.
+2. **APFS staging is macOS-only (MEDIUM).** Seed-mode staging mounts
+   APFS on a Mac; only the `--live` layer path runs on Debian.
+3. **candidate-r2 layer invocation unrecorded (MEDIUM).** Whether
+   candidate-r2/fix14-21g used `--layer` or a restaged seed is not
+   in the current checkout's records.
+4. **Base seed byte-reproduction impossible (LOW, by design).**
+   APFS metadata churn; only functional reproduction is possible.
+   Documented in `data-store.md` §9.1.

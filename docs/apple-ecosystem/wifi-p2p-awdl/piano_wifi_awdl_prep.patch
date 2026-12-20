@@ -1,0 +1,92 @@
+diff --git a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi80211.h
+index 12ab006..b51d983 100644
+--- a/package/PianoWifi/PianoWifi80211.h
++++ b/package/PianoWifi/PianoWifi80211.h
+@@ -72,7 +72,7 @@ class PianoWifi80211 : public IO80211Controller {
+   static constexpr uint32_t kScanLinesMax = 400;   // two lines a scan: about 200 scans, the first half hour of a boot
+   static constexpr const char kNativeSandboxGrantProcesses[] =
+       "airportd,sharingd,wifip2pd,wifivelocityd,ControlCenter,SystemUIServer,WiFiAgent,System Settings,configd,symptomsd,"
+-      "nesessionmanager,UserEventAgent";
++      "nesessionmanager,UserEventAgent,AirPlayXPCHelper";
+ 
+   IOLock *fLock = nullptr;
+   IOLock *fSyncLock = nullptr;   // serialize snapshot/event delivery, separate from request scratch
+@@ -1685,6 +1685,8 @@ void PianoWifi80211::report(const char *why)
+   const uint32_t ends = fState->listEnds, networks = fState->scan.count, powerSets = fState->powerSets;
+   const bool power = fState->power;
+   const uint32_t accept = fState->accept, accepted = fState->acceptedUnknown, ucMode = fUcMode, ucClients = fUcClients;
++  const uint32_t vroleQueries = fState->virtualIfRoleQueries, vroleAnswered = fState->virtualIfRoleAnswered;
++  const uint32_t sheng = fState->sheng;
+   const uint64_t ucOpens = fUcOpens, ucRefused = fUcRefused, ucSelectors = fUcSelectors, serial = fScanSerial;
+   const uint64_t stamp = requests + events + other;
+   const bool changed = stamp != fReported;
+@@ -1711,6 +1713,9 @@ void PianoWifi80211::report(const char *why)
+             fIfName, why, requests, unsigned(kinds), overflow ? " (the kind table is full)" : "", unknown, unsigned(accepted),
+             unsigned(scans), serial, unsigned(results), unsigned(ends), unsigned(networks), power ? "on" : "off",
+             unsigned(powerSets), events, eventErrors, other);
++  note80211("%s (%s): PianoWifiP2pPrepV1 grant_airplay=%u virtual_if_role_queries=%u answered=%u (en0 STA primary)",
++            fIfName, why, (sheng & pianowifi::a80211::kShengGrant) ? 1u : 0u,
++            unsigned(vroleQueries), unsigned(vroleAnswered));
+ }
+ 
+ void PianoWifi80211::reportTick(thread_call_param_t p, thread_call_param_t)
+diff --git a/package/PianoWifi/WifiApple80211.h b/package/PianoWifi/WifiApple80211.h
+index ac0f7a8..3adbcaa 100644
+--- a/package/PianoWifi/WifiApple80211.h
++++ b/package/PianoWifi/WifiApple80211.h
+@@ -577,8 +577,8 @@ enum : uint32_t {
+                          // with this bit; without it the results are read the moment the request returns"
+   kShengUcKernel = 0x8,  // a user-client request's data rides inside the structure itself (a kernel buffer): byte replies
+                          // are memcpy'd, not copyout'd (their macOS-27.3 EFAULT fix)
+-  kShengGrant = 0x10,    // NativeSandboxGrantProcess = "airportd" (their "airportd,sharingd,wifivelocityd" cannot match:
+-                         // our kernel's native_sandbox_grant compares the whole property with one process name)
++  kShengGrant = 0x10,    // NativeSandboxGrantProcess comma-list ("airportd,sharingd,wifip2pd,...,AirPlayXPCHelper")
++                         // matched by k27 IOUserClient native_sandbox_grant
+   kShengMediaFilter = 0x20,  // SIOCGIFMEDIA answered in the interface filter outright (their non-macOS if_ioctl form), for
+                              // the case the family's answer lags the selected medium
+   kShengInterfaceBinding = 0x40, // interface primary/class/name/grant plus controller discovery identity A/B
+@@ -813,6 +813,7 @@ inline AssociationEvents associationEvents(const Association &old, const Associa
+ // a data allocation.
+ struct State {
+   bool power = true;              // requested power; the worker owns physical off/on
++  uint16_t virtualIfRoleQueries = 0;   // uses alignment padding before Association
+   Association association;        // current GET state
+   Association eventAssociation;   // last notified state: GET polling never consumes an event
+   uint16_t associationCapability = 0;
+@@ -822,6 +823,7 @@ struct State {
+   LinkEvent linkEvent = {};        // event4 and GET156 agree, including a voluntary leave
+   uint32_t cursor = 0;            // the next SCAN_RESULT
+   bool cacheCleared = false;      // SCANCACHE_CLEAR since the last SCAN_REQ: no result until the next scan
++  uint16_t virtualIfRoleAnswered = 0;  // uses alignment padding before ScanSnapshot
+   ScanSnapshot scan;              // the scan list as of the last refresh
+   uint8_t mac[6] = {};
+   char country[3] = {'X', 'X', 0};   // XX until PianoWifi publishes the firmware regulatory alpha2
+@@ -1388,9 +1390,11 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
+     a.error = value(rq, io, s.association.result, a);
+     return a;
+   case kVirtualIfRole:   // an answer may make airportd take the interface for a virtual one: refused unless kAcceptVirtualRole
++    if (s.virtualIfRoleQueries < 0xffffu) ++s.virtualIfRoleQueries;
+     if (s.accept & kAcceptVirtualRole) {
+       a.accepted = true;
+       ++s.acceptedUnknown;
++      if (s.virtualIfRoleAnswered < 0xffffu) ++s.virtualIfRoleAnswered;
+       a.error = value(rq, io, 0, a);
+       return a;
+     }
+diff --git a/package/PianoWifi/tests/apple80211_host.cpp b/package/PianoWifi/tests/apple80211_host.cpp
+index 73dc5ea..a77321b 100644
+--- a/package/PianoWifi/tests/apple80211_host.cpp
++++ b/package/PianoWifi/tests/apple80211_host.cpp
+@@ -1092,8 +1092,12 @@ int main()
+     CHECK(r.ask(false, kRate, 0, false).error == 0 && r.rq.value == 867);
+     CHECK(r.ask(false, kOpMode, 4).error == 0 && r.u32(0) == kOpModeStation);
+     CHECK(r.ask(false, kAssociateResult, 4).error == 0 && r.u32(0) == 2);
++    CHECK(r.st.virtualIfRoleQueries == 0 && r.st.virtualIfRoleAnswered == 0);
++    CHECK(r.ask(false, kVirtualIfRole, 4).error == kErrUnsupported);
++    CHECK(r.st.virtualIfRoleQueries == 1 && r.st.virtualIfRoleAnswered == 0);
+     r.st.accept |= kAcceptVirtualRole;
+     CHECK(r.ask(false, kVirtualIfRole, 4).error == 0 && r.u32(0) == 0);
++    CHECK(r.st.virtualIfRoleQueries == 2 && r.st.virtualIfRoleAnswered == 1);
+ 
+     CHECK(r.ask(false, kPhyMode, 12).error == 0 && r.u32(4) == kPhySupported && r.u32(8) == kPhy11ac);
+     CHECK(r.ask(false, kChannel, 16).error == 0 && r.u32(8) == 52 && r.u32(12) == (kChan80MHz | kChan5GHz));

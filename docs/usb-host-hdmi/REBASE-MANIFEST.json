@@ -1,0 +1,512 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-12-09",
+  "scope": "piano-macos USB Host + Type-C Alt-Mode / HDMI / DP Stack Rebase",
+  "policy": {
+    "sole_external_upstream": "https://github.com/yzddmr6/onepluspad-2pro-macos (erhai v0.7.1)",
+    "local_reference_paths": [
+      "D:\\piano-macos\\reference\\onepluspad-2pro-macos",
+      "/home/piano/piano-macos-build/reference/onepluspad-2pro-macos"
+    ],
+    "live_src_path": "/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro",
+    "live_src_access": "read_only",
+    "daily_boot_arg_budget_bytes_added": 0
+  },
+  "kc_verification": {
+    "kc_path": "/home/piano/piano-macos-build/src/UniXNU-xiaomipad8pro/out/inputs/k273/kc/kc273-mac17j.bin",
+    "size_bytes": 124518400,
+    "fileset_entries": 370,
+    "prelink_entries": 391,
+    "bundles": {
+      "com.apple.driver.usb.realtek8153patcher": {
+        "CFBundleVersion": "5.0.0",
+        "OSBundleCompatibleVersion": null,
+        "OSBundleLibraries": {
+          "com.apple.iokit.IOUSBHostFamily": "1.0.1",
+          "com.apple.kpi.bsd": "14.0.0",
+          "com.apple.kpi.iokit": "14.0.0",
+          "com.apple.kpi.libkern": "14.0.0",
+          "com.apple.kpi.mach": "14.0.0"
+        },
+        "personality_count": 26,
+        "provider_classes": [
+          "IOUSBHostDevice"
+        ],
+        "has_IOResources_personality": false,
+        "has_boot_provider_personality": false,
+        "io_class": "AppleUSBRealtek8153Patcher",
+        "io_probe_score": 11000,
+        "personalities": [
+          "Acer",
+          "Asus",
+          "Belkin",
+          "Clevo",
+          "Club3D",
+          "D-Link",
+          "Dell",
+          "Elecom",
+          "Gopod",
+          "IOI",
+          "LG",
+          "Lenovo",
+          "Linksys",
+          "Luxshare",
+          "Nvidia",
+          "PioneerDJ",
+          "Realtek",
+          "Samsung",
+          "Satechi",
+          "TP-Link",
+          "TRENDnet",
+          "Telaum",
+          "Toshiba",
+          "Twinhead",
+          "Xiaomi",
+          "dynabook"
+        ],
+        "notable_ids": {
+          "Realtek": {
+            "idVendor": 3034,
+            "idVendorHex": "0x0bda",
+            "idProductArray": [32848, 32851, 32854, 33106, 33107, 33109, 33110]
+          },
+          "Xiaomi": {
+            "idVendor": 10007,
+            "idVendorHex": "0x2717",
+            "idProduct": 17,
+            "idProductHex": "0x0011"
+          }
+        },
+        "check_usbhost_stack_compatible": true
+      },
+      "com.apple.driver.usb.cdc.ncm": {
+        "CFBundleVersion": "5.0.0",
+        "OSBundleCompatibleVersion": "5.0",
+        "personality_count": 5,
+        "provider_classes": [
+          "AppleUSBNCM11Control",
+          "AppleUSBNCMControl",
+          "IOUSBHostInterface"
+        ],
+        "has_IOResources_personality": false
+      },
+      "com.apple.driver.usb.cdc.ecm": {
+        "CFBundleVersion": "5.0.0",
+        "OSBundleCompatibleVersion": "5.0",
+        "personality_count": 3,
+        "provider_classes": [
+          "IOUSBHostInterface"
+        ],
+        "has_IOResources_personality": false
+      },
+      "com.apple.driver.usb.ethernet.asix": {
+        "CFBundleVersion": "5.0.0",
+        "OSBundleCompatibleVersion": "5.0",
+        "personality_count": 18,
+        "provider_classes": [
+          "IOUSBHostDevice",
+          "IOUSBHostInterface"
+        ],
+        "has_IOResources_personality": false
+      },
+      "com.apple.driver.usb.networking": {
+        "CFBundleVersion": "5.0.0",
+        "OSBundleCompatibleVersion": "5.0",
+        "personality_count": 0,
+        "provider_classes": []
+      },
+      "com.apple.iokit.IOSCSIBlockCommandsDevice": {
+        "CFBundleVersion": "565.60.2",
+        "OSBundleCompatibleVersion": "1.0.0",
+        "personality_count": 2,
+        "provider_classes": [
+          "IOSCSIPeripheralDeviceNub"
+        ],
+        "has_IOResources_personality": false
+      },
+      "com.apple.driver.usb.AppleUSBXHCI": {
+        "CFBundleVersion": "1.2",
+        "OSBundleCompatibleVersion": "1.2",
+        "personality_count": 0,
+        "provider_classes": []
+      },
+      "com.apple.iokit.IOUSBHostFamily": {
+        "CFBundleVersion": "1.2",
+        "OSBundleCompatibleVersion": "1.0.1",
+        "personality_count": 2,
+        "provider_classes": [
+          "IOResources"
+        ],
+        "gated_by_PianoUsbHostStackA2": [
+          "AppleUSBHostResources",
+          "AppleUSBHostResourcesTypeC"
+        ]
+      }
+    }
+  },
+  "kernel_symbol_audit": {
+    "kernels_checked": [
+      "kernel-k27-0066-native.macho",
+      "kernel-k273-0079-s0001-v13.17-native.macho"
+    ],
+    "total_kernels_checked_in_k27_tree": 7,
+    "exported": [
+      "_gPhysBase",
+      "_gPhysSize",
+      "_pmap_valid_page"
+    ],
+    "absent": [
+      "_arm_vm_excluded_range",
+      "_arm_vm_outside_range"
+    ],
+    "dram_stage1_strategy": "option_a_pmap_valid_page_and_gPhys"
+  },
+  "boot_arg_budget": {
+    "constants": {
+      "LINE_MAX": 1000,
+      "LONG_LINE_MAX": 1008,
+      "LEGACY_MAX": 1023,
+      "MERGED_MAX": 4095,
+      "tail_property": "piano-boot-args-ram"
+    },
+    "measured_manifests": {
+      "ram-v13.18-pool-120hz": {
+        "cmdline_1cpu_bytes": 964,
+        "cmdline_8cpu_bytes": 969,
+        "tail_bytes": 1858,
+        "merged_8cpu_bytes": 2828,
+        "legacy_clip_8cpu_bytes": 1008,
+        "headroom_to_1023_bytes": 15
+      },
+      "ram-v13.18-pool-60hz": {
+        "cmdline_1cpu_bytes": 964,
+        "cmdline_8cpu_bytes": 969,
+        "tail_bytes": 1856,
+        "merged_8cpu_bytes": 2826,
+        "legacy_clip_8cpu_bytes": 1008,
+        "headroom_to_1023_bytes": 15
+      },
+      "ram-v13.19-rc2-pool-120hz": {
+        "cmdline_1cpu_bytes": 941,
+        "cmdline_8cpu_bytes": 946,
+        "tail_bytes": 1925,
+        "merged_8cpu_bytes": 2872,
+        "legacy_clip_8cpu_bytes": 1021,
+        "headroom_to_1023_bytes": 2
+      },
+      "ram-v13.19-vg8-120hz": {
+        "cmdline_1cpu_bytes": 959,
+        "cmdline_8cpu_bytes": 964,
+        "tail_bytes": 1992,
+        "merged_8cpu_bytes": 2957,
+        "legacy_clip_8cpu_bytes": 1019,
+        "headroom_to_1023_bytes": 4
+      },
+      "ram-v13.19-vg9-120hz": {
+        "cmdline_1cpu_bytes": 939,
+        "cmdline_8cpu_bytes": 944,
+        "tail_bytes": 1992,
+        "merged_8cpu_bytes": 2937,
+        "legacy_clip_8cpu_bytes": 1019,
+        "headroom_to_1023_bytes": 4
+      }
+    },
+    "fit_simulations_from_v13_18_daily": [
+      {
+        "profile": "daily_default",
+        "extra_bytes": 0,
+        "kept_1cpu_bytes": 982,
+        "kept_8cpu_bytes": 987,
+        "tail_bytes": 1840,
+        "merged_8cpu_bytes": 2828,
+        "headroom_to_1023_bytes": 36,
+        "headroom_to_4095_bytes": 1267
+      },
+      {
+        "profile": "opt_in_usbhost_h4_h6_a1",
+        "extra_args": ["piano-usbhost=4", "piano-usbhost-handoff=6", "piano-usbhost-back=300"],
+        "extra_bytes": 62,
+        "kept_1cpu_bytes": 982,
+        "kept_8cpu_bytes": 987,
+        "tail_bytes": 1903,
+        "merged_8cpu_bytes": 2891,
+        "headroom_to_1023_bytes": 36,
+        "headroom_to_4095_bytes": 1204
+      },
+      {
+        "profile": "opt_in_usbhost_a2_sinkhost",
+        "extra_args": ["piano-usbhost=4", "piano-usbhost-handoff=6", "piano-usbhost-back=300", "piano-usbhost-a2=1", "piano-usbhost-sinkhost=1"],
+        "extra_bytes": 106,
+        "kept_1cpu_bytes": 982,
+        "kept_8cpu_bytes": 987,
+        "tail_bytes": 1947,
+        "merged_8cpu_bytes": 2935,
+        "headroom_to_1023_bytes": 36,
+        "headroom_to_4095_bytes": 1160
+      },
+      {
+        "profile": "opt_in_usbhost_dp_audio",
+        "extra_args": ["piano-usbhost=4", "piano-usbhost-handoff=6", "piano-usbhost-back=300", "piano-usbhost-a2=1", "piano-usbhost-sinkhost=1", "piano-dp=1", "piano-dp-audio=1"],
+        "extra_bytes": 134,
+        "kept_1cpu_bytes": 982,
+        "kept_8cpu_bytes": 987,
+        "tail_bytes": 1975,
+        "merged_8cpu_bytes": 2963,
+        "headroom_to_1023_bytes": 36,
+        "headroom_to_4095_bytes": 1132
+      },
+      {
+        "profile": "opt_in_full_arbiter",
+        "extra_args": ["piano-usbhost=4", "piano-usbhost-handoff=6", "piano-usbhost-back=300", "piano-usbhost-a2=1", "piano-usbhost-sinkhost=1", "piano-power-own-bus=1", "piano-usbc-source=1", "piano-usbc-drswap=1", "piano-dp=1", "piano-dp-audio=1", "piano-dp-lanes=2"],
+        "extra_bytes": 213,
+        "kept_1cpu_bytes": 982,
+        "kept_8cpu_bytes": 987,
+        "tail_bytes": 2054,
+        "merged_8cpu_bytes": 3042,
+        "headroom_to_1023_bytes": 36,
+        "headroom_to_4095_bytes": 1053
+      }
+    ]
+  },
+  "board_deltas": {
+    "sbu_mux": {
+      "erhai": "WCD9395 (qcom,wcd9395-usbss, i2c3 addr 0x0e, Wcd9390.h)",
+      "piano": "DIO4485 (dioo,dio4485, i2c@a8c000 QUP1 SE3 GPIOs 44/45, addr 0x42, kMuxIdDio4485=0xf6, regs 0x04/0x05)"
+    },
+    "orientation_gpio": {
+      "erhai": "removed gpio61",
+      "piano": "KEEPS TLMM GPIO61 (kGpioOrientation=61, pull-down input, high=reverse)"
+    },
+    "eusb2_repeater_pmih010x": {
+      "erhai": {"0x51": "0x0b", "0x53": "0x07", "0x54": "0x04", "0x57": "0x03"},
+      "piano": {"0x51": "0x0f", "0x54": "0x01", "0x56": "0x03", "0x57": "0x05"}
+    },
+    "otg_vbus_and_charge_pump": {
+      "erhai": "OPLUS qcom_battmgr properties ({0x33, 17/18/64/24}, ERHAI_OTG_BOOST_MA)",
+      "piano": "Xiaomi MCA (0x201a OTG_CFG={0,1,-1,-1}, 0x200d OTG_BOOST, 0x200e OTG_GATE, 0x21020 OTG_PLUGIN) + SC8541 (0x6a on i2c@a94000) mutual exclusion + 1250 mA OTG cap"
+    },
+    "dp_max_link_rate_mbps": {
+      "erhai": 8100,
+      "piano": 5400
+    },
+    "debug_console": {
+      "piano": "COM4/COM5/COM6 over PianoDwc3 kept default-safe (+0 B daily delta, kOutBytes=0x1000 preserved)"
+    }
+  },
+  "patches": [
+    {
+      "id": "01-piano-smmu-dram-stage1.patch",
+      "erhai_sources": [
+        "drivers/common/smmu/DramStage1.h",
+        "drivers/common/smmu/Sm8750SmmuLock.h",
+        "drivers/common/smmu/Sm8750SmmuLock.cpp",
+        "drivers/common/smmu/tests/dram_stage1.cpp",
+        "drivers/common/platform/ARMPlatformStandIn.json",
+        "drivers/soc/usb/patches/usb-smmu-dram.patch",
+        "drivers/soc/usb/host/smmu-dram.patch",
+        "drivers/soc/usb/PianoDwc3.json",
+        "drivers/soc/usb/host/PianoUsbHost.json"
+      ],
+      "live_src_targets": [
+        "package/common/smmu/DramStage1.h",
+        "package/ARMPlatformStandIn/ARMPlatformStandIn.cpp",
+        "package/ARMPlatformStandIn/Sm8750SmmuLock.h",
+        "package/ARMPlatformStandIn/Sm8750SmmuLock.cpp",
+        "package/PianoDwc3/SmmuStream.h",
+        "package/PianoDwc3/PianoDwc3.cpp",
+        "package/PianoUsbHost/SmmuIdentity.h",
+        "package/PianoUsbHost/PianoUsbHost.cpp",
+        "tooling/k27/build-native-standin.sh",
+        "tooling/k27/kext/ARMPlatformStandIn.json",
+        "tooling/k27/kext/PianoDwc3.json",
+        "tooling/k27/kext/PianoUsbHost.json"
+      ],
+      "already_present_in_src": [
+        "KeyStoreStandIn.cpp",
+        "SepManagerStandIn.cpp",
+        "DiagnosticDataStandIn.cpp",
+        "UsbCableKeys.cpp"
+      ],
+      "to_port_or_adapt": [
+        "Option A DramStage1.h using exported _gPhysBase, _gPhysSize, _pmap_valid_page",
+        "Sm8750SmmuLock / Sm8750AppsSmmuGuard exported from ARMPlatformStandIn",
+        "Dynamic Stage-1 DMA map wiring in PianoDwc3 and PianoUsbHost"
+      ],
+      "explicitly_omitted": [
+        "_arm_vm_excluded_range",
+        "_arm_vm_outside_range"
+      ]
+    },
+    {
+      "id": "02-piano-dwc3-handoff-repeater-sleep.patch",
+      "erhai_sources": [
+        "drivers/soc/usb/patches/usb-handoff-cancel.patch",
+        "drivers/soc/usb/patches/usb-host-repeater.patch",
+        "drivers/soc/usb/patches/usb-shared.patch",
+        "drivers/soc/usb/patches/usb-sleep-clocks-gdsc.patch"
+      ],
+      "live_src_targets": [
+        "package/PianoDwc3/UsbHandoff.h",
+        "package/PianoDwc3/Dwc3Gadget.h",
+        "package/PianoDwc3/UsbSleep.h",
+        "package/PianoDwc3/PianoUsbHw.h",
+        "package/PianoDwc3/PianoDwc3.cpp",
+        "package/PianoDwc3/tests/*"
+      ],
+      "already_present_in_src": [
+        "wedgeRecover (PianoDwc3.cpp:2237,2375)",
+        "TxGate + IOBasicOutputQueue (Ncm.h, PianoUsbNet.cpp)",
+        "drainEvents(bool) (Dwc3Gadget.h:241,336,354,655)",
+        "sleepDisconnect skeleton (Dwc3Gadget.h:325)"
+      ],
+      "to_port_or_adapt": [
+        "kAskCancel and kHoReleasing handoff cancellation state machine",
+        "PMIH010x eUSB2 repeater save/restore across host loan using piano tuning {0x51=0x0f, 0x54=0x01, 0x56=0x03, 0x57=0x05}",
+        "sleepDisconnect endXfer + halt(250)",
+        "8-branch GCC clock gate (kSleepBranches) + PWRSTS_RET_ON GDSC retention + SleepPowerHal"
+      ],
+      "explicitly_omitted": [
+        "usb-wedge-recovery.patch (already present)",
+        "usb-output-queue.patch (already present)",
+        "usb-acm-rx.patch (Dwc3Gadget.h:250 keeps kOutBytes=0x1000)"
+      ]
+    },
+    {
+      "id": "03-piano-power-ucsi-wake-otg-mux.patch",
+      "erhai_sources": [
+        "drivers/soc/power/UsbcWake.h",
+        "drivers/soc/power/ErhaiPower.cpp",
+        "drivers/soc/power/ChargeLevers.h",
+        "drivers/soc/power/UsbcPan.h"
+      ],
+      "live_src_targets": [
+        "package/include/PianoUsbcContract.h",
+        "package/include/PianoUsbcArbiter.h",
+        "package/PianoPower/UsbcWake.h",
+        "package/PianoPower/UsbcDrSwapBroker.h",
+        "package/PianoPower/PianoUsbcRelay.cpp",
+        "package/PianoPower/PianoMca.h",
+        "package/PianoPower/PianoMca.c",
+        "package/PianoPower/Gauge.h",
+        "package/PianoPower/PianoPower.cpp",
+        "package/PianoPower/tests/*"
+      ],
+      "already_present_in_src": [
+        "PianoUsbcRelay.cpp",
+        "UsbcObservation.h",
+        "ChargeContract.h",
+        "PianoMca.c/.h OTG constants",
+        "Sc8541 driver (ChargePumpImpl.h, ChargePumpSession.c)"
+      ],
+      "to_port_or_adapt": [
+        "UsbcWake (piano_usbc_wake_attach)",
+        "Safe piano MCA OTG boost (<= 1250 mA) + SC8541 mutual exclusion",
+        "Thread-safe DIO4485 piano_dio4485_set_dp_mode over i2c@a8c000 (0x42, GPIOs 44/45) + Gauge.h write allowlist {0x6a, 0x42}"
+      ],
+      "explicitly_omitted": [
+        "OPLUS qcom_battmgr OTG properties",
+        "Wcd9390.h (0x0e SBU mux)"
+      ]
+    },
+    {
+      "id": "04-piano-usbhost-irq-role-dock-lpm-ncm.patch",
+      "erhai_sources": [
+        "drivers/soc/usb/host/nub-interrupt.patch",
+        "drivers/soc/usb/host/host-role.patch",
+        "drivers/soc/usb/host/dock-power.patch",
+        "drivers/soc/usb/host/lpm-ucsi-wake.patch",
+        "drivers/soc/usb/host/session-lifecycle.patch",
+        "drivers/soc/usb/host/handoff-cancel.patch",
+        "drivers/soc/usb/host/stack-a2-match.patch",
+        "drivers/soc/usb/host/PianoUsbHostStackA2.json"
+      ],
+      "local_helper_sources": [
+        "docs/usb-host-hdmi/arbiter/UsbcDrSwapBroker.h",
+        "docs/usb-host-hdmi/usb-host/UsbHostPinDPolicy.h",
+        "docs/usb-host-hdmi/usb-host/XhciPeripheralPower.h"
+      ],
+      "live_src_targets": [
+        "package/PianoUsbHost/NubInterrupt.h",
+        "package/PianoUsbHost/PortRole.h",
+        "package/PianoUsbHost/ControllerLoan.h",
+        "package/PianoUsbHost/XhciHost.h",
+        "package/PianoUsbHost/UsbHostPinDPolicy.h",
+        "package/PianoUsbHost/XhciPeripheralPower.h",
+        "package/PianoUsbHost/PianoUsbHost.cpp",
+        "package/PianoXhciHost/PianoXhciHost.cpp",
+        "tooling/k27/kext/PianoUsbHostStackA2.json",
+        "tooling/k27/check-usbhost-stack.py"
+      ],
+      "already_present_in_src": [
+        "ControllerLoan diagnostic/deadline/fault/held",
+        "PortRole::hostGate sinkHost parameter",
+        "PianoXhciHost slots 292/419/421",
+        "PianoUsbHostStackA2 IOSCSIBlockCommandsDevice + 3 HID fallbacks"
+      ],
+      "to_port_or_adapt": [
+        "NubInterrupt SPI 133 level IRQ gate + PianoXhciHost::interruptsOn()",
+        "STAR 4846132 (kDwc31Version200a DSBLCLKGTNG) + GUCTL1.RESUME_OPMODE_HS_HOST",
+        "dock-power (v.vbus >= 0), session-lifecycle (diagnosticSeconds), handoff-cancel (kAskCancel)",
+        "UsbHostControllerUSB2LPMPolicy=0 + piano_usbc_wake_attach",
+        "com.apple.driver.usb.realtek8153patcher (5.0.0) in PianoUsbHostStackA2.json",
+        "UsbcDrSwapBroker C0/C1 + UsbHostPinDPolicy + XhciPeripheralPower"
+      ],
+      "explicitly_omitted": [
+        "erhai-usb-host.patch removal of kGpioOrientation=61"
+      ]
+    },
+    {
+      "id": "05-piano-dp-hdmi-audio-dpu-cursor.patch",
+      "erhai_sources": [
+        "drivers/soc/dp/DpHw.h",
+        "drivers/soc/dp/DpPort.h",
+        "drivers/soc/dp/DpEdid.h",
+        "drivers/soc/dp/DpLinkTrain.h",
+        "drivers/soc/dp/DpHotplug.h",
+        "drivers/soc/dp/DpExternalModes.h",
+        "drivers/soc/dp/DpQmpPhy.h",
+        "drivers/soc/dp/qmp-sm8750-dp.tbl",
+        "drivers/soc/display/dpu/erhai-dpu.patch",
+        "drivers/soc/display/dpu/SleepScanout.h"
+      ],
+      "local_helper_sources": [
+        "docs/usb-host-hdmi/arbiter/QmpComboArbiter.h",
+        "docs/usb-host-hdmi/dp-hdmi/DpHdmiBranch.h",
+        "docs/usb-host-hdmi/dp-hdmi/DpEdidQuirks.h",
+        "docs/usb-host-hdmi/dp-hdmi/DpAudioSdp.h",
+        "docs/usb-host-hdmi/dp-hdmi/DpuCursorYield.h"
+      ],
+      "live_src_targets": [
+        "package/PianoDp/*",
+        "package/PianoDpu/DpuFlip.h",
+        "package/PianoDpu/DpuFlip.cpp",
+        "package/PianoDpu/DpuCursorYield.h",
+        "package/NativeGopDisplay/NativeGopDisplay.cpp",
+        "tooling/k27/build-native-piano-dp.sh"
+      ],
+      "v13_19_anchors": {
+        "PianoDpuFlipClient.h": "kPianoDpuFlipVersion = 2u (line 24)",
+        "DpuFlip.cpp": "flipFunction() kPianoDpuFlipVersion check (line 708), flipRun() (line 787)",
+        "DpuHw.h": "kPipes[8] = DMA4 cursor-capable pipe (line 74)",
+        "NativeGopDisplay.cpp": "AppleParavirtGPU::start DisplayPortCount (line 3787)"
+      },
+      "notes": [
+        "Update build-native-piano-dp.sh store-free grep gate cleanly for TX/AUX write-mode bring-up",
+        "Keep kRateMaxMbps = 5400 (HBR2) and opt-in piano-dp-audio=1 (default 0)"
+      ]
+    },
+    {
+      "id": "06-piano-usbc-ctl-tool.patch",
+      "erhai_sources": [],
+      "local_helper_sources": [
+        "docs/usb-host-hdmi/arbiter/piano-usbc-ctl.c",
+        "docs/usb-host-hdmi/arbiter/test_piano_usbc_ctl_host.sh"
+      ],
+      "live_src_targets": [
+        "tooling/native/piano-usbc/piano-usbc-ctl.c",
+        "tooling/native/piano-usbc/build.sh",
+        "tooling/native/piano-usbc/test_piano_usbc_ctl_host.sh"
+      ]
+    }
+  ]
+}

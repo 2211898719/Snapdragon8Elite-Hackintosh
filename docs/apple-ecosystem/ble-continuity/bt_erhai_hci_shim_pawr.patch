@@ -1,0 +1,1286 @@
+diff --git a/package/PianoBluetooth/ErhaiBtHciShim.h b/package/PianoBluetooth/ErhaiBtHciShim.h
+new file mode 100644
+index 0000000..dd1c6c1
+--- /dev/null
++++ b/package/PianoBluetooth/ErhaiBtHciShim.h
+@@ -0,0 +1,601 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Origin: https://github.com/yzddmr6/onepluspad-2pro-macos (drivers/soc/bluetooth/ErhaiBtHciShim.h, erhai v0.7.1).
++// Copyright (c) 2026 breezeczz and yzddmr6.
++//
++// Kernel H4 compatibility shim between stock unmodified macOS 27.3 BlueTool / bluetoothd
++// (transport-encoding = 3, POSIX UART /dev/cu.BLTH) and the Qualcomm WCN7860 controller:
++//   - Complete H4 TX frame reassembly up to 2064 bytes so partial client writes on close
++//     never reach WCN7860, full-MTU A2DP L2CAP/ACL frames stay intact, and unknown H4
++//     indicators or oversized frames are drained and dropped without losing frame sync.
++//   - Local Command Complete replies for Broadcom/Apple vendor commands (OGF 0x3f:
++//     0xfc79/0xfc5a identify BCM4355 0x85, 0xfc01 acknowledges BD_ADDR, 0xfc1c/0xfc1e/0xfc7e
++//     acknowledge Broadcom SCO/PCM/WBS setup so HFP proceeds to standard HCI SCO, remaining
++//     0xfc00..0xffff return Unknown HCI Command 0x01) and Default Erroneous Data Reporting
++//     (0x0c5a -> 0x00 disabled, 0x0c5b -> 0x00 success).
++//   - Standard HCI sanitization: strips random Own_Address_Type bit 0 when no random address
++//     has been programmed yet (Bluetooth Core Spec Vol 4 Part E 7.8.10/7.8.53/7.8.64; Linux
++//     include/net/bluetooth/hci.h), clamps LE_Set_Scan_Enable booleans, and normalizes
++//     Enhanced_Setup/Accept_Synchronous_Connection (0x043d/0x043e) Input/Output_Data_Path to
++//     0x00 (HCI-over-UART) while preserving CVSD/mSBC coding formats.
++//   - Continuous H4 RX stream framer across client sessions: sets Read_Local_Supported_Commands
++//     (0x1002) byte 18 bits 2..3 (Linux net/bluetooth/hci_sync.c commands[18] & 0x0c) for
++//     0x0c5a/0x0c5b, learns Read_Buffer_Size (0x1005) SCO MTU and LE_Read_Local_Supported_Features
++//     (0x2003) capability bits, filters unsupported LE_Set_Event_Mask (0x2001) bits such as BT 5.4
++//     PAwR bit 40, tracks active LE handles to normalize LE ACL TX PB=0b10 -> 0b00, and completes
++//     passive BLE 5.0 0x3e/0x07 & 0x3e/0x0c link-ready events after 0x3e/0x04.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++namespace pianobt {
++
++struct ErhaiBtHciShim {
++  static constexpr size_t kTxBufBytes = 2064;
++  static constexpr size_t kRxBufBytes = 1024;
++  // H4 wire frame bound: 1-byte H4 indicator + 4-byte ACL/ISO header + 2064-byte payload (1 + H4Decoder::kMax).
++  static constexpr size_t kMaxRxFrameBytes = 5u + kTxBufBytes;
++  static constexpr size_t kMaxLeHandles = 32;
++  static constexpr uint8_t kBcm4355ChipId = 0x85;
++
++  uint8_t txBuf[kTxBufBytes] = {};
++  size_t txHave = 0;
++  size_t txNeed = 0;
++  size_t txDiscard = 0;
++  bool txReady = false;
++
++  uint8_t rxBuf[kRxBufBytes] = {};
++  size_t rxHead = 0;
++  size_t rxLen = 0;
++
++  struct RxFramer {
++    uint8_t hdr[7] = {};
++    uint8_t leMeta[16] = {};
++    size_t pos = 0;
++    size_t total = 0;
++    bool patchCmdMask = false;
++    bool watchBufSize = false;
++    bool watchLeFeat = false;
++    bool watchLeMeta = false;
++    bool stopAfterFrame = false;
++  } rxFramer;
++
++  bool enableLeReadyEvents = true;
++  bool sawLeMaskThisFrame = false;
++  bool hasRandomAddress = false;
++  bool hasLeFeatures = false;
++  uint8_t leFeatures[8] = {};
++  uint8_t scoMtu = 0;
++  uint64_t advSetRandomMask = 0;
++  uint16_t leHandles[kMaxLeHandles] = {};
++  uint8_t leHandleReadySeen[kMaxLeHandles] = {};
++  uint8_t leHandleCount = 0;
++  uint64_t leMaskCount = 0;
++  uint64_t leMaskPatched = 0;
++  uint64_t lastLeMaskFrom = 0;
++  uint64_t lastLeMaskTo = 0;
++  uint64_t vscCount = 0;
++  uint64_t leAclPbFixed = 0;
++
++  // Discards client-scoped TX partial state and queued synthetic replies on /dev/cu.BLTH close
++  // while keeping rxFramer synchronized with the controller's continuous UART byte stream.
++  void resetSession()
++  {
++    txHave = 0;
++    txNeed = 0;
++    txDiscard = 0;
++    txReady = false;
++    rxHead = 0;
++    rxLen = 0;
++  }
++
++  void resetControllerState()
++  {
++    hasRandomAddress = false;
++    hasLeFeatures = false;
++    for (size_t i = 0; i < sizeof(leFeatures); ++i) leFeatures[i] = 0;
++    scoMtu = 0;
++    advSetRandomMask = 0;
++    leHandleCount = 0;
++  }
++
++  void resetController()
++  {
++    resetSession();
++    rxFramer = RxFramer{};
++    resetControllerState();
++  }
++
++  int findLeHandle(uint16_t handle) const
++  {
++    handle &= 0x0fffu;
++    for (uint8_t i = 0; i < leHandleCount; ++i)
++      if (leHandles[i] == handle) return int(i);
++    return -1;
++  }
++
++  void addLeHandle(uint16_t handle)
++  {
++    handle &= 0x0fffu;
++    const int idx = findLeHandle(handle);
++    if (idx >= 0) {
++      leHandleReadySeen[idx] = 0;
++      return;
++    }
++    if (leHandleCount < kMaxLeHandles) {
++      leHandles[leHandleCount] = handle;
++      leHandleReadySeen[leHandleCount] = 0;
++      ++leHandleCount;
++    }
++  }
++
++  void markLeReadySeen(uint16_t handle, uint8_t bit)
++  {
++    const int idx = findLeHandle(handle);
++    if (idx >= 0) leHandleReadySeen[idx] |= bit;
++  }
++
++  void removeLeHandle(uint16_t handle)
++  {
++    const int idx = findLeHandle(handle);
++    if (idx >= 0) {
++      --leHandleCount;
++      leHandles[idx] = leHandles[leHandleCount];
++      leHandleReadySeen[idx] = leHandleReadySeen[leHandleCount];
++    }
++  }
++
++  bool isLeHandle(uint16_t handle) const { return findLeHandle(handle) >= 0; }
++
++  bool txPending() const { return txReady || txHave != 0 || txDiscard != 0; }
++  size_t rxAvailable() const { return rxLen; }
++
++  static void stripRandomOwnAddr(uint8_t &oat, bool haveRand)
++  {
++    if (!haveRand && (oat == 0x01u || oat == 0x03u)) oat = uint8_t(oat & ~0x01u);
++  }
++
++  // Linux include/net/bluetooth/hci.h struct hci_cp_enhanced_setup_sync_conn (0x043d, 59 B, base=0)
++  // and hci_cp_enhanced_accept_sync_conn (0x043e, 63 B, base=4): force non-HCI/non-test data paths
++  // to 0x00 (HCI Transport) and clear PCM/transport-unit fields per BT Core Spec Vol 4 Part E 7.1.45-7.1.46.
++  static void forceHciScoPath(uint8_t *p, size_t base)
++  {
++    const size_t inPath = base + 50u, outPath = base + 51u;
++    const size_t inUnit = base + 52u, outUnit = base + 53u;
++    const size_t inFmt = base + 46u, outFmt = base + 47u;
++    const size_t inMsb = base + 48u, outMsb = base + 49u;
++    if (p[inPath] != 0x00u && p[inPath] != 0xffu) {
++      p[inPath] = 0x00u;
++      p[inUnit] = 0x00u;
++      p[inFmt] = 0x00u;
++      p[inMsb] = 0x00u;
++    } else if (p[inPath] == 0x00u && p[inUnit] != 0x00u) {
++      p[inUnit] = 0x00u;
++    }
++    if (p[outPath] != 0x00u && p[outPath] != 0xffu) {
++      p[outPath] = 0x00u;
++      p[outUnit] = 0x00u;
++      p[outFmt] = 0x00u;
++      p[outMsb] = 0x00u;
++    } else if (p[outPath] == 0x00u && p[outUnit] != 0x00u) {
++      p[outUnit] = 0x00u;
++    }
++  }
++
++  // Offsets from Linux erhai-v0.12.2 include/net/bluetooth/hci.h:
++  //   0x2006 hci_cp_le_set_adv_param.own_address_type (5, len 15)
++  //   0x200b hci_cp_le_set_scan_param.own_address_type (5, len 7)
++  //   0x200c hci_cp_le_set_scan_enable.{enable,filter_dup} (0..1, len 2)
++  //   0x200d hci_cp_le_create_conn.own_address_type (12, len 25)
++  //   0x2035 hci_cp_le_set_adv_set_rand_addr.handle (0, len 7)
++  //   0x2036 hci_cp_le_set_ext_adv_params.own_addr_type (10, len 25)
++  //   0x203c hci_cp_le_remove_adv_set.handle (0, len 1)
++  //   0x2041 hci_cp_le_set_ext_scan_params.own_addr_type (0, len >= 3)
++  //   0x2043 hci_cp_le_ext_create_conn.own_addr_type (1, len >= 10)
++  void sanitizeStandardCmd(uint16_t opcode, uint8_t *params, uint8_t plen)
++  {
++    if (opcode == 0x0c03u) {
++      resetControllerState();
++    } else if (opcode == 0x043du && plen == 59u) {
++      forceHciScoPath(params, 0u);
++    } else if (opcode == 0x043eu && plen == 63u) {
++      forceHciScoPath(params, 4u);
++    } else if (opcode == 0x2005u && plen == 6u) {
++      hasRandomAddress = true;
++    } else if (opcode == 0x2035u && plen == 7u) {
++      if (params[0] < 64u) advSetRandomMask |= (uint64_t(1) << params[0]);
++    } else if (opcode == 0x203cu && plen == 1u) {
++      if (params[0] < 64u) advSetRandomMask &= ~(uint64_t(1) << params[0]);
++    } else if (opcode == 0x203du && plen == 0u) {
++      advSetRandomMask = 0;
++    } else if (opcode == 0x2001u && plen == 8u) {
++      uint64_t from = 0;
++      for (size_t i = 0; i < 8u; ++i) from |= uint64_t(params[i]) << (8u * i);
++      // Clear bit 40 (LE Enhanced Connection Complete [v2], BT 5.4 PAwR) unless 0x2003
++      // reported PAwR advertiser/scanner support (leFeatures[5] bits 3..4 = 0x18).
++      // On WCN7860 BTFW.GANGES.2.0.0-00343 (leFeatures[5] = 0x65), setting bit 40 makes the
++      // controller silently emit zero Controller->Host LE ACL RX frames over UART.
++      if (!hasLeFeatures || (leFeatures[5] & 0x18u) == 0u) {
++        params[5] = uint8_t(params[5] & ~0x01u);
++      }
++      if (enableLeReadyEvents && (params[0] & 0x01u)) {
++        if (!hasLeFeatures || (leFeatures[0] & 0x20u) != 0u) params[0] = uint8_t(params[0] | 0x40u);
++        if (!hasLeFeatures || (leFeatures[1] & 0x09u) != 0u) params[1] = uint8_t(params[1] | 0x08u);
++      }
++      uint64_t to = 0;
++      for (size_t i = 0; i < 8u; ++i) to |= uint64_t(params[i]) << (8u * i);
++      ++leMaskCount;
++      if (to != from) ++leMaskPatched;
++      lastLeMaskFrom = from;
++      lastLeMaskTo = to;
++      sawLeMaskThisFrame = true;
++    } else if (opcode == 0x2006u && plen == 15u) {
++      stripRandomOwnAddr(params[5], hasRandomAddress);
++    } else if (opcode == 0x200bu && plen == 7u) {
++      stripRandomOwnAddr(params[5], hasRandomAddress);
++    } else if (opcode == 0x200cu && plen == 2u) {
++      if (params[0] > 1u) params[0] = 1u;
++      if (params[1] > 1u) params[1] = 1u;
++    } else if (opcode == 0x200du && plen == 25u) {
++      stripRandomOwnAddr(params[12], hasRandomAddress);
++    } else if (opcode == 0x2036u && plen == 25u) {
++      const bool setHasRand = params[0] < 64u && ((advSetRandomMask & (uint64_t(1) << params[0])) != 0);
++      stripRandomOwnAddr(params[10], hasRandomAddress || setHasRand);
++    } else if (opcode == 0x2041u && plen >= 3u) {
++      stripRandomOwnAddr(params[0], hasRandomAddress);
++    } else if (opcode == 0x2043u && plen >= 10u) {
++      stripRandomOwnAddr(params[1], hasRandomAddress);
++    }
++  }
++
++  void onLeRemoteFeatures(const uint8_t *m)
++  {
++    if (!enableLeReadyEvents || m[1] != 0x00u) return;
++    const uint16_t handle = uint16_t(m[2]) | (uint16_t(m[3] & 0x0fu) << 8);
++    const int idx = findLeHandle(handle);
++    if (idx < 0) return;
++    const uint8_t lo = uint8_t(handle & 0xffu);
++    const uint8_t hi = uint8_t((handle >> 8) & 0x0fu);
++    // bluetoothd ReadRemoteUsedFeaturesCB parks LE links indefinitely in
++    // LE_READY_WAIT_FOR_LENGTH / LE_READY_WAIT_FOR_PHY when remote features set DLE (feat0 & 0x20)
++    // or 2M PHY (feat1 & 0x01) without 0x3e/0x07 or 0x3e/0x0c (#123 passive peers).
++    if ((m[4] & 0x20u) != 0u && (!hasLeFeatures || (leFeatures[0] & 0x20u) != 0u) &&
++        (leHandleReadySeen[idx] & 0x01u) == 0u) {
++      const uint8_t lenEv[14] = {
++          0x04u, 0x3eu, 0x0bu, 0x07u, lo, hi,
++          0x1bu, 0x00u, 0x48u, 0x01u,  // MaxTxOctets = 27, MaxTxTime = 0x0148 (328 us)
++          0x1bu, 0x00u, 0x48u, 0x01u,  // MaxRxOctets = 27, MaxRxTime = 0x0148 (328 us)
++      };
++      if (enqueueRx(lenEv, sizeof(lenEv))) leHandleReadySeen[idx] |= 0x01u;
++    }
++    if ((m[5] & 0x01u) != 0u && (!hasLeFeatures || (leFeatures[1] & 0x09u) != 0u) &&
++        (leHandleReadySeen[idx] & 0x02u) == 0u) {
++      const uint8_t phyEv[9] = {
++          0x04u, 0x3eu, 0x06u, 0x0cu, 0x00u, lo, hi,
++          0x01u, 0x01u,  // TX_PHY = 1M, RX_PHY = 1M
++      };
++      if (enqueueRx(phyEv, sizeof(phyEv))) leHandleReadySeen[idx] |= 0x02u;
++    }
++  }
++
++  // Tracks active LE handles, local LE features (0x2003), SCO MTU (0x1005), and LE link-ready events
++  // across trial/commit passes (state mutates only when self != nullptr; trial sets stopAfterFrame at 0x3e/0x04).
++  // When a corrupt ACL/ISO RX header exceeds kMaxRxFrameBytes, immediately reset RxFramer rather than
++  // swallowing up to 65 KiB so subsequent connection/disconnection events stay framed.
++  static uint8_t filterRxByte(RxFramer &f, uint8_t b, ErhaiBtHciShim *self = nullptr)
++  {
++    if (f.pos == 0) {
++      f.hdr[0] = b;
++      f.patchCmdMask = false;
++      f.watchBufSize = false;
++      f.watchLeFeat = false;
++      f.watchLeMeta = false;
++      f.stopAfterFrame = false;
++      switch (b) {
++      case 0x04u: f.pos = 1; f.total = 3; break;
++      case 0x03u: f.pos = 1; f.total = 4; break;
++      case 0x02u:
++      case 0x05u: f.pos = 1; f.total = 5; break;
++      default:    f.pos = 0; f.total = 0; break;
++      }
++      return b;
++    }
++    if (f.pos < sizeof(f.hdr)) f.hdr[f.pos] = b;
++    if (f.hdr[0] == 0x04u && f.pos == 2) {
++      f.total = 3u + size_t(b);
++    } else if (f.hdr[0] == 0x03u && f.pos == 3) {
++      f.total = 4u + size_t(b);
++    } else if (f.hdr[0] == 0x02u && f.pos == 4) {
++      f.total = 5u + (size_t(f.hdr[3]) | (size_t(b) << 8));
++      if (f.total > kMaxRxFrameBytes) {
++        f.pos = 0;
++        f.total = 0;
++        return b;
++      }
++    } else if (f.hdr[0] == 0x05u && f.pos == 4) {
++      f.total = 5u + ((size_t(f.hdr[3]) | (size_t(b) << 8)) & 0x3fffu);
++      if (f.total > kMaxRxFrameBytes) {
++        f.pos = 0;
++        f.total = 0;
++        return b;
++      }
++    } else if (f.hdr[0] == 0x04u && f.pos == 5 && self && f.total >= 6u && f.hdr[3] == 0x00u) {
++      if (f.hdr[1] == 0x05u || f.hdr[1] == 0x03u || f.hdr[1] == 0x2cu) {
++        const uint16_t handle = uint16_t(f.hdr[4]) | (uint16_t(b & 0x0fu) << 8);
++        self->removeLeHandle(handle);
++      }
++    } else if (f.hdr[0] == 0x04u && f.pos == 6) {
++      if (f.hdr[1] == 0x0eu && f.hdr[2] == 0x44u && f.hdr[4] == 0x02u && f.hdr[5] == 0x10u && b == 0x00u)
++        f.patchCmdMask = true;
++      else if (f.hdr[1] == 0x0eu && f.hdr[2] == 0x0bu && f.hdr[4] == 0x05u && f.hdr[5] == 0x10u && b == 0x00u)
++        f.watchBufSize = true;
++      else if (f.hdr[1] == 0x0eu && f.hdr[2] == 0x0cu && f.hdr[4] == 0x03u && f.hdr[5] == 0x20u && b == 0x00u)
++        f.watchLeFeat = true;
++      else if (self && f.hdr[1] == 0x3eu && f.total >= 7u && f.hdr[4] == 0x00u &&
++               (f.hdr[3] == 0x01u || f.hdr[3] == 0x0au || f.hdr[3] == 0x29u)) {
++        const uint16_t handle = uint16_t(f.hdr[5]) | (uint16_t(b & 0x0fu) << 8);
++        self->addLeHandle(handle);
++      }
++    } else if (f.patchCmdMask && f.pos == 25) {
++      b = uint8_t(b | 0x0cu);
++    } else if (f.watchBufSize && f.pos == 9 && self) {
++      self->scoMtu = b;
++    }
++
++    if (f.hdr[0] == 0x04u && f.hdr[1] == 0x3eu && f.pos >= 3u) {
++      if (f.pos == 3u && (b == 0x04u || b == 0x07u || b == 0x0cu)) {
++        f.watchLeMeta = true;
++        f.leMeta[0] = b;
++      } else if (f.watchLeMeta && (f.pos - 3u) < sizeof(f.leMeta)) {
++        f.leMeta[f.pos - 3u] = b;
++      }
++    } else if (f.watchLeFeat && f.pos >= 7u && f.pos < 15u) {
++      f.leMeta[f.pos - 7u] = b;
++    }
++
++    ++f.pos;
++    if (f.pos >= f.total) {
++      if (f.watchLeFeat && self && f.total == 15u) {
++        for (size_t i = 0; i < 8u; ++i) self->leFeatures[i] = f.leMeta[i];
++        self->hasLeFeatures = true;
++      } else if (f.watchLeMeta) {
++        if (f.leMeta[0] == 0x04u && f.total == 15u) {
++          f.stopAfterFrame = true;
++          if (self) self->onLeRemoteFeatures(f.leMeta);
++        } else if (f.leMeta[0] == 0x07u && f.total == 14u) {
++          if (self) {
++            const uint16_t handle = uint16_t(f.leMeta[1]) | (uint16_t(f.leMeta[2] & 0x0fu) << 8);
++            self->markLeReadySeen(handle, 0x01u);
++          }
++        } else if (f.leMeta[0] == 0x0cu && f.total == 9u && f.leMeta[1] == 0x00u) {
++          if (self) {
++            const uint16_t handle = uint16_t(f.leMeta[2]) | (uint16_t(f.leMeta[3] & 0x0fu) << 8);
++            self->markLeReadySeen(handle, 0x02u);
++          }
++        }
++      }
++      f.pos = 0;
++      f.total = 0;
++      f.patchCmdMask = false;
++      f.watchBufSize = false;
++      f.watchLeFeat = false;
++      f.watchLeMeta = false;
++    }
++    return b;
++  }
++
++  template <class Deliver>
++  size_t forwardRealRx(const uint8_t *p, size_t n, Deliver &&deliver)
++  {
++    size_t totalAccepted = 0;
++    while (totalAccepted < n) {
++      if (rxLen != 0 && rxFramer.pos == 0) break;
++      uint8_t tmp[256];
++      const size_t rem = n - totalAccepted;
++      const size_t limit = rem < sizeof(tmp) ? rem : sizeof(tmp);
++      size_t chunk = limit;
++      RxFramer trial = rxFramer;
++      trial.stopAfterFrame = false;
++      for (size_t i = 0; i < limit; ++i) {
++        tmp[i] = filterRxByte(trial, p[totalAccepted + i]);
++        if (trial.stopAfterFrame || (rxLen != 0 && trial.pos == 0)) {
++          chunk = i + 1u;
++          break;
++        }
++      }
++      const size_t took = deliver(tmp, chunk);
++      for (size_t i = 0; i < took; ++i)
++        (void)filterRxByte(rxFramer, p[totalAccepted + i], this);
++      totalAccepted += took;
++      if (took < chunk) break;
++    }
++    return totalAccepted;
++  }
++
++  bool enqueueRx(const uint8_t *data, size_t len)
++  {
++    if (len > kRxBufBytes - rxLen) return false;
++    for (size_t i = 0; i < len; ++i)
++      rxBuf[(rxHead + rxLen + i) % kRxBufBytes] = data[i];
++    rxLen += len;
++    return true;
++  }
++
++  template <class Deliver>
++  size_t drainRx(Deliver &&deliver)
++  {
++    size_t drained = 0;
++    while (rxLen) {
++      const size_t contig = kRxBufBytes - rxHead;
++      const size_t chunk = rxLen < contig ? rxLen : contig;
++      const size_t took = deliver(rxBuf + rxHead, chunk);
++      if (!took) break;
++      rxHead = (rxHead + took) % kRxBufBytes;
++      rxLen -= took;
++      drained += took;
++    }
++    return drained;
++  }
++
++  bool handleVsc(uint16_t opcode, uint8_t plen)
++  {
++    uint8_t ev[16] = {};
++    size_t evLen = 0;
++    ev[0] = 0x04u;
++    ev[1] = 0x0eu;
++    ev[3] = 0x01u;
++    ev[4] = uint8_t(opcode & 0xffu);
++    ev[5] = uint8_t((opcode >> 8) & 0xffu);
++    ev[6] = 0x00u;
++
++    switch (opcode) {
++    case 0x0c5au:
++      ev[2] = 5u;
++      ev[7] = 0x00u;  // Erroneous Data Reporting disabled on WCN7860
++      evLen = 8u;
++      break;
++    case 0x0c5bu:
++    case 0xfc01u:
++      ev[2] = 4u;
++      evLen = 7u;
++      break;
++    case 0xfc1cu:  // Broadcom Write_SCO_PCM_INT_Param (Linux drivers/bluetooth/btbcm.c, 5 B)
++    case 0xfc1eu:  // Broadcom Write_PCM_Data_Format_Param (CYW43xx / Android libbt-vendor, 5 B)
++      ev[2] = 4u;
++      if (plen != 5u) ev[6] = 0x12u;  // Invalid HCI Command Parameters
++      evLen = 7u;
++      break;
++    case 0xfc7eu:  // Broadcom Enable_WBS (CYW43xx / Android libbt-vendor, 1..3 B)
++      ev[2] = 4u;
++      if (plen < 1u || plen > 3u) ev[6] = 0x12u;
++      evLen = 7u;
++      break;
++    case 0xfc79u:
++      ev[2] = 10u;
++      ev[7] = kBcm4355ChipId;
++      ev[8] = 0x01u;
++      ev[9] = 0x00u;
++      ev[10] = 0x01u;
++      ev[11] = 0x01u;
++      ev[12] = 0x00u;
++      evLen = 13u;
++      break;
++    case 0xfc5au:
++      ev[2] = 12u;
++      ev[7] = kBcm4355ChipId;
++      ev[8] = 0x01u;
++      evLen = 15u;
++      break;
++    default:
++      ev[6] = 0x01u;  // Unknown HCI Command
++      ev[2] = 4u;
++      evLen = 7u;
++      break;
++    }
++    if (!enqueueRx(ev, evLen)) return false;
++    ++vscCount;
++    return true;
++  }
++
++  static size_t headerSize(uint8_t type)
++  {
++    switch (type) {
++    case 0x01u:
++    case 0x03u: return 4u;
++    case 0x02u:
++    case 0x05u: return 5u;
++    default:    return 0u;
++    }
++  }
++
++  static size_t frameTotal(const uint8_t *hdr)
++  {
++    switch (hdr[0]) {
++    case 0x01u:
++    case 0x03u: return 4u + size_t(hdr[3]);
++    case 0x02u: return 5u + (size_t(hdr[3]) | (size_t(hdr[4]) << 8));
++    case 0x05u: return 5u + ((size_t(hdr[3]) | (size_t(hdr[4]) << 8)) & 0x3fffu);
++    default:    return 0u;
++    }
++  }
++
++  // Pulls bytes from the host TX FIFO into one complete H4 frame:
++  //   0 = FIFO empty or incomplete frame (or oversized payload still draining),
++  //   1 = forward txBuf[0..txHave) to WCN7860,
++  //   2 = intercepted VSC / Erroneous Data Reporting command (reply queued in rxBuf).
++  template <class Take>
++  int pullFrame(Take &&take)
++  {
++    if (txReady) return 1;
++    for (;;) {
++      while (txDiscard > 0) {
++        const uint32_t want = txDiscard < kTxBufBytes ? uint32_t(txDiscard) : uint32_t(kTxBufBytes);
++        const size_t got = take(txBuf, want);
++        txDiscard -= got;
++        if (got < want) return 0;
++      }
++      if (txHave == 0) {
++        uint8_t type = 0;
++        if (!take(&type, 1u)) return 0;
++        const size_t hdr = headerSize(type);
++        if (!hdr) continue;  // Drop unknown H4 indicator instead of forwarding to WCN7860.
++        txBuf[0] = type;
++        txHave = 1;
++        txNeed = hdr;
++      }
++      const size_t hdr = headerSize(txBuf[0]);
++      if (txHave < hdr) {
++        const size_t got = take(txBuf + txHave, uint32_t(hdr - txHave));
++        txHave += got;
++        if (txHave < hdr) return 0;
++        txNeed = frameTotal(txBuf);
++        if (!txNeed || txNeed > kTxBufBytes) {
++          txDiscard = txNeed > txHave ? (txNeed - txHave) : 0;
++          txHave = 0;
++          txNeed = 0;
++          continue;  // Drain and drop oversized frame completely so payload never desyncs framing.
++        }
++      }
++      if (txHave < txNeed) {
++        const size_t got = take(txBuf + txHave, uint32_t(txNeed - txHave));
++        txHave += got;
++        if (txHave < txNeed) return 0;
++      }
++      sawLeMaskThisFrame = false;
++      if (txBuf[0] == 0x01u && txNeed >= 4u) {
++        const uint16_t opcode = uint16_t(txBuf[1]) | (uint16_t(txBuf[2]) << 8);
++        if ((opcode >> 10) == 0x3fu || opcode == 0x0c5au || opcode == 0x0c5bu) {
++          if (handleVsc(opcode, txBuf[3])) {
++            txHave = 0;
++            txNeed = 0;
++            return 2;
++          }
++          return 0;
++        }
++        sanitizeStandardCmd(opcode, txBuf + 4, txBuf[3]);
++      } else if (txBuf[0] == 0x02u && txNeed >= 5u) {
++        // Bluetooth Core Spec Vol 4 Part E 5.4.2: Host-to-Controller ACL on an LE-U logical link
++        // allows only PB = 0b00 (start non-auto-flushable) and 0b01 (continuation), never PB = 0b10.
++        const uint16_t handle = uint16_t(txBuf[1]) | (uint16_t(txBuf[2] & 0x0fu) << 8);
++        if (isLeHandle(handle) && (txBuf[2] & 0x30u) == 0x20u) {
++          txBuf[2] = uint8_t(txBuf[2] & ~0x30u);
++          ++leAclPbFixed;
++        }
++      } else if (txBuf[0] == 0x03u && (txBuf[3] == 0u || (scoMtu != 0u && txBuf[3] > scoMtu))) {
++        txHave = 0;
++        txNeed = 0;
++        continue;
++      }
++      txReady = true;
++      return 1;
++    }
++  }
++
++  void consumeForwarded()
++  {
++    txHave = 0;
++    txNeed = 0;
++    txReady = false;
++  }
++};
++
++}  // namespace pianobt
+diff --git a/package/PianoBluetooth/HciH4.h b/package/PianoBluetooth/HciH4.h
+index f77a374..1669068 100644
+--- a/package/PianoBluetooth/HciH4.h
++++ b/package/PianoBluetooth/HciH4.h
+@@ -152,7 +152,7 @@ class H4LeMaskPatcher {
+     uint64_t from = 0, to = 0;   // the host's mask and the one sent
+   };
+   struct Stats {
+-    uint64_t masks = 0, patched = 0, resyncs = 0;
++    uint64_t masks = 0, patched = 0, resyncs = 0, pawrCleared = 0;
+   };
+ 
+   // Patches data[0..n) in place when enabled. sink(seen) is called once per complete LE Set Event Mask command.
+@@ -176,6 +176,7 @@ class H4LeMaskPatcher {
+         hdr_[have_++] = b;
+         if (have_ < header_) continue;
+         remain_ = payloadLength();
++        if (type_ == kH4Command && le16(hdr_) == 0x0c03 && hdr_[2] == 0) resetFeatures();
+         if (type_ == kH4Command && le16(hdr_) == kOpcode && hdr_[2] == 8) {
+           mask_ = true;
+           enabled_ = enabled;
+@@ -185,11 +186,21 @@ class H4LeMaskPatcher {
+         if (!remain_) type_ = 0;
+         continue;
+       }
++      if (type_ == kH4Command && le16(hdr_) == 0x0c03 && hdr_[2] == 0) resetFeatures();
+       if (mask_) {
+         seen_.from |= uint64_t(b) << (8 * at_);
+-        if (at_ == 0) add_ = enabled_ && (b & 0x01);
+-        if (add_ && at_ == 0) b = uint8_t(b | kAdd0);
+-        if (add_ && at_ == 1) b = uint8_t(b | kAdd1);
++        if (at_ == 0) {
++          add_ = enabled_ && (b & 0x01);
++          if (add_ && (!hasLeFeatures_ || (leFeatures_[0] & 0x20u) != 0u)) b = uint8_t(b | kAdd0);
++        } else if (at_ == 1) {
++          if (add_ && (!hasLeFeatures_ || (leFeatures_[1] & 0x09u) != 0u)) b = uint8_t(b | kAdd1);
++        } else if (at_ == 5) {
++          // BT 5.4 PAwR bit 40 crashes/stalls WCN7860 LE ACL RX unless 0x2003 advertises bits 3..4 (0x18).
++          if ((b & 0x01u) && (!hasLeFeatures_ || (leFeatures_[5] & 0x18u) == 0u)) {
++            b = uint8_t(b & ~0x01u);
++            ++stats_.pawrCleared;
++          }
++        }
+         seen_.to |= uint64_t(b) << (8 * at_);
+         ++at_;
+       }
+@@ -203,8 +214,23 @@ class H4LeMaskPatcher {
+       }
+     }
+   }
++  void onEvent(const uint8_t *ev, size_t len)
++  {
++    if (!ev || len < 6 || ev[0] != kEvCommandComplete || size_t(ev[1]) + 2 != len) return;
++    const uint16_t opcode = le16(ev + 3);
++    if (opcode == 0x0c03 && ev[5] == 0x00) {
++      resetFeatures();
++    } else if (opcode == 0x2003 && len >= 14 && ev[1] >= 12 && ev[5] == 0x00) {
++      for (unsigned i = 0; i < 8; ++i) leFeatures_[i] = ev[6 + i];
++      hasLeFeatures_ = true;
++    }
++  }
+   const Stats &stats() const { return stats_; }
+-  void reset() { type_ = 0; }
++  void reset()
++  {
++    type_ = 0;
++    resetFeatures();
++  }
+ 
+  private:
+   static size_t headerLength(uint8_t type)
+@@ -232,8 +258,129 @@ class H4LeMaskPatcher {
+   size_t header_ = 0, have_ = 0, remain_ = 0;
+   bool mask_ = false, enabled_ = false, add_ = false;
+   unsigned at_ = 0;
++  void resetFeatures()
++  {
++    hasLeFeatures_ = false;
++    for (unsigned i = 0; i < 8; ++i) leFeatures_[i] = 0;
++  }
+   Seen seen_;
+   Stats stats_;
++  bool hasLeFeatures_ = false;
++  uint8_t leFeatures_[8] = {};
++};
++
++// Bluetooth Core Spec Vol 4 Part E 5.4.2: Host-to-Controller ACL on an LE-U link allows only PB=0b00 or 0b01,
++// never PB=0b10. Normalizes PB=0b10 -> 0b00 on tracked LE handles across arbitrary TX buffer splits.
++class H4LeAclPbPatcher {
++ public:
++  static constexpr unsigned kMaxHandles = 32;
++  struct Stats {
++    uint64_t patched = 0, resyncs = 0;
++  };
++  void onEvent(const uint8_t *ev, size_t len)
++  {
++    if (!ev || len < 6) return;
++    if (ev[0] == kEvCommandComplete && size_t(ev[1]) + 2 == len && ev[1] >= 4 && le16(ev + 3) == 0x0c03 && ev[5] == 0x00) {
++      handleCount_ = 0;
++      return;
++    }
++    if (ev[0] == 0x05 && ev[1] == 4 && len == 6 && ev[2] == 0x00) {
++      removeHandle(le16(ev + 3) & 0x0fffu);
++      return;
++    }
++    if (ev[0] == 0x3e && size_t(ev[1]) + 2 == len && len >= 6 &&
++        (ev[2] == 0x01 || ev[2] == 0x0a || ev[2] == 0x29) && ev[3] == 0x00) {
++      addHandle(le16(ev + 4) & 0x0fffu);
++    }
++  }
++  void patch(uint8_t *bytes, size_t count)
++  {
++    for (size_t i = 0; i < count; ++i) {
++      uint8_t &b = bytes[i];
++      if (!type_) {
++        const size_t len = headerLength(b);
++        if (!len) {
++          ++stats_.resyncs;
++          continue;
++        }
++        type_ = b;
++        header_ = len;
++        have_ = 0;
++        remain_ = 0;
++        continue;
++      }
++      if (have_ < header_) {
++        if (type_ == kH4Acl && have_ == 1 && (b & 0x30u) == 0x20u) {
++          const uint16_t handle = uint16_t(hdr_[0]) | (uint16_t(b & 0x0fu) << 8);
++          if (hasHandle(handle)) {
++            b = uint8_t(b & ~0x30u);
++            ++stats_.patched;
++          }
++        }
++        hdr_[have_++] = b;
++        if (have_ < header_) continue;
++        if (type_ == kH4Command && le16(hdr_) == 0x0c03 && hdr_[2] == 0) handleCount_ = 0;
++        remain_ = payloadLength();
++        if (!remain_) type_ = 0;
++        continue;
++      }
++      if (--remain_ == 0) type_ = 0;
++    }
++  }
++  const Stats &stats() const { return stats_; }
++  void reset()
++  {
++    type_ = 0;
++    handleCount_ = 0;
++  }
++
++ private:
++  static size_t headerLength(uint8_t type)
++  {
++    switch (type) {
++    case kH4Command: return 3;
++    case kH4Acl: return 4;
++    case kH4Sco: return 3;
++    case kH4Iso: return 4;
++    default: return 0;
++    }
++  }
++  size_t payloadLength() const
++  {
++    switch (type_) {
++    case kH4Command: return hdr_[2];
++    case kH4Acl: return le16(hdr_ + 2);
++    case kH4Sco: return hdr_[2];
++    case kH4Iso: return le16(hdr_ + 2) & 0x3fffu;
++    default: return 0;
++    }
++  }
++  bool hasHandle(uint16_t handle) const
++  {
++    for (uint8_t i = 0; i < handleCount_; ++i)
++      if (handles_[i] == handle) return true;
++    return false;
++  }
++  void addHandle(uint16_t handle)
++  {
++    if (hasHandle(handle) || handleCount_ >= kMaxHandles) return;
++    handles_[handleCount_++] = handle;
++  }
++  void removeHandle(uint16_t handle)
++  {
++    for (uint8_t i = 0; i < handleCount_; ++i) {
++      if (handles_[i] == handle) {
++        handles_[i] = handles_[--handleCount_];
++        return;
++      }
++    }
++  }
++  uint8_t hdr_[4] = {};
++  uint8_t type_ = 0;
++  size_t header_ = 0, have_ = 0, remain_ = 0;
++  uint16_t handles_[kMaxHandles] = {};
++  uint8_t handleCount_ = 0;
++  Stats stats_;
+ };
+ 
+ // The LE link-ready assist (piano-bt-lerdy; docs/drivers/bluetooth.md, "LE link ready"). The 27.3 bluetoothd leaves an LE link in LE_READY_WAIT_FOR_LENGTH after the remote features
+diff --git a/package/PianoBluetooth/PianoBluetooth.cpp b/package/PianoBluetooth/PianoBluetooth.cpp
+index c7c8386..2a1c116 100644
+--- a/package/PianoBluetooth/PianoBluetooth.cpp
++++ b/package/PianoBluetooth/PianoBluetooth.cpp
+@@ -55,6 +55,8 @@
+ #include <sys/errno.h>
+ #include "BtFirmware.h"
+ #include "BtRpmh.h"
++#include "BtUartRing.h"
++#include "ErhaiBtHciShim.h"
+ #include "GeniUart.h"
+ #include "HciH4.h"
+ #include "QcaCodec.h"
+@@ -83,7 +85,7 @@ namespace {
+ 
+ struct Args {
+   uint32_t level, delay, se, smmu, hwcg, spmi;
+-  uint32_t baud, peri, ibs, reset0, loop, release, blind, addr, stop;
++  uint32_t baud, peri, ibs, reset0, loop, release, blind, addr, stop, shim;
+   bool spmiDefaulted, delayDefaulted;
+ };
+ Args gArgs;
+@@ -120,6 +122,7 @@ void readArgs()
+   gArgs.blind = bootArg("piano-bt-blind", 0);
+   gArgs.addr = bootArg("piano-bt-addr", 1);
+   gArgs.stop = bootArg("piano-bt-stop", 0);
++  gArgs.shim = bootArg("piano-bt-shim", 0) ? 1u : 0u;
+   if (gArgs.level == 5) {
+     // This endpoint is a fixed, already initialized H4 line; in-band sleep is not
+     // a byte protocol the Apple POSIX client understands.
+@@ -976,6 +979,9 @@ class PianoBluetooth : public IOService {
+   bool publishRadio();
+   void transportResult();
+   void resetTransportStream();
++  void handleTxFault(int rc);
++  void publishH4Stats();
++  void pumpShim();
+   void pump();
+   void linkEvent(const uint8_t *event, size_t bytes);
+   static void transportWake(void *);
+@@ -995,7 +1001,10 @@ class PianoBluetooth : public IOService {
+   bool fFirstTx = false, fFirstRx = false;
+   H4Decoder fTxDecoder, fRxDecoder;
+   H4LeMaskPatcher fLeMask;
++  H4LeAclPbPatcher fLeAclPb;
+   LeReadyAssist fLeReady;
++  ErhaiBtHciShim *fShim = nullptr;
++  bool fSessionActive = false;
+   uint64_t fLeReadyLogged = 0;
+   RadioRssi fRssi;             // bt-radio1: the RSSI of every advertising and inquiry report
+   uint64_t fRadioLoggedAt = 0, fRadioLoggedReports = ~0ull;
+@@ -1058,19 +1067,36 @@ bool PianoBluetooth::start(IOService *provider)
+     return true;
+   }
+   if (gArgs.level == 5) {
++    if (gArgs.shim) {
++      fShim = static_cast<ErhaiBtHciShim *>(IOMallocZeroData(sizeof(ErhaiBtHciShim)));
++      if (!fShim) {
++        stage(-1, "no HCI shim buffer");
++        return true;
++      }
++      fShim->resetController();
++    }
+     if (!publishRadio()) {
++      if (fShim) {
++        IOFreeData(fShim, sizeof(ErhaiBtHciShim));
++        fShim = nullptr;
++      }
+       stage(-500, "bt-path1: no valid address or bluetooth service; the H4 endpoint stays absent");
+       return true;
+     }
+     const qbt_transport_ops ops = {this, transportWake, transportPower};
+     const int error = qbt_transport_init(&ops);
+     if (error) {
++      if (fShim) {
++        IOFreeData(fShim, sizeof(ErhaiBtHciShim));
++        fShim = nullptr;
++      }
+       note("bt-path1: transport initialization failed (%d)", error);
+       return true;
+     }
+     fTransport = true;
+     publishResource("PianoBluetoothStack", this);
+-    note("bt-path1: bluetooth service published, address present, POSIX H4 endpoint requested at 3200000");
++    note("bt-path1: bluetooth service published, address present, POSIX H4 endpoint requested at 3200000 (encoding=%u, piano-bt-shim=%u)",
++         gArgs.shim ? 3u : 1u, gArgs.shim ? 1u : 0u);
+   }
+   if (gArgs.level >= 2) fJoined = pianopower::join(this) == kIOReturnSuccess;   // kOff takes the radio down before a sleep
+   thread_t t = nullptr;
+@@ -1087,6 +1113,10 @@ bool PianoBluetooth::start(IOService *provider)
+ void PianoBluetooth::stop(IOService *provider)
+ {
+   if (fTransport) qbt_transport_unregister_sysctls();
++  if (fShim) {
++    IOFreeData(fShim, sizeof(ErhaiBtHciShim));
++    fShim = nullptr;
++  }
+   IOService::stop(provider);
+ }
+ 
+@@ -1103,7 +1133,7 @@ bool PianoBluetooth::publishRadio()
+   if (!readAddress()) return false;
+   IORegistryEntry *node = IORegistryEntry::fromPath("/arm-io/bluetooth", gIODTPlane);
+   IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+-  uint32_t encoding = 1, baud = kOperBaud;
++  uint32_t encoding = gArgs.shim ? 3u : 1u, baud = kOperBaud;
+   bool ok = node && chosen && node->setProperty("local-mac-address", gAddress, 6) &&
+             chosen->setProperty("mac-address-bluetooth0", gAddress, 6);
+   if (node) {
+@@ -1161,7 +1191,10 @@ void PianoBluetooth::resetTransportStream()
+   fTxDecoder.reset();
+   fRxDecoder.reset();
+   fLeMask.reset();
++  fLeAclPb.reset();
+   fLeReady.reset();
++  if (fShim) fShim->resetController();
++  fSessionActive = false;
+ }
+ 
+ void PianoBluetooth::transportResult()
+@@ -1174,6 +1207,7 @@ void PianoBluetooth::transportResult()
+   }
+   qbt_transport_boot_result(fBootError, gB.setup.build, kOperBaud);
+   setProperty("piano-bt-host-ready", fBootError == 0);
++  setProperty("piano-bt-shim", (unsigned long long)(fShim ? 1u : 0u), 32);
+   note("bt-path1: H4 controller %s error=%d (fixed 3200000, IBS disabled)", fBootError ? "unavailable" : "ready", fBootError);
+ }
+ 
+@@ -1235,8 +1269,161 @@ void PianoBluetooth::radioStats()
+        r.leReports, le, r.leBest, r.classicResults, r.classicNoRssi, classic, r.classicBest, r.inquiries, r.unavailable, r.malformed);
+ }
+ 
++void PianoBluetooth::handleTxFault(int rc)
++{
++  fBootError = EIO;
++  note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
++  safeOff(gB, gHw, bringupOptions(4, false));
++  resetTransportStream();
++  qbt_transport_power_result(false, EIO, nullptr, kOperBaud);
++  setProperty("piano-bt-host-ready", false);
++}
++
++void PianoBluetooth::publishH4Stats()
++{
++  const Port &p = gB.port;
++  fNextStats = nowUs() + 5000000;
++  setProperty("piano-bt-h4-rx-bytes", p.rxBytes, 64);
++  setProperty("piano-bt-h4-tx-bytes", p.txBytes, 64);
++  setProperty("piano-bt-h4-completions", fCompletions, 64);
++  setProperty("piano-bt-h4-le-reports", fLeReports, 64);
++  setProperty("piano-bt-h4-le-connections", fLeConnections, 64);
++  setProperty("piano-bt-h4-le-length-changes", fLeLengthChanges, 64);
++  setProperty("piano-bt-h4-le-phy-updates", fLePhyUpdates, 64);
++  setProperty("piano-bt-h4-disconnections", fDisconnections, 64);
++  setProperty("piano-bt-h4-le-masks", fShim ? fShim->leMaskCount : fLeMask.stats().masks, 64);
++  setProperty("piano-bt-h4-le-masks-patched", fShim ? fShim->leMaskPatched : fLeMask.stats().patched, 64);
++  setProperty("piano-bt-h4-le-mask-resyncs", fLeMask.stats().resyncs, 64);
++  setProperty("piano-bt-h4-pawr-cleared", fLeMask.stats().pawrCleared, 64);
++  setProperty("piano-bt-h4-le-acl-pb-fixed", fShim ? fShim->leAclPbFixed : fLeAclPb.stats().patched, 64);
++  setProperty("piano-bt-h4-vsc-replies", fShim ? fShim->vscCount : 0, 64);
++  setProperty("piano-bt-shim", (unsigned long long)(fShim ? 1u : 0u), 32);
++  setProperty("piano-bt-lemask", (unsigned long long)qbt_bt_lemask, 32);
++  setProperty("piano-bt-lerdy", (unsigned long long)qbt_bt_lerdy, 32);
++  setProperty("piano-bt-h4-lerdy-features", fLeReady.stats().features, 64);
++  setProperty("piano-bt-h4-lerdy-host-started", fLeReady.stats().hostStarted, 64);
++  setProperty("piano-bt-h4-lerdy-injected-length", fLeReady.stats().injectedLength, 64);
++  setProperty("piano-bt-h4-lerdy-injected-phy", fLeReady.stats().injectedPhy, 64);
++  setProperty("piano-bt-h4-backpressure", p.backpressurePolls, 64);
++  const auto &framing = fRxDecoder.stats();
++  setProperty("piano-bt-h4-resyncs", framing.resyncs, 64);
++  setProperty("piano-bt-h4-oversized", framing.oversized, 64);
++  setProperty("piano-bt-h4-ibs", framing.ibs, 64);
++  radioStats();
++  note("bt-path1: H4 stats rx=%llu tx=%llu packets=%llu/%llu completions=%llu LE-reports=%llu retained=%lu backpressure=%llu TX-timeouts=%u resyncs=%llu oversized=%llu IBS=%llu",
++       p.rxBytes, p.txBytes, fRxPackets, fTxPackets, fCompletions, fLeReports, (unsigned long)p.rawHave, p.backpressurePolls, p.txTimeouts,
++       framing.resyncs, framing.oversized, framing.ibs);
++}
++
++void PianoBluetooth::pumpShim()
++{
++  Port &p = gB.port;
++  const bool attached = qbt_transport_active();
++  if (attached != fSessionActive) {
++    if (!attached) fShim->resetSession();
++    fSessionActive = attached;
++  }
++  const uint64_t rxBefore = p.rxBytes;
++  auto traceRx = [&]() {
++    if (qbt_bt_trace_enabled && !fFirstRx && p.rxBytes > rxBefore) {
++      fFirstRx = true;
++      note("bt-reset-phase: runtime UART first RX bytes=%llu", p.rxBytes - rxBefore);
++    }
++  };
++  auto drainShimRx = [&]() {
++    if (fShim->rxFramer.pos != 0 || !fShim->rxAvailable()) return;
++    (void)fShim->drainRx([](const uint8_t *buf, size_t len) -> size_t {
++      return qbt_transport_receive(buf, uint32_t(len));
++    });
++  };
++  auto flush = [&]() {
++    drainShimRx();
++    if (p.rawHave > fObserved) {
++      fRxDecoder.feed(gStream + fObserved, p.rawHave - fObserved, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
++        if (!packet) return;
++        ++fRxPackets;
++        if (type == kH4Event && bytes >= 5 && packet[0] == kEvCommandComplete) {
++          ++fCompletions;
++          if (fCompletions <= 24) {
++            note("bt-path1: command complete opcode=%04x status=%02x", le16(packet + 3), bytes > 5 ? packet[5] : 255);
++            if (qbt_bt_trace_enabled)
++              note("bt-reset-phase: HCI RX complete opcode=%04x bytes=%zu", le16(packet + 3), bytes);
++          }
++        }
++        if (type == kH4Event && bytes >= 3 && packet[0] == 0x3e && (packet[2] == 2 || packet[2] == 0x0d)) ++fLeReports;
++        if (type == kH4Event) {
++          linkEvent(packet, bytes);
++          fRssi.onEvent(packet, bytes);
++        }
++      });
++      fObserved = p.rawHave;
++    }
++    while (p.rawHave && !(fShim->rxFramer.pos == 0 && fShim->rxAvailable())) {
++      const size_t taken = fShim->forwardRealRx(gStream, p.rawHave, [](const uint8_t *buf, size_t len) -> size_t {
++        return qbt_transport_receive(buf, uint32_t(len));
++      });
++      if (!taken) break;
++      memmove(gStream, gStream + taken, p.rawHave - taken);
++      p.rawHave -= taken;
++      fObserved -= taken;
++      drainShimRx();
++    }
++  };
++  const bool lemask = qbt_bt_lemask == 1;
++  fShim->enableLeReadyEvents = lemask;
++  flush();
++  (void)portPoll(p);
++  traceRx();
++  flush();
++  if (attached) {
++    size_t budget = BT_TTY_FIFO;
++    while (budget > 0) {
++      drainShimRx();
++      const int action = fShim->pullFrame([&](uint8_t *dst, uint32_t max) -> uint32_t {
++        const uint32_t cap = max < budget ? max : uint32_t(budget);
++        if (!cap) return 0;
++        const uint32_t got = qbt_transport_tx_take(dst, cap);
++        budget -= got;
++        return got;
++      });
++      if (!action) break;
++      if (action == 2) {
++        drainShimRx();
++        continue;
++      }
++      const uint32_t n = uint32_t(fShim->txHave);
++      if (fShim->sawLeMaskThisFrame && fShim->leMaskCount <= 16)
++        note("bt-lemask1: LE event mask %016llx -> %016llx (piano-bt-lemask=%u)",
++             (unsigned long long)fShim->lastLeMaskFrom,
++             (unsigned long long)fShim->lastLeMaskTo, lemask ? 1u : 0u);
++      ++fTxPackets;
++      if (qbt_bt_trace_enabled && fTxPackets <= 24 && fShim->txBuf[0] == kH4Command && n >= 4)
++        note("bt-reset-phase: HCI TX queued opcode=%04x bytes=%u", le16(fShim->txBuf + 1), n - 1);
++      const int rc = portSend(p, fShim->txBuf, n, 1000);
++      fShim->consumeForwarded();
++      if (qbt_bt_trace_enabled && !fFirstTx && !rc) {
++        fFirstTx = true;
++        note("bt-reset-phase: runtime UART first TX bytes=%u", n);
++      }
++      traceRx();
++      if (rc && rc != kBtCancelled) {
++        handleTxFault(rc);
++        return;
++      }
++      (void)portPoll(p);
++      traceRx();
++      flush();
++    }
++  }
++  if (nowUs() >= fNextStats) publishH4Stats();
++}
++
+ void PianoBluetooth::pump()
+ {
++  if (fShim) {
++    pumpShim();
++    return;
++  }
+   Port &p = gB.port;
+   const uint64_t rxBefore = p.rxBytes;
+   auto traceRx = [&]() {
+@@ -1261,6 +1448,8 @@ void PianoBluetooth::pump()
+         if (type == kH4Event && bytes >= 3 && packet[0] == 0x3e && (packet[2] == 2 || packet[2] == 0x0d)) ++fLeReports;
+         if (type == kH4Event) {
+           linkEvent(packet, bytes);
++          fLeMask.onEvent(packet, bytes);
++          fLeAclPb.onEvent(packet, bytes);
+           fLeReady.onEvent(packet, bytes, nowUs() / 1000);
+           fRssi.onEvent(packet, bytes);
+         }
+@@ -1299,6 +1488,7 @@ void PianoBluetooth::pump()
+         note("bt-lemask1: LE event mask %016llx -> %016llx (piano-bt-lemask=%u)", (unsigned long long)seen.from,
+              (unsigned long long)seen.to, lemask ? 1u : 0u);
+     });
++    fLeAclPb.patch(gTransportTx, n);
+     fTxDecoder.feed(gTransportTx, n, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
+       if (!packet) return;
+       ++fTxPackets;
+@@ -1313,45 +1503,12 @@ void PianoBluetooth::pump()
+     }
+     traceRx();
+     if (rc && rc != kBtCancelled) {
+-      fBootError = EIO;
+-      note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
+-      safeOff(gB, gHw, bringupOptions(4, false));
+-      resetTransportStream();
+-      qbt_transport_power_result(false, EIO, nullptr, kOperBaud);
+-      setProperty("piano-bt-host-ready", false);
++      handleTxFault(rc);
+       return;
+     }
+     flush();
+   }
+-  if (nowUs() >= fNextStats) {
+-    fNextStats = nowUs() + 5000000;
+-    setProperty("piano-bt-h4-rx-bytes", p.rxBytes, 64);
+-    setProperty("piano-bt-h4-tx-bytes", p.txBytes, 64);
+-    setProperty("piano-bt-h4-completions", fCompletions, 64);
+-    setProperty("piano-bt-h4-le-reports", fLeReports, 64);
+-    setProperty("piano-bt-h4-le-connections", fLeConnections, 64);
+-    setProperty("piano-bt-h4-le-length-changes", fLeLengthChanges, 64);
+-    setProperty("piano-bt-h4-le-phy-updates", fLePhyUpdates, 64);
+-    setProperty("piano-bt-h4-disconnections", fDisconnections, 64);
+-    setProperty("piano-bt-h4-le-masks", fLeMask.stats().masks, 64);
+-    setProperty("piano-bt-h4-le-masks-patched", fLeMask.stats().patched, 64);
+-    setProperty("piano-bt-h4-le-mask-resyncs", fLeMask.stats().resyncs, 64);
+-    setProperty("piano-bt-lemask", (unsigned long long)qbt_bt_lemask, 32);
+-    setProperty("piano-bt-lerdy", (unsigned long long)qbt_bt_lerdy, 32);
+-    setProperty("piano-bt-h4-lerdy-features", fLeReady.stats().features, 64);
+-    setProperty("piano-bt-h4-lerdy-host-started", fLeReady.stats().hostStarted, 64);
+-    setProperty("piano-bt-h4-lerdy-injected-length", fLeReady.stats().injectedLength, 64);
+-    setProperty("piano-bt-h4-lerdy-injected-phy", fLeReady.stats().injectedPhy, 64);
+-    setProperty("piano-bt-h4-backpressure", p.backpressurePolls, 64);
+-    const auto &framing = fRxDecoder.stats();
+-    setProperty("piano-bt-h4-resyncs", framing.resyncs, 64);
+-    setProperty("piano-bt-h4-oversized", framing.oversized, 64);
+-    setProperty("piano-bt-h4-ibs", framing.ibs, 64);
+-    radioStats();
+-    note("bt-path1: H4 stats rx=%llu tx=%llu packets=%llu/%llu completions=%llu LE-reports=%llu retained=%lu backpressure=%llu TX-timeouts=%u resyncs=%llu oversized=%llu IBS=%llu",
+-         p.rxBytes, p.txBytes, fRxPackets, fTxPackets, fCompletions, fLeReports, (unsigned long)p.rawHave, p.backpressurePolls, p.txTimeouts,
+-         framing.resyncs, framing.oversized, framing.ibs);
+-  }
++  if (nowUs() >= fNextStats) publishH4Stats();
+ }
+ 
+ void PianoBluetooth::survey()
+diff --git a/package/PianoBluetooth/tests/bt_host.cpp b/package/PianoBluetooth/tests/bt_host.cpp
+index 78c0ce9..44eebb5 100644
+--- a/package/PianoBluetooth/tests/bt_host.cpp
++++ b/package/PianoBluetooth/tests/bt_host.cpp
+@@ -10,6 +10,7 @@
+ //               NVM, no NVM at all, a hardware error during the download, a failing reset, a malformed version, a stop request)
+ //   c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I.. bt_host.cpp -o /tmp/bt_host && /tmp/bt_host
+ #include "BtUartRing.h"
++#include "ErhaiBtHciShim.h"
+ #include "GeniUart.h"
+ #include "HciH4.h"
+ #include "QcaCodec.h"
+@@ -987,6 +988,102 @@ static void testRadioRssi()
+   }
+ }
+ 
++static void testPawrAndLeAclPbAndErhaiShim()
++{
++  // 1. Unconditional PAwR bit 40 protection unless 0x2003 supports PAwR (leFeatures[5] & 0x18).
++  {
++    H4LeMaskPatcher p;
++    std::vector<uint8_t> cmd = {kH4Command, 0x01, 0x20, 8, 0x1f, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
++    std::vector<H4LeMaskPatcher::Seen> seen;
++    p.patch(cmd.data(), cmd.size(), false, [&](const H4LeMaskPatcher::Seen &x) { seen.push_back(x); });
++    CHECK(seen.size() == 1 && seen[0].from == 0x000001000000101full && seen[0].to == 0x101full);
++    CHECK(cmd[9] == 0x00 && p.stats().pawrCleared == 1 && p.stats().patched == 1);
++
++    // WCN7860 0x2003 features: leFeatures[5] = 0x65 (no 0x18 PAwR bits) -> bit 40 still cleared, DLE/PHY added when enabled=true.
++    const uint8_t evGanges[] = {0x0e, 12, 1, 0x03, 0x20, 0x00, 0xff, 0x09, 0x00, 0x00, 0x00, 0x65, 0x00, 0x00};
++    p.onEvent(evGanges, sizeof evGanges);
++    cmd = {kH4Command, 0x01, 0x20, 8, 0x1f, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
++    seen.clear();
++    for (size_t i = 0; i < cmd.size(); ++i)
++      p.patch(cmd.data() + i, 1, true, [&](const H4LeMaskPatcher::Seen &x) { seen.push_back(x); });
++    CHECK(seen.size() == 1 && seen[0].from == 0x000001000000101full && seen[0].to == 0x185full && p.stats().pawrCleared == 2);
++
++    // Controller with PAwR support (leFeatures[5] & 0x18): preserve bit 40.
++    const uint8_t evPawr[] = {0x0e, 12, 1, 0x03, 0x20, 0x00, 0xff, 0x09, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00};
++    p.onEvent(evPawr, sizeof evPawr);
++    cmd = {kH4Command, 0x01, 0x20, 8, 0x1f, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
++    seen.clear();
++    p.patch(cmd.data(), cmd.size(), true, [&](const H4LeMaskPatcher::Seen &x) { seen.push_back(x); });
++    CHECK(seen.size() == 1 && seen[0].to == 0x000001000000185full && p.stats().pawrCleared == 2);
++
++    // HCI_Reset resets learned 0x2003 features -> PAwR bit 40 cleared again.
++    const uint8_t resetCmd[] = {kH4Command, 0x03, 0x0c, 0x00};
++    std::vector<uint8_t> r = {resetCmd[0], resetCmd[1], resetCmd[2], resetCmd[3]};
++    p.patch(r.data(), r.size(), true, [&](const H4LeMaskPatcher::Seen &) {});
++    cmd = {kH4Command, 0x01, 0x20, 8, 0x1f, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
++    seen.clear();
++    p.patch(cmd.data(), cmd.size(), true, [&](const H4LeMaskPatcher::Seen &x) { seen.push_back(x); });
++    CHECK(seen.size() == 1 && seen[0].to == 0x185full && p.stats().pawrCleared == 3);
++  }
++
++  // 2. LE ACL TX PB=0b10 -> 0b00 normalization on active LE handles (byte-by-byte split).
++  {
++    H4LeAclPbPatcher pb;
++    const uint8_t leConn[] = {0x3e, 0x05, 0x0a, 0x00, 0x40, 0x00, 0x01};   // LE Enhanced Conn Complete, status=0, handle=0x0040
++    pb.onEvent(leConn, sizeof leConn);
++    uint8_t stream[] = {
++      kH4Acl, 0x40, 0x20, 0x02, 0x00, 0xaa, 0xbb,   // LE handle 0x0040 PB=0b10 -> rewritten to 0x00
++      kH4Acl, 0x01, 0x20, 0x02, 0x00, 0xcc, 0xdd,   // BR/EDR handle 0x0001 PB=0b10 -> untouched
++      kH4Acl, 0x40, 0x10, 0x01, 0x00, 0xee,         // LE handle 0x0040 PB=0b01 -> untouched
++    };
++    for (size_t i = 0; i < sizeof stream; ++i) pb.patch(stream + i, 1);
++    CHECK(stream[2] == 0x00 && stream[9] == 0x20 && stream[16] == 0x10 && pb.stats().patched == 1);
++    const uint8_t disc[] = {0x05, 0x04, 0x00, 0x40, 0x00, 0x13};
++    pb.onEvent(disc, sizeof disc);
++    uint8_t after[] = {kH4Acl, 0x40, 0x20, 0x01, 0x00, 0x55};
++    pb.patch(after, sizeof after);
++    CHECK(after[2] == 0x20 && pb.stats().patched == 1);
++  }
++
++  // 3. ErhaiBtHciShim smoke check (BCM4355 VSC, PAwR, LE ACL PB=0b10 -> 0b00, 0x3e/0x04 -> 0x07/0x0c).
++  {
++    ErhaiBtHciShim shim;
++    shim.resetController();
++    std::vector<uint8_t> vscTx = {0x01, 0x79, 0xfc, 0x00};
++    size_t pos = 0;
++    const int action = shim.pullFrame([&](uint8_t *dst, uint32_t max) -> uint32_t {
++      const size_t n = (vscTx.size() - pos < max) ? (vscTx.size() - pos) : size_t(max);
++      if (n) std::memcpy(dst, vscTx.data() + pos, n);
++      pos += n;
++      return uint32_t(n);
++    });
++    CHECK(action == 2 && shim.vscCount == 1);
++    std::vector<uint8_t> rxOut;
++    shim.drainRx([&](const uint8_t *b, size_t l) -> size_t {
++      rxOut.insert(rxOut.end(), b, b + l);
++      return l;
++    });
++    CHECK(rxOut.size() >= 8 && rxOut[0] == 0x04 && rxOut[1] == 0x0e && rxOut[4] == 0x79 && rxOut[5] == 0xfc &&
++          rxOut[6] == 0x00 && rxOut[7] == ErhaiBtHciShim::kBcm4355ChipId);
++
++    // Feed 0x3e/0x0a conn + 0x3e/0x04 remote features -> expects 0x07 + 0x0c injected.
++    const uint8_t rxStream[] = {
++      0x04, 0x3e, 0x13, 0x01, 0x00, 0x41, 0x00, 0x00, 0x01, 1, 2, 3, 4, 5, 6, 0x18, 0, 0, 0, 0x2a, 0, 0x00,
++      0x04, 0x3e, 0x0c, 0x04, 0x00, 0x41, 0x00, 0x20, 0x00, 0, 0, 0, 0, 0, 0,
++    };
++    rxOut.clear();
++    shim.forwardRealRx(rxStream, sizeof rxStream, [&](const uint8_t *b, size_t l) -> size_t {
++      rxOut.insert(rxOut.end(), b, b + l);
++      return l;
++    });
++    shim.drainRx([&](const uint8_t *b, size_t l) -> size_t {
++      rxOut.insert(rxOut.end(), b, b + l);
++      return l;
++    });
++    CHECK(shim.isLeHandle(0x0041) && rxOut.size() > sizeof rxStream);
++  }
++}
++
+ int main()
+ {
+   testSurveyGates();
+@@ -1003,6 +1100,7 @@ int main()
+   testCodec();
+   testSetup();
+   testRcgTable();
++  testPawrAndLeAclPbAndErhaiShim();
+   if (failures) {
+     std::printf("bt_host: %d failure(s)\n", failures);
+     return 1;

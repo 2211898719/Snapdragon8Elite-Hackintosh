@@ -1,0 +1,1548 @@
+diff --git a/package/PianoPower/Dio4485Switch.h b/package/PianoPower/Dio4485Switch.h
+new file mode 100644
+index 0000000..ea4e947
+--- /dev/null
++++ b/package/PianoPower/Dio4485Switch.h
+@@ -0,0 +1,335 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Portable DIO4485 / FSA4480 (0x42 on i2c@a8c000, gpio44/45) DP Alt-Mode & USB-C switch planner and rollback state machine
++// modeled on erhai's UsbssSwitch.h. No I/O, no locks, no allocation.
++#pragma once
++#include <stdint.h>
++#include "Gauge.h"
++
++namespace pianopower::dio4485 {
++
++constexpr uint8_t kMuxAddress = 0x42u;
++constexpr uint8_t kRegDeviceId = 0x00u;
++constexpr uint8_t kDeviceIdDio4485 = 0xf6u;
++constexpr uint8_t kRegSwitchEnable = 0x04u;
++constexpr uint8_t kRegSwitchSelect = 0x05u;
++constexpr uint8_t kRegSwitchStatus0 = 0x06u;
++constexpr uint8_t kRegSwitchStatus1 = 0x07u;
++constexpr uint8_t kRegFunctionEnable = 0x12u;
++
++// 0x04 SWITCH_ENABLE bits: DEVICE (7), SBU1/2 (6:5), USB DN/DP (4:3), audio SENSE/MIC/AGND (2:0).
++constexpr uint8_t kEnableDevice = 0x80u;
++constexpr uint8_t kEnableSbu = 0x60u;
++constexpr uint8_t kEnableUsb = 0x18u;
++constexpr uint8_t kEnableAudioMask = 0x07u;
++
++// 0x05 SWITCH_SELECT bits: SBU orientation (6:5, 0x60=reverse CC2), USB D+/D- (4:3, 0x18=connected).
++constexpr uint8_t kSelectSbuMask = 0x60u;
++constexpr uint8_t kSelectSbuNormal = 0x00u;
++constexpr uint8_t kSelectSbuReverse = 0x60u;
++constexpr uint8_t kSelectUsbMask = 0x18u;
++constexpr uint8_t kSelectUsb = 0x18u;
++
++// 0x12 FUNCTION_ENABLE bits: bit 0 auto jack detect must be 0 during manual DP/USB switch routing.
++constexpr uint8_t kFuncAutoJackDetect = 0x01u;
++
++// Canonical USB-only safe state (preserves USB D+/D- for COM4/COM5/COM6 and USB host).
++constexpr uint8_t kUsbOnlyEnable = uint8_t(kEnableDevice | kEnableUsb);   // 0x98
++constexpr uint8_t kUsbOnlySelect = kSelectUsb;                            // 0x18
++
++// Settling delays matching fsa4480_set / DpHw.h: 35 us after opening SBU switches, 15 us after closing new route.
++constexpr uint32_t kSwitchOffDelayUs = 35u;
++constexpr uint32_t kSwitchOnDelayUs = 15u;
++
++// POSIX / Darwin negative errnos (portable without <sys/errno.h> dependency in kernel/host).
++constexpr int kErrPerm = -1;
++constexpr int kErrIo = -5;
++constexpr int kErrNoMem = -12;
++constexpr int kErrBusy = -16;
++constexpr int kErrNoDev = -19;
++constexpr int kErrInval = -22;
++constexpr int kErrTimedOut = -110;
++
++struct BusIo {
++    void *ctx = nullptr;
++    int (*readReg)(void *ctx, uint8_t reg, uint8_t *value) = nullptr;
++    int (*writeReg)(void *ctx, uint8_t reg, uint8_t value) = nullptr;
++    void (*delayUs)(void *ctx, uint32_t us) = nullptr;
++};
++
++inline bool orientationValid(uint8_t orientation) { return orientation <= 2u; }
++inline bool orientationReverse(uint8_t orientation) { return orientation == 2u; }
++
++struct ModePlan {
++    bool valid = false;
++    uint8_t enable = kUsbOnlyEnable;
++    uint8_t select = kUsbOnlySelect;
++};
++
++// Computes target DIO4485 registers:
++//   - USB-only (dp=false, usb=true): 0x04=0x98, 0x05=0x18
++//   - DP 4-lane C/E (dp=true, usb=false): USB switch off -> 0x04=0xe0, 0x05=0x00 (CC1/normal) or 0x60 (CC2/reverse)
++//   - DP 2-lane Pin D (dp=true, usb=true): keeps USB2 HS on -> 0x04=0xf8, 0x05=0x18 (CC1/normal) or 0x78 (CC2/reverse)
++inline ModePlan planDpMode(bool dp, bool usb, uint8_t orientation)
++{
++    if (!orientationValid(orientation)) return {false, kUsbOnlyEnable, kUsbOnlySelect};
++    const bool rev = orientationReverse(orientation);
++    if (!dp) {
++        return {true,
++                uint8_t(kEnableDevice | (usb ? kEnableUsb : 0u)),
++                uint8_t(usb ? kSelectUsb : 0u)};
++    }
++    return {true,
++            uint8_t(kEnableDevice | kEnableSbu | (usb ? kEnableUsb : 0u)),
++            uint8_t((usb ? kSelectUsb : 0u) | (rev ? kSelectSbuReverse : kSelectSbuNormal))};
++}
++
++// Strict register write allowlist: only 0x04, 0x05, 0x12 with safe bit masks.
++inline bool writeAllowed(uint8_t reg, uint8_t value)
++{
++    switch (reg) {
++    case kRegSwitchEnable:
++        return (value & kEnableDevice) != 0 && (value & kEnableAudioMask) == 0;
++    case kRegSwitchSelect:
++        return (value & uint8_t(~(kSelectSbuMask | kSelectUsbMask))) == 0;
++    case kRegFunctionEnable:
++        return (value & kFuncAutoJackDetect) == 0;
++    default:
++        return false;
++    }
++}
++
++// Open-drain software I2C adapter pinned strictly to DIO4485 @ 0x42 (never touches Gauge.h's 0x6a-only bus).
++class OpenDrain0x42 {
++public:
++    explicit OpenDrain0x42(const I2cIo &io) : io_(io) {}
++
++    BusIo busIo()
++    {
++        return {this,
++                [](void *c, uint8_t r, uint8_t *v) { return static_cast<OpenDrain0x42 *>(c)->readReg(r, v); },
++                [](void *c, uint8_t r, uint8_t v) { return static_cast<OpenDrain0x42 *>(c)->writeReg(r, v); },
++                [](void *c, uint32_t us) { static_cast<OpenDrain0x42 *>(c)->io_.delayUs(static_cast<OpenDrain0x42 *>(c)->io_.ctx, us); }};
++    }
++
++    bool recover()
++    {
++        io_.sda(io_.ctx, true);
++        for (unsigned i = 0; i < 9 && !io_.readSda(io_.ctx); ++i) {
++            io_.scl(io_.ctx, false);
++            io_.delayUs(io_.ctx, kHalfBitUs);
++            if (!sclHigh()) return false;
++            io_.delayUs(io_.ctx, kHalfBitUs);
++        }
++        stop();
++        return io_.readSda(io_.ctx) && io_.readScl(io_.ctx);
++    }
++
++    int readReg(uint8_t reg, uint8_t *value)
++    {
++        if (!value) return kErrInval;
++        if ((!io_.readSda(io_.ctx) || !io_.readScl(io_.ctx)) && !recover()) return kErrBusy;
++        I2cResult r = I2cResult::ok;
++        uint8_t byte = 0;
++        if (!start()) r = I2cResult::busBusy;
++        else if (!writeByte(uint8_t(kMuxAddress << 1), &r)) r = r != I2cResult::ok ? r : I2cResult::nackAddress;
++        else if (!writeByte(reg, &r)) r = r != I2cResult::ok ? r : I2cResult::nackData;
++        else if (!start()) r = I2cResult::busBusy;
++        else if (!writeByte(uint8_t((kMuxAddress << 1) | 1u), &r)) r = r != I2cResult::ok ? r : I2cResult::nackAddress;
++        else (void)readByte(&byte, false, &r);
++        stop();
++        io_.delayUs(io_.ctx, kBusFreeUs);
++        if (r == I2cResult::ok) *value = byte;
++        return mapResult(r);
++    }
++
++    int writeReg(uint8_t reg, uint8_t value)
++    {
++        if (!writeAllowed(reg, value)) return kErrInval;
++        if ((!io_.readSda(io_.ctx) || !io_.readScl(io_.ctx)) && !recover()) return kErrBusy;
++        I2cResult r = I2cResult::ok;
++        if (!start()) r = I2cResult::busBusy;
++        else if (!writeByte(uint8_t(kMuxAddress << 1), &r)) r = r != I2cResult::ok ? r : I2cResult::nackAddress;
++        else if (!writeByte(reg, &r)) r = r != I2cResult::ok ? r : I2cResult::nackData;
++        else if (!writeByte(value, &r)) r = r != I2cResult::ok ? r : I2cResult::nackData;
++        stop();
++        io_.delayUs(io_.ctx, kBusFreeUs);
++        return mapResult(r);
++    }
++
++private:
++    const I2cIo io_;
++
++    static int mapResult(I2cResult r)
++    {
++        switch (r) {
++        case I2cResult::ok: return 0;
++        case I2cResult::nackAddress: return kErrNoDev;
++        case I2cResult::busBusy: return kErrBusy;
++        case I2cResult::stretchTimeout: return kErrTimedOut;
++        default: return kErrIo;
++        }
++    }
++
++    bool sclHigh()
++    {
++        io_.scl(io_.ctx, true);
++        for (unsigned elapsed = 0; !io_.readScl(io_.ctx); elapsed += kHalfBitUs) {
++            if (elapsed >= kStretchUs) return false;
++            io_.delayUs(io_.ctx, kHalfBitUs);
++        }
++        return true;
++    }
++
++    bool start()
++    {
++        io_.sda(io_.ctx, true);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        if (!sclHigh()) return false;
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        if (!io_.readSda(io_.ctx)) return false;
++        io_.sda(io_.ctx, false);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        io_.scl(io_.ctx, false);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        return true;
++    }
++
++    void stop()
++    {
++        io_.sda(io_.ctx, false);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        (void)sclHigh();
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        io_.sda(io_.ctx, true);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++    }
++
++    bool writeByte(uint8_t byte, I2cResult *error)
++    {
++        for (int bit = 7; bit >= 0; --bit) {
++            io_.sda(io_.ctx, ((byte >> bit) & 1u) != 0);
++            io_.delayUs(io_.ctx, kHalfBitUs);
++            if (!sclHigh()) { *error = I2cResult::stretchTimeout; return false; }
++            io_.delayUs(io_.ctx, kHalfBitUs);
++            io_.scl(io_.ctx, false);
++            io_.delayUs(io_.ctx, kHalfBitUs);
++        }
++        io_.sda(io_.ctx, true);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        if (!sclHigh()) { *error = I2cResult::stretchTimeout; return false; }
++        const bool ack = !io_.readSda(io_.ctx);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        io_.scl(io_.ctx, false);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        return ack;
++    }
++
++    bool readByte(uint8_t *byte, bool ack, I2cResult *error)
++    {
++        uint8_t v = 0;
++        io_.sda(io_.ctx, true);
++        for (int bit = 7; bit >= 0; --bit) {
++            io_.delayUs(io_.ctx, kHalfBitUs);
++            if (!sclHigh()) { *error = I2cResult::stretchTimeout; return false; }
++            if (io_.readSda(io_.ctx)) v |= uint8_t(1u << bit);
++            io_.delayUs(io_.ctx, kHalfBitUs);
++            io_.scl(io_.ctx, false);
++        }
++        io_.sda(io_.ctx, !ack);
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        if (!sclHigh()) { *error = I2cResult::stretchTimeout; return false; }
++        io_.delayUs(io_.ctx, kHalfBitUs);
++        io_.scl(io_.ctx, false);
++        io_.sda(io_.ctx, true);
++        *byte = v;
++        return true;
++    }
++};
++
++inline int probeDevice(const BusIo &io, uint8_t *idOut, uint8_t *enableOut, uint8_t *selectOut, uint8_t *funcOut)
++{
++    if (!io.readReg) return kErrInval;
++    uint8_t id = 0, en = 0, sel = 0, fn = 0;
++    int ret = io.readReg(io.ctx, kRegDeviceId, &id);
++    if (ret) return ret;
++    if (idOut) *idOut = id;
++    if (id != kDeviceIdDio4485) return kErrNoDev;
++    if ((ret = io.readReg(io.ctx, kRegSwitchEnable, &en))) return ret;
++    if ((ret = io.readReg(io.ctx, kRegSwitchSelect, &sel))) return ret;
++    if ((ret = io.readReg(io.ctx, kRegFunctionEnable, &fn))) return ret;
++    if (enableOut) *enableOut = en;
++    if (selectOut) *selectOut = sel;
++    if (funcOut) *funcOut = fn;
++    return 0;
++}
++
++// Best-effort rollback to USB-only safe state (0x04=0x98, 0x05=0x18) so COM4/COM5/COM6 and USB D+/D- never stay dead.
++inline void rollbackToUsbOnly(const BusIo &io)
++{
++    if (!io.writeReg || !io.delayUs) return;
++    (void)io.writeReg(io.ctx, kRegSwitchEnable, kEnableDevice);
++    io.delayUs(io.ctx, kSwitchOffDelayUs);
++    uint8_t fn = 0;
++    if (io.readReg && io.readReg(io.ctx, kRegFunctionEnable, &fn) == 0 && (fn & kFuncAutoJackDetect) != 0) {
++        (void)io.writeReg(io.ctx, kRegFunctionEnable, uint8_t(fn & ~kFuncAutoJackDetect));
++    }
++    (void)io.writeReg(io.ctx, kRegSwitchSelect, kUsbOnlySelect);
++    (void)io.writeReg(io.ctx, kRegSwitchEnable, kUsbOnlyEnable);
++    io.delayUs(io.ctx, kSwitchOnDelayUs);
++}
++
++// Applies DP / USB mux routing with unchanged-state short-circuit, break-before-make settling delays, readback verification,
++// and automatic rollback to USB-only (0x04=0x98, 0x05=0x18) on mid-sequence I2C failure.
++inline int applyDpMode(const BusIo &io, bool dp, bool usb, uint8_t orientation,
++                       bool dpMuxEnabled, bool pumpActive, bool *rolledBackOut = nullptr)
++{
++    if (rolledBackOut) *rolledBackOut = false;
++    if (!orientationValid(orientation)) return kErrInval;
++    if (!dpMuxEnabled) return kErrPerm;
++    if (pumpActive) return kErrBusy;
++    if (!io.readReg || !io.writeReg || !io.delayUs) return kErrInval;
++
++    uint8_t devId = 0, curEnable = 0, curSelect = 0, curFunc = 0;
++    int ret = probeDevice(io, &devId, &curEnable, &curSelect, &curFunc);
++    if (ret) return ret;
++
++    const ModePlan plan = planDpMode(dp, usb, orientation);
++    const uint8_t nextFunc = uint8_t(curFunc & ~kFuncAutoJackDetect);
++
++    // Unchanged state short-circuit: zero writes, zero delays.
++    if (curEnable == plan.enable && curSelect == plan.select && curFunc == nextFunc)
++        return 0;
++
++    auto failRollback = [&](int err) -> int {
++        if (rolledBackOut) *rolledBackOut = true;
++        rollbackToUsbOnly(io);
++        return err;
++    };
++
++    if (curFunc != nextFunc) {
++        if ((ret = io.writeReg(io.ctx, kRegFunctionEnable, nextFunc))) return failRollback(ret);
++    }
++
++    // Keep D+/D- live when transitioning between USB-only and Pin D (usb stays enabled on SoC route);
++    // otherwise open switches cleanly (0x80) before updating 0x05 select.
++    const bool keepUsb = usb && (curEnable & kEnableUsb) == kEnableUsb && (curSelect & kSelectUsbMask) == kSelectUsb;
++    const uint8_t safeOpenEnable = uint8_t(kEnableDevice | (keepUsb ? kEnableUsb : 0u));
++    if ((curEnable & kEnableSbu) != 0 || dp || curEnable != safeOpenEnable) {
++        if (curEnable != safeOpenEnable) {
++            if ((ret = io.writeReg(io.ctx, kRegSwitchEnable, safeOpenEnable))) return failRollback(ret);
++        }
++        io.delayUs(io.ctx, kSwitchOffDelayUs);
++    }
++
++    if ((ret = io.writeReg(io.ctx, kRegSwitchSelect, plan.select))) return failRollback(ret);
++    if ((ret = io.writeReg(io.ctx, kRegSwitchEnable, plan.enable))) return failRollback(ret);
++    io.delayUs(io.ctx, kSwitchOnDelayUs);
++
++    uint8_t rbEnable = 0, rbSelect = 0;
++    if ((ret = io.readReg(io.ctx, kRegSwitchEnable, &rbEnable))) return failRollback(ret);
++    if ((ret = io.readReg(io.ctx, kRegSwitchSelect, &rbSelect))) return failRollback(ret);
++    if (rbEnable != plan.enable || rbSelect != plan.select) return failRollback(kErrIo);
++    return 0;
++}
++
++}  // namespace pianopower::dio4485
+diff --git a/package/PianoPower/OtgPolicy.h b/package/PianoPower/OtgPolicy.h
+new file mode 100644
+index 0000000..599a4c3
+--- /dev/null
++++ b/package/PianoPower/OtgPolicy.h
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Pure OTG 5 V / 1250 mA budget & SC8541 charge-pump mutual exclusion policy for piano,
++// modeled on erhai's ChargeModel.h OTG patterns. No I/O, no locks, no allocation.
++#pragma once
++#include <stdint.h>
++
++namespace pianopower {
++
++struct OtgPolicy {
++    static constexpr uint32_t kDefaultOtgBoostMa = 1250u;
++    static constexpr uint32_t kOtgNominalMv = 5000u;
++    static constexpr uint8_t kForbiddenCpReverseReg = 0x05u;   // PIANO_CP_REG_REVERSE: never written
++
++    struct Facts {
++        bool policyOn = false;
++        bool chargerUp = false;
++        bool boardOtgReady = false;
++        bool portAttached = false;
++        bool portSourceSeen = false;   // external Rp seen: we are sink, never OTG source
++        bool portSinkSeen = false;     // sink's Rd seen without external Rp
++        bool ucsiFresh = false;
++        bool ucsiConnected = false;
++        bool ucsiSink = false;         // false => power provider
++        bool mcaOtgBoostValid = false;
++        int32_t mcaOtgBoost = 0;       // PIANO_MCA_OTG_BOOST (0x200d)
++        bool mcaOtgGateValid = false;
++        int32_t mcaOtgGate = 0;        // PIANO_MCA_OTG_GATE (0x200e)
++        bool mcaOtgPluginValid = false;
++        int32_t mcaOtgPlugin = 0;      // PIANO_MCA_OTG_PLUGIN (0x21020)
++        bool cpSwitching = false;
++        bool cpSessionBusy = false;
++    };
++
++    struct Decision {
++        uint32_t otgBoostMa = kDefaultOtgBoostMa;
++        uint32_t otgBudgetMa = kDefaultOtgBoostMa;
++        bool otgSourceReady = false;
++        bool otgRequest = false;
++        bool otgVbusActive = false;
++        bool otgActive = false;
++        bool allowCpSession = true;
++        bool stopCpNow = false;
++    };
++
++    uint32_t otgBoostMa = kDefaultOtgBoostMa;
++    Decision last{};
++
++    explicit OtgPolicy(uint32_t boostMa = kDefaultOtgBoostMa)
++        : otgBoostMa(boostMa > kDefaultOtgBoostMa ? kDefaultOtgBoostMa : boostMa)
++    {
++        last.otgBoostMa = otgBoostMa;
++        last.otgBudgetMa = otgBoostMa;
++    }
++
++    void setBudgetMa(uint32_t boostMa)
++    {
++        otgBoostMa = boostMa > kDefaultOtgBoostMa ? kDefaultOtgBoostMa : boostMa;
++    }
++
++    static constexpr bool cpRegisterWriteAllowed(uint8_t reg)
++    {
++        return reg != kForbiddenCpReverseReg;
++    }
++
++    Decision evaluate(const Facts &f)
++    {
++        Decision d;
++        d.otgBoostMa = otgBoostMa;
++        d.otgBudgetMa = otgBoostMa;
++        if (otgBoostMa == 0) {
++            d.allowCpSession = true;
++            last = d;
++            return d;
++        }
++        const bool cpBlocking = f.cpSwitching || f.cpSessionBusy;
++        const bool externalSource = f.portSourceSeen;
++        const bool ucsiProvider = f.ucsiFresh && f.ucsiConnected && !f.ucsiSink;
++        const bool pmicSinkPartner = f.portAttached && f.portSinkSeen && !externalSource;
++        const bool fwBoostOn = !externalSource && f.mcaOtgBoostValid && f.mcaOtgBoost > 0;
++        const bool fwGateOn = !externalSource && f.mcaOtgGateValid && f.mcaOtgGate > 0;
++        const bool fwPluginOn = !externalSource && f.mcaOtgPluginValid && f.mcaOtgPlugin > 0;
++
++        d.otgRequest = !externalSource && (pmicSinkPartner || ucsiProvider || fwPluginOn || fwBoostOn);
++        d.otgVbusActive = !externalSource && (fwBoostOn || ucsiProvider || (pmicSinkPartner && fwGateOn));
++        d.otgActive = d.otgRequest || d.otgVbusActive;
++        d.otgSourceReady = f.policyOn && f.chargerUp && f.boardOtgReady && !cpBlocking;
++        d.allowCpSession = !d.otgActive;
++        d.stopCpNow = d.otgActive && cpBlocking;
++        last = d;
++        return d;
++    }
++
++    bool otgActive() const { return last.otgActive; }
++    bool allowCpSession() const { return last.allowCpSession; }
++};
++
++}  // namespace pianopower
+diff --git a/package/PianoPower/PianoPower.cpp b/package/PianoPower/PianoPower.cpp
+index 70fb719..b09999b 100644
+--- a/package/PianoPower/PianoPower.cpp
++++ b/package/PianoPower/PianoPower.cpp
+@@ -85,6 +85,9 @@
+ #include "RtcReadout.h"
+ #include <PianoPowerContract.h>
+ #include <PianoBoardTemps.h>
++#include <PianoDio4485Mux.h>
++#include "Dio4485Switch.h"
++#include "OtgPolicy.h"
+ extern "C" {
+ #include "PianoAdsp.h"
+ #include "AdspHealth.h"
+@@ -120,6 +123,8 @@ struct Args {
+   uint32_t hvOrder, hvCaps, qc, fvHot;   // charge/pd1 (charging-policy.md §21), each 0 by default
+   uint32_t cp;                           // piano-power-cp=1: the SC8541 driver probes and may be armed (ChargePump.h)
+   uint32_t mipps;                        // piano-power-mipps (ChargeMipps.h), 0 by default
++  bool dpMux;                            // piano-dp-mux=1: allow DIO4485 DP Alt-Mode / USB-C mux writes (default 0: inert)
++  uint32_t otgBoostMa;                   // piano-power-otg-ma (default 1250 mA; 0 disables OTG budget)
+   bool hasRtcOffset;
+   bool ponHistory;
+   uint32_t rtcOffset;
+@@ -183,6 +188,10 @@ void readArgs()
+   gArgs.fvHot = bootArg("piano-power-fv-hot", 0) == 1;
+   gArgs.cp = bootArg("piano-power-cp", 0) == 1;     // the SC8541 pump: off by default; writes also need machdep.piano_power_cp_arm=1
+   gArgs.mipps = bootArg("piano-power-mipps", 0) == 1;   // MiPPS: load the private key file (the engine runs only with it)
++  gArgs.dpMux = bootArg("piano-dp-mux", 0) == 1;
++  gArgs.otgBoostMa = bootArg("piano-power-otg-ma", pianopower::OtgPolicy::kDefaultOtgBoostMa);
++  if (gArgs.otgBoostMa > pianopower::OtgPolicy::kDefaultOtgBoostMa)
++    gArgs.otgBoostMa = pianopower::OtgPolicy::kDefaultOtgBoostMa;
+   gArgs.ps = bootArg("piano-power-ps", 0);            // the battery for macOS (PianoBattery.cpp)
+   gArgs.psFields = gArgs.ps && bootArg("piano-power-ps-fields", 0) == 1;  // read-only cycle, health and time reporting
+   gArgs.psHealth = gArgs.psFields && bootArg("piano-power-ps-health", 0) == 1; // 27.3 logical-pack health input
+@@ -404,6 +413,42 @@ struct CpSession {
+ };
+ CpSession *gCpSess = nullptr;
+ 
++// DIO4485 Type-C mux (0x42 on i2c@a8c000, gpio44/45) + OTG 1250 mA / SC8541 mutual exclusion.
++IOLock *volatile gMuxLock = nullptr;
++Pin gMuxSda = {44, {}, 0};
++Pin gMuxScl = {45, {}, 0};
++uint32_t gDpMuxBootInit = 0, gDpMuxBootEnabled = 0, gMuxReady = 0, gMuxSleepHeld = 0;
++uint32_t gDpMuxActive = 0, gCpSessionActive = 0, gOtgActive = 0;
++OtgPolicy gOtgPolicy(OtgPolicy::kDefaultOtgBoostMa);
++OtgPolicy::Decision gOtgDecision{};
++bool gOtgLoggedActive = false;
++
++IOLock *ensureMuxLock()
++{
++  IOLock *l = __atomic_load_n(&gMuxLock, __ATOMIC_ACQUIRE);
++  if (l) return l;
++  IOLock *fresh = IOLockAlloc();
++  if (!fresh) return nullptr;
++  IOLock *expected = nullptr;
++  if (__atomic_compare_exchange_n(&gMuxLock, &expected, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
++  IOLockFree(fresh);
++  return expected;
++}
++
++bool dpMuxEnabledNow()
++{
++  if (__atomic_load_n(&gDpMuxBootInit, __ATOMIC_ACQUIRE))
++    return __atomic_load_n(&gDpMuxBootEnabled, __ATOMIC_ACQUIRE) != 0;
++  uint32_t v = 0;
++  return PE_parse_boot_argn("piano-dp-mux", &v, sizeof v) && v == 1;
++}
++
++void muxSda(void *, bool release) { wr32(gMuxSda.page.va, gpioCfg(gMuxSda, !release)); }
++void muxScl(void *, bool release) { wr32(gMuxScl.page.va, gpioCfg(gMuxScl, !release)); }
++bool muxReadSda(void *) { return (rd32(gMuxSda.page.va + 4) & 1u) != 0; }
++bool muxReadScl(void *) { return (rd32(gMuxScl.page.va + 4) & 1u) != 0; }
++void muxDelay(void *, unsigned us) { IODelay(us); }
++
+ GaugeReading readBus(GaugeBus &b, bool readTimes = false)
+ {
+   takePin(b.scl);
+@@ -424,6 +469,42 @@ GaugeReading readBus(GaugeBus &b, bool readTimes = false)
+ 
+ }  // namespace
+ 
++extern "C" int piano_dio4485_set_dp_mode(bool dp, bool usb, uint8_t orientation)
++{
++  if (!pianopower::dio4485::orientationValid(orientation)) return pianopower::dio4485::kErrInval;
++  if (!dpMuxEnabledNow()) return pianopower::dio4485::kErrPerm;
++  if (!__atomic_load_n(&gMuxReady, __ATOMIC_ACQUIRE)) return pianopower::dio4485::kErrNoDev;
++  IOLock *l = ensureMuxLock();
++  if (!l) return pianopower::dio4485::kErrNoMem;
++  IOLockLock(l);
++  int ret = pianopower::dio4485::kErrNoDev;
++  if (__atomic_load_n(&gMuxReady, __ATOMIC_ACQUIRE)) {
++    if (__atomic_load_n(&gMuxSleepHeld, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&gCpSessionActive, __ATOMIC_ACQUIRE)) {
++      ret = pianopower::dio4485::kErrBusy;
++    } else {
++      takePin(gMuxScl);
++      takePin(gMuxSda);
++      IODelay(20);
++      const I2cIo io = {nullptr, muxSda, muxScl, muxReadSda, muxReadScl, muxDelay};
++      pianopower::dio4485::OpenDrain0x42 bus(io);
++      bool rolledBack = false;
++      ret = pianopower::dio4485::applyDpMode(bus.busIo(), dp, usb, orientation, true, false, &rolledBack);
++      givePin(gMuxSda);
++      givePin(gMuxScl);
++      if (ret == 0)
++        __atomic_store_n(&gDpMuxActive, dp ? 1u : 0u, __ATOMIC_RELEASE);
++      else if (rolledBack)
++        __atomic_store_n(&gDpMuxActive, 0u, __ATOMIC_RELEASE);
++      if (ret != 0)
++        note("mux: DIO4485 dp=%u usb=%u ori=%u failed (%d%s)", unsigned(dp), unsigned(usb), unsigned(orientation),
++             ret, rolledBack ? ", rolled back to USB-only" : "");
++    }
++  }
++  IOLockUnlock(l);
++  return ret;
++}
++
+ // ------------------------------------------------------------------------------------------------------------ the service
+ class PianoPower : public IOService {
+   OSDeclareDefaultStructors(PianoPower)
+@@ -466,6 +547,8 @@ class PianoPower : public IOService {
+   bool mippsEligibleNow() const;
+   void cpAnswered();
+   void probeCp();
++  void probeMux();
++  void evaluateOtg(uint64_t now, const PortState *port);
+   GaugeAlerts fAlerts;
+   uint32_t fSafetyValid = 0;
+   uint64_t fSafetyMs = 0;
+@@ -586,6 +669,10 @@ OSDefineMetaClassAndStructors(PianoPower, IOService)
+ IOService *PianoPower::probe(IOService *provider, SInt32 *score)
+ {
+   readArgs();
++  __atomic_store_n(&gDpMuxBootEnabled, gArgs.dpMux ? 1u : 0u, __ATOMIC_RELEASE);
++  __atomic_store_n(&gDpMuxBootInit, 1u, __ATOMIC_RELEASE);
++  gOtgPolicy.setBudgetMa(gArgs.otgBoostMa);
++  gOtgDecision = gOtgPolicy.evaluate(OtgPolicy::Facts{});
+   if ((!gArgs.level && !gArgs.ponHistory) || !OSDynamicCast(IOPlatformExpertDevice, provider)) return nullptr;
+   return IOService::probe(provider, score);
+ }
+@@ -781,7 +868,7 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
+   const bool enabledValid = piano_mca_has(&fMca, McaChargeEnable);
+   const int32_t enabled = enabledValid ? fMca.value[McaChargeEnable] : -1;
+   const bool applied = !s.pending && !fMca.queued && enabledValid && enabled == int(p.charge);
+-  OSDictionary *d = OSDictionary::withCapacity(80);
++  OSDictionary *d = OSDictionary::withCapacity(96);
+   if (!d) return;
+   auto n = [&](const char *key, uint64_t value) {
+     OSNumber *v = OSNumber::withNumber(value, 64);
+@@ -887,6 +974,9 @@ void PianoPower::publishCharge(uint64_t now, const piano_board_temps *board)
+     n("OwnBusGuard", fLink.cfg.own_bus);
+     n("OwnBus", p.own_bus);
+   }
++  n("OTGBudgetMa", gOtgDecision.otgBudgetMa);
++  n("OTGVbusActive", gOtgDecision.otgVbusActive ? 1u : 0u);
++  n("OTGSourceReady", gOtgDecision.otgSourceReady ? 1u : 0u);
+   n("InputValid", x.valid); n("Safety", x.safety); n("SafetyValid", fSafetyValid);
+   n("CPControl", fCpCtrl);
+   if (const pianopower::Sc8541 *cp = gCpHook) {
+@@ -979,6 +1069,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
+   if (state == pianopower::kOff) {
+     if (__atomic_load_n(&fSleepAsk, __ATOMIC_ACQUIRE)) return kIOPMAckImplied;
+     fWentOff = true;
++    __atomic_store_n(&gMuxSleepHeld, 1u, __ATOMIC_RELEASE);
+     __atomic_store_n(&fSleepAsk, 1u, __ATOMIC_RELEASE);
+     thread_wakeup((event_t)this);
+     return 3000 * 1000;
+@@ -987,6 +1078,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
+     fWentOff = false;
+     __atomic_add_fetch(&fWakes, 1u, __ATOMIC_ACQ_REL);
+   }
++  __atomic_store_n(&gMuxSleepHeld, 0u, __ATOMIC_RELEASE);
+   __atomic_store_n(&fSleepAsk, 0u, __ATOMIC_RELEASE);
+   thread_wakeup((event_t)this);
+   return kIOPMAckImplied;
+@@ -995,6 +1087,7 @@ IOReturn PianoPower::setPowerState(unsigned long state, IOService *)
+ // Shutdown or restart: a stop of ours lifted and the source back at 5 V (piano_charge_shutdown), at most 2 s, then the assertion goes.
+ void PianoPower::systemWillShutdown(IOOptionBits specifier)
+ {
++  __atomic_store_n(&gMuxSleepHeld, 1u, __ATOMIC_RELEASE);
+   if (fPolicyOn) {
+     __atomic_store_n(&fShutdownAsk, 1u, __ATOMIC_RELEASE);
+     thread_wakeup((event_t)this);
+@@ -1546,14 +1639,85 @@ void PianoPower::probeCp()
+   note("cp: SC8541 at 0x6a (id %#x); unarmed until machdep.piano_power_cp_arm=1; no register written", PIANO_CP_DEVICE_ID);
+ }
+ 
++void PianoPower::probeMux()
++{
++  if (!gArgs.dpMux) {
++    note("mux: DIO4485 inert (piano-dp-mux=0)");
++    return;
++  }
++  IOLock *l = ensureMuxLock();
++  if (!l) { note("mux: no lock for DIO4485"); return; }
++  if (!mapPin(gMuxSda) || !mapPin(gMuxScl)) {
++    note("mux: DIO4485 TLMM pins %u/%u do not map", gMuxSda.gpio, gMuxScl.gpio);
++    return;
++  }
++  IOLockLock(l);
++  takePin(gMuxScl);
++  takePin(gMuxSda);
++  IODelay(20);
++  const I2cIo io = {nullptr, muxSda, muxScl, muxReadSda, muxReadScl, muxDelay};
++  pianopower::dio4485::OpenDrain0x42 bus(io);
++  uint8_t id = 0, en = 0, sel = 0, fn = 0;
++  const int r = pianopower::dio4485::probeDevice(bus.busIo(), &id, &en, &sel, &fn);
++  givePin(gMuxSda);
++  givePin(gMuxScl);
++  if (r == 0) {
++    __atomic_store_n(&gMuxReady, 1u, __ATOMIC_RELEASE);
++    note("mux: DIO4485 at 0x42 ready (id=%#x en=%#x sel=%#x fn=%#x)", id, en, sel, fn);
++  } else {
++    note("mux: DIO4485 probe failed (err=%d id=%#x); mux writes refused", r, id);
++  }
++  IOLockUnlock(l);
++}
++
++void PianoPower::evaluateOtg(uint64_t now, const PortState *port)
++{
++  OtgPolicy::Facts f;
++  f.policyOn = fPolicyOn;
++  f.chargerUp = fChannel != nullptr && fWasUp;
++  f.boardOtgReady = (fMca.board_done & 2u) != 0 || piano_mca_has(&fMca, McaOtgCfg) != 0;
++  if (port && port->ok) {
++    f.portAttached = port->attached;
++    f.portSourceSeen = port->sourceSeen;
++    f.portSinkSeen = port->sinkSeen;
++  }
++  if (piano_contract_status_fresh(&fContract, now)) {
++    f.ucsiFresh = true;
++    f.ucsiConnected = fContract.connected != 0;
++    f.ucsiSink = fContract.sink != 0;
++  }
++  f.mcaOtgBoostValid = piano_mca_has(&fMca, McaOtgBoost) != 0;
++  f.mcaOtgBoost = f.mcaOtgBoostValid ? fMca.value[McaOtgBoost] : 0;
++  f.mcaOtgGateValid = piano_mca_has(&fMca, McaOtgGate) != 0;
++  f.mcaOtgGate = f.mcaOtgGateValid ? fMca.value[McaOtgGate] : 0;
++  f.mcaOtgPluginValid = piano_mca_has(&fMca, McaOtgPlugin) != 0;
++  f.mcaOtgPlugin = f.mcaOtgPluginValid ? fMca.value[McaOtgPlugin] : 0;
++  f.cpSwitching = gCpHook != nullptr && gCpHook->switching();
++  f.cpSessionBusy = gCpSess != nullptr &&
++      (gCpSess->st.state != PIANO_CPS_IDLE || gCpSess->plan.owns_volt || gCpSess->plan.handback);
++  gOtgDecision = gOtgPolicy.evaluate(f);
++  __atomic_store_n(&gOtgActive, gOtgDecision.otgActive ? 1u : 0u, __ATOMIC_RELEASE);
++  if (gOtgDecision.otgActive != gOtgLoggedActive) {
++    gOtgLoggedActive = gOtgDecision.otgActive;
++    note("otg: %s (budget=%u mA vbus=%u ready=%u cpAllow=%u)",
++         gOtgLoggedActive ? "active" : "idle", gOtgDecision.otgBudgetMa,
++         unsigned(gOtgDecision.otgVbusActive), unsigned(gOtgDecision.otgSourceReady),
++         unsigned(gOtgDecision.allowCpSession));
++  }
++}
++
+ // Every worker pass: the arm, the kick and the guard; a stop on disarm, sleep or shutdown. The bus is pack A's, taken here.
+ void PianoPower::serviceCp(uint64_t now)
+ {
+-  if (!gArgs.cp || !gCpHook) return;
++  if (!gArgs.cp || !gCpHook) {
++    __atomic_store_n(&gCpSessionActive, 0u, __ATOMIC_RELEASE);
++    return;
++  }
+   pianopower::Sc8541 &fCp = *gCpHook;
+   fCp.arm.bootArg = true;
+   fCp.arm.sysctl = __atomic_load_n(&gCpArm, __ATOMIC_ACQUIRE) == 1;
+-  const bool mustStop = fCp.switching() && (!fCp.arm.armed() || fHandover || fShutdownSeen);
++  const bool otgBlocksCp = gOtgDecision.otgActive || __atomic_load_n(&gOtgActive, __ATOMIC_ACQUIRE) != 0;
++  const bool mustStop = fCp.switching() && (!fCp.arm.armed() || fHandover || fShutdownSeen || otgBlocksCp);
+   const bool sessionDue = gCpSess && fPolicyOn && fLink.cfg.strict_contract && !fHandoverAcked && now >= gCpSess->nextMs;
+   if (!mustStop && !fCp.kickDue(now) && !fCp.guardDue(now) && !sessionDue) return;
+   if (fHandoverAcked && !mustStop) return;   // the gauges' I2C idle while asleep (docs/power.md 4)
+@@ -1562,13 +1726,15 @@ void PianoPower::serviceCp(uint64_t now)
+   const I2cIo io = {&b, busSda, busScl, busReadSda, busReadScl, busDelay};
+   I2cBus bus(io);
+   if (mustStop) {
+-    fCp.stop(bus, !fCp.arm.armed() ? 0x44495341u /* DISA */ : fHandover ? 0x534c4550u /* SLEP */ : 0x444f574eu /* DOWN */);
+-    note("cp: stopped (%s)", !fCp.arm.armed() ? "disarmed" : fHandover ? "system sleep" : "shutdown");
++    fCp.stop(bus, !fCp.arm.armed() ? 0x44495341u /* DISA */ : otgBlocksCp ? 0x4f544721u /* OTG! */ : fHandover ? 0x534c4550u /* SLEP */ : 0x444f574eu /* DOWN */);
++    note("cp: stopped (%s)", !fCp.arm.armed() ? "disarmed" : otgBlocksCp ? "OTG source active" : fHandover ? "system sleep" : "shutdown");
+   } else {
+     fCp.beforeBusTransaction(bus);
+   }
+   if (sessionDue) runCpSession(now, bus);
+   givePin(b.sda); givePin(b.scl);
++  const bool cpBusy = fCp.switching() || (gCpSess && (gCpSess->st.state != PIANO_CPS_IDLE || gCpSess->plan.owns_volt || gCpSess->plan.handback));
++  __atomic_store_n(&gCpSessionActive, cpBusy ? 1u : 0u, __ATOMIC_RELEASE);
+   const uint32_t f = fCp.takeFaults();
+   if (gCpSess) gCpSess->faultsCarry |= f;   // the session sees every fault, also those of this pass's own writes
+   if (f) {gCpFaults |= f; note("cp: faults %#x (lost %u, switching %u)", f, fCp.lost(), fCp.switching());}
+@@ -1714,6 +1880,12 @@ void PianoPower::runCpSession(uint64_t now, I2cBus &bus)
+     // detached now (the PMIC's Type-C block reads no source)
+     if (S.portOk && !(S.port.attached && S.port.sourceSeen)) y.attached = 0;
+   }
++  evaluateOtg(now, S.portOk ? &S.port : nullptr);
++  const bool dpMuxHolds = __atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE) != 0;
++  if (!gOtgDecision.allowCpSession || dpMuxHolds) {
++    y.attached = 0;
++    y.health_hold = 1;
++  }
+   // the pump
+   cp.fill(&S.drv);
+   S.drv.faults = S.faultsCarry | cp.takeFaults();
+@@ -1731,13 +1903,24 @@ void PianoPower::runCpSession(uint64_t now, I2cBus &bus)
+   y.mipps_cleanup_pending = gMippsActive && piano_mipps_cleanup_pending(&gMipps);
+   const uint8_t was = S.st.state;
+   // charge/mipps2 ladder: an idle armed pump that would start from this confirmed 5 V goes before the buck's 9 V (Ubuntu's order)
+-  gCpFirst = fLink.st.ladder == PIANO_CHG_LAD_5V_READY && piano_cp_may_start(&S.cfg, &y, &S.drv, &S.st);
++  gCpFirst = gOtgDecision.allowCpSession && !dpMuxHolds &&
++             fLink.st.ladder == PIANO_CHG_LAD_5V_READY && piano_cp_may_start(&S.cfg, &y, &S.drv, &S.st);
+   piano_cp_decide(&S.cfg, &y, &S.drv, &S.st, &S.plan);
+   const PianoCpPlan &p = S.plan;
+   switch (p.out.action) {
+-  case PIANO_CP_ACT_START:
+-    if (!cp.start(bus, p.out.busocp_ma)) note("cp session: the driver refused the start (faults %#x)", gCpFaults);
++  case PIANO_CP_ACT_START: {
++    bool startAllowed = gOtgDecision.allowCpSession;
++    if (startAllowed) {
++      IOLock *ml = __atomic_load_n(&gMuxLock, __ATOMIC_ACQUIRE);
++      if (ml) IOLockLock(ml);
++      startAllowed = !__atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE) && gOtgDecision.allowCpSession;
++      if (startAllowed) __atomic_store_n(&gCpSessionActive, 1u, __ATOMIC_RELEASE);
++      if (ml) IOLockUnlock(ml);
++    }
++    if (!startAllowed) note("cp session: start refused (otg=%u dpMux=%u)", unsigned(gOtgDecision.otgActive), unsigned(__atomic_load_n(&gDpMuxActive, __ATOMIC_ACQUIRE)));
++    else if (!cp.start(bus, p.out.busocp_ma)) note("cp session: the driver refused the start (faults %#x)", gCpFaults);
+     break;
++  }
+   case PIANO_CP_ACT_STOP: cp.stop(bus, 0x53455353u /* 'SESS' */ ^ p.out.stop_reason); break;
+   case PIANO_CP_ACT_SET_BUSOCP: cp.setBusOcp(bus, p.out.busocp_ma); break;
+   default: break;
+@@ -2886,6 +3069,8 @@ void PianoPower::stepPolicy(uint64_t now)
+            unsigned(board.age_ms[PIANO_BOARD_TEMP_CHARGER] > now - fPdUpMs ? board.age_ms[PIANO_BOARD_TEMP_CHARGER] - (now - fPdUpMs) : 0));
+     }
+   }
++  evaluateOtg(now, v.port);
++  if (gOtgDecision.otgActive) v.cpFirst = false;
+   LinkOutcome o;
+   if (reachable) fLink.step(fMca, v, o);
+   else o.handoverReady = !fLink.st.disabled && !fLink.st.pending;
+@@ -2936,6 +3121,7 @@ void PianoPower::run()
+   surveyAdsp();
+   probeGauges();
+   probeCp();
++  probeMux();
+   if (gArgs.level >= 2 && gArgs.mipps) mippsLoadKeys();
+   else setProperty("PianoMipps", gMippsText);
+   if (gArgs.level >= 2) startCharger();
+@@ -3001,7 +3187,7 @@ void PianoPower::run()
+     if (fShutdownSeen && !fPolicyEnded && fShutdownUntil < next) next = fShutdownUntil;
+     const uint32_t wait = next > now ? uint32_t(next - now < 60000 ? next - now : 60000) : 1;
+     assert_wait_timeout((event_t)this, THREAD_UNINT, wait, kMillisecondScale);
+-    bool pending = __atomic_load_n(&fConfigPending, __ATOMIC_ACQUIRE) || __atomic_load_n(&fLinkChanged, __ATOMIC_ACQUIRE) != 0 || policyAsked() || (!fPolicyOn && piano_usbc_relay_pending());
++    bool pending = __atomic_load_n(&fConfigPending, __ATOMIC_ACQUIRE) || __atomic_load_n(&fLinkChanged, __ATOMIC_ACQUIRE) != 0 || policyAsked() || piano_usbc_relay_pending();
+     IOSimpleLockLock(fRingLock);
+     pending |= fRingCount != 0;
+     IOSimpleLockUnlock(fRingLock);
+diff --git a/package/PianoPower/PianoUsbcRelay.cpp b/package/PianoPower/PianoUsbcRelay.cpp
+index d1f6b62..376fd47 100644
+--- a/package/PianoPower/PianoUsbcRelay.cpp
++++ b/package/PianoPower/PianoUsbcRelay.cpp
+@@ -7,6 +7,7 @@
+ #include <IOKit/IOLib.h>
+ #include <kern/thread.h>
+ #include <libkern/libkern.h>
++#include "UsbcWake.h"
+ extern "C" {
+ #include "PianoAdsp.h"
+ #include "UsbcRelay.h"
+@@ -15,6 +16,11 @@ extern "C" {
+ namespace {
+ UsbcRelay gRelay;                 // zero: no client (usbc_relay_attach sets what a client needs)
+ PianoUsbcObservation gObservation;
++pianopower::UsbcWakeSlot gWakeSlot;
++pianopower::UsbcWakeTracker gWakeTracker;
++bool gRelayReadySnapshot = false;
++uint32_t gRelayGenSnapshot = 0;
++uint32_t gWakeAttachPending = 0;
+ IOSimpleLock *volatile gLock;
+ const void *volatile gWake;       // PianoPower's wait event (set by the first step)
+ thread_t volatile gOwner;         // PianoPower's thread (set by the first step)
+@@ -105,10 +111,31 @@ extern "C" void piano_usbc_observation(PianoUsbcObservation *out)
+   else memset(out, 0, sizeof *out);
+ }
+ 
++extern "C" int piano_usbc_wake_attach(void (*wake)(void *context), void *context)
++{
++  const int r = gWakeSlot.attach(wake, context);
++  if (r == 0) {
++    __atomic_store_n(&gWakeAttachPending, 1u, __ATOMIC_RELEASE);
++    wakeOwner();
++  }
++  return r;
++}
++
+ extern "C" void piano_usbc_relay_observe(const PianoUsbcObservation *snapshot)
+ {
+-  Held h;
+-  if (h.l && snapshot) gObservation = *snapshot;
++  bool notify = false;
++  if (snapshot) {
++    Held h;
++    if (h.l) {
++      gObservation = *snapshot;
++      const pianopower::UsbcWakeKey key = pianopower::makeUsbcWakeKey(
++          gObservation, gRelayReadySnapshot, gRelayGenSnapshot);
++      const bool changed = gWakeTracker.observe(key);
++      const bool attachNotify = __atomic_exchange_n(&gWakeAttachPending, 0u, __ATOMIC_ACQ_REL) != 0;
++      notify = changed || (attachNotify && (key.ready || key.valid || key.relayReady));
++    }
++  }
++  if (notify) gWakeSlot.notify();   // called with no relay lock held
+ }
+ 
+ // ---------------------------------------------------------------------------------------------------- PianoPower's hooks
+@@ -119,6 +146,7 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
+   PianoUsbcClient client = {};
+   void *context = nullptr;
+   bool tell = false;
++  bool notifyWake = false;
+   uint32_t told = 0;
+   {
+     Held h;
+@@ -131,6 +159,13 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
+       told = gRelay.generation;
+       gRelay.busy++;
+     }
++    gRelayReadySnapshot = gRelay.ready != 0;
++    gRelayGenSnapshot = gRelay.generation;
++    const pianopower::UsbcWakeKey key = pianopower::makeUsbcWakeKey(
++        gObservation, gRelayReadySnapshot, gRelayGenSnapshot);
++    const bool wakeChanged = gWakeTracker.observe(key);
++    const bool attachNotify = __atomic_exchange_n(&gWakeAttachPending, 0u, __ATOMIC_ACQ_REL) != 0;
++    notifyWake = wakeChanged || (attachNotify && (key.ready || key.valid || key.relayReady));
+   }
+   if (tell) {
+     if (client.state) client.state(context, ready != 0, told);
+@@ -138,6 +173,7 @@ extern "C" void piano_usbc_relay_step(PianoAdspChannel *channel, int ready, uint
+     usbc_relay_told(&gRelay);
+     gRelay.busy--;
+   }
++  if (notifyWake) gWakeSlot.notify();   // called with no relay lock held
+   if (!channel) return;
+   // The queue, in order; a full channel queue keeps the request for the next pass (PianoPower's thread wakes at least every 5 s while
+   // the charger is linked).
+@@ -183,7 +219,7 @@ extern "C" int piano_usbc_relay_receive(const uint8_t *data, uint32_t length)
+ extern "C" int piano_usbc_relay_pending(void)
+ {
+   Held h;
+-  return h.l && gRelay.kick;
++  return h.l && (gRelay.kick || __atomic_load_n(&gWakeAttachPending, __ATOMIC_ACQUIRE) != 0);
+ }
+ 
+ extern "C" int piano_usbc_relay_attached(void)
+diff --git a/package/PianoPower/UsbcWake.h b/package/PianoPower/UsbcWake.h
+new file mode 100644
+index 0000000..efdf08c
+--- /dev/null
++++ b/package/PianoPower/UsbcWake.h
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Event-driven UCSI observation + relay state wake slot and change tracker (modeled on erhai UsbcWake.h).
++#pragma once
++#include <stdint.h>
++#include "../include/PianoUsbcContract.h"
++
++namespace pianopower {
++
++struct UsbcWakeKey {
++    bool owned = false;
++    bool ready = false;
++    bool valid = false;
++    bool relayReady = false;
++    uint32_t generation = 0;
++    uint32_t relayGeneration = 0;
++    uint16_t ucsiVersion = 0;
++    uint8_t connector = 0;
++    uint8_t statusBytes = 0;
++    uint8_t status[16] = {};
++
++    bool operator==(const UsbcWakeKey &o) const
++    {
++        if (owned != o.owned || ready != o.ready || valid != o.valid || relayReady != o.relayReady ||
++            generation != o.generation || relayGeneration != o.relayGeneration ||
++            ucsiVersion != o.ucsiVersion || connector != o.connector || statusBytes != o.statusBytes)
++            return false;
++        for (unsigned i = 0; i < 16; ++i)
++            if (status[i] != o.status[i]) return false;
++        return true;
++    }
++    bool operator!=(const UsbcWakeKey &o) const { return !(*this == o); }
++};
++
++inline UsbcWakeKey makeUsbcWakeKey(const PianoUsbcObservation &obs, bool relayReady = false, uint32_t relayGen = 0)
++{
++    UsbcWakeKey k;
++    k.owned = obs.owned != 0;
++    k.ready = obs.ready != 0;
++    k.valid = obs.valid != 0;
++    k.relayReady = relayReady;
++    k.generation = obs.generation;
++    k.relayGeneration = relayGen;
++    k.ucsiVersion = obs.ucsi_version;
++    k.connector = obs.connector;
++    k.statusBytes = obs.status_bytes;
++    for (unsigned i = 0; i < 16; ++i) k.status[i] = obs.status[i];
++    return k;
++}
++
++struct UsbcWakeTracker {
++    bool initialized = false;
++    UsbcWakeKey last{};
++
++    bool observe(const UsbcWakeKey &next)
++    {
++        if (!initialized || next != last) {
++            initialized = true;
++            last = next;
++            return true;
++        }
++        return false;
++    }
++
++    void reset()
++    {
++        initialized = false;
++        last = {};
++    }
++};
++
++struct UsbcWakeSlot {
++    uint32_t claimed = 0;
++    void (*wake)(void *) = nullptr;
++    void *ctx = nullptr;
++
++    // Returns 0 if attached, -1 if already claimed, -2 if fn is NULL.
++    int attach(void (*fn)(void *), void *arg)
++    {
++        if (!fn) return -2;
++        uint32_t expected = 0;
++        if (!__atomic_compare_exchange_n(&claimed, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
++            return -1;
++        ctx = arg;
++        __atomic_store_n(&wake, fn, __ATOMIC_RELEASE);
++        return 0;
++    }
++
++    bool attached() const
++    {
++        return __atomic_load_n(&wake, __ATOMIC_ACQUIRE) != nullptr;
++    }
++
++    void notify()
++    {
++        void (*fn)(void *) = __atomic_load_n(&wake, __ATOMIC_ACQUIRE);
++        if (fn) fn(ctx);
++    }
++};
++
++}  // namespace pianopower
+diff --git a/package/PianoPower/tests/usbc_wake_otg_mux_host.cpp b/package/PianoPower/tests/usbc_wake_otg_mux_host.cpp
+new file mode 100644
+index 0000000..98ac41c
+--- /dev/null
++++ b/package/PianoPower/tests/usbc_wake_otg_mux_host.cpp
+@@ -0,0 +1,489 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Comprehensive ASan/UBSan host tests for:
++//   - UsbcWake.h (wake slot, atomic claim, change tracker ignoring heartbeat seq/timestamps)
++//   - OtgPolicy.h (5 V OTG 1250 mA budget, SC8541 CP mutual exclusion, PIANO_CP_REG_REVERSE block)
++//   - Dio4485Switch.h (0x42 register matrix, DP4 C/E USB off, DP2 Pin D USB2 HS on, CC1/CC2 SBU swap,
++//     0x12 auto-jack clear, unchanged short-circuit, mid-sequence rollback to 0x04=0x98/0x05=0x18,
++//     and full bit-banged open-drain I2C slave + 9-clock bus recovery).
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <utility>
++#include <vector>
++
++#include "UsbcWake.h"
++#include "OtgPolicy.h"
++#include "Dio4485Switch.h"
++#include "ChargePumpImpl.h"
++
++using namespace pianopower;
++using namespace pianopower::dio4485;
++
++static unsigned gChecks = 0;
++static unsigned gFailures = 0;
++
++#define CHECK(expr)                                                                 \
++    do {                                                                            \
++        ++gChecks;                                                                  \
++        if (!(expr)) {                                                              \
++            if (++gFailures <= 30)                                                  \
++                std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
++        }                                                                           \
++    } while (0)
++
++// ----------------------------------------------------------------------------- UsbcWake tests
++struct WakeTestCtx {
++    int count = 0;
++    bool lockHeldDuringCallback = false;
++    bool *lockStatePtr = nullptr;
++};
++
++static void wakeCb(void *raw)
++{
++    auto *c = static_cast<WakeTestCtx *>(raw);
++    ++c->count;
++    if (c->lockStatePtr && *c->lockStatePtr) c->lockHeldDuringCallback = true;
++}
++
++static void secondWakeCb(void *) {}
++
++static void testUsbcWake()
++{
++    UsbcWakeSlot slot;
++    CHECK(!slot.attached());
++    CHECK(slot.attach(nullptr, nullptr) == -2);
++
++    bool relayLockHeld = false;
++    WakeTestCtx ctx{0, false, &relayLockHeld};
++    CHECK(slot.attach(wakeCb, &ctx) == 0);
++    CHECK(slot.attached());
++    CHECK(slot.attach(secondWakeCb, nullptr) == -1);   // single client claim
++
++    UsbcWakeTracker tracker;
++    PianoUsbcObservation obs{};
++    obs.version = PIANO_USBC_OBSERVATION_VERSION;
++    obs.owned = 1;
++    obs.ready = 1;
++    obs.valid = 1;
++    obs.generation = 1;
++    obs.seq = 1;
++    obs.updated_ms = 1000;
++    obs.expires_ms = 16000;
++    obs.ucsi_version = 0x0110;
++    obs.connector = 1;
++    obs.status_bytes = 16;
++    obs.status[0] = 0x01;
++
++    // First observation wakes.
++    CHECK(tracker.observe(makeUsbcWakeKey(obs, false, 0)));
++    if (true) slot.notify();
++    CHECK(ctx.count == 1 && !ctx.lockHeldDuringCallback);
++
++    // Heartbeat-only seq / timestamp update must NOT spuriously wake.
++    obs.seq = 42;
++    obs.updated_ms = 6000;
++    obs.expires_ms = 21000;
++    CHECK(!tracker.observe(makeUsbcWakeKey(obs, false, 0)));
++
++    // Relay ready / generation transition wakes (simulated with lock dropped before notify).
++    CHECK(tracker.observe(makeUsbcWakeKey(obs, true, 3)));
++    relayLockHeld = true;
++    // Simulate PianoUsbcRelay.cpp dropping lock before notify():
++    relayLockHeld = false;
++    slot.notify();
++    CHECK(ctx.count == 2 && !ctx.lockHeldDuringCallback);
++
++    // Connector status byte change wakes.
++    obs.status[2] = 0x08;
++    CHECK(tracker.observe(makeUsbcWakeKey(obs, true, 3)));
++    slot.notify();
++    CHECK(ctx.count == 3);
++
++    // Generation bump wakes.
++    obs.generation = 2;
++    CHECK(tracker.observe(makeUsbcWakeKey(obs, true, 3)));
++}
++
++// ----------------------------------------------------------------------------- OtgPolicy tests
++static void testOtgPolicy()
++{
++    OtgPolicy pol;
++    CHECK(pol.otgBoostMa == 1250u);
++    CHECK(OtgPolicy::cpRegisterWriteAllowed(PIANO_CP_REG_BATOVP));
++    CHECK(!OtgPolicy::cpRegisterWriteAllowed(PIANO_CP_REG_REVERSE));
++    CHECK(!cpWriteAllowed(PIANO_CP_REG_REVERSE, 0xff, 0, -1));
++
++    // Clamping above 1250 mA enforces board safety ceiling.
++    OtgPolicy clamped(2500u);
++    CHECK(clamped.otgBoostMa == 1250u);
++
++    // 1. Policy ready + board OTG config done, no partner -> OTGSourceReady=1, otgActive=0, CP allowed.
++    OtgPolicy::Facts f{};
++    f.policyOn = true;
++    f.chargerUp = true;
++    f.boardOtgReady = true;
++    auto d = pol.evaluate(f);
++    CHECK(d.otgBudgetMa == 1250u);
++    CHECK(d.otgSourceReady);
++    CHECK(!d.otgVbusActive);
++    CHECK(!d.otgActive);
++    CHECK(d.allowCpSession);
++    CHECK(!d.stopCpNow);
++
++    // 2. Sink Rd attached (no external Rp) + firmware gate -> otgActive=1, CP refused!
++    f.portAttached = true;
++    f.portSinkSeen = true;
++    f.mcaOtgGateValid = true;
++    f.mcaOtgGate = 1;
++    d = pol.evaluate(f);
++    CHECK(d.otgRequest && d.otgVbusActive && d.otgActive);
++    CHECK(!d.allowCpSession);
++    CHECK(!d.stopCpNow);
++
++    // 3. If CP was switching when OTG asserts -> stopCpNow=1 & OTGSourceReady blocked until CP stops.
++    f.cpSwitching = true;
++    d = pol.evaluate(f);
++    CHECK(!d.allowCpSession);
++    CHECK(d.stopCpNow);
++    CHECK(!d.otgSourceReady);
++    f.cpSwitching = false;
++
++    // 4. UCSI power provider also marks OTG active.
++    f = OtgPolicy::Facts{};
++    f.policyOn = true;
++    f.chargerUp = true;
++    f.boardOtgReady = true;
++    f.ucsiFresh = true;
++    f.ucsiConnected = true;
++    f.ucsiSink = false;
++    d = pol.evaluate(f);
++    CHECK(d.otgVbusActive && d.otgActive && !d.allowCpSession);
++
++    // 5. External Rp source overrides stale OTG fields -> otgActive=0, CP allowed.
++    f.portAttached = true;
++    f.portSourceSeen = true;
++    f.mcaOtgBoostValid = true;
++    f.mcaOtgBoost = 1;
++    d = pol.evaluate(f);
++    CHECK(!d.otgRequest && !d.otgVbusActive && !d.otgActive);
++    CHECK(d.allowCpSession);
++
++    // 6. Explicitly disabled OTG budget (0 mA).
++    pol.setBudgetMa(0);
++    f.portSourceSeen = false;
++    f.portSinkSeen = true;
++    d = pol.evaluate(f);
++    CHECK(d.otgBudgetMa == 0u && !d.otgSourceReady && !d.otgActive && d.allowCpSession);
++}
++
++// ----------------------------------------------------------------------------- Mock DIO4485 & Bit-Banged I2C Slave
++struct MockDio4485 {
++    std::map<uint8_t, uint8_t> regs;
++    std::vector<std::pair<uint8_t, uint8_t>> writes;
++    std::vector<uint32_t> delays;
++    int failOnWriteIndex = -1;
++    int failOnReadReg = -1;
++    int ignoreWriteReg = -1;
++    int failErr = kErrIo;
++    int writeCount = 0;
++
++    MockDio4485()
++    {
++        regs[kRegDeviceId] = kDeviceIdDio4485;
++        regs[kRegSwitchEnable] = kUsbOnlyEnable;   // 0x98
++        regs[kRegSwitchSelect] = kUsbOnlySelect;   // 0x18
++        regs[kRegFunctionEnable] = 0x00;
++    }
++
++    void clearTrace()
++    {
++        writes.clear();
++        delays.clear();
++        failOnWriteIndex = -1;
++        failOnReadReg = -1;
++        ignoreWriteReg = -1;
++        writeCount = 0;
++    }
++
++    BusIo io()
++    {
++        return {this,
++                [](void *c, uint8_t reg, uint8_t *val) -> int {
++                    auto *m = static_cast<MockDio4485 *>(c);
++                    if (m->failOnReadReg >= 0 && int(reg) == m->failOnReadReg) return m->failErr;
++                    auto it = m->regs.find(reg);
++                    *val = it == m->regs.end() ? 0 : it->second;
++                    return 0;
++                },
++                [](void *c, uint8_t reg, uint8_t val) -> int {
++                    auto *m = static_cast<MockDio4485 *>(c);
++                    const int idx = m->writeCount++;
++                    if (m->failOnWriteIndex >= 0 && idx == m->failOnWriteIndex) return m->failErr;
++                    m->writes.push_back({reg, val});
++                    if (m->ignoreWriteReg >= 0 && int(reg) == m->ignoreWriteReg) return 0;
++                    m->regs[reg] = val;
++                    return 0;
++                },
++                [](void *c, uint32_t us) {
++                    static_cast<MockDio4485 *>(c)->delays.push_back(us);
++                }};
++    }
++};
++
++struct FakeDio4485I2cBus {
++    uint8_t regs[256]{};
++    bool sdaOut = true;
++    bool sclOut = true;
++    bool slaveSdaLow = false;
++    bool forceStuckSda = false;
++    unsigned stuckClocksRemaining = 0;
++    bool prevSda = true;
++    bool prevScl = true;
++    enum State { Idle, Addr, Reg, WriteData, ReadData } st = Idle;
++    uint8_t shift = 0;
++    uint8_t bits = 0;
++    uint8_t ptr = 0;
++    bool ackPhase = false;
++    bool driveAckOnNextFall = false;
++    bool rwRead = false;
++    std::vector<uint32_t> delays;
++
++    FakeDio4485I2cBus()
++    {
++        regs[kRegDeviceId] = kDeviceIdDio4485;
++        regs[kRegSwitchEnable] = kUsbOnlyEnable;
++        regs[kRegSwitchSelect] = kUsbOnlySelect;
++        regs[kRegFunctionEnable] = 0x09;   // auto-jack-detect bit 0 set + upper bit 3 preserved
++    }
++
++    bool lineSda() const { return sdaOut && !slaveSdaLow && !forceStuckSda; }
++    bool lineScl() const { return sclOut; }
++
++    static void cbSda(void *ctx, bool release)
++    {
++        auto *b = static_cast<FakeDio4485I2cBus *>(ctx);
++        const bool oldSda = b->lineSda();
++        b->sdaOut = release;
++        const bool newSda = b->lineSda();
++        if (b->lineScl()) {
++            if (oldSda && !newSda) {
++                b->st = Addr;
++                b->bits = 0;
++                b->shift = 0;
++                b->ackPhase = false;
++                b->driveAckOnNextFall = false;
++                b->slaveSdaLow = false;
++            } else if (!oldSda && newSda) {
++                b->st = Idle;
++                b->ackPhase = false;
++                b->driveAckOnNextFall = false;
++                b->slaveSdaLow = false;
++            }
++        }
++        b->prevSda = newSda;
++    }
++
++    static void cbScl(void *ctx, bool release)
++    {
++        auto *b = static_cast<FakeDio4485I2cBus *>(ctx);
++        const bool oldScl = b->prevScl;
++        b->sclOut = release;
++        const bool newScl = b->lineScl();
++        if (b->forceStuckSda && !oldScl && newScl) {
++            if (b->stuckClocksRemaining > 0 && --b->stuckClocksRemaining == 0)
++                b->forceStuckSda = false;
++            b->prevScl = newScl;
++            return;
++        }
++        if (!oldScl && newScl) {
++            if (!b->ackPhase) {
++                if (b->st == Addr || b->st == Reg || b->st == WriteData) {
++                    b->shift = uint8_t((b->shift << 1) | (b->lineSda() ? 1u : 0u));
++                    if (++b->bits == 8) {
++                        b->ackPhase = true;
++                        b->driveAckOnNextFall = (b->st != Addr) || ((b->shift >> 1) == kMuxAddress);
++                    }
++                } else if (b->st == ReadData) {
++                    if (++b->bits == 8) b->ackPhase = true;
++                }
++            } else {
++                b->ackPhase = false;
++                if (b->st == Addr) {
++                    const uint8_t addr = b->shift >> 1;
++                    b->rwRead = (b->shift & 1u) != 0;
++                    if (addr == kMuxAddress) {
++                        b->st = b->rwRead ? ReadData : Reg;
++                        b->bits = 0;
++                        b->shift = b->rwRead ? b->regs[b->ptr] : 0;
++                    } else {
++                        b->st = Idle;
++                    }
++                } else if (b->st == Reg) {
++                    b->ptr = b->shift;
++                    b->st = WriteData;
++                    b->bits = 0;
++                    b->shift = 0;
++                } else if (b->st == WriteData) {
++                    b->regs[b->ptr] = b->shift;
++                    ++b->ptr;
++                    b->bits = 0;
++                    b->shift = 0;
++                } else if (b->st == ReadData) {
++                    if (!b->lineSda()) {
++                        ++b->ptr;
++                        b->bits = 0;
++                        b->shift = b->regs[b->ptr];
++                    } else {
++                        b->st = Idle;
++                    }
++                }
++            }
++        } else if (oldScl && !newScl) {
++            b->slaveSdaLow = false;
++            if (b->driveAckOnNextFall) {
++                b->driveAckOnNextFall = false;
++                b->slaveSdaLow = true;
++            } else if (b->st == ReadData && !b->ackPhase) {
++                b->slaveSdaLow = ((b->shift >> 7) & 1u) == 0;
++                b->shift <<= 1;
++            }
++        }
++        b->prevScl = newScl;
++    }
++
++    static bool cbReadSda(void *ctx) { return static_cast<FakeDio4485I2cBus *>(ctx)->lineSda(); }
++    static bool cbReadScl(void *ctx) { return static_cast<FakeDio4485I2cBus *>(ctx)->lineScl(); }
++    static void cbDelayUs(void *ctx, unsigned us) { static_cast<FakeDio4485I2cBus *>(ctx)->delays.push_back(us); }
++
++    I2cIo io() { return {this, cbSda, cbScl, cbReadSda, cbReadScl, cbDelayUs}; }
++};
++
++static void testDio4485SwitchAndRollback()
++{
++    // 1. Gates and allowlist checks.
++    CHECK(writeAllowed(kRegSwitchEnable, 0x98));
++    CHECK(writeAllowed(kRegSwitchEnable, 0xe0));
++    CHECK(writeAllowed(kRegSwitchEnable, 0xf8));
++    CHECK(!writeAllowed(kRegSwitchEnable, 0x18));      // missing DEVICE_ENABLE bit 7
++    CHECK(!writeAllowed(kRegSwitchEnable, 0x99));      // audio AGND bit forbidden
++    CHECK(writeAllowed(kRegSwitchSelect, 0x78));
++    CHECK(!writeAllowed(kRegSwitchSelect, 0x80));      // unknown select bit forbidden
++    CHECK(writeAllowed(kRegFunctionEnable, 0x08));
++    CHECK(!writeAllowed(kRegFunctionEnable, 0x01));    // never enables auto jack detect
++    CHECK(!writeAllowed(0x01, 0x00));                  // unlisted register forbidden
++
++    {
++        MockDio4485 m;
++        CHECK(applyDpMode(m.io(), true, false, 3, true, false) == kErrInval);
++        CHECK(applyDpMode(m.io(), true, false, 1, false, false) == kErrPerm);
++        CHECK(applyDpMode(m.io(), true, false, 1, true, true) == kErrBusy);
++        CHECK(m.writes.empty() && m.delays.empty());   // zero I2C writes on gate refusal
++    }
++
++    // 2. Wrong chip ID refused with -ENODEV and zero writes.
++    {
++        MockDio4485 m;
++        m.regs[kRegDeviceId] = 0x00;
++        CHECK(applyDpMode(m.io(), true, false, 1, true, false) == kErrNoDev);
++        CHECK(m.writes.empty());
++    }
++
++    // 3. DP 4-lane C/E (usb=false): turns USB switch OFF; orientation 0/1 normal vs 2 reverse.
++    {
++        MockDio4485 m;
++        CHECK(applyDpMode(m.io(), true, false, 0, true, false) == 0);
++        CHECK(m.regs[kRegSwitchEnable] == 0xe0u);
++        CHECK(m.regs[kRegSwitchSelect] == 0x00u);
++        CHECK(m.delays.size() == 2 && m.delays[0] == 35u && m.delays[1] == 15u);
++
++        // Unchanged short-circuit (CC1 normal matches orientation=0 normal): zero writes, zero delays!
++        m.clearTrace();
++        CHECK(applyDpMode(m.io(), true, false, 1, true, false) == 0);
++        CHECK(m.writes.empty() && m.delays.empty());
++
++        // CC2 reverse flips SBU bits (0x60) while keeping USB switch off (0xe0).
++        CHECK(applyDpMode(m.io(), true, false, 2, true, false) == 0);
++        CHECK(m.regs[kRegSwitchEnable] == 0xe0u);
++        CHECK(m.regs[kRegSwitchSelect] == 0x60u);
++    }
++
++    // 4. DP 2-lane Pin D (usb=true): keeps USB2 HS switch ON, swaps SBU by CC1/CC2, preserves USB during SBU-off window.
++    {
++        MockDio4485 m;
++        m.regs[kRegFunctionEnable] = 0x09;   // auto-jack-detect bit 0 set initially
++        CHECK(applyDpMode(m.io(), true, true, 1, true, false) == 0);
++        CHECK(m.regs[kRegFunctionEnable] == 0x08u);   // bit 0 cleared, bit 3 preserved
++        CHECK(m.regs[kRegSwitchEnable] == 0xf8u);
++        CHECK(m.regs[kRegSwitchSelect] == 0x18u);
++
++        // Transition CC1 -> CC2 on Pin D keeps kEnableUsb (0x98) during 35us break window.
++        m.clearTrace();
++        CHECK(applyDpMode(m.io(), true, true, 2, true, false) == 0);
++        CHECK(m.writes.size() == 3);
++        CHECK(m.writes[0].first == kRegSwitchEnable && m.writes[0].second == 0x98u);
++        CHECK(m.writes[1].first == kRegSwitchSelect && m.writes[1].second == 0x78u);
++        CHECK(m.writes[2].first == kRegSwitchEnable && m.writes[2].second == 0xf8u);
++        CHECK(m.regs[kRegSwitchEnable] == 0xf8u && m.regs[kRegSwitchSelect] == 0x78u);
++
++        // Back to USB-only safe state.
++        CHECK(applyDpMode(m.io(), false, true, 0, true, false) == 0);
++        CHECK(m.regs[kRegSwitchEnable] == 0x98u && m.regs[kRegSwitchSelect] == 0x18u);
++    }
++
++    // 5. Mid-sequence I2C write failure -> automatic rollback to USB-only (0x04=0x98, 0x05=0x18).
++    {
++        MockDio4485 m;
++        m.failOnWriteIndex = 2;   // fail final 0x04 write during DP4 transition (0x80 -> 0x05=0x60 -> FAIL 0x04=0xe0)
++        bool rolledBack = false;
++        CHECK(applyDpMode(m.io(), true, false, 2, true, false, &rolledBack) == kErrIo);
++        CHECK(rolledBack);
++        CHECK(m.regs[kRegSwitchEnable] == 0x98u);
++        CHECK(m.regs[kRegSwitchSelect] == 0x18u);
++    }
++
++    // 6. Initial read error performs zero writes; readback mismatch triggers rollback to USB-only.
++    {
++        MockDio4485 m;
++        m.failOnReadReg = kRegDeviceId;
++        CHECK(applyDpMode(m.io(), true, false, 1, true, false) == kErrIo);
++        CHECK(m.writes.empty());
++    }
++    {
++        MockDio4485 m;
++        m.ignoreWriteReg = kRegSwitchSelect;
++        bool rolledBack = false;
++        CHECK(applyDpMode(m.io(), true, false, 2, true, false, &rolledBack) == kErrIo);
++        CHECK(rolledBack);
++        CHECK(m.regs[kRegSwitchEnable] == 0x98u);
++        CHECK(m.regs[kRegSwitchSelect] == 0x18u);
++    }
++
++}
++
++static void testDio4485BitBangedI2c()
++{
++    // 7. Full bit-banged open-drain I2C over FakeDio4485I2cBus + 9-clock SDA stuck recovery.
++    FakeDio4485I2cBus fb;
++    auto io = fb.io();
++    OpenDrain0x42 od(io);
++    fb.forceStuckSda = true;
++    fb.stuckClocksRemaining = 3;
++    bool rolledBack = false;
++    CHECK(applyDpMode(od.busIo(), true, true, 2, true, false, &rolledBack) == 0);
++    CHECK(!rolledBack);
++    CHECK(fb.regs[kRegFunctionEnable] == 0x08u);
++    CHECK(fb.regs[kRegSwitchEnable] == 0xf8u);
++    CHECK(fb.regs[kRegSwitchSelect] == 0x78u);
++    CHECK(od.writeReg(0x00, 0x00) == kErrInval);   // write allowlist enforcement
++}
++
++int main()
++{
++    testUsbcWake();
++    testOtgPolicy();
++    testDio4485SwitchAndRollback();
++    testDio4485BitBangedI2c();
++    std::printf("usbc_wake_otg_mux_host: %u checks, %u failures\n", gChecks, gFailures);
++    return gFailures == 0 ? 0 : 1;
++}
+diff --git a/package/include/PianoDio4485Mux.h b/package/include/PianoDio4485Mux.h
+new file mode 100644
+index 0000000..eba5a44
+--- /dev/null
++++ b/package/include/PianoDio4485Mux.h
+@@ -0,0 +1,14 @@
++#pragma once
++#include <stdint.h>
++#include <stdbool.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++/* Thread-safe DIO4485 (FSA4480 @ 0x42, i2c@a8c000 / gpio44-45) DP Alt-Mode & USB-C switch control.
++ * orientation: 0=unknown/normal, 1=CC1(normal), 2=CC2(reverse).
++ * Safe by default: if piano-dp-mux=1 is not enabled or SC8541 pump session is active, refuses with -EBUSY/-EPERM.
++ * Returns 0 on success (including unchanged state short-circuit), negative errno on I2C/lock failure (rolling back to USB-only 0x04=0x98, 0x05=0x18). */
++int piano_dio4485_set_dp_mode(bool dp, bool usb, uint8_t orientation);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/package/include/PianoUsbcContract.h b/package/include/PianoUsbcContract.h
+index cccc66b..8acdce3 100644
+--- a/package/include/PianoUsbcContract.h
++++ b/package/include/PianoUsbcContract.h
+@@ -88,6 +88,10 @@ static inline int piano_usbc_observation_fresh(const PianoUsbcObservation *s, ui
+ }
+ void piano_usbc_observation(PianoUsbcObservation *out);
+ 
++/* Attach one wake callback notified (with no relay lock held) whenever USB-C observation or relay state changes.
++ * Returns 0 if attached, -1 if already claimed, -2 if wake is NULL. */
++int piano_usbc_wake_attach(void (*wake)(void *context), void *context);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/tooling/k27/build-native-piano-power.sh b/tooling/k27/build-native-piano-power.sh
+index 96b0306..646f645 100755
+--- a/tooling/k27/build-native-piano-power.sh
++++ b/tooling/k27/build-native-piano-power.sh
+@@ -87,6 +87,10 @@ bash "$P/tests/run-battery-health-host.sh"
+ "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/package/include" "$P/tests/usbc_host.cpp" "$T/UsbcRelay.o" "$T/PianoMca.o" \
+   -o "$T/usbc_host"
+ "$T/usbc_host" || { echo "Error: PianoPower USB-C relay host tests failed" >&2; exit 1; }
++"${CXX:-c++}" -std=c++20 -O1 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
++  -Wframe-larger-than=2048 -I "$P" -I "$D/package/include" "$P/tests/usbc_wake_otg_mux_host.cpp" \
++  -o "$T/usbc_wake_otg_mux_host"
++"$T/usbc_wake_otg_mux_host" || { echo "Error: PianoPower UCSI wake / OTG / DIO4485 mux host tests failed" >&2; exit 1; }
+ # The kernel's calendar uses the same arithmetic: k27 0060 adds PmicRtc.h unchanged as osfmk/arm64/piano_rtc.h.
+ for p in "$D"/patches/k27/0060-*.patch; do
+   [ -f "$p" ] || continue

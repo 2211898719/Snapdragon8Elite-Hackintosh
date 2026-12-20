@@ -1,0 +1,264 @@
+diff --git a/configs/k273-adt.toml b/configs/k273-adt.toml
+index 6149256..7a5da88 100644
+--- a/configs/k273-adt.toml
++++ b/configs/k273-adt.toml
+@@ -110,6 +110,9 @@
+ "thin-bezel" = 1
+ "partially-occluded-display" = 1
+ "has-round-cornered-mac-display" = 1
++# MobileGestalt UniqueDeviceID v2 derives "%08X-%016llX" from /chosen/{chip-id,unique-chip-id};
++# without it, legacy v0 falls back to /chosen/mac-address-bluetooth0 and logs missing udid-version.
++"udid-version" = 2
+ 
+ ["adt"."buttons"."string"]
+ "compatible" = "buttons"
+diff --git a/tooling/adt/make-piano-adt.py b/tooling/adt/make-piano-adt.py
+index 65d7435..2d9578c 100644
+--- a/tooling/adt/make-piano-adt.py
++++ b/tooling/adt/make-piano-adt.py
+@@ -18,13 +18,24 @@ The [arm-io.*] nodes of configs/k27-gop-display.toml go under /arm-io: /arm-io/g
+   /arm-io/piano-bt as the six-byte property bt-address, which PianoBluetooth's level 4 writes to the controller
+   (docs/drivers/bluetooth.md section 8.3). No driver matches that node; the value is never printed.
+ Environment: UNIXNU_RESEARCH (default ~/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research).
++Per-unit M3 identity options:
++  --identity-bin FILE        64-byte DRID v2 IDENTITY.BIN (ECID, Wi-Fi MAC/ROM, serial, MLB; enables V3 NVRAM)
++  --serial-number SERIAL     override root /serial-number (10-12 uppercase [0-9A-Z])
++  --mlb MLB                  override root /mlb-serial-number and NVRAM 4D1EDE05-...:MLB (17 uppercase [0-9A-Z])
++  --wifi-mac MAC             override /chosen/mac-address-wifi0 and NVRAM 4D1EDE05-...:ROM
++  --wifi-address-file FILE   colon-separated 6-byte unicast Wi-Fi MAC file (stacks with M2)
++  --platform-uuid UUID|auto  optional 16-byte /chosen/platform-uuid (ARM64 XNU derives IOPlatformUUID from ECID+chip-id)
++  --nvram-v3 / --no-nvram-v3 pack 64 KiB NVV3 /chosen/nvram-proxy-data + /chosen/nvram-raw=0 (auto with --identity-bin/--mlb)
+ """
+ import argparse
+ import contextlib
++import hashlib
+ import os
+ import struct
+ import subprocess
+ import sys
++import uuid
++import zlib
+ from pathlib import Path
+ 
+ try:
+@@ -61,6 +72,145 @@ def arm_io_children(extra):
+         devicetree.node = original
+ 
+ 
++_M3_ALNUM = frozenset(b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')
++_M3_PLACEHOLDER_MAC = bytes.fromhex('025049414e01')
++_M3_SYS_GUID = uuid.UUID('40A0DDD2-77F8-4392-B4A3-1E7304206516')
++_M3_COM_GUID = uuid.UUID('7C436110-AB2A-4BBB-A880-FE41995C9F82')
++_M3_EFI_GUID = uuid.UUID('4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14')
++_M3_PIANO_UUID_NS = uuid.uuid5(uuid.NAMESPACE_DNS, 'piano.unixnu.org')
++_M3_SYS_VARS = frozenset({
++    'allow-root-hash-mismatch', 'auto-boot', 'auto-boot-halt-stage', 'base-system-path',
++    'boot-args', 'boot-command', 'boot-image', 'bootdelay', 'com.apple.System.boot-nonce',
++    'darkboot', 'emu', 'one-time-boot-command', 'policy-nonce-digests', 'prevent-restores',
++    'prev-lang:kbd', 'root-live-fs', 'sep-debug-args', 'StartupMute',
++    'SystemAudioVolume', 'SystemAudioVolumeExtension', 'SystemAudioVolumeSaved',
++})
++
++
++def _m3_check_mac(raw, label):
++    if len(raw) != 6 or raw[0] & 1 or raw in (bytes(6), b'\xff' * 6):
++        raise SystemExit(f'{label}: must be a 6-byte unicast non-zero MAC')
++    return raw
++
++
++def _m3_parse_mac(text, label='--wifi-mac'):
++    t = text.strip()
++    if ':' in t or '-' in t:
++        parts = t.split(':' if ':' in t else '-')
++        if len(parts) != 6 or not all(len(x) == 2 for x in parts):
++            raise SystemExit(f'{label}: expected 6 hex pairs')
++        try:
++            return _m3_check_mac(bytes(int(x, 16) for x in parts), label)
++        except ValueError:
++            raise SystemExit(f'{label}: invalid hex MAC') from None
++    if len(t) == 12:
++        try:
++            return _m3_check_mac(bytes.fromhex(t), label)
++        except ValueError:
++            raise SystemExit(f'{label}: invalid hex MAC') from None
++    raise SystemExit(f'{label}: expected 12 hex chars or colon/dash pairs')
++
++
++def _m3_read_mac_file(path):
++    if not path.exists():
++        raise SystemExit(f'{path}: no such Wi-Fi address file')
++    return _m3_parse_mac(path.read_text(), str(path))
++
++
++def _m3_check_token(val, lengths, label):
++    raw = val.encode('ascii')
++    if len(raw) not in lengths or any(b not in _M3_ALNUM for b in raw):
++        raise SystemExit(f'{label}: must be uppercase ASCII alphanumeric (length {lengths})')
++    return val
++
++
++def _m3_parse_drid_v2(path):
++    raw = path.read_bytes()
++    if len(raw) != 64 or raw[:4] != b'DRID':
++        raise SystemExit(f'{path}: not a 64-byte DRID v2 IDENTITY.BIN')
++    ver, res = struct.unpack_from('<HH', raw, 4)
++    if ver != 2 or res or any(raw[22:28]) or any(raw[55:60]):
++        raise SystemExit(f'{path}: invalid DRID v2 header or padding')
++    if struct.unpack_from('<I', raw, 60)[0] != (zlib.crc32(raw[:60]) & 0xffffffff):
++        raise SystemExit(f'{path}: DRID v2 CRC-32 mismatch')
++    ecid = raw[8:16]
++    if not any(ecid):
++        raise SystemExit(f'{path}: zero ECID')
++    mac = _m3_check_mac(raw[16:22], f'{path} MAC')
++    serial = _m3_check_token(raw[28:38].decode('ascii'), (10,), f'{path} serial')
++    mlb = _m3_check_token(raw[38:55].decode('ascii'), (17,), f'{path} MLB')
++    return {
++        'ecid': ecid,
++        'ecid_u64': int.from_bytes(ecid, 'little'),
++        'ecid_hex': f"{int.from_bytes(ecid, 'little'):016x}",
++        'wifi_mac': mac,
++        'serial': serial,
++        'mlb': mlb,
++    }
++
++
++def _m3_platform_uuid_bytes(spec, ecid_hex):
++    if spec.lower() == 'auto':
++        ecid_b = int(ecid_hex, 16).to_bytes(8, 'little')
++        d = bytearray(hashlib.sha1(_M3_PIANO_UUID_NS.bytes + b'piano\x00' + ecid_b).digest()[:16])
++        d[6] = (d[6] & 0x0f) | 0x50
++        d[8] = (d[8] & 0x3f) | 0x80
++        return bytes(d)
++    return uuid.UUID(spec).bytes
++
++
++def _m3_nvram_v3_empty(bank_size=0x10000, sys_size=0x4000):
++    buf = bytearray(b'\xff' * bank_size)
++    struct.pack_into('<IIIBBBBII', buf, 0, 0x4E565633, bank_size, 1, 0, 0, 1, 0, sys_size, bank_size - sys_size)
++    return buf
++
++
++def _m3_nvram_v3_append(buf, name, val):
++    sys_cap, com_raw = struct.unpack_from('<II', buf, 16)
++    sz = len(buf)
++    guid = _M3_COM_GUID
++    vname = name
++    if len(name) > 37 and name[36] == ':':
++        guid = uuid.UUID(name[:36])
++        vname = name[37:]
++    if guid == _M3_SYS_GUID or vname in _M3_SYS_VARS:
++        guid = _M3_SYS_GUID if sys_cap else _M3_COM_GUID
++    nb = vname.encode('utf-8') + b'\x00'
++    off = 24
++    while off < sz and buf[off] != 0xff:
++        _, _, _, _, nsz, dsz, _, _ = struct.unpack_from('<HBBIII16sI', buf, off)
++        off += 36 + nsz + dsz
++    need = 36 + len(nb) + len(val)
++    if off + need > sz:
++        raise SystemExit('V3 NVRAM proxy bank out of space')
++    struct.pack_into('<HBBIII16sI', buf, off, 0x55aa, 0x7f, 0, 0, len(nb), len(val), guid.bytes, zlib.crc32(val) & 0xffffffff)
++    buf[off + 36 : off + 36 + len(nb)] = nb
++    buf[off + 36 + len(nb) : off + need] = val
++    return buf
++
++
++def _m3_inject_nvram_v3(tree, nv_bytes):
++    sys.path.insert(0, str(Path(__file__).resolve().parent))
++    import boot_args
++    root = boot_args.load(tree)
++    ch = boot_args.chosen(root)
++    updates = {
++        'nvram-bank-size': struct.pack('<I', len(nv_bytes)),
++        'nvram-proxy-data': nv_bytes,
++        'nvram-raw': struct.pack('<I', 0),
++    }
++    seen = set()
++    for p in ch[0]:
++        if p[0] in updates:
++            val = updates[p[0]]
++            p[1], p[2] = len(val), val
++            seen.add(p[0])
++    for k, val in updates.items():
++        if k not in seen:
++            ch[0].append([k, len(val), val, None])
++    return boot_args.serialize(root)
++
++
+ def bt_address(path, required):
+     """The six bytes of a private address file (most significant first), or None when there is none and none was asked for. The
+     value never appears in a message."""
+@@ -95,7 +245,7 @@ def derive_bt_address(unique_chip_id_hex: str) -> bytes:
+ def main():
+     p = argparse.ArgumentParser()
+     p.add_argument('output', type=Path)
+-    p.add_argument('--unique-chip-id', required=True)
++    p.add_argument('--unique-chip-id', default=None)
+     p.add_argument('--data', action='store_true')
+     p.add_argument('--trust', action='store_true')
+     p.add_argument('--addon', action='store_true', help='the GpuAddon slot (a RAM test image carrying the sensor pack)')
+@@ -118,7 +268,23 @@ def main():
+     p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
+     p.add_argument('--root-volume-uuid', default=os.environ.get('PIANO_ROOT_VOLUME_UUID'))
+     p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
++    p.add_argument('--identity-bin', type=Path, help='64-byte DRID v2 IDENTITY.BIN')
++    p.add_argument('--serial-number', help='override root /serial-number (10-12 uppercase [0-9A-Z])')
++    p.add_argument('--mlb', help='override root /mlb-serial-number and V3 NVRAM MLB (17 uppercase [0-9A-Z])')
++    p.add_argument('--wifi-mac', help='override /chosen/mac-address-wifi0 and V3 NVRAM ROM')
++    if not any('--wifi-address-file' in opt for act in p._actions for opt in act.option_strings):
++        p.add_argument('--wifi-address-file', type=Path, help='colon-separated 6-byte unicast Wi-Fi MAC file')
++    p.add_argument('--platform-uuid', help='optional 16-byte /chosen/platform-uuid (UUID string or auto)')
++    p.add_argument('--nvram-v3', action='store_true', help='pack 64 KiB NVV3 /chosen/nvram-proxy-data + nvram-raw=0')
++    p.add_argument('--no-nvram-v3', action='store_true', help='keep CHRP empty_nvram_proxy even with --identity-bin/--mlb')
+     a = p.parse_args()
++    m3_id = _m3_parse_drid_v2(a.identity_bin) if a.identity_bin else None
++    if m3_id is not None:
++        if a.unique_chip_id is not None and int(str(a.unique_chip_id), 16) != m3_id['ecid_u64']:
++            print(f'note: --identity-bin ECID {m3_id["ecid_hex"]} overrides --unique-chip-id {a.unique_chip_id}', file=sys.stderr)
++        a.unique_chip_id = m3_id['ecid_hex']
++    elif not a.unique_chip_id:
++        p.error('one of --unique-chip-id or --identity-bin is required')
+     dtb = a.dtb_out or a.output.with_suffix('.hw.dtb')
+     dtb.parent.mkdir(parents=True, exist_ok=True)
+     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-i', str(RESEARCH / 'UniXNU-sm8750-common/dts'),
+@@ -153,8 +319,41 @@ def main():
+     extra.append(devicetree.node('bluetooth', [('device_type', b'bluetooth\0'),
+                                               ('transport-encoding', struct.pack('<I', 1)),
+                                               ('transport-speed', struct.pack('<I', 3200000))]))
++    m3_serial = _m3_check_token(a.serial_number, (10, 11, 12), '--serial-number') if a.serial_number else (m3_id['serial'] if m3_id else None)
++    m3_mlb = _m3_check_token(a.mlb, (17,), '--mlb') if a.mlb else (m3_id['mlb'] if m3_id else None)
++    m3_wifi_mac = None
++    if a.wifi_mac:
++        m3_wifi_mac = _m3_parse_mac(a.wifi_mac, '--wifi-mac')
++    elif getattr(a, 'wifi_address_file', None) is not None:
++        m3_wifi_mac = _m3_read_mac_file(a.wifi_address_file)
++    elif m3_id is not None:
++        m3_wifi_mac = m3_id['wifi_mac']
++    if m3_serial is not None:
++        config.setdefault('adt', {}).setdefault('root', {}).setdefault('string', {})['serial-number'] = m3_serial
++    if m3_mlb is not None:
++        config.setdefault('adt', {}).setdefault('root', {}).setdefault('string', {})['mlb-serial-number'] = m3_mlb
++    if m3_wifi_mac is not None:
++        config.setdefault('adt', {}).setdefault('chosen', {}).setdefault('bytes', {})['mac-address-wifi0'] = m3_wifi_mac.hex()
++    if a.platform_uuid:
++        pu_bytes = _m3_platform_uuid_bytes(a.platform_uuid, a.unique_chip_id)
++        config.setdefault('adt', {}).setdefault('chosen', {}).setdefault('bytes', {})['platform-uuid'] = pu_bytes.hex()
+     with arm_io_children(extra):
+         tree = generate(dtb, config, unique_chip_id=a.unique_chip_id, data=a.data, trust=a.trust, addon=a.addon)
++    m3_use_v3 = (a.nvram_v3 or m3_id is not None or m3_mlb is not None) and not a.no_nvram_v3
++    if m3_use_v3:
++        nv3 = _m3_nvram_v3_empty()
++        if m3_mlb is not None:
++            nv3 = _m3_nvram_v3_append(nv3, '4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:MLB', m3_mlb.encode('ascii'))
++        rom_mac = m3_wifi_mac
++        if rom_mac is None:
++            cfg_mac_hex = config.get('adt', {}).get('chosen', {}).get('bytes', {}).get('mac-address-wifi0')
++            if cfg_mac_hex:
++                cand = bytes.fromhex(cfg_mac_hex)
++                if len(cand) == 6 and not (cand[0] & 1) and any(cand) and cand != _M3_PLACEHOLDER_MAC:
++                    rom_mac = cand
++        if rom_mac is not None:
++            nv3 = _m3_nvram_v3_append(nv3, '4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM', rom_mac)
++        tree = _m3_inject_nvram_v3(tree, bytes(nv3))
+     if a.extra_ram:
+         sys.path.insert(0, str(Path(__file__).resolve().parent))
+         from adt_extra_ram import add_extra_ram
