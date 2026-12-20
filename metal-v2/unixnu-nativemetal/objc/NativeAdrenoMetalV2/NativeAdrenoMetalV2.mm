@@ -8353,7 +8353,15 @@ static inline BOOL nmv2_bp_allow(void) {
             !_tier2TexHeap.cpu_ptr) {
             return NO;
         }
-        memset(_tier2TexHeap.cpu_ptr, 0, (size_t)texBytes);
+        // Fill all slots (especially permanently reserved slot 0) with a valid Mesa Turnip
+        // null texture descriptor (FMT6_8_8_8_8_UNORM + A6XX_TEX_BUFFER + SWIZ_ZERO x4,
+        // WIDTH=0/HEIGHT=0/BASE=0) so unbound/nil/retired slots never feed FMT6_NONE into TPL1.
+        uint32_t nullTex[16]{};
+        (void)nm_a740_pack_null_texture_descriptor(nullTex);
+        uint8_t *texBase = (uint8_t *)_tier2TexHeap.cpu_ptr;
+        for (uint32_t s = 0u; s < kTier2MaxTexSlots; ++s) {
+            memcpy(texBase + (uint64_t)s * 64ULL, nullTex, 64u);
+        }
         _tier2TexNextSlot = 1u;
         nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
                                         _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
@@ -8365,7 +8373,15 @@ static inline BOOL nmv2_bp_allow(void) {
             !_tier2SmpHeap.cpu_ptr) {
             return NO;
         }
-        memset(_tier2SmpHeap.cpu_ptr, 0, (size_t)smpBytes);
+        // Fill all sampler slots (especially reserved slot 0) with a valid default A740 sampler
+        // descriptor (NEAREST, CLAMP_TO_EDGE, FASTBORDERCOLOREN 0_0_0_0).
+        uint32_t nullSmp[16]{};
+        const NmA740SamplerDescParams nullSmpParams{};
+        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+        uint8_t *smpBase = (uint8_t *)_tier2SmpHeap.cpu_ptr;
+        for (uint32_t s = 0u; s < kTier2MaxSmpSlots; ++s) {
+            memcpy(smpBase + (uint64_t)s * 64ULL, nullSmp, 64u);
+        }
         _tier2SmpNextSlot = 1u;
         nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
                                         _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
@@ -8378,21 +8394,42 @@ static inline BOOL nmv2_bp_allow(void) {
     if (_tier2TexRetireQueue.empty() && _tier2SmpRetireQueue.empty()) return;
     uint64_t submitted = 0ULL, completed = 0ULL;
     if (nm_v2_device_fence_state(_dev, &submitted, &completed) != NM_V2_OK) return;
+    BOOL texZeroed = NO;
+    uint32_t nullTex[16]{};
+    if (!_tier2TexRetireQueue.empty()) {
+        (void)nm_a740_pack_null_texture_descriptor(nullTex);
+    }
     while (!_tier2TexRetireQueue.empty() && _tier2TexRetireQueue.front().first <= completed) {
         const uint32_t s = _tier2TexRetireQueue.front().second;
         _tier2TexRetireQueue.pop_front();
         if (_tier2TexHeap.token_id != 0 && _tier2TexHeap.cpu_ptr && s > 0u && s < 65536u) {
-            memset((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)s * 64ULL, 0, 64u);
+            memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)s * 64ULL, nullTex, 64u);
+            texZeroed = YES;
             _tier2TexFreeSlots.push_back(s);
         }
+    }
+    if (texZeroed) {
+        nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+                                        _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
+    }
+    BOOL smpZeroed = NO;
+    uint32_t nullSmp[16]{};
+    if (!_tier2SmpRetireQueue.empty()) {
+        const NmA740SamplerDescParams nullSmpParams{};
+        (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
     }
     while (!_tier2SmpRetireQueue.empty() && _tier2SmpRetireQueue.front().first <= completed) {
         const uint32_t s = _tier2SmpRetireQueue.front().second;
         _tier2SmpRetireQueue.pop_front();
         if (_tier2SmpHeap.token_id != 0 && _tier2SmpHeap.cpu_ptr && s > 0u && s < 4096u) {
-            memset((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)s * 64ULL, 0, 64u);
+            memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)s * 64ULL, nullSmp, 64u);
+            smpZeroed = YES;
             _tier2SmpFreeSlots.push_back(s);
         }
+    }
+    if (smpZeroed) {
+        nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+                                        _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
     }
 }
 - (uint32_t)_allocTier2TexSlotWithDwords:(const uint32_t[16])dwords {
@@ -8421,13 +8458,21 @@ static inline BOOL nmv2_bp_allow(void) {
 - (void)_freeTier2TexSlot:(uint32_t)slot {
     if (slot == 0u || slot >= 65536u) return;
     uint64_t submitted = 0ULL, completed = 0ULL;
-    const BOOL hasFence = (_dev && nm_v2_device_fence_state(_dev, &submitted, &completed) == NM_V2_OK);
+    BOOL hasFence = NO;
     NMV2_LOCK_RAW(_tier2HeapLock) {
+        // W1-NB2: fence query inside _tier2HeapLock (same lock order as
+        // _drainRetiredTier2SlotsLocked) so a concurrent submit cannot interleave
+        // between the submitted==completed check and the immediate slot overwrite.
+        hasFence = (_dev && nm_v2_device_fence_state(_dev, &submitted, &completed) == NM_V2_OK);
         if (_tier2TexHeap.token_id != 0 && _tier2TexHeap.cpu_ptr) {
             if (hasFence && submitted > completed) {
                 _tier2TexRetireQueue.push_back({submitted, slot});
             } else {
-                memset((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, 0, 64u);
+                uint32_t nullTex[16]{};
+                (void)nm_a740_pack_null_texture_descriptor(nullTex);
+                memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullTex, 64u);
+                nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+                                                _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
                 _tier2TexFreeSlots.push_back(slot);
             }
         }
@@ -8459,25 +8504,44 @@ static inline BOOL nmv2_bp_allow(void) {
 - (void)_freeTier2SmpSlot:(uint32_t)slot {
     if (slot == 0u || slot >= 4096u) return;
     uint64_t submitted = 0ULL, completed = 0ULL;
-    const BOOL hasFence = (_dev && nm_v2_device_fence_state(_dev, &submitted, &completed) == NM_V2_OK);
+    BOOL hasFence = NO;
     NMV2_LOCK_RAW(_tier2HeapLock) {
+        // W1-NB2: fence query inside _tier2HeapLock (see _freeTier2TexSlot:).
+        hasFence = (_dev && nm_v2_device_fence_state(_dev, &submitted, &completed) == NM_V2_OK);
         if (_tier2SmpHeap.token_id != 0 && _tier2SmpHeap.cpu_ptr) {
             if (hasFence && submitted > completed) {
                 _tier2SmpRetireQueue.push_back({submitted, slot});
             } else {
-                memset((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, 0, 64u);
+                uint32_t nullSmp[16]{};
+                const NmA740SamplerDescParams nullSmpParams{};
+                (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+                memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullSmp, 64u);
+                nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+                                                _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
                 _tier2SmpFreeSlots.push_back(slot);
             }
         }
     }
 }
 - (BOOL)_getTier2HeapTokensTex:(NmV2ResourceInfo *)outTex smp:(NmV2ResourceInfo *)outSmp {
+    // W1-B3: an all-nil Tier-2 argument buffer (every handle clamped to reserved slot 0 by
+    // make_clamped_tier2_slot) must still see valid heaps at SP_{GFX,CS}_BINDLESS_BASE[2..3];
+    // lazily initialize under _tier2HeapLock and copy the tokens under the same lock.
     if (!_tier2HeapsReady.load(std::memory_order_acquire)) {
-        return NO;
+        NMV2_LOCK_RAW(_tier2HeapLock) {
+            if (!_tier2HeapsReady.load(std::memory_order_acquire)) {
+                [self _ensureTier2HeapsLocked];
+            }
+        }
     }
-    if (outTex) *outTex = _tier2TexHeap;
-    if (outSmp) *outSmp = _tier2SmpHeap;
-    return YES;
+    NMV2_LOCK_RAW(_tier2HeapLock) {
+        if (!_tier2HeapsReady.load(std::memory_order_acquire)) {
+            return NO;
+        }
+        if (outTex) *outTex = _tier2TexHeap;
+        if (outSmp) *outSmp = _tier2SmpHeap;
+        return YES;
+    }
 }
 
 - (void)dealloc {
@@ -13275,7 +13339,10 @@ static inline MTLPurgeableState nm_v2_effective_purge_state(MTLPurgeableState s,
     NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
 }
 - (uint64_t)gpuHandle {
-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
+    // MTLTextureSPI: gpuHandle is the Tier-2 bindless resource handle (identical to gpuResourceID._impl),
+    // matching Apple Metal and NMV2SamplerState. Returning _res.gpu_va feeds a 48-bit GPU VA into
+    // SP_GFX_BINDLESS_BASE[2] indexing and wedges A830 TPL1 on out-of-bounds descriptor fetch.
+    return [self gpuResourceID]._impl;
 }
 - (MTLResourceID)gpuResourceID {
     uint32_t slot = __atomic_load_n(&_tier2TexSlot, __ATOMIC_ACQUIRE);
@@ -13297,11 +13364,12 @@ static inline MTLPurgeableState nm_v2_effective_purge_state(MTLPurgeableState s,
         }
     }
     if (slot != 0u) return MTLResourceID{(uint64_t)slot};
-    uint64_t fallbackTok = 0ULL;
-    NMV2_LOCK_RAW(_purgeLock) {
-        fallbackTok = _backingPurged ? 0ULL : _res.token_id;
-    }
-    return MTLResourceID{fallbackTok ? fallbackTok : _globalTraceObjectID};
+    // W1-B3: slot 0 is the reserved null descriptor; token_id / _globalTraceObjectID are small
+    // positive integers that make_clamped_tier2_slot would alias to a live Tier-2 slot. Make
+    // sure the heaps exist (so slot 0 is a valid null descriptor) and return MTLResourceID{0}.
+    NMV2DeviceState *st = nm_v2_state(_device);
+    if (st) (void)[st _getTier2HeapTokensTex:nullptr smp:nullptr];
+    return MTLResourceID{0};
 }
 - (uint64_t)allocationID {
     NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
@@ -15464,9 +15532,12 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
         const char *e = getenv("NATIVE_METAL_DISABLE_HEAP_STORAGE_UBWC");
         return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
     }();
-    static const BOOL sDisableHeapCsOnlyUbwc = []() {
+    // Compute-only (!isRt && isStorage) heap textures default to NM_LAYOUT_TILED_6_3: UBWC flag-plane
+    // init is skipped on overlapping makeAliasable reuse, so stale bytes can be misread as UBWC flag
+    // headers. NATIVE_METAL_DISABLE_HEAP_CS_ONLY_UBWC=0 opts back into UBWC for compute-only heaps.
+    static const BOOL allowHeapCsOnlyUbwc = []() {
         const char *e = getenv("NATIVE_METAL_DISABLE_HEAP_CS_ONLY_UBWC");
-        return (e && e[0] != '\0' && e[0] != '0') ? YES : NO;
+        return (e && e[0] == '0' && e[1] == '\0') ? YES : NO;
     }();
     if (sDisableHeapTiled || is3D || mips != 1 || slices != 1 || sampleCount != 1) {
         return NM_LAYOUT_LINEAR;
@@ -15501,7 +15572,7 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
         (chipId != NM_ADRENO830_CHIP_ID) &&
         !sDisableHeapUbwc && !isSmallHeapRt &&
         ((isRt && (!isStorage || !sDisableHeapStorageUbwc)) ||
-         (!isRt && isStorage && !sDisableHeapCsOnlyUbwc));
+         (!isRt && isStorage && allowHeapCsOnlyUbwc));
     if (wantUbwc) {
         NmA740Ubwc4Layout ubwc{};
         if (nm_a740_compute_ubwc4_layout((uint32_t)desc.width, (uint32_t)desc.height,
@@ -20093,7 +20164,12 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice> 
             }
         }
     }
-    return MTLResourceID{slot ? (uint64_t)slot : _globalTraceObjectID};
+    if (slot != 0u) return MTLResourceID{(uint64_t)slot};
+    // W1-B3: reserved null slot 0 only; never fall back to _globalTraceObjectID (small positive
+    // integer that would alias a live Tier-2 sampler slot).
+    NMV2DeviceState *st = nm_v2_state(_device);
+    if (st) (void)[st _getTier2HeapTokensTex:nullptr smp:nullptr];
+    return MTLResourceID{0};
 }
 - (uint64_t)gpuHandle { return [self gpuResourceID]._impl; }
 - (uint64_t)gpuAddress { return 0; }
@@ -35707,7 +35783,7 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
     uint32_t count = 0;
     const NmAirStatus st = nm_air_metallib_list_functions(
         (const uint8_t *)compactData.bytes, compactData.length, 0, &funcs, &count);
-    if (st != NM_AIR_OK || !funcs) {
+    if (st != NM_AIR_OK || (count > 0u && !funcs)) {
         if (funcs) nm_air_metallib_free_functions(funcs);
         if (error) {
             *error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
@@ -35747,7 +35823,7 @@ static NSData *nm_v2_extract_air_mtlb_data(const uint8_t *bytes, size_t len, NSD
         memcpy(fn->_bitCodeHash, funcs[i].sha256, 32);
         lib->_functions[fnName] = fn;
     }
-    nm_air_metallib_free_functions(funcs);
+    if (funcs) nm_air_metallib_free_functions(funcs);
     (void)listedCount;
     return lib;
 #else

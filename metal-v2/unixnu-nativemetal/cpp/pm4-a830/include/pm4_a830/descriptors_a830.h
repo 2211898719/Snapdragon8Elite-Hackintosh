@@ -158,6 +158,9 @@ NmEmitStatus nm_a830_pack_texture_descriptor_ex(const NmA830TextureDescParams *p
                                                 const uint8_t swizzle_rgba[4],
                                                 float min_lod_clamp,
                                                 uint32_t out_dwords[16]);
+NmEmitStatus nm_a830_pack_null_texture_descriptor(uint32_t out_dwords[16]);
+NmEmitStatus nm_a740_pack_null_texture_descriptor(uint32_t out_dwords[16]);
+
 NmEmitStatus nm_a830_pack_sampler_descriptor(const NmA830SamplerDescParams *params,
                                              uint32_t out_dwords[16]);
 

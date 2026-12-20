@@ -2242,7 +2242,7 @@
     {
       "path": "configs/k273-adt.toml",
       "old_sha256": "b1104b7fa08c1c95cd9ab1cc05fa6bf94d525f0a84ecb1c01fd76d4aae158a68",
-      "new_sha256": "2943e507f3527aea1fe715937d6ec4d78d11ef099ee10c48dd56b7516f83ae85",
+      "new_sha256": "c3567440a9a0c4fe1d4b5ad26707c980fae49b8d4b06ba61bffdc10a6a26776c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2378,7 +2378,7 @@
     {
       "path": "tools/tests/test_profile_and_userland.py",
       "old_sha256": null,
-      "new_sha256": "f1e2eed4a3ac64f808440f84af1e96c2bf98744ea9641924a3e03372012841fe",
+      "new_sha256": "2a7294d3b093d0d521e75cdf8cd79ff31d32495a63f39354d44262dc9e66ab87",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2468,6 +2468,22 @@
       "old_sha256": null,
       "new_sha256": "a152f34530fff389eac200f750872594bf820a26eabdcb0efac1c2be63898d61",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch",
+      "old_sha256": null,
+      "new_sha256": "2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k27/0079-k27-mockfs-small-typenum.patch",
+      "old_sha256": null,
+      "new_sha256": "fa450e5ab6d8231afc35bd7fd4129df2a197959ae3176763ce676ecd3f518131",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     }

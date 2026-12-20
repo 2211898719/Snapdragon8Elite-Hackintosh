@@ -97,8 +97,8 @@
 "sub-product-type" = "Mac17,11"
 "unique-model" = "K114cAP"
 "partition-style" = "macOS"
-"product-name" = "Xiaomi Pad 8 Pro"
-"product-description" = "Xiaomi Pad 8 Pro"
+"product-name" = "MacBook Pro"
+"product-description" = "MacBook Pro"
 # XNU's machdep.cpu.brand_string (bsd/dev/arm64/sysctl.c), System Information's Chip (2026-11-13 on s1c: "Unknown" without it), as
 # configs/k27-adt.toml has it.
 "product-soc-name" = "Snapdragon 8 Elite"

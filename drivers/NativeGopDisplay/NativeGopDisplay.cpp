@@ -410,6 +410,11 @@ public:
     IOReturn notify_crc_ready_gated(unsigned int) override;
     IOReturn abort_swap_gated(IOMFBSwapIORequest *, IOMFBSwapIORequestHeadName *, IOMFBSwapCompletionState) override;
     bool are_timings_enabled() const override;
+    // GopFramebuffer PR #18 (53f49cd5): IOMobileFramebuffer::protection_bits() defaults to 0x7, so QuartzCore/WindowServer
+    // allocates CPU-unmappable protected IOSurfaces (base == NULL) during protected playback and aborts in
+    // WSCompositeDestinationCreateWithMetalTexture. This display has no Apple DCP hardware content protection: advertise 0.
+    // Signature is the generated 483-slot k27/27.3 IOMobileFramebufferABI.h slot 367 (0x3ede).
+    uint32_t protection_bits() override { return 0; }
     IOReturn do_power_state_change_gated() override;
     IOReturn get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *, bool) const override;
 
@@ -517,7 +522,7 @@ private:
     uint32_t *fOverlayRow;    // the cursor's part of a row
     uint64_t fRowBytes;
     IOTimerEventSource *fVBL;
-    DisplayColorRemapMode fColorRemapMode;
+    DisplayColorRemapMode fColorRemapMode{};   // zero-initialized: colorRemapMode=0 (GopFramebuffer PR #15); never read uninitialized
     uint32_t fSurfaceFormat;
     bool fDisplayOn;
     uint64_t fFrames;
@@ -730,6 +735,19 @@ private:
     // native-gop-display-color-log=1 (default 0; GopColorLog.h): set_matrix / setBrightnessCorrection logged, then answered as the
     // family answers them (kIOReturnUnsupported): B1 milestone 1 records what Night Shift really sends before anything is applied.
     bool fColorLog, fDpuNightShift;
+    // native-gop-display-apple-id (default 1): advertise a standard Apple built-in display identity
+    // ("APP", LegacyManufacturerID 0x0610, ProductID 0xa068, "Built-in Retina Display") instead of the
+    // panel vendor identity ("XMI", 0x61a9, 0x8750, "Xiaomi Pad 8 Pro"); =0 reverts. External displays
+    // (fExternal) keep their fake identity either way.
+    bool fAppleDisplayId = true;
+    // native-gop-display-srgb (default 1): the published Chromaticity is standard sRGB/Rec.709 (0.64/0.33, 0.30/0.60,
+    // 0.15/0.06, D65, Gamma 2.2), so DefaultColorSpaceIsSRGB must be true; =0 reverts to kOSBooleanFalse for A/B rollback.
+    bool fSrgbDefault = true;
+    // native-gop-display-night-shift-corr (default 0): when 0, setBrightnessCorrection is NOT forwarded to PianoDpu's PCC.
+    // Double-dimming is proven in DpuNightShift::corrected() (drivers/PianoDpu/DpuNightShift.h:47-56): the whole 3x3 PCC
+    // matrix is scaled by the correction gain (Q16.16, < 1.0 while Night Shift dims), on top of the hardware backlight that
+    // the live boot already drives to 1932/2047 (94.4% max). The matrix tint (set_matrix) is unaffected. =1 re-enables forwarding.
+    bool fNightShiftCorr = false;
     uint32_t fMatrixCalls, fMatrixChanges, fMatrixHash, fCorrectionCalls, fCorrectionChanges, fCorrectionLast;
     IOService *dpuService(bool now);
     IOReturn nightShiftCall(const char *name, void *value = nullptr);
@@ -1243,11 +1261,24 @@ bool NativeGopDisplay::start(IOService *provider)
     PE_parse_boot_argn("native-gop-display-color-log", &colorLog, sizeof(colorLog));
     unsigned nightShift = 0;
     PE_parse_boot_argn("native-gop-display-night-shift", &nightShift, sizeof(nightShift));
+    unsigned nightShiftCorr = 0;
+    PE_parse_boot_argn("native-gop-display-night-shift-corr", &nightShiftCorr, sizeof(nightShiftCorr));
+    fNightShiftCorr = nightShiftCorr != 0;
+    unsigned srgb = 1;
+    PE_parse_boot_argn("native-gop-display-srgb", &srgb, sizeof(srgb));
+    fSrgbDefault = srgb != 0;
+    unsigned appleId = 1;
+    PE_parse_boot_argn("native-gop-display-apple-id", &appleId, sizeof(appleId));
+    fAppleDisplayId = appleId != 0 && !fExternal;
+    GOPLOG("color: DefaultColorSpaceIsSRGB=%s (native-gop-display-srgb=%u); night-shift correction forwarding=%s (native-gop-display-night-shift-corr=%u)\n",
+           fSrgbDefault ? "true" : "false", srgb, fNightShiftCorr ? "on" : "off (default: avoids PCC x hardware-backlight double-dimming)", nightShiftCorr);
     fDpuNightShift = gopcolor::nightShiftEnabled(nightShift, fExternal);
     fColorLog = (colorLog == 1 && !fExternal) || fDpuNightShift;
     if (fDpuNightShift) {
         fDpuPcc = 0;
-        GOPLOG("night shift: set_matrix (slot 309, location 9) and setBrightnessCorrection (slot 314) routed to PianoDpu\n");
+        GOPLOG("night shift: set_matrix (slot 309, location 9) routed to PianoDpu; setBrightnessCorrection (slot 314) %s\n",
+               fNightShiftCorr ? "routed to PianoDpu (native-gop-display-night-shift-corr=1)"
+                               : "NOT forwarded (native-gop-display-night-shift-corr=0, default: avoids PCC x hardware-backlight double-dimming)");
     } else if (fColorLog)
         GOPLOG("color log: set_matrix (slot 309) and setBrightnessCorrection (slot 314) logged, then answered unsupported as the "
                "family does (native-gop-display-color-log=1; nothing applied)\n");
@@ -4746,13 +4777,18 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         // The serial number is the size: WindowServer keeps the chosen mode per display identity. LegacyManufacturerID is the EDID
         // vendor code of the three letters ("XMI": 24 << 10 | 13 << 5 | 9 = 0x61a9), what a panel's EDID gives IOMFB and what
-        // CGDisplayVendorNumber returns (0 without it).
+        // CGDisplayVendorNumber returns (0 without it). Two built-in identities can be armed: the Apple one
+        // (native-gop-display-apple-id=1, the default) wins the strings; the panel's own product id
+        // (native-gop-display-builtin=1) applies when it is off, and an external display keeps the fake product either way.
         constexpr uint64_t kPianoBuiltinProductId = 0x0000303436343341ULL; // "A34640" -> 34640 (0x8750)
-        const uint64_t productID = fExternal ? pianodp::kFakeProductId : fBuiltin ? kPianoBuiltinProductId : 0x8750ULL;
-        if (!(appendString(product, "ManufacturerID", "XMI") && appendNumber(product, "LegacyManufacturerID", 0x61a9) &&
-              appendNumber(product, "ProductID", productID, fBuiltin && !fExternal ? 64 : 32) &&
+        const uint64_t productID = fExternal ? pianodp::kFakeProductId
+                                 : fAppleDisplayId ? 0xa068u
+                                 : fBuiltin ? kPianoBuiltinProductId : 0x8750ULL;
+        if (!(appendString(product, "ManufacturerID", fAppleDisplayId ? "APP" : "XMI") &&
+              appendNumber(product, "LegacyManufacturerID", fAppleDisplayId ? 0x0610u : 0x61a9u) &&
+              appendNumber(product, "ProductID", productID, !fExternal && fBuiltin && !fAppleDisplayId ? 64 : 32) &&
               appendNumber(product, "SerialNumber", width << 16 | height) &&
-              appendString(product, "ProductName", fExternal ? pianodp::kFakeProductName : "Xiaomi Pad 8 Pro") &&
+              appendString(product, "ProductName", fExternal ? pianodp::kFakeProductName : (fAppleDisplayId ? "Built-in Retina Display" : "Xiaomi Pad 8 Pro")) &&
               appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
             break;
         if (!(appendDictionary(chromaticity, "Red", point(41943, 21627)) && appendDictionary(chromaticity, "Green", point(19661, 39322)) &&
@@ -4761,7 +4797,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         if (!appendNumber(whitePoint, "Gamma", 144179))   // 2.2
             break;
         if (!(attributes->setObject("SupportsPQEOTF", kOSBooleanFalse) && attributes->setObject("ProductAttributes", product) &&
-              attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) &&
+              attributes->setObject("Chromaticity", chromaticity) && attributes->setObject("DefaultColorSpaceIsSRGB", fSrgbDefault ? kOSBooleanTrue : kOSBooleanFalse) &&
               attributes->setObject("DefaultWhitePoint", whitePoint) && attributes->setObject("SupportsStandby", kOSBooleanTrue) &&
               appendNumber(attributes, "ContinuousFrequencySupport", 3) &&
               appendNumber(attributes, "MaxHorizontalImageSize", (fWidthMM + 5) / 10) &&
@@ -5075,6 +5111,7 @@ IOReturn NativeGopDisplay::set_color_remap_mode(DisplayColorRemapMode mode)
 }
 IOReturn NativeGopDisplay::get_color_remap_mode(DisplayColorRemapMode *mode) const
 {
+    if (!mode) return kIOReturnBadArgument;
     *mode = fColorRemapMode;
     return kIOReturnSuccess;
 }
@@ -5158,8 +5195,11 @@ IOReturn NativeGopDisplay::setBrightnessCorrection(unsigned int value)
     }
     const uint32_t changes = fCorrectionChanges, matrixCalls = fMatrixCalls;
     IOLockUnlock(fCopyLock);
-    const IOReturn result = fDpuNightShift ? nightShiftCall("PianoDpuNightShiftCorrection", reinterpret_cast<void *>(uintptr_t(value)))
-                                           : kIOReturnUnsupported;
+    // native-gop-display-night-shift-corr=0 (default): do not forward the brightness gain to the PCC; the hardware backlight
+    // already carries the brightness, and DpuNightShift::corrected() would scale every pixel by it a second time.
+    const IOReturn result = (fDpuNightShift && fNightShiftCorr)
+                                ? nightShiftCall("PianoDpuNightShiftCorrection", reinterpret_cast<void *>(uintptr_t(value)))
+                                : kIOReturnUnsupported;
     if (changed && gopcolor::logged(changes))
         GOPLOG("setBrightnessCorrection #%u (call %u): %#x (%u thousandths, 16.16), matrix calls %u; result %#x\n", changes,
                calls, value, gopcolor::u1616ToMilli(value), matrixCalls, result);

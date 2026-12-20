@@ -104,6 +104,17 @@ class ProfileTests(unittest.TestCase):
         self.assertLessEqual(len(' '.join(prefix).encode()), 1008)
         self.assertLessEqual(len(' '.join(prefix).encode()) + 1 + len(' '.join(tail).encode()), 4095)
 
+    def test_display_key_moves_to_the_adt_tail(self):
+        # native-gop-display-dyn-refresh=1 is a display key: not piano-*, yet the long layout moves
+        # it into the ADT tail (this is what keeps the loader prefix inside its budget).
+        boot = load_module('boot_args_test', ROOT / 'tooling/adt/boot_args.py')
+        self.assertIn('native-gop-display-dyn-refresh', boot.ADT_DISPLAY_KEYS)
+        args = ['kt_fixed_zones=120', 'native-gop-display-dyn-refresh=1', 'piano-long-boot-args=1']
+        prefix, tail = boot.fit(args, 'ram', force=True)
+        self.assertEqual(tail, ['native-gop-display-dyn-refresh=1'])
+        self.assertIn('piano-boot-args=ram', prefix)
+        self.assertNotIn('native-gop-display-dyn-refresh=1', prefix)
+
     def test_memory_window_tiers(self):
         check = load_module('ram_window_test', ROOT / 'tooling/adt/check-ram-window.py')
         self.assertEqual(check.WINDOW_TIERS, (0x240000000, 0x340000000, 0x540000000))

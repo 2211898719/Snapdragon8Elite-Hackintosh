@@ -962,6 +962,29 @@ NmEmitStatus nm_a740_pack_texture_descriptor_ex(const NmA740TextureDescParams *p
     return nm_a830_pack_texture_descriptor_ex(params, swizzle_rgba, min_lod_clamp, out_dwords);
 }
 
+NmEmitStatus nm_a830_pack_null_texture_descriptor(uint32_t out_dwords[16]) {
+    if (!out_dwords) {
+        return NM_EMIT_ERR_INVALID_ARGUMENT;
+    }
+    std::memset(out_dwords, 0, sizeof(uint32_t) * 16u);
+    // Gen8 A8XX_TEX_MEMOBJ DESC_BUFFER null descriptor (a8xx_descriptors.xml:44-70):
+    // BASE=0, TYPE=TEX_BUFFER, STRUCTSIZETEXELS=1, NUM_ELEMENTS=0, FMT_8_8_8_8_UNORM,
+    // SWAP=WZYX, A8XX shifted SWIZ_ZERO (1) x4 -> returns (0,0,0,0) & resinfo=0 with 0 memory reads.
+    out_dwords[0] = pm4_a830_pack_memobj_buf_dw0(0ULL);
+    out_dwords[1] = pm4_a830_pack_memobj_buf_dw1(0ULL, 1u);
+    out_dwords[2] = 0u;
+    out_dwords[3] = pm4_a830_pack_memobj_buf_dw3(
+        PM4_A830_FMT_8_8_8_8_UNORM,
+        static_cast<uint32_t>(NMV2_SWAP_WZYX),
+        PM4_A830_SWIZ_ZERO, PM4_A830_SWIZ_ZERO,
+        PM4_A830_SWIZ_ZERO, PM4_A830_SWIZ_ZERO);
+    return NM_EMIT_OK;
+}
+
+NmEmitStatus nm_a740_pack_null_texture_descriptor(uint32_t out_dwords[16]) {
+    return nm_a830_pack_null_texture_descriptor(out_dwords);
+}
+
 NmEmitStatus nm_a740_pack_sampler_descriptor(const NmA740SamplerDescParams *params,
                                              uint32_t out_dwords[16]) {
     return nm_a830_pack_sampler_descriptor(params, out_dwords);
