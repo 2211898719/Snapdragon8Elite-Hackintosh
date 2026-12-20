@@ -30,7 +30,7 @@
 #include <unistd.h>
 #include <util.h>
 
-#include "../../../package/include/PianoBootArgs.h"
+#include "../../../drivers/include/PianoBootArgs.h"
 
 // PianoDwc3 reads piano-usb-shell as a 32-bit number. The merged line can carry it past kern.bootargs' 1023-byte clip.
 static int shellArgument(void)

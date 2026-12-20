@@ -1,6 +1,6 @@
 OUT ?= ../../../out/gop-shot
 CFLAGS += -std=c11 -Wall -Wextra -Werror
-DRIVER = ../../../package/NativeGopDisplay
+DRIVER = ../../../drivers/NativeGopDisplay
 HEADER = $(DRIVER)/GopShot.h
 
 .PHONY: all test

@@ -52,7 +52,7 @@ backlight's nominal millinit conversion. [Host suite](tests/sensor_fusion_host.c
 The SSC wire IDs, 19.2 MHz clock and Android SDR anchors in `SensorsPolicy.c` are pinned references. The test SUIDs, stream
 ranges, generation tags, strict timestamp ordering and two-reading ALS confirmation belong to the fixture. It simulates
 recoverable SSC service outages and independent errors on gyro, magnetometer and proximity inputs. Live gyro, magnetometer
-and proximity have no streaming consumer, and the live DSP guard strike is boot-latched. [Sensor contracts](../../docs/drivers/sensors.md)
+and proximity have no streaming consumer, and the live DSP guard strike is boot-latched. `Sensor contracts`
 
 **Fix-image gate: HOLD.** Qualify the real bright-to-dark lux span and verify untethered four-edge rotation and physical cover
-transitions on the tablet. [Attended rotation checks](../../docs/drivers/auto-rotate.md#attended-ram-checks)
+transitions on the tablet. `Attended rotation checks`

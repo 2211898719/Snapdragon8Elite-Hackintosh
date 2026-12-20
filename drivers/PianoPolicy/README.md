@@ -34,12 +34,12 @@ The power button or bounded timer can still end a system sleep.
 The fixture uses 10 ms debounce, a 50 ms chatter window and a 2 s default `piano-sleep-max`. The model starts the freeze
 ACK window after a successful park of CPUs 1–7, with CPU0 coordinating. It checks display/backlight → Wi-Fi/BT → touch/cover → timers
 for both quiesce and restore, including freeze timeout rollback. This order is a host invariant. Native sibling PM callback
-ordering is documented in the [sleep/wake audit](../../docs/drivers/sleep-wake-audit.md).
+ordering is documented in the `sleep/wake audit`.
 
 The pinned SM8750 references identify GPIO80 as the Hall input with raw low closed and raw high open. Inverted polarity
 is synthetic coverage. The 100 ms freeze-ACK window comes from k27 0062. The CPU4 fixture exercises the reported natural
 abort class by withholding that CPU's ACK and letting the window expire. The modeled wake precedence at a single poll is
-power-button press, confirmed lid-open, then elapsed timer. See the [keyboard hardware notes](../../docs/drivers/keyboard.md),
+power-button press, confirmed lid-open, then elapsed timer. See the `keyboard hardware notes`,
 [policy notes](../../docs/policy.md) and [k27 0062 sleep implementation](../../patches/k27/0062-k27-piano-sleep-1-macOS-s-system-sleep-as-suspend-to.patch).
 
 **Fix-image gate: HOLD.** Physical lid close/open and uncapped sleep require hands-on owner testing. The fixture requires

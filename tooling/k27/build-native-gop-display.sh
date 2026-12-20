@@ -12,7 +12,7 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
 KC_BASE=${KC_BASE:-$K/out/kc/kc27.bin}
-export PATH="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}:$PATH"
+export PATH="${LLVM_BIN:-$([ -d /opt/homebrew/opt/llvm/bin ] && echo /opt/homebrew/opt/llvm/bin || echo /usr/bin)}:$PATH"
 P=$D/drivers/NativeGopDisplay; O=$D/out/native-kexts/NativeGopDisplay
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" "$P/tests/gop_host.cpp" -o "$O/host-tests/gop_host"

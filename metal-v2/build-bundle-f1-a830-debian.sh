@@ -20,9 +20,9 @@ OBJ="$BUILD_OUT/obj"
 BUNDLE="$BUILD_OUT/NativeAdrenoMetalV2.bundle"
 BUNDLE_ID="${BUNDLE_ID:-org.unixnu.NativeAdrenoMetalV2}"
 
-CC="${CC:-$HOME/piano-macos-build/bin/darwin-a830-cc}"
-CXX="${CXX:-$HOME/piano-macos-build/bin/darwin-a830-cxx}"
-SIGN="${SIGN:-$HOME/piano-macos-build/bin/sign_macho_4k.py}"
+CC="${CC:-$STAGE_ROOT/bin/darwin-a830-cc}"
+CXX="${CXX:-$STAGE_ROOT/bin/darwin-a830-cxx}"
+SIGN="${SIGN:-$(cd "$STAGE_ROOT/.." && pwd)/tooling/k27/sign_macho_4k.py}"
 SDK="${SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
 
 JOBS="${JOBS:-2}"

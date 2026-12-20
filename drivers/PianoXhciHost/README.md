@@ -40,4 +40,4 @@ covers both split-write orders, counter rollover, DMA alignment and 64 KiB split
 doorbell and DMA checks for returning the loan to PianoDwc3. [Test source](tests/xhci_dma_ring_model_host.cpp)
 
 Real USB OTG peripheral enumeration remains **HOLD** pending the owner's hands-on qualification session.
-[B7 attended qualification](../../docs/drivers/usb-otg-qual.md)
+`B7 attended qualification`

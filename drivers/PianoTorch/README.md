@@ -21,7 +21,7 @@ FLASH pulse for photos and a shared green privacy LED; those are provenance fact
   STATUS1/2/3 and INT_RT_STS polls every 500 ms before, during and after, plus full-page dumps.
   `piano-torch-probe-spare=1` adds the spare-pair mapping window. `piano-torch-flash=1` adds one timed 50 mA / 80 ms FLASH pulse
   if the requested torch windows complete cleanly and the configured cap permits it. See the
-  [attended RAM qualification checklist](../../docs/drivers/torch.md#attended-t4-ram-qualification-checklist).
+  `attended RAM qualification checklist`.
 
 Control from macOS: `sudo piano-torch on|off|toggle|status` (`tooling/native/piano-torch`, an IORegistry property the kext
 accepts from an administrator only); from other drivers: `PianoTorchSet` / `PianoTorchToggle` / `PianoTorchStatus`

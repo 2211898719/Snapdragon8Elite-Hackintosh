@@ -71,7 +71,7 @@
     {
       "id": "kernel.src.NativeAdrenoSubmit.cpp",
       "category": "kernel",
-      "path": "package/PianoA830/adreno830/NativeAdrenoSubmit.cpp",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoSubmit.cpp",
       "sha256": "02f05be942fb709cee49d79a55d694d77e2f8dbd13f08d8d04916a084315a0f8",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (fix14-era; byte-identical Debian/MacBook)",
       "class": "A",
@@ -81,7 +81,7 @@
     {
       "id": "kernel.src.NativeAdrenoVm.cpp",
       "category": "kernel",
-      "path": "package/PianoA830/adreno830/NativeAdrenoVm.cpp",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
       "sha256": "48294fbb5fac869387bc65cc2a4386eaa878f36e1624b91de7a46ce05529e7d4",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
@@ -91,7 +91,7 @@
     {
       "id": "kernel.src.NativeAdrenoRing.cpp",
       "category": "kernel",
-      "path": "package/PianoA830/adreno830/NativeAdrenoRing.cpp",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoRing.cpp",
       "sha256": "9808c73c026ab11b173790d83ad7be310d9fd35edbea3816533305cf642713cb",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree) (unchanged by Round 2/3)",
       "class": "A",
@@ -101,7 +101,7 @@
     {
       "id": "kernel.src.A830Fence.cpp",
       "category": "kernel",
-      "path": "package/PianoA830/adreno830/A830Fence.cpp",
+      "path": "drivers/PianoA830/adreno830/A830Fence.cpp",
       "sha256": "668db098545820e99ffb6423d50235afbfc465efb44b4cb8dbf4dbded44c0c25",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
@@ -111,7 +111,7 @@
     {
       "id": "kernel.src.A830Recovery.cpp",
       "category": "kernel",
-      "path": "package/PianoA830/adreno830/A830Recovery.cpp",
+      "path": "drivers/PianoA830/adreno830/A830Recovery.cpp",
       "sha256": "0b247432b00fa1e18508b7ddeeb18c463c85e8dfc6a86b11accb23a9e0b3397b",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
@@ -340,7 +340,7 @@
       "sha256": "5c198be0c7332a7f111ed3de9e1be44bb55a5a05ace9df99cf59662107222994",
       "origin": "fix14-21g baseline restore + Round 5 BO/fence rebase (2026-12-20)",
       "class": "A",
-      "status": "untracked",
+      "status": "committed",
       "check": "debian",
       "debian_path": "tooling/k27/kext/ARMPlatformStandIn.json",
       "previous_sha256": "d54995f5822c0c41a4b948ee45ad249bae86658e16d6d8d0ef089dd64af92844"
@@ -370,7 +370,7 @@
     {
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
-      "path": "package/NativeUfs/NativeUfs.cpp",
+      "path": "drivers/NativeUfs/NativeUfs.cpp",
       "sha256": "b47e038317a6e4398bdcedd4951003fcee57450d66d2816c63382fcb757e9c4e",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
@@ -676,11 +676,11 @@
     {
       "id": "script.mkbootimg.py",
       "category": "scripts",
-      "path": "tools/mkbootimg.py",
+      "path": "tooling/bootimg/mkbootimg.py",
       "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
       "origin": "Debian tools/ (outside checkout); origin not yet traced",
       "class": "A",
-      "status": "untracked",
+      "status": "committed",
       "check": "debian",
       "debian_path": "~/piano-macos-build/tools/mkbootimg.py"
     },
@@ -897,7 +897,7 @@
     {
       "id": "test.kernel.test_submit.cpp",
       "category": "test",
-      "path": "package/PianoA830/adreno830/tests/test_submit.cpp",
+      "path": "drivers/PianoA830/adreno830/tests/test_submit.cpp",
       "sha256": "67b16fe932dfae1f6952f9fde2fd8e549aeac4d5d7478e5510fd3f0e255ec2df",
       "previous_sha256": "450ce1b2055cfa80907153339b945355fb6ebed2f7de318a8ddab00785e0e7d5",
       "origin": "Final clean build: burst-pool slot-fill contract + History-constant eviction (test-only). Owner: metal-cpu-tester.",
@@ -910,7 +910,7 @@
     {
       "id": "test.kernel.test_vm.cpp",
       "category": "test",
-      "path": "package/PianoA830/adreno830/tests/test_vm.cpp",
+      "path": "drivers/PianoA830/adreno830/tests/test_vm.cpp",
       "sha256": "328c408af3753c8b8ce72fbd0c1c2956116da4ebede848e0cc8cc8dfee2f589c",
       "previous_sha256": "328c408af3753c8b8ce72fbd0c1c2956116da4ebede848e0cc8cc8dfee2f589c",
       "origin": "Round 3 (2026-12-20, Debian); Round 2 sha 328c408af3753c8b -> Round 3 sha 328c408af3753c8b. Unchanged in Round 3. Pre-Round-3 backup: ~/bo-lifetime-validation/round3-backup/. Owner: metal-cpu-tester.",
@@ -922,7 +922,7 @@
     {
       "id": "test.kernel.test_userclient.cpp",
       "category": "test",
-      "path": "package/PianoA830/adreno830/tests/test_userclient.cpp",
+      "path": "drivers/PianoA830/adreno830/tests/test_userclient.cpp",
       "sha256": "6ae89ec74785f2e16db9234fa794e5d0886dcdff3280b4c4feccadfbc82065e3",
       "previous_sha256": "fcba45f1a5beaf347e94fa461154b922b2578be8975762f1e2cf07d0d15bd1ad",
       "origin": "fix14-21g restore (metal-phase2). Owner: Lead.",
@@ -934,7 +934,7 @@
     {
       "id": "test.kernel.run-host-tests.py",
       "category": "test",
-      "path": "package/PianoA830/adreno830/tests/run-host-tests.py",
+      "path": "drivers/PianoA830/adreno830/tests/run-host-tests.py",
       "sha256": "18232a774ed91cb1e0ea92d834de89ec775fede7f33edac3af641f6848f431d0",
       "previous_sha256": "4de83ed9c5ca5bef8f10621e361e368910ad3854ef31baf074cc22a4258667fc",
       "origin": "fix14-21g restore (metal-phase2). Owner: Lead.",
@@ -1100,7 +1100,7 @@
     {
       "id": "header.kernel.NativeAdrenoFenceSeq.h",
       "category": "header",
-      "path": "package/PianoA830/adreno830/NativeAdrenoFenceSeq.h",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoFenceSeq.h",
       "sha256": "641bf0da192a2b7fdf9f4aae0c99cc960a27993a95f1fdf5b8daada24ba6db06",
       "previous_sha256": null,
       "origin": "NEW in Round 2/3 working tree (no HEAD version). Owner: Lead (locked headers). Recovery: git HEAD baseline + Debian working tree; F1 headers also archived in docs/handoff/bo-lifetime-fix14-21g/locked-headers/.",
@@ -1112,7 +1112,7 @@
     {
       "id": "header.kernel.NativeAdrenoRing.h",
       "category": "header",
-      "path": "package/PianoA830/adreno830/NativeAdrenoRing.h",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoRing.h",
       "sha256": "c939fea90bde9645d152d1a96b3126eec923be7a6d9f31fd12e3aba7e1cddf2e",
       "previous_sha256": "1c5f2bf341a27323151b0f50290e51fed9d9db497e9a85095f98a55f0db4464a",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
@@ -1124,7 +1124,7 @@
     {
       "id": "header.kernel.NativeAdrenoMemory.h",
       "category": "header",
-      "path": "package/PianoA830/adreno830/NativeAdrenoMemory.h",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoMemory.h",
       "sha256": "763e6e2b3bef68a7cb193a77f73691cfd1a1dda752eed8d4772728f686d3ca23",
       "previous_sha256": "b86754ee31556d1c3f6296f26508942f8495e3d24bd9abff23670a5c50f4a689",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
@@ -1136,7 +1136,7 @@
     {
       "id": "header.kernel.NativeAdrenoSubmit.h",
       "category": "header",
-      "path": "package/PianoA830/adreno830/NativeAdrenoSubmit.h",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoSubmit.h",
       "sha256": "9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8",
       "previous_sha256": "af24d2ec597b31809df4c80c311b271c6bdae0dc553cab63418d1f68470ade4a",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
@@ -1148,7 +1148,7 @@
     {
       "id": "header.kernel.NativeAdrenoVm.h",
       "category": "header",
-      "path": "package/PianoA830/adreno830/NativeAdrenoVm.h",
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.h",
       "sha256": "ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09",
       "previous_sha256": "9950799a89cf1153a970f6ece9e0bd37586597e4e984d0e9aa619fb1f255734d",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",

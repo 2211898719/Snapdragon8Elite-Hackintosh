@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
-#include "../../../package/NativeGopDisplay/GopShot.h"
+#include "../../../drivers/NativeGopDisplay/GopShot.h"
 
 typedef enum {
     GOP_SHOT_LAYOUT_AUTO,

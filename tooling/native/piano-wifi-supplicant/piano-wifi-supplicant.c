@@ -36,8 +36,8 @@
 #include <syslog.h>
 #include <unistd.h>
 
-#include "../../../package/PianoWifi/PianoWifiNet.h"
-#include "../../../package/PianoWifi/WifiProfile.h"
+#include "../../../drivers/PianoWifi/PianoWifiNet.h"
+#include "../../../drivers/PianoWifi/WifiProfile.h"
 
 #define DEFAULT_PROFILE PIANO_WIFI_PROFILE_PATH
 

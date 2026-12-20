@@ -127,6 +127,23 @@ def check_clean_tree(tree_root: Path) -> list[str]:
             if req_cpp not in stxt:
                 errors.append(f"build-native-standin.sh missing {req_cpp}")
 
+
+    # 3e. No personal $HOME/piano-macos-build defaults in metal-v2/build-bundle-f1-a830-debian.sh
+    bb = tree_root / "metal-v2/build-bundle-f1-a830-debian.sh"
+    if bb.is_file() and "$HOME/piano-macos-build" in bb.read_text(errors="replace"):
+        errors.append("metal-v2/build-bundle-f1-a830-debian.sh still defaults to $HOME/piano-macos-build")
+
+    # 3f. No stale ../../../package/ includes in tooling/
+    for sf in sorted((tree_root / "tooling").rglob("*")):
+        if sf.is_file() and sf.suffix in (".c", ".h", ".cpp", ".mm", ".sh", ".py", "") and "../../../package/" in sf.read_text(errors="replace"):
+            errors.append(f"STALE ../../../package/ include: {sf.relative_to(tree_root).as_posix()}")
+
+    # 3g. No broken relative links to docs/drivers/ in drivers/*/README.md
+    for rm in sorted((tree_root / "drivers").rglob("README.md")):
+        if "docs/drivers/" in rm.read_text(errors="replace") and "](" in rm.read_text(errors="replace"):
+            if re.search(r"\]\([^)]*docs/drivers/", rm.read_text(errors="replace")):
+                errors.append(f"BROKEN docs/drivers/ link in {rm.relative_to(tree_root).as_posix()}")
+
     # 4. Forbidden binaries, >2 MiB files, and leaks across the entire clean export
     for path in sorted(tree_root.rglob("*")):
         if not path.is_file():

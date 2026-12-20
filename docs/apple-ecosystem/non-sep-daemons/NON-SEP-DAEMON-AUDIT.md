@@ -109,7 +109,7 @@ Full desktop telemetry captured in `D:\piano-macos\local\telemetry\v13.20-erhai-
 
 ### 7.1 What Passed on Live `r4` Desktop (`WindowServer`/`Finder`/`Dock`/`homed`/`ctkd`/`secd`/`cloudd`)
 - **Software P-256 & Keychain Persistence** (`r4_nonsep_octagon_v2.log:344-345`): `sw_ephem` (`create/copyPub/sign(bytes=71)/verify: PASS`) and `sw_perm_keychain` (`create/copyPub/sign(bytes=71)/verify/secItemCopyMatching: PASS`) both succeeded in interactive UID 501 session, backed by `AksOpenedUserSecd=1` (`com4_postboot.log:3398`).
-- **SoftwareAES UID1, `DRID v2` & `'NVV3'` NVRAM** (`r4_iservices_v2.log:5-48`): `NativeAESSoftwareKeysOnly=Yes`, `machdep.piano_fairplay_diag` (`fp_0x899=1 fp_0x89c=2 fp_0x89d=0 fp_total=3 nonce_0x8a4=10`), `AppleKeyStore KeyOperationsAvailable=Yes`, `AksOpenedEco=21`, `machdep.piano_aks_auth=1`, `/product/udid-version=2`, `IOPlatformSerialNumber=<YOUR_SERIAL>`, `MLB=<YOUR_MLB>`, `ROM=%8e%c7%df%b98Q` all passed (`Summary: failures=0 warnings=1`).
+- **SoftwareAES UID1, `DRID v2` & `'NVV3'` NVRAM** (`r4_iservices_v2.log:5-48`): `NativeAESSoftwareKeysOnly=Yes`, `machdep.piano_fairplay_diag` (`fp_0x899=1 fp_0x89c=2 fp_0x89d=0 fp_total=3 nonce_0x8a4=10`), `AppleKeyStore KeyOperationsAvailable=Yes`, `AksOpenedEco=21`, `machdep.piano_aks_auth=1`, `/product/udid-version=2`, `IOPlatformSerialNumber=<YOUR_SERIAL>`, `MLB=<YOUR_MLB>`, `ROM=<YOUR_WIFI_MAC_BYTES>` all passed (`Summary: failures=0 warnings=1`).
 
 ### 7.2 Root Cause of `AKSError=-536870201` (`0xe00002c7` = `kAksUnsupported`) & `AksOpenedSeToken=0`
 1. **macOS 27.3 routes `<sepk:*>` `SecKeyCreateRandomKey` through `ctkd`, NOT a standalone `"com.apple.setoken"` client**:
