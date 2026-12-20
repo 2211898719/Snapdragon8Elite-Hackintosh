@@ -65,7 +65,7 @@
 
 ## 3. 步骤二：生成本机身份
 
-每台设备必须生成自己的身份，不能复制别人的：
+每台设备必须生成自己的身份，不能复制别人的（查看 [`tools/gen-identity.py`](../../tools/gen-identity.py) · [直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）：
 
 ```bash
 python3 tools/gen-identity.py
@@ -183,9 +183,8 @@ python3 install-volatile.py
    （只支持 120 Hz）；
 5. 对每个变体运行 `verify-ram-images.py`，生成 `manifest.json`。
 
-就绪情况：构建脚本（FD / KC / trustcache / RAM 镜像）已可用；
-`gen-identity.py` 方法已定、脚本待移植；IPSW → 输入 seed 脚本
-与容器化环境仍在 TASK-REPRO-001 中进行。
+就绪情况：构建脚本（FD / KC / trustcache / RAM 镜像）与 `doctor.sh`、`gen-identity.py`、`install-volatile.py` 已实现；
+IPSW → 输入 seed 脚本与容器化环境仍在 TASK-REPRO-001 中进行。
 
 ## 5. 步骤四：路径 A——零写入临时 RAM 启动
 
@@ -243,8 +242,8 @@ python3 install-volatile.py
 | 24 GB 纯内存临时模式（`data-persist=0`） | ✅ 已验证（2026-11-12） |
 | 12 / 16 GB 窗口变体 | ⏳ 待实机验证 |
 | 256 / 512 GB 容量 | ⏳ 待验证 |
-| `install-volatile.py` | ⏳ 方法已定，脚本待实现 |
-| `gen-identity.py` | ⏳ 方法已定，脚本待移植 |
+| `install-volatile.py` | ✅ 已实现（离线单测通过，待 12/16 GB 真机验证） |
+| `gen-identity.py` | ✅ 已实现（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)，离线单测通过） |
 | IPSW → 输入 seed 脚本 | ⏳ TASK-REPRO-001 缺口 |
 | 持久化（路径 B/C） | ⏳ 方案已定，脚本未发布 |
 | NativeUfs v9 源码 / 工具包恢复 | ⏳ TASK-REPRO-001 缺口 |

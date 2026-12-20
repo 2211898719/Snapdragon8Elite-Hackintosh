@@ -88,10 +88,10 @@ On fix13 the GPU Metal score was 12,022 with all 11 subtests passing. The highes
 
 Full steps are in the **[Installation guide](docs/zh-CN/install.md)**. Roughly:
 
-1. Run `tools/doctor.sh` to check the environment and input hashes.
+1. Run [`tools/doctor.sh`](tools/doctor.sh) to check the environment and input hashes.
 2. Extract Apple / Qualcomm files yourself from a macOS IPSW you download and from your own device's stock partitions (this repository does not distribute them).
-3. Generate a unique identity for this machine with `tools/gen-identity.py` (serial number, MAC prefix and platform UUID).
-4. Run `python3 tools/install-volatile.py`: auto-detects 12 / 16 / 24 GB RAM, verifies SHA-256, and prints the exact `fastboot boot` command.
+3. Generate a unique identity for this machine with [`tools/gen-identity.py`](tools/gen-identity.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)) (serial number, MAC prefix and platform UUID).
+4. Run [`tools/install-volatile.py`](tools/install-volatile.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)): auto-detects 12 / 16 / 24 GB RAM, verifies SHA-256, and prints the exact `fastboot boot` command.
 5. Test first with `fastboot boot` (RAM boot, no UFS writes).
 
 `build.sh`, `verify.sh` and the containerized build are in progress — see [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md).
@@ -103,7 +103,7 @@ Full steps are in the **[Installation guide](docs/zh-CN/install.md)**. Roughly:
 
 | Path | Contents |
 | --- | --- |
-| [`tools/`](tools/) | Build and verification tools: `doctor.sh`, `gen-identity.py`, `install-volatile.py`, `repro-check.py` ready; `build.sh` / `verify.sh` in progress |
+| [`tools/`](tools/) | Build and verification tools: [`doctor.sh`](tools/doctor.sh), [`gen-identity.py`](tools/gen-identity.py) ([Direct download](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)), [`install-volatile.py`](tools/install-volatile.py), [`repro-check.py`](tools/repro-check.py) ready; `build.sh` / `verify.sh` in progress |
 | [`docs/`](docs/) | Documentation: installation guide, benchmarks, reproducible-build plan and evidence |
 | [`config/`](config/) | Per-machine config template (`machine.env.example`) |
 | [`reviews/`](reviews/) | Review records |

@@ -88,10 +88,10 @@ fix13 上 GPU Metal 为 12,022，11 个子测试全部通过。转译路径的�
 
 完整步骤见 **[安装教程](docs/zh-CN/install.md)**。大致流程如下：
 
-1. 先跑 `tools/doctor.sh` 检查环境和输入哈希。
+1. 先跑 [`tools/doctor.sh`](tools/doctor.sh) 检查环境和输入哈希。
 2. 从你自己下载的 macOS IPSW 和设备原厂分区提取 Apple / 高通文件（本仓库不分发这些文件）。
-3. 用 `tools/gen-identity.py` 为本机生成独立的序列号、MAC 前缀和平台 UUID。
-4. 用 `python3 tools/install-volatile.py`：自动检测 12 / 16 / 24 GB 内存、校验 SHA-256 并打印确切的 `fastboot boot` 命令。
+3. 用 [`tools/gen-identity.py`](tools/gen-identity.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）为本机生成独立的序列号、MAC 前缀和平台 UUID。
+4. 用 [`tools/install-volatile.py`](tools/install-volatile.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/install-volatile.py)）：自动检测 12 / 16 / 24 GB 内存、校验 SHA-256 并打印确切的 `fastboot boot` 命令。
 5. 先用 `fastboot boot` 以 RAM 启动测试，不写入 UFS。
 
 `build.sh`、`verify.sh` 与容器化构建仍在进行中，见 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
@@ -103,7 +103,7 @@ fix13 上 GPU Metal 为 12,022，11 个子测试全部通过。转译路径的�
 
 | 路径 | 内容 |
 | --- | --- |
-| [`tools/`](tools/) | 构建与校验工具：`doctor.sh`、`gen-identity.py`、`install-volatile.py`、`repro-check.py` 已就绪；`build.sh` / `verify.sh` 正在准备中 |
+| [`tools/`](tools/) | 构建与校验工具：[`doctor.sh`](tools/doctor.sh)、[`gen-identity.py`](tools/gen-identity.py)（[直接下载](https://github.com/mccding/Snapdragon8Elite-Hackintosh/raw/main/tools/gen-identity.py)）、[`install-volatile.py`](tools/install-volatile.py)、[`repro-check.py`](tools/repro-check.py) 已就绪；`build.sh` / `verify.sh` 正在准备中 |
 | [`docs/`](docs/) | 文档：安装教程、跑分、可复现构建计划与证据 |
 | [`config/`](config/) | 每机配置模板（`machine.env.example`） |
 | [`reviews/`](reviews/) | 审查记录 |
