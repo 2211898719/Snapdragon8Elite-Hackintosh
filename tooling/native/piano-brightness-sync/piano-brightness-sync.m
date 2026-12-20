@@ -35,7 +35,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include "../../../package/include/PianoBootArgs.h"
+#include "../../../drivers/include/PianoBootArgs.h"
 #include "SyncPolicy.h"
 
 @protocol PianoDisplayServicesClient

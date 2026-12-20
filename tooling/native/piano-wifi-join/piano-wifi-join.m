@@ -32,7 +32,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "../../../package/PianoWifi/WifiProfile.h"
+#include "../../../drivers/PianoWifi/WifiProfile.h"
 
 static void timeline(const char *format, ...)
 {

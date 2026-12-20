@@ -143,7 +143,7 @@ role = "origin of pianoPkg's MemoryMapLib; reference"
 # el1/native-variant at `local` (the same content but its four VM-host scripts, patches/k27-tree/README.md).
 git = "https://github.com/Droid-VM/macOS-DroidVM.git"
 commit = "abcbc18f4791b9cd4a3b2a52c92ef8382435376d"
-patches = "patches/k27-tree"
+patches = "k27/patches/k27-tree"
 tree = "544f9468b660aabbc73ee24638adabd14c274671"
 local = "11ac316b789d81fc9f734e15645456f536c05141"
 role = "the k27 tree: build scripts, KC builder, overlays and the baseline kernel series patches/xnu-12377 0001-0054"

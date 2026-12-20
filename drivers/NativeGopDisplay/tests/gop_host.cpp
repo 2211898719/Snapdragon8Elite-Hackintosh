@@ -39,8 +39,8 @@
 #include "GopFence.h"
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
-#include "../PianoDpu/PianoDpuFlipClient.h"           // pianoPrepareSurface: how the copy's kept maps prepare a surface
-#include "../../PianoDpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
+#include "../../PianoDpu/PianoDpuFlipClient.h"           // pianoPrepareSurface: how the copy's kept maps prepare a surface
+#include "../../../PianoDpu/tests/prepare_model.h"       // XNU's read-only prepare rule, modelled
 
 using namespace gopcompose;
 static int failures, checks;

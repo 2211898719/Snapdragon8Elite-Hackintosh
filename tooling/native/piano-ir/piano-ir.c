@@ -10,7 +10,7 @@
 //   piano-ir blink [SECONDS]                        500 ms of carrier, 500 ms dark, for SECONDS (default 5): the camera check
 // Exit status 0 when every send went out, 1 when one failed, 2 on a usage error or no PianoIR service.
 // Build on the Mac (arm64, ad-hoc signed by the linker):
-//   cc -O2 -Wall -Wextra -I package/PianoIR -o piano-ir piano-ir.c -framework IOKit -framework CoreFoundation
+//   cc -O2 -Wall -Wextra -I drivers/PianoIR -o piano-ir piano-ir.c -framework IOKit -framework CoreFoundation
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <errno.h>

@@ -20,7 +20,7 @@ for t in geometry walk; do
   "$T/test_uva47_${t}_san" > /dev/null
   echo "test-uva47-$t: ASan/UBSan pass"
 done
-PATCHES=("$D"/patches/k27/0075-*.patch)
+PATCHES=("$D"/k27/patches/k27/0075-*.patch)
 python3 "$D/tooling/k27/check-policy-header.py" osfmk/arm/pmap/pmap_uva47_policy.h "$S/pmap_uva47_policy.h" "${PATCHES[@]}"
 python3 - "${PATCHES[0]}" <<'EOF'
 import sys

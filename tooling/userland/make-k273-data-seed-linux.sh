@@ -5,13 +5,13 @@ set -euo pipefail
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 
 P="${PIANO_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
-R="${PIANO_RESEARCH_ROOT:-$HOME/piano-macos-build/unixnu-research}"
+R="${UNIXNU_RESEARCH:-$P/unixnu-research}"
 
 OS_DMG=${1:-$P/out/inputs/k273/26C5035r/141-22233-021.dmg}
 OUT_SEED=${2:-$P/out/inputs/k273/root/scratch-data.img}
 SIZE_MIB=${3:-12288}
 VOLUME_UUID=${VOLUME_UUID:-8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6}
-PACKER=${PACKER:-$R/k27-tree/sources/UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py}
+PACKER=${PACKER:-$R/DarwinBoot/Test/packed_ramdisk.py}
 APFS_VOLUMES=${APFS_VOLUMES:-$R/k27-tree/scripts/apfs-volumes.py}
 
 [ -f "$OS_DMG" ] || { echo "missing OS_DMG: $OS_DMG" >&2; exit 1; }

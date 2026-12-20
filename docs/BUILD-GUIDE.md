@@ -6,8 +6,10 @@ environment, exact upstream pins, user-supplied proprietary inputs,
 the 8-step pipeline, and the pitfalls that stop builds.
 
 > [!IMPORTANT]
-> Builds run only on a Linux aarch64 build host (Debian Linux).
-> Never build on the tablet, never `fastboot flash` during testing
+> The cross-build components use a Debian aarch64 host. Preparing the
+> complete XNU, SystemOS, and userspace inputs still has external prerequisites.
+> The current clean-clone instructions do not establish an end-to-end Linux build.
+> For device testing, never `fastboot flash` during testing
 > — use `fastboot boot` RAM images. Never commit Apple / Qualcomm
 > binaries, firmware blobs, seeds, or personal identity files.
 
@@ -64,20 +66,24 @@ These are never distributed in this repository:
 GPU firmware staging (both ROMs supported):
 
 ```bash
-python3 tooling/k27/stage-piano-gpu-firmware.py --auto-pins --profile os4.0.5
+python3 tooling/k27/stage-piano-gpu-firmware.py --source "$PIANO_GPU_FW"
 ```
 
-`--auto-pins` generates a matched `Pins.h` + `Firmware.c` from the
-extracted blobs. Stale pins from another ROM are the classic cause
+The default command verifies the bundled OS3 pin manifest. For a different
+ROM, pass `--auto-pins --profile <rom> --pins-file <verified-manifest>`.
+Set `PIANO_GPU_FW_PROFILE` and `PIANO_GPU_PINS_FILE` to the same profile and
+manifest for the kext build. Stale pins from another ROM are the classic cause
 of `FW bad` boots — see
 [`docs/zh-CN/troubleshooting.md`](zh-CN/troubleshooting.md) §1.
 
 ## 4. End-to-End Build Pipeline (8 steps)
 
-1. **Fetch pins** — clone every §2 upstream at its exact commit;
-   fetch the `Sm8750Platform` kit at `feaa135d…`.
-2. **k27 + XNU** — build the k27 kernel from `k27/` patches on
-   top of XNU `xnu-12377.121.6`.
+1. **Fetch pins** — from the repository root, run `python3 scripts/fetch-pins.py`.
+   The subsequent stages use the same `UNIXNU_RESEARCH` directory.
+2. **k27 + XNU** — prepare the k27 kernel and recipes from the pinned
+   sources. `tooling/ci/k27-kernel.sh` requires a macOS build host for its
+   current firehose/bootstrap path. The Debian replacements and their SDK,
+   linker, and compilation-recipe inputs need to be supplied separately.
 3. **UEFI FD** — `tooling/firmware/build-fd.sh` (Mu-Silicium + piano-uefi
    + DarwinBoot + BootShim).
 4. **Drivers** — `tooling/k27/build-native-kext.py` + `tooling/k27/build-native-*.sh`
@@ -87,19 +93,23 @@ of `FW bad` boots — see
    apply `metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch`, then run
    `metal-v2/build-bundle-f1-a830-debian.sh` (`darwin-a830-{cc,cxx,ld}`, `sign_macho_4k.py`).
 6. **Trustcache & Data Seed** — stage the bundle + userland via `tooling/userland/stage.py`
-   and build/stage Data Seed via `tooling/userland/make-k273-data-seed-linux.sh`.
+   and build/stage an independent Data seed via `tooling/userland/make-k273-data-seed-linux.sh`.
+   The F1 builder emits a bundle and CDHash. The legacy image entry point still
+   builds the translation bundle by default. An F1 integration must explicitly
+   supply and verify its staged Data seed and matching trustcache.
 7. **KC link** — `tooling/kc/build-kc-k27.sh`, linking strictly in
    `configs/k27-native-kexts.txt` order (`NativeUfs` before `NativeRamBlock`).
 8. **120 Hz RAM image + gates** — pack via `tooling/bootimg/build-ram-images.py`
    (uses `tooling/bootimg/mkbootimg.py`), then run all mandatory gates:
 
 ```bash
-python3 tools/check-kc-gates.py          # 5 KC/image binary hard gates
-python3 tools/repro-check.py             # inventory consistency
-python3 tools/check-oss-buildability.py  # clean git-archive export & leak check
+python3 tools/check-oss-buildability.py --ref HEAD
+python3 tools/check-kc-gates.py --image "$RAM_IMAGE" --firmware-dir "$GPU_FW_DIR" \
+  --expect-bundle-cdhash "$BUNDLE_CDHASH" --kc-log "$KC_LOG" --check-git-clean "$PWD"
+python3 tools/repro-check.py --inventory "$RELEASE_INPUT_INVENTORY" --skip-debian
 ```
 
-Only after both pass may the image be booted on a device.
+The structural and privacy checks do not certify the build. Complete the artifact gates and verify the manifest before a device test.
 
 ## 5. AI Agent Pitfalls & Quick Checklist
 

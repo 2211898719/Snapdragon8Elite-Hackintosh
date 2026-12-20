@@ -9,7 +9,7 @@
 #   links: Platforms/Xiaomi/pianoPkg, Resources/Configs/piano.toml, Binaries/piano, Resources/MuPatches/piano-mu-basecore.patch
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
-R=${UNIXNU_RESEARCH:-$HOME/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research}
+R=${UNIXNU_RESEARCH:-$D/unixnu-research}
 pin() {
   python3 - "$D/configs/unixnu.lock" "$1" "$2" <<'PY'
 import sys
@@ -33,7 +33,7 @@ if [ ! -d "$M/.git" ]; then
   git -C "$M" fetch -q --depth 1 origin "$commit"
   git -C "$M" checkout -q FETCH_HEAD
 fi
-git -C "$M" submodule update -q --init --depth 1 -- Common/Mu Common/Mu_OEM_Sample Silicium-ACPI Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+git -C "$M" submodule update -q --init --depth 1 -- Mu_Basecore Common/Mu Common/Mu_OEM_Sample Silicium-ACPI Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
 B=$M/Binaries
 if [ ! -d "$B/.git" ]; then
   url=$(pin Device-Binaries git)

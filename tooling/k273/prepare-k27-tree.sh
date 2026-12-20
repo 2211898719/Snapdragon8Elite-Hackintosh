@@ -29,7 +29,11 @@ if [ "$WC" != 1 ] && { [ -f "$T/$WC_HEADER" ] || { [ ! -d "$T" ] && [ -f "$SRC/$
 fi
 if [ ! -d "$T" ]; then
   mkdir -p "$(dirname "$T")"
-  cp -c -R "$SRC" "$T"
+  if [ "$(uname -s)" = Linux ]; then
+    cp -a --reflink=auto -- "$SRC" "$T"
+  else
+    cp -c -R "$SRC" "$T"
+  fi
 fi
 # The tree's links to its sibling checkouts (sources/UniXNU -> ../../UniXNU: DarwinBoot's packed_ramdisk, ...) are relative: in
 # the clone they would point next to the clone. Point them where the original's resolve.

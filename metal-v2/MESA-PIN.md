@@ -1,49 +1,25 @@
-# Mesa upstream pin (F1 bundle)
+# Mesa pin for the F1 bundle
 
-`build-bundle-f1-a830-debian.sh` does **not** vendor Mesa. It links the
-freedreno/ir3/nir/compiler archives from a Mesa checkout the build host
-provides.
+F1 builds the IR3 and NIR compiler archives for the Native Metal V2 bundle. The
+pinned Mesa version is 26.2.0-devel at commit
+85fda3b36405bcaea8bffc64aa4f2651dc90770d on freedesktop.org.
 
-| Item | Value |
-|---|---|
-| Upstream | https://gitlab.freedesktop.org/mesa/mesa (freedesktop.org) |
-| Baseline | **26.3.0-devel** (2026-12-05, post-26.2.0 snapshot; `docs/relnotes/26.2.0.rst` present) |
-| Source location | `$MESA_SRC` (default: `<metal-v2>/mesa` next to the script) |
-| Build location | `$MESA_BLD` (default: `<metal-v2>/build-mesa-arm64e`) |
-| Cross template | `meson-cross-darwin-arm64e.ini.in` (in this directory) |
-| Meson subprojects | `libxml2-2.11.6`, `libarchive-3.7.2`, `lua-5.4.6` (wrap subprojects; fetch via `meson wrap install` / `--wrap-mode=forcefallback` as needed) |
-| Required archives | `libfreedreno_ir3.a`, `libir3encode.a`, `libir3decode.a`, `libisaspec.a`, `libfreedreno_common.a`, `libnir.a`, `libcompiler.a`, `libmesa_util.a` (see `MESA_ARCHIVES` in the build script) |
+    git init metal-v2/mesa
+    git -C metal-v2/mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+    git -C metal-v2/mesa fetch --depth 1 origin 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+    git -C metal-v2/mesa checkout --detach FETCH_HEAD
+    git -C metal-v2/mesa apply "$PWD/metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch"
 
-## Committed Unified Patch (Self-Verified Against Upstream `85fda3b36405`)
+The patch enables standalone freedreno compiler tools and carries the Gen8 IR3
+changes and Darwin utility fixes used by F1. The Darwin Turnip Vulkan backend and
+Metal WSI are outside this profile. The legacy translation bundle needs its own
+complete source and ABI pin before it can be built from a fresh clone.
 
-All 23 Mesa modifications required by `build-bundle-f1-a830-debian.sh` — including:
-- `meson.options` & `meson.build` (`-Dfreedreno-kmds=darwin`, `tu-darwin-abi-dir`)
-- `src/freedreno/ir3/ir3_delay.c` (`compiler->gen >= 8` Gen8 errata guard)
-- `src/freedreno/ir3/{ir3.c,ir3_compiler.c,ir3_legalize.c,ir3_shader.c,ir3_disk_cache.c,meson.build}`
-- `src/freedreno/fdl/fd6_view.cc` & `src/freedreno/common/freedreno_devices.py`
-- `src/freedreno/vulkan/*`, `src/util/{cache_ops_aarch64.c,os_misc.c}`, `src/vulkan/wsi/wsi_common_metal_layer.m`
+On the Debian build host, set MACOS_SDK to the supplied SDK path, LLVM_BIN to
+the tool directory and DARWIN_LLD to the absolute path of ld64.lld-24. Start with
+an empty MESA_BLD directory. The bundle builder verifies the thin arm64e subtype
+and LC_DYLD_CHAINED_FIXUPS before signing and again before packaging.
 
-are committed in full as a single `git apply`-verified MIT patch:
-
-```bash
-git clone https://gitlab.freedesktop.org/mesa/mesa.git metal-v2/mesa
-git -C metal-v2/mesa checkout 85fda3b36405bcaea8bffc64aa4f2651dc90770d
-git -C metal-v2/mesa apply "$(pwd)/metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch"
-```
-
-Do not commit `metal-v2/mesa/` itself (it is a third-party build input, ignored by `.gitignore`).
-
-## Cross-compiler wiring
-
-`build-bundle-f1-a830-debian.sh` renders `meson-cross-darwin-arm64e.ini.in`
-into `build-mesa-cross.ini` with `@CC@` / `@CXX@` / `@SDK@` set from:
-
-- `metal-v2/bin/darwin-a830-cc` — wraps `clang`
-- `metal-v2/bin/darwin-a830-cxx` — wraps `clang++`
-- `metal-v2/bin/darwin-a830-ld` — wraps `ld64.lld` (`${DARWIN_LLD:-ld64.lld-24}`)
-
-Both add `-target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK"` (and
-`-nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1"` for C++), plus
-`-B"$LLVM_BIN" -fuse-ld=lld` on link invocations. `MACOS_SDK` and
-`LLVM_BIN` are environment parameters with defaults
-(`/opt/unixnu-linux/sdks/MacOSX26.1.sdk`, `/opt/unixnu-linux/llvm/bin`).
+The Meson build needs version 1.4.0 or newer. Optional freedreno tools may use
+libxml2, libarchive, or Lua from the pinned Mesa wrap files. The 11 archives
+explicitly named in the F1 builder are the F1 build targets.

@@ -17,7 +17,7 @@
 #include "HidDescriptors.h"
 #include "CoverPower.h"
 #include "HallSim.h"
-#include "../PianoBacklight/PianoBacklightClient.h"
+#include "../../PianoBacklight/PianoBacklightClient.h"
 #include <cstdio>
 #include <cstring>
 #include <map>

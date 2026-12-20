@@ -17,4 +17,4 @@ S=$D/tooling/k27/piano-halt
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=thread -I "$S" \
   "$S/test_piano_halt_policy.c" -o "$T/test_piano_halt_policy_tsan" -lpthread
 "$T/test_piano_halt_policy_tsan"
-python3 "$D/tooling/k27/check-policy-header.py" osfmk/arm64/piano_halt_policy.h "$S/piano_halt_policy.h" "$D"/patches/k27/0069-*.patch
+python3 "$D/tooling/k27/check-policy-header.py" osfmk/arm64/piano_halt_policy.h "$S/piano_halt_policy.h" "$D"/k27/patches/k27/0069-*.patch

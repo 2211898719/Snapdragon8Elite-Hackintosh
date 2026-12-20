@@ -449,3 +449,10 @@ IPSW→input-seed extraction script.
 4. **Base seed byte-reproduction impossible (LOW, by design).**
    APFS metadata churn; only functional reproduction is possible.
    Documented in `data-store.md` §9.1.
+
+
+### 公共构建审计改动
+
+`inventory.json` 的 `oss_audit_source_changes` 记录从公开基线重新整理的构建和验证输入。
+每个条目包含旧 SHA-256、新 SHA-256、来源提交、类别 A 及状态。可执行位由 Git 记录。
+Linux 全链路和设备验证仍须使用相应构建产物的独立清单。

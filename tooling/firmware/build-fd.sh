@@ -10,7 +10,7 @@
 #   tooling/firmware/build-fd.sh          JOBS (default 10); the log is out/fd/build-A-bundled.log
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd); cd "$D"
-R=${UNIXNU_RESEARCH:-$HOME/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research}
+R=${UNIXNU_RESEARCH:-$D/unixnu-research}
 M=$R/Mu-Silicium-piano
 B=$M/Build/pianoPkg/DEBUG_CLANGPDB
 FD_FILE=out/fd/piano-uefi-A-bundled.fd

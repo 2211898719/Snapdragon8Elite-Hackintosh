@@ -23,7 +23,9 @@ BUNDLE_ID="${BUNDLE_ID:-org.unixnu.NativeAdrenoMetalV2}"
 CC="${CC:-$STAGE_ROOT/bin/darwin-a830-cc}"
 CXX="${CXX:-$STAGE_ROOT/bin/darwin-a830-cxx}"
 SIGN="${SIGN:-$(cd "$STAGE_ROOT/.." && pwd)/tooling/k27/sign_macho_4k.py}"
-SDK="${SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
+SDK="${SDK:-${MACOS_SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}}"
+export MACOS_SDK="$SDK"
+export DARWIN_LD_WRAPPER="$STAGE_ROOT/bin/darwin-a830-ld"
 
 JOBS="${JOBS:-2}"
 if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [ "$JOBS" -lt 1 ]; then
@@ -92,6 +94,16 @@ missing_fatal=()
 [ -n "$LLVM_AR" ] || missing_apt+=("llvm (for llvm-ar)")
 [ -n "$LLVM_NM" ] || missing_apt+=("llvm (for llvm-nm)")
 command -v meson >/dev/null 2>&1 || missing_apt+=("meson")
+command -v git >/dev/null || missing_apt+=("git")
+if command -v meson >/dev/null 2>&1 && ! python3 - "$(meson --version)" <<'MESON_VERSION'
+import re
+import sys
+version = re.match(r'(\d+)\.(\d+)', sys.argv[1])
+raise SystemExit(0 if version and tuple(map(int, version.groups())) >= (1, 4) else 1)
+MESON_VERSION
+then
+  missing_fatal+=("Mesa requires Meson >= 1.4.0")
+fi
 command -v ninja >/dev/null 2>&1 || missing_apt+=("ninja-build")
 command -v bison >/dev/null 2>&1 || missing_apt+=("bison")
 command -v flex >/dev/null 2>&1 || missing_apt+=("flex")
@@ -171,12 +183,15 @@ MESA_TARGETS=(
 )
 
 if [ "${SKIP_MESA:-0}" != "1" ]; then
+  MESA_PIN=85fda3b36405bcaea8bffc64aa4f2651dc90770d
+  MESA_PATCH="$STAGE_ROOT/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch"
   if [ ! -f "$MESA_SRC/src/meson.build" ]; then
-    echo "[ERR] Missing patched Mesa source tree at MESA_SRC=$MESA_SRC (stage via stage_f1_tree.py --apply-mesa-dir <stage>/mesa)." >&2
+    echo "[ERR] Missing patched Mesa source tree at MESA_SRC=$MESA_SRC (see metal-v2/MESA-PIN.md)." >&2
     exit 2
   fi
-  if ! grep -q "compiler->gen >= 8" "$MESA_SRC/src/freedreno/ir3/ir3_delay.c"; then
-    echo "[ERR] MESA_SRC=$MESA_SRC does not contain 0001-mesa-ir3-gen8-errata-85fda3b36405.patch." >&2
+  if [ "$(git -C "$MESA_SRC" rev-parse HEAD 2>/dev/null || true)" != "$MESA_PIN" ] ||
+     ! git -C "$MESA_SRC" apply --reverse --check "$MESA_PATCH"; then
+    echo "[ERR] Expected the exact pinned checkout plus the F1 Mesa patch. See metal-v2/MESA-PIN.md." >&2
     exit 2
   fi
 
@@ -194,6 +209,15 @@ PYEOF
   if [ "${MESA_CLEAN:-0}" = "1" ] && [ -d "$MESA_BLD" ]; then
     rm -rf "$MESA_BLD"
   fi
+  MESA_INPUT_ID=$( {
+    printf '%s\n' "$MESA_PIN" "$SDK" "$CC" "$CXX" "${DARWIN_LLD:-ld64.lld-24}"
+    sha256sum "$MESA_PATCH" "$MESA_CROSS_ACTIVE" "${BASH_SOURCE[0]}"
+  } | sha256sum | cut -d ' ' -f 1)
+  if [ -f "$MESA_BLD/build.ninja" ] &&
+     [ "$(cat "$MESA_BLD/.f1-inputs" 2>/dev/null || true)" != "$MESA_INPUT_ID" ]; then
+    echo "[ERR] Mesa inputs changed. Select a new MESA_BLD or set MESA_CLEAN=1." >&2
+    exit 2
+  fi
   if [ ! -f "$MESA_BLD/build.ninja" ]; then
     meson setup "$MESA_BLD" "$MESA_SRC" \
       --cross-file "$MESA_CROSS_ACTIVE" \
@@ -203,7 +227,7 @@ PYEOF
       -Dgallium-drivers= \
       -Dvulkan-drivers= \
       -Dtools=freedreno \
-      -Dfreedreno-kmds=darwin \
+      -Dfreedreno-kmds= \
       -Dglx=disabled \
       -Degl=disabled \
       -Dgles1=disabled \
@@ -217,11 +241,17 @@ PYEOF
       -Dzlib=disabled \
       -Dlibunwind=disabled \
       -Dvalgrind=disabled \
-      -Dbuild-tests=false
+      -Dbuild-tests=false \
+      --wrap-mode=nodownload
+    printf '%s\n' "$MESA_INPUT_ID" > "$MESA_BLD/.f1-inputs"
   fi
   ninja -C "$MESA_BLD" -j "$JOBS" "${MESA_TARGETS[@]}"
 else
-  echo "==> [0/7] Reusing prebuilt isolated Mesa archives in $MESA_BLD (SKIP_MESA=1)..."
+  if [ ! -s "$MESA_BLD/.f1-inputs" ]; then
+    echo "[ERR] SKIP_MESA=1 requires a Mesa directory produced by this builder." >&2
+    exit 2
+  fi
+  echo "==> [0/7] Reusing previously configured Mesa archives in $MESA_BLD (SKIP_MESA=1)..."
 fi
 
 for a in "${MESA_ARCHIVES[@]}"; do
@@ -252,7 +282,7 @@ if [ "${SKIP_RUST:-0}" != "1" ]; then
   cargo +nightly build \
     --manifest-path "$SRC/Cargo.toml" \
     -p native-metal-v2-ffi \
-    --release \
+    --release --locked \
     --target arm64e-apple-darwin \
     -Z build-std=std,panic_unwind \
     -j "$JOBS"
@@ -467,6 +497,8 @@ PAC_RETAIN_FLAGS=(
 "$CXX" "${COMMON_FLAGS[@]}" \
   -fobjc-arc -fno-objc-msgsend-selector-stubs \
   -bundle \
+  --ld-path="$DARWIN_LD_WRAPPER" \
+  -Wl,-fixup_chains \
   -Wl,-headerpad,0x400 \
   -Wl,-map,"$MAP" \
   -Wl,-dead_strip \
@@ -487,6 +519,8 @@ PAC_RETAIN_FLAGS=(
   -framework CoreFoundation -framework Foundation -framework Metal -framework IOSurface -framework IOKit \
   -F"$SDK/System/Library/PrivateFrameworks" -framework IOGPU \
   -o "$EXE"
+
+python3 "$F1TOOLS/check_bundle_macho.py" "$EXE"
 
 python3 "$F1TOOLS/f1_pac_rewrite.py" \
   --rewrite-script "$STAGE4/rust-pac-rewrite.py" \
@@ -552,6 +586,8 @@ if ! [[ "$BUNDLE_CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
   exit 4
 fi
 printf '%s\n' "$BUNDLE_CDHASH" > "$BUILD_OUT/NativeAdrenoMetalV2.cdhash"
+
+python3 "$F1TOOLS/check_bundle_macho.py" "$EXE"
 
 TARBALL="$BUILD_OUT/f1-stageA-nmv2.tar.gz"
 tar -C "$BUILD_OUT" -czf "$TARBALL" NativeAdrenoMetalV2.bundle

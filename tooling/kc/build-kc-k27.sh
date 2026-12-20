@@ -35,7 +35,7 @@ fi
 . "$PIANO_REPO/tooling/k27/k27-tree.sh"
 T=$PIANO_K27_TREE
 KC_BASE=${KC_BASE:-$T/out/kc/kc27.bin}
-NM=${LLVM_NM:-/opt/homebrew/opt/llvm/bin/llvm-nm}
+NM=${LLVM_NM:-llvm-nm}
 cd "$T"
 # The kernel was linked at the segment addresses of k27/segaddrs.sh; the KC layout must agree (else relink after --write).
 layout=$(python3 k27/kc27-layout.py "$KC_BASE" "$KERNEL") || exit 1

@@ -27,7 +27,7 @@ Minimal BusyBox initramfs + mainline Linux 7.3.4 (`ianchb/sm8550-mainline`) `fas
 ./test-offline.sh
 
 # Non-destructive RAM boot on sheng in Fastboot
-fastboot -s 29d9c0be boot out/boot-sheng-busybox.img
+fastboot -s <serial> boot out/boot-sheng-busybox.img
 
 # Bring up host USB Ethernet interface (10.42.74.1/24 -> 10.42.74.2)
 ./scripts/host-usb-net.sh

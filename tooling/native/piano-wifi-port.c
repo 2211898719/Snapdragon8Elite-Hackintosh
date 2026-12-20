@@ -7,7 +7,7 @@
  *
  *   piano-wifi-port [SECONDS]     listen (default 300 s), then exit; 0 = until interrupted
  *
- * Build on the Mac (macOS SDK, arm64):  clang -O2 -Wall -Wextra -I package/PianoWifi tooling/native/piano-wifi-port.c \
+ * Build on the Mac (macOS SDK, arm64):  clang -O2 -Wall -Wextra -I drivers/PianoWifi tooling/native/piano-wifi-port.c \
  *                                         -o out/piano-wifi-port
  * then copy it to the tablet and run it as root after the boot (before the join profile, or at any time: a LINK message
  * comes back on connect). */

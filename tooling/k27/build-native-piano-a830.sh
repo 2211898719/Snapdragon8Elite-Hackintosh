@@ -22,7 +22,13 @@ O=$D/out/native-kexts/PianoA830
 mkdir -p "$O" "$D/out/k27/kext"
 python3 "$D/tooling/k27/gen-piano-gpu-inputs.py" --check
 "$D/drivers/include/tests/run.sh" >&2   # PianoScmLock.h: the secure-call lock the board takes (docs/scm-lock.md)
-python3 "$D/tooling/k27/stage-piano-gpu-firmware.py" ${PIANO_GPU_NO_FIRMWARE:+--no-firmware}
+fw_args=()
+if [ -n "${PIANO_GPU_NO_FIRMWARE:-}" ]; then
+  fw_args+=(--no-firmware)
+elif [ -n "${PIANO_GPU_PINS_FILE:-}" ]; then
+  fw_args+=(--auto-pins --pins-file "$PIANO_GPU_PINS_FILE" --profile "${PIANO_GPU_FW_PROFILE:?Set PIANO_GPU_FW_PROFILE with PIANO_GPU_PINS_FILE}")
+fi
+python3 "$D/tooling/k27/stage-piano-gpu-firmware.py" "${fw_args[@]}"
 # PIANO_A830_HOST_TESTS: 1 always, 0 never, auto (default) when the driver sources, the kits or the test runner changed since the last
 # pass (out/native-kexts/PianoA830/host-tests/stamp): the image build links PianoA830 every time.
 HT=${PIANO_A830_HOST_TESTS:-auto}
@@ -34,7 +40,10 @@ if [ "$HT" = 1 ] || { [ "$HT" = auto ] && [ "$(cat "$O/host-tests/stamp" 2>/dev/
     || { echo "Error: Adreno830 host tests failed ($O/host-tests/*.log)" >&2; exit 1; }
   echo "$STAMP" > "$O/host-tests/stamp"
 fi
-SDK=${MACOS_SDK:-$(xcrun --sdk macosx --show-sdk-path)}
+if [ -z "${MACOS_SDK:-}" ] && [ "$(uname -s)" = Darwin ]; then
+  MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
+fi
+SDK=${MACOS_SDK:?Set MACOS_SDK to an SDK with Kernel.framework headers}
 GFX=$D/out/k27/inc-gfx   # IOKit/graphics alone, so no other Kernel.framework header comes before xnu's own
 mkdir -p "$GFX/IOKit"
 ln -sfn "$SDK/System/Library/Frameworks/Kernel.framework/Headers/IOKit/graphics" "$GFX/IOKit/graphics"
@@ -56,6 +65,6 @@ python3 "$D/tooling/k27/build-native-kext.py" PianoA830 "${SRC[@]}" -I "$A" -I "
   -I "$B" -I "$O/gen" -I "$GFX" -D ADRENO830_MACOS --obj "${K27_OBJ:-k27-native-obj}" --out "$O/obj"
 rm -f "$O"/*.o
 python3 "$D/tooling/k27/coalesce-weak.py" "$O/obj/objects.json" "$O"
-python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "${K27_KERNEL:-$K27/out/k27/kernel-k27-0059-native.macho}"
+python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "${K27_KERNEL:-$K27/out/k27/kernel-k27-${K27_TREE_TOP:-0066}-native.macho}"
 sed "s#@OUT@#$D/out#" "$D/tooling/k27/kext/PianoA830.json" > "$D/out/k27/kext/PianoA830.json"
 echo "$D/out/k27/kext/PianoA830.json"

@@ -58,10 +58,14 @@ python3 "$P/tests/enc_stream_check.py" --self-test --pattern-tool "$O/host-tests
 "$O/host-tests/vt_sync_host" || { echo "Error: PianoVideo VT synchronous ownership tests failed" >&2; exit 1; }
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P/vt" "$P/tests/vt_contract_host.cpp" -o "$O/host-tests/vt_contract_host"
 "$O/host-tests/vt_contract_host" || { echo "Error: PianoVideo V5a contract tests failed" >&2; exit 1; }
-xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
-  "$P/tests/vt_serializer_host.mm" -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
-  -o "$O/host-tests/vt_serializer_host"
-"$O/host-tests/vt_serializer_host" || { echo "Error: PianoVideo real CoreMedia HEVC serializer test failed" >&2; exit 1; }
+if [ "$(uname -s)" = Darwin ]; then
+  "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    "$P/tests/vt_serializer_host.mm" -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
+    -o "$O/host-tests/vt_serializer_host"
+  "$O/host-tests/vt_serializer_host" || { echo "Error: PianoVideo real CoreMedia HEVC serializer test failed" >&2; exit 1; }
+else
+  echo "SKIP: real VideoToolbox serializer test requires a macOS test host" >&2
+fi
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -c "$P/QcomMdt.c" -o "$O/host-tests/QcomMdt.o"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -I "$P" -I "$D/drivers/include" "$P/tests/bringup_host.cpp" "$O/host-tests/QcomMdt.o" \
   -o "$O/host-tests/bringup_host"
@@ -91,7 +95,7 @@ items = json.loads(open(path).read())
 items = [new if item == old else item for item in items]
 open(path, 'w').write(json.dumps(items, indent=1) + '\n')
 PY
-KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
+KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-${K27_TREE_TOP:-0066}-native.macho}
 # PianoA830's lock words (DRV-2, the secure-call lock, the shared multimedia votes' lock and state) and NativeUfs's partition reader (the firmware loader's ESP source) come from
 # those kexts (libraries in PianoVideo.json, both linked before PianoVideo in configs/k27-native-kexts.txt), resolved by the KC link.
 [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "$KERNEL" --library-prefix _sm8750_rpmh_drv2_owner \

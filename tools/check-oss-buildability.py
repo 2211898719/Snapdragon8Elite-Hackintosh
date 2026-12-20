@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import re
 import subprocess
@@ -30,17 +31,30 @@ from pathlib import Path
 FORBIDDEN_EXTS = {
     ".o", ".a", ".dylib", ".so", ".img", ".bin", ".mbn", ".elf", ".dmg",
     ".pkg", ".ipsw", ".zip", ".tar", ".gz", ".xz", ".zst", ".trustcache",
+    ".kc", ".macho", ".fw", ".adt", ".fd", ".p12", ".pfx", ".pem", ".key",
 }
 MAX_FILE_BYTES = 2 * 1024 * 1024
 
+BINARY_MAGIC = tuple(bytes.fromhex(magic) for magic in (
+    'cffaedfe', 'feedfacf', 'cefaedfe', 'feedface', 'cafebabe', 'bebafeca',
+    '7f454c46', '213c617263683e0a', '414e44524f494421', '504b0304', '1f8b08',
+))
+
 LEAK_PATTERNS = [
-    ("LAN IP 10.0.0.x", re.compile(rb"10\.0\.0\.\d+")),
-    ("LAN IP 192.168.x.x", re.compile(rb"192\.168\.\d+\.\d+")),
-    ("Local Mac user path", re.compile(rb"/Users/joney")),
-    ("Local Debian user path", re.compile(rb"/home/piano")),
-    ("GitHub PAT", re.compile(rb"\bgh[po]_[A-Za-z0-9_]{20,}")),
+    ("LAN IP", re.compile(rb"(?<![\w.])(?:10\.0\.0\.\d+|192\.168\.\d+\.\d+)(?![\w.])")),
+    ("Local Mac user path", re.compile(rb"/Users/joney(?=/|\s|$)")),
+    ("Local Debian user path", re.compile(rb"/home/piano(?=/|\s|$)")),
+    ("Fastboot serial", re.compile(rb"(?i)(?:fastboot[ \t]+-s[ \t]+|fastboot serial[ \t]*[:=][ \t]*[\x60\x22\x27]?)[0-9a-f]{8,20}\b")),
+    ("GitHub PAT", re.compile(rb"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}")),
     ("Private key block", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 ]
+
+MESA_PATCH = 'metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch'
+MESA_PATHS = {
+    'meson.build', 'src/freedreno/ir3/ir3.c', 'src/freedreno/ir3/ir3_compiler.c',
+    'src/freedreno/ir3/ir3_delay.c', 'src/freedreno/ir3/ir3_legalize.c',
+    'src/util/cache_ops_aarch64.c', 'src/util/os_misc.c',
+}
 
 REQUIRED_FILES = [
     "tooling/k27/build-native-kext.py",
@@ -53,6 +67,7 @@ REQUIRED_FILES = [
     "tooling/k27/sign_macho_4k.py",
     "tooling/userland/make-k273-data-seed-linux.sh",
     "metal-v2/build-bundle-f1-a830-debian.sh",
+    "metal-v2/f1-tools/check_bundle_macho.py",
     "metal-v2/meson-cross-darwin-arm64e.ini.in",
     "metal-v2/bin/darwin-a830-cc",
     "metal-v2/bin/darwin-a830-cxx",
@@ -66,8 +81,54 @@ REQUIRED_FILES = [
 ]
 
 
+def check_build_graph(tree_root: Path) -> list[str]:
+    errors = []
+    lock = tree_root / 'configs/unixnu.lock'
+    if lock.is_file():
+        # The pin reader shares the Python compatibility path used by fetch-pins.
+        cmd = [sys.executable, '-B', str(tree_root / 'scripts/fetch-pins.py'), '--only', 'k27', '--dry-run']
+        if not Path(cmd[2]).is_file():
+            errors.append('MISSING scripts/fetch-pins.py')
+        elif subprocess.run(cmd, cwd=tree_root, capture_output=True).returncode:
+            errors.append('INVALID configs/unixnu.lock or missing numbered k27 patch series')
+    elif (tree_root / 'tooling/k27').is_dir():
+        errors.append('MISSING configs/unixnu.lock')
+    listing = tree_root / 'configs/k27-native-kexts.txt'
+    image = tree_root / 'tooling/k27/build-native-image.sh'
+    if listing.is_file() and image.is_file():
+        names = [line.split('#', 1)[0].strip() for line in listing.read_text().splitlines()]
+        names = [name for name in names if name]
+        if len(set(names)) != len(names):
+            errors.append('DUPLICATE kext in configs/k27-native-kexts.txt')
+        builders = dict(re.findall(r'\b(\w+)\) b=([a-z0-9-]+)', image.read_text()))
+        for name in sorted(set(names) | builders.keys()):
+            if not re.fullmatch(r'[A-Za-z0-9]+', name):
+                errors.append('INVALID name in configs/k27-native-kexts.txt')
+                continue
+            descriptor = tree_root / f'tooling/k27/kext/{name}.json'
+            try:
+                obj = json.loads(descriptor.read_text())
+                if obj.get('name') != name:
+                    errors.append(f'INVALID kext descriptor name: {name}')
+            except (OSError, ValueError, AttributeError):
+                errors.append(f'MISSING or invalid kext descriptor: {name}')
+            if name in {'PianoUsbHostStack', 'PianoUsbHostStackA2'}:
+                continue
+            script = tree_root / f'tooling/k27/build-native-{builders.get(name)}.sh'
+            if not script.is_file() or not os.access(script, os.X_OK):
+                errors.append(f'MISSING executable kext builder: {name}')
+    return errors
+
+
+def check_mesa_patch(tree_root: Path, source: Path) -> list[str]:
+    patch = (tree_root / MESA_PATCH).resolve()
+    cmd = ['git', '-C', str(source.resolve()), 'apply', '--check', str(patch)]
+    return [] if subprocess.run(cmd, capture_output=True).returncode == 0 else [
+        'Mesa F1 patch does not apply to the supplied clean Mesa source']
+
+
 def check_clean_tree(tree_root: Path) -> list[str]:
-    errors: list[str] = []
+    errors = check_build_graph(tree_root)
 
     # 1. .gitignore anchored /src/
     gi = tree_root / ".gitignore"
@@ -88,19 +149,29 @@ def check_clean_tree(tree_root: Path) -> list[str]:
         errors.append(f"Expected >=25 tooling/k27/build-native-*.sh scripts, found {len(native_builders)}")
 
     # 3. Mesa 85fda3b patch hard anchors
-    mesa_patch = tree_root / "metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch"
+    mesa_patch = tree_root / MESA_PATCH
     if mesa_patch.is_file():
         ptxt = mesa_patch.read_text(errors="replace")
         if "compiler->gen >= 8" not in ptxt:
             errors.append("Mesa patch missing hard anchor 'compiler->gen >= 8' (ir3_delay.c)")
-        if "'darwin'" not in ptxt or "tu-darwin-abi-dir" not in ptxt:
-            errors.append("Mesa patch missing hard anchor 'darwin' / 'tu-darwin-abi-dir' (meson.options)")
+        paths = set(re.findall(r'^diff --git a/[^ ]+ b/(.+)$', ptxt, re.M))
+        if paths != MESA_PATHS:
+            errors.append("Mesa F1 patch paths differ from the reviewed compiler-only scope")
+        added = '\n'.join(line for line in ptxt.splitlines() if line.startswith('+') and not line.startswith('+++'))
+        for stale in ('has_global_offset', 'alias_mova_quirk', 'alias_predication_quirk', 'os_jit_allowed'):
+            if re.search(rf'\b{stale}\b', added):
+                errors.append(f'Mesa F1 patch reintroduces unported API: {stale}')
+    bundle = tree_root / 'metal-v2/build-bundle-f1-a830-debian.sh'
+    if bundle.is_file():
+        build = bundle.read_text()
+        if build.count('check_bundle_macho.py') < 2 or '-Wl,-fixup_chains' not in build:
+            errors.append('F1 builder must validate the arm64e bundle after linking and signing')
 
 
     # 3b. No HTML anti-bot/Anubis pollution in any .patch file
     for pfile in sorted(tree_root.rglob("*.patch")):
         pt = pfile.read_text(errors="replace").lower()
-        if "<!doctype html" in pt or "making sure you" in pt:
+        if re.search(r'<!doctype\s+html|<html\b|making sure you.re not a bot|anubis', pt):
             errors.append(f"HTML anti-bot pollution in patch: {pfile.relative_to(tree_root).as_posix()}")
 
     # 3c. No stale pre-monorepo paths ($D/package/, root unixnu.lock/board.toml, $D/patches/k27) in tooling/ & scripts/
@@ -115,7 +186,7 @@ def check_clean_tree(tree_root: Path) -> list[str]:
             for ln, line in enumerate(sf.read_text(errors="replace").splitlines(), 1):
                 if line.lstrip().startswith("#"):
                     continue
-                if stale_re.search(line):
+                if stale_re.search(line) or re.search(r'\$D"/patches/k27/|\s-I\s+package/', line):
                     errors.append(f"STALE monorepo path: {sf.relative_to(tree_root).as_posix()}:{ln}")
                     break
 
@@ -146,6 +217,9 @@ def check_clean_tree(tree_root: Path) -> list[str]:
 
     # 4. Forbidden binaries, >2 MiB files, and leaks across the entire clean export
     for path in sorted(tree_root.rglob("*")):
+        if path.is_symlink():
+            errors.append(f'UNEXPECTED symlink: {path.relative_to(tree_root).as_posix()}')
+            continue
         if not path.is_file():
             continue
         rel = path.relative_to(tree_root)
@@ -159,9 +233,13 @@ def check_clean_tree(tree_root: Path) -> list[str]:
         if rel_str in ("tools/check-oss-buildability.py", "tools/tests/test_oss_buildability.py"):
             continue
         data = path.read_bytes()
+        if data.startswith(BINARY_MAGIC):
+            errors.append(f'FORBIDDEN binary signature: {rel_str}')
+        if path.suffix == '.patch' and b'\nGIT binary patch\n' in data:
+            errors.append(f'FORBIDDEN embedded Git binary patch: {rel_str}')
         for label, pat in LEAK_PATTERNS:
-            if pat.search(data):
-                errors.append(f"LEAK ({label}): {rel_str}")
+            for m in pat.finditer(data):
+                errors.append(f'LEAK ({label}): {rel_str}:{data.count(bytes([10]), 0, m.start()) + 1}')
 
     return errors
 
@@ -181,23 +259,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
     ap.add_argument("--ref", default="HEAD", help="Git ref to export cleanly (default: HEAD)")
     ap.add_argument("--dir", help="Check an existing directory instead of exporting a git ref")
+    ap.add_argument('--mesa-source', type=Path, help='also check the patch against an externally verified pristine Mesa 85fda3b source')
     args = ap.parse_args(argv)
 
     if args.dir:
         errors = check_clean_tree(Path(args.dir))
+        if args.mesa_source:
+            errors.extend(check_mesa_patch(Path(args.dir), args.mesa_source))
         label = args.dir
     else:
         with tempfile.TemporaryDirectory(prefix="oss-clean-export-") as td:
             export_git_ref(Path(args.repo), args.ref, Path(td))
             errors = check_clean_tree(Path(td))
+            if args.mesa_source:
+                errors.extend(check_mesa_patch(Path(td), args.mesa_source))
         label = f"git archive {args.ref}"
 
     if errors:
         print(f"FAIL ({len(errors)} issues in {label}):", file=sys.stderr)
-        for e in errors[:40]:
+        for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
-    print(f"PASS: clean export ({label}) verified — all nested src/, build scripts, Mesa 85fda3b patch, 0 binaries, 0 leaks.")
+    print(f"PASS: clean export ({label}) passed structural and privacy checks. Build and boot require separate gates.")
     return 0
 
 

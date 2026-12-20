@@ -8,7 +8,7 @@ This document summarizes how Xiaomi Pad 8 Pro (`piano`) boots and runs native ma
 
 ```mermaid
 flowchart LR
-    A["Fastboot RAM Boot<br/>fastboot -s 4f76883b boot"] --> B["ABL / UEFI<br/>DT + ADT + Boot Args"]
+    A["Fastboot RAM Boot<br/>fastboot -s <serial> boot"] --> B["ABL / UEFI<br/>DT + ADT + Boot Args"]
     B --> C["XNU k27 Kernel<br/>(BSD VFS + TrustCache + KeyStoreStandIn)"]
     C --> D["27 Native Kexts (KC)<br/>PianoA830 / NativeGopDisplay / PianoVideo<br/>PianoWifi / PianoBluetooth / PianoCamera / NativeUfs"]
     D --> E["APFS Container (disk3)<br/>v13.18: PianoOS+PianoSystemOS union + Data<br/>v13.19 Target: PianoSystem (S) + Data (D) Group"]

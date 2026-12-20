@@ -10,8 +10,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <mach/mach_time.h>
 #include <stdatomic.h>
-#include "../../../package/PianoCamera/PianoCameraABI.h"
-#include "../../../package/PianoCamera/CameraIsp.h"
+#include "../../../drivers/PianoCamera/PianoCameraABI.h"
+#include "../../../drivers/PianoCamera/CameraIsp.h"
 #import "Devices.h"
 #include "CameraOutput.h"
 

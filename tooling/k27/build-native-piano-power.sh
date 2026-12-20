@@ -88,7 +88,7 @@ bash "$P/tests/run-battery-health-host.sh"
   -o "$T/usbc_host"
 "$T/usbc_host" || { echo "Error: PianoPower USB-C relay host tests failed" >&2; exit 1; }
 # The kernel's calendar uses the same arithmetic: k27 0060 adds PmicRtc.h unchanged as osfmk/arm64/piano_rtc.h.
-for p in "$D"/patches/k27/0060-*.patch; do
+for p in "$D"/k27/patches/k27/0060-*.patch; do
   [ -f "$p" ] || continue
   awk '/^\+\+\+ b\/osfmk\/arm64\/piano_rtc.h/{f=1;next} f&&/^@@/{next} f&&/^(diff --git|-- $)/{f=0} f{sub(/^\+/,"");print}' "$p" \
     | cmp -s - "$P/PmicRtc.h" || { echo "Error: $(basename "$p")'s osfmk/arm64/piano_rtc.h is not package/PianoPower/PmicRtc.h" >&2; exit 1; }
@@ -125,7 +125,7 @@ python3 "$D/tooling/k27/build-native-kext.py" PianoPower "$P/PianoPower.cpp" "$P
 # lock words (package/include/PianoScmLock.h, docs/scm-lock.md) and its optional LLCC audit gate.
 # The kernel must define the remaining imports.
 . "$D/tooling/k27/k27-tree.sh"
-KERNEL=${K27_KERNEL:-$PIANO_K27_TREE/out/k27/kernel-k27-0059-native.macho}
+KERNEL=${K27_KERNEL:-$PIANO_K27_TREE/out/k27/kernel-k27-${K27_TREE_TOP:-0066}-native.macho}
 [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$D/out/native-kexts/PianoPower/objects.json" "$KERNEL" \
   --library-prefix _native_ufs_part_ --library-prefix _sm8750_rpmh_drv2_owner --library-prefix _sm8750_scm_owner \
   --library-prefix _piano_spmi_words --library-prefix _piano_a830_llcc_audit_wait \

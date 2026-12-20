@@ -7,7 +7,7 @@ This document defines the mandatory safety boundaries, four-layer dead-man prote
 ## 1. Non-Negotiable Hardware & Persistence Rules
 
 1. **RAM-Boot Only (`fastboot boot`, NEVER `fastboot flash`)**
-   - Always test new kernels/kexts strictly via `fastboot -s 4f76883b boot <image_path>` (or `tools/windows/ram_boot.ps1`).
+   - Always test new kernels/kexts strictly via `fastboot -s <serial> boot <image_path>` (or `tools/windows/ram_boot.ps1`).
    - NEVER flash `boot_a` or `boot_b`. Any fault or hang recovers immediately to the known-good slot image (`v13.18`) or Android via a hard reboot.
 2. **Preserve Persistent Data & Touch Calibration**
    - NEVER restage `scratch-data.img` (`PIANO_DATA_PERSIST=2` binds to seed `8ce07faa...` and protects the 536 GiB Data volume).
@@ -57,7 +57,7 @@ Every non-`off` arm (`arm NAME [LEASE_S|--lease N]`) requires an active dead-man
 2. **Timed Reclaim Without Wi-Fi (`COM5` Only)**: If testing over `COM5` without Wi-Fi SSH, always enforce BOTH a tight `lease_s` (`<= 90` s) AND `host_deadline_s` (`<= 60` s), so `ControllerLoan` expires deterministically and `PianoDwc3` reclaims `COM4/COM5/COM6` cleanly.
 3. **Crash / Wedge Recovery (`pstore` + Rollback)**:
    - On kernel panic or unrecovered wedge: reboot to Android or bootloader (`fastboot`), inspect kernel panic/console logs in `/sys/fs/pstore/` (`console-ramoops*`, `dmesg-ramoops*`) from Linux/Android, and capture last serial lines from `COM4`.
-   - Immediate rollback: RAM-boot the verified baseline image with `fastboot -s 4f76883b boot <known_good_v13.18_boot.img>`.
+   - Immediate rollback: RAM-boot the verified baseline image with `fastboot -s <serial> boot <known_good_v13.18_boot.img>`.
 
 ---
 

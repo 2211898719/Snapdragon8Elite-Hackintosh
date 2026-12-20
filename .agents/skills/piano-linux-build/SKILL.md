@@ -8,7 +8,7 @@ description: Complete 100% glibc-Linux zero-Xcode / zero-macOS-host build, signi
 This skill works together with [`sheng-linux-build`](../sheng-linux-build/SKILL.md) (toolchain bootstrap, zero-Xcode Linux compilation, 4 KiB Mach-O signing concepts, and verification philosophy) and specializes every path, script, env var, pitfall, and tablet rule for **Xiaomi Pad 8 Pro (`piano`, Snapdragon 8 Elite / SM8750, macOS 27.3 `26C5035r`)**.
 
 > **Non-Negotiable Hard Safety Rules**
-> 1. **NEVER run `fastboot flash`** on `boot_a`, `boot_b`, `vendor_boot_a`, `init_boot_a`, or Android partitions unless an explicit signed backup/rollback flow is approved. ALWAYS test macOS kernels via RAM boot: `fastboot -s 4f76883b boot <image.img>` (or `tools/windows/ram_boot.ps1`).
+> 1. **NEVER run `fastboot flash`** on `boot_a`, `boot_b`, `vendor_boot_a`, `init_boot_a`, or Android partitions unless an explicit signed backup/rollback flow is approved. ALWAYS test macOS kernels via RAM boot: `fastboot -s <serial> boot <image.img>` (or `tools/windows/ram_boot.ps1`).
 > 2. **NEVER restage `scratch-data.img`** (`PIANO_DATA_PERSIST=2`). Keep the seed identity intact so the persistent 536 GiB APFS Data store resumes untouched.
 > 3. **NEVER rewrite `PianoTouch.o`** unless explicitly asked for touch work: the BOE calibration symbol `__ZN10pianotouchL16kUnitCalibrationE` is fragile and device-verified.
 > 4. **NEVER run `git pull` / `git reset --hard` on the Debian build host**: Debian holds verified local build patches (`v13.18` baseline + active work).
@@ -29,7 +29,7 @@ This skill works together with [`sheng-linux-build`](../sheng-linux-build/SKILL.
   - `COM4`: kernel serial console (`stderr-log`)
   - `COM5`: `pianousb-shell` root `/bin/zsh` (always write in 32-byte chunks with `>= 10 ms` sleep; wrap `log show` / `installer` in `perl -e 'alarm 12; exec @ARGV'`; never flood with multi-line unpaced pastes or long `log show --last 3m` without `alarm`)
   - `COM6`: `PianoUsbHID` keyboard/mouse port (`tools/windows/com6_type.ps1`)
-- Tablet Fastboot serial: `4f76883b`
+- Tablet Fastboot serial: `<serial>`
 
 ### Debian Linux Build Host (`piano-debian`, Dual-Boot on the Same Hardware)
 Note: When the tablet runs macOS, Debian (`piano-debian`) is offline; when the tablet boots Debian, SSH as `piano@piano-debian`.

@@ -10,7 +10,7 @@ Welcome. Before running commands or planning changes in this repository, read th
    - [`.agents/skills/sheng-linux-build/SKILL.md`](.agents/skills/sheng-linux-build/SKILL.md)
 
 ## Quick Non-Negotiables
-- NEVER `fastboot flash` `boot_a`/`boot_b` (always `fastboot -s 4f76883b boot <img_path>`).
+- NEVER `fastboot flash` `boot_a`/`boot_b` (always `fastboot -s <serial> boot <img_path>`).
 - NEVER restage `scratch-data.img` (`PIANO_DATA_PERSIST=2`, seed `8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967`).
 - NEVER rewrite `PianoTouch.o`, remove `NativeUfs::hostDmaCachePhys`, or fake `op=oskc2 -> 0` (must keep `0xe00002c7`).
 - NEVER inspect, pull, cherry-pick, or merge newer upstream commits from the Xiaomi Pad 8 Pro (`UniXNU-xiaomipad8pro`) author's repo; freely reference local smooth Debian Linux on this same hardware, the full public GitHub OSS ecosystem, and `https://github.com/yzddmr6/onepluspad-2pro-macos` as one reference among many (never wholesale-copied; keep only net-positive changes).

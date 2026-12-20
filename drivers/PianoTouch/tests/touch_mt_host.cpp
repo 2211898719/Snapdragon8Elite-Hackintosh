@@ -16,7 +16,7 @@
 #include "TouchInject.h"
 #include "TouchTrack.h"
 #include "TouchPower.h"
-#include "../PianoAuto/TouchRotation.h"
+#include "../../PianoAuto/TouchRotation.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>

@@ -16,4 +16,4 @@ S=$D/tooling/k27/cs-native4k
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=thread -I "$S" \
   "$S/test_cs_native4k_policy.c" -o "$T/test_cs_native4k_policy_tsan" -lpthread
 "$T/test_cs_native4k_policy_tsan"
-python3 "$D/tooling/k27/check-policy-header.py" bsd/kern/cs_native4k_policy.h "$S/cs_native4k_policy.h" "$D"/patches/k27/0067-*.patch
+python3 "$D/tooling/k27/check-policy-header.py" bsd/kern/cs_native4k_policy.h "$S/cs_native4k_policy.h" "$D"/k27/patches/k27/0067-*.patch

@@ -10,9 +10,11 @@ MACOS_SDK="${MACOS_SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
 LLVM_BIN="${LLVM_BIN:-/opt/unixnu-linux/llvm/bin}"
 CLANG="${CLANG:-$LLVM_BIN/clang}"
 
+LD="${DARWIN_LD_WRAPPER:-$(dirname "$0")/darwin-a830-ld}"
+
 case " $* " in
   *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*|*" --version "*|*" -dumpmachine "*|*" -dumpversion "*|*" -print-*")
     exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" "$@" ;;
   *)
-    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -B"$LLVM_BIN" -fuse-ld=lld "$@" ;;
+    exec "$CLANG" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -B"$LLVM_BIN" --ld-path="$LD" "$@" ;;
 esac

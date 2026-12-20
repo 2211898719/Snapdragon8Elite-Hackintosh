@@ -7,7 +7,8 @@ param(
 
     [string]$ImagePath = '',
 
-    [string]$Serial = '4f76883b',
+    [Parameter(Mandatory = $true)]
+    [string]$Serial,
 
     [string]$ExpectedSha256 = ''
 )

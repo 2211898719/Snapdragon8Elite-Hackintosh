@@ -18,7 +18,7 @@ for t in test_piano_pm_policy test_piano_s2idle_policy; do
 done
 for pair in 0061:piano_pm_policy.h 0064:piano_s2idle_policy.h; do
   python3 "$D/tooling/k27/check-policy-header.py" "osfmk/arm64/${pair#*:}" "$S/${pair#*:}" \
-    "$D"/patches/k27/"${pair%%:*}"-*.patch
+    "$D"/k27/patches/k27/"${pair%%:*}"-*.patch
 done
 # --kext: package/include/PianoPowerContract.h compiled as a kext (the k27 objects' recipe, -Werror), and with K27_KERNEL set
 # (a 0062 kernel) its imports resolved against that kernel.

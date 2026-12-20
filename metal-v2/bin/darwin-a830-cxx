@@ -11,9 +11,11 @@ MACOS_SDK="${MACOS_SDK:-/opt/unixnu-linux/sdks/MacOSX26.1.sdk}"
 LLVM_BIN="${LLVM_BIN:-/opt/unixnu-linux/llvm/bin}"
 CLANGPP="${CLANGPP:-$LLVM_BIN/clang++}"
 
+LD="${DARWIN_LD_WRAPPER:-$(dirname "$0")/darwin-a830-ld}"
+
 case " $* " in
   *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*|*" --version "*|*" -dumpmachine "*|*" -dumpversion "*|*" -print-*")
     exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" "$@" ;;
   *)
-    exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" -B"$LLVM_BIN" -fuse-ld=lld "$@" ;;
+    exec "$CLANGPP" -target arm64e-apple-macos14.0 -isysroot "$MACOS_SDK" -nostdinc++ -isystem "$MACOS_SDK/usr/include/c++/v1" -B"$LLVM_BIN" --ld-path="$LD" "$@" ;;
 esac

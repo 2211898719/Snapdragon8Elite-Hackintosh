@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "../../../package/include/PianoBootArgs.h"
+#include "../../../drivers/include/PianoBootArgs.h"
 #include "../audio-wav.h"
 
 enum { OK = 0, Error = 1, Usage = 2, NoPermission = 3, Silence = 4, ToneMissing = 5 };

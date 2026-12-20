@@ -21,7 +21,7 @@ Before planning or modifying anything in a new conversation:
 
 | Rule | Why |
 |---|---|
-| **NEVER `fastboot flash` `boot_a`/`boot_b`** | Always RAM-boot with `fastboot -s 4f76883b boot <img_path>` (or `tools/windows/ram_boot.ps1`) so broken kernels never brick boot slots. |
+| **NEVER `fastboot flash` `boot_a`/`boot_b`** | Always RAM-boot with `fastboot -s <serial> boot <img_path>` (or `tools/windows/ram_boot.ps1`) so broken kernels never brick boot slots. |
 | **NEVER restage `scratch-data.img`** | `PIANO_DATA_PERSIST=2` binds to the seed identity (`8ce07faa...`); restaging risks losing the user's 536 GiB persistent Data volume. |
 | **NEVER rewrite `PianoTouch.o`** | Preserves verified BOE touch calibration `__ZN10pianotouchL16kUnitCalibrationE`. |
 | **NEVER run `git pull` / `git reset` on Debian** | Debian (`piano-debian`) carries verified unpushed build state; inspect diffs first before syncing. |

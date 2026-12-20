@@ -32,7 +32,7 @@ python3 "$D/tooling/k27/xhci-abi.py" check-kc "$KC"
 python3 "$D/tooling/k27/xhci-abi.py" header --out "$O"
 python3 "$D/tooling/k27/build-native-kext.py" PianoXhciHost "$P/PianoXhciHost.cpp" -I "$P" -I "$O" --obj "${K27_OBJ:-k27-native-obj}"
 python3 "$D/tooling/k27/xhci-abi.py" thunks "$O/PianoXhciHost.o" --out "$O"
-xcrun clang -arch arm64e -c "$O/xhci-thunks.S" -o "$O/xhci-thunks.o"
+"${DARWIN_CC:-$D/metal-v2/bin/darwin-a830-cc}" -c "$O/xhci-thunks.S" -o "$O/xhci-thunks.o"
 python3 "$D/tooling/k27/xhci-abi.py" check-object "$O/PianoXhciHost.o" --thunks "$O/xhci-thunks.o"
 python3 "$D/tooling/k27/xhci-abi.py" check-imports "$KC" --objects "$O/PianoXhciHost.o" "$O/xhci-thunks.o" \
   --descriptor "$D/tooling/k27/kext/PianoXhciHost.json"

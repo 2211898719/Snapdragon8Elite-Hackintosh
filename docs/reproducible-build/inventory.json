@@ -1532,5 +1532,679 @@
         "key_args": "native-ufs-root-part=macos data-store-lba=117005114 data-persist=2 piano-dpu-modes=120"
       }
     }
-  }
+  },
+  "oss_audit_source_changes": [
+    {
+      "path": ".agents/skills/piano-linux-build/SKILL.md",
+      "old_sha256": "8585c7bb30b475476b08c0fb36dc27f9d4ca21633f8ee3c166d82998fcc3896d",
+      "new_sha256": "7fcedfdff7977b29a6d75303e1839febc1a3f92dda4080fbf1abc0fcfd20f9f8",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "AGENTS.md",
+      "old_sha256": "e413b908f3e41983254e8817c244c14a661e8e3752d502a51b5e3e85de99eef0",
+      "new_sha256": "c477c9cfa343164ee3140e66b950dab9dc31f063ba70efb5ff275b0323f0c168",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "ARCHITECTURE.md",
+      "old_sha256": "ad4d38084990bed9f4b9e388d6242ab40de7aaeb928f0d8f7caf058cf6aba2fd",
+      "new_sha256": "e08ed6b756bb8979e44bc97d957c25c8fcfb35e58e72851a9aa4a55ad4b5e415",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "CLAUDE.md",
+      "old_sha256": "75089cbe47759eb35cc730db7adf9c7c4385ff8b1a60b8a429f8f547d735d39f",
+      "new_sha256": "452e726958223e9bd7d060e6967630b47578d1ee7edb48bde026b298ae752b06",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/unixnu.lock",
+      "old_sha256": "064dd3653e6166d0eeca86f919b75cf08d3d627d64d5356feca6a56c688063f2",
+      "new_sha256": "3aaf953eb27a76a7c7e5432cab6219f52266ce68bc7720e712acfb8dc8ef7888",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/BUILD-GUIDE.md",
+      "old_sha256": "c982acd6a404bf6234c070dd458e452a667a4106d89c76e46d41f2acc9e0adbf",
+      "new_sha256": "dd90f4f7271357be29f3c1e28feaac3e260793978f1b94a26defac42a4aa2c29",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/legacy/README-workspace.md",
+      "old_sha256": "fc724671c1f34abbf8b071e8297f0839704374109fa804708b65bf90ecf72a7b",
+      "new_sha256": "b846eba3e1a54687ae2e7ffe1845829a7bf24d18c644994c1a53e0bc96f4323c",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/usb-host-hdmi/SAFETY-ROLLBACK-PROTOCOL.md",
+      "old_sha256": "402af94a587be95fe9ba00786ef7cf57be8d40e5d0aa2f2509e42bdf27231e88",
+      "new_sha256": "df67d6f106c17341681e79a4efe94efbd1e1b114f91dad5aeee2cf9df147d10b",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/NativeGopDisplay/tests/gop_host.cpp",
+      "old_sha256": "2608262b2baa4eaa0a938cc1a865071f8f71913ba8d079c7c69f8b43028ad1b2",
+      "new_sha256": "0615f004925744ddf5a4a772b8ff323ffce1bf333c5b9d3f7205c2d074ed6bd3",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/board/tests/test_gpu_qualification_top.cpp",
+      "old_sha256": "d21bc1b6a79789d8f84ace1dcd4b503b61c3f7c8acf35d5e9b8a80590bb422cf",
+      "new_sha256": "ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoKeyboard/tests/keyboard_host.cpp",
+      "old_sha256": "4896bdc3d1cb819991ccc1a8fca57072b4bc8b8cd951e507829e22f538916be8",
+      "new_sha256": "97118116265603c44246e30d3b3f432ada41caacfa01c4b1f4102dc3d7af318a",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoTouch/tests/touch_mt_host.cpp",
+      "old_sha256": "6b9bb9afa51975289553a6ac2802d21575267a2b787b7df3f45ac2b9d7d64eeb",
+      "new_sha256": "3326248e86361db7d310413f0d6212de3c98e17b1547a4354a059ab5e562ce3a",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoTouch/tests/touch_native_host.cpp",
+      "old_sha256": "51ee8165cb596a96250da71f078b03a9bc35d98b2857ca50668c89820f82724b",
+      "new_sha256": "f82095feaccd33044431c98d57284b7ea2982cf1ad9ae815e45823a7e98ab502",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/include/tests/run.sh",
+      "old_sha256": "e39959c971b98a725e796615eedfe23dc45e4c92ef88d465dc520029725d87c0",
+      "new_sha256": "e39959c971b98a725e796615eedfe23dc45e4c92ef88d465dc520029725d87c0",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/MESA-PIN.md",
+      "old_sha256": "9975e062aaeda1ac647bbe058853b35de67c2759e208fdb2a9b9f8e4f1d6fa85",
+      "new_sha256": "af566bd6f4bb622df622b51877ed0343d196607981937344fc09422f3b12df82",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/bin/darwin-a830-cc",
+      "old_sha256": "650ce24504de9f4f05868ee763afaef982cabbb2993c947bb85b04e7d10f8fe8",
+      "new_sha256": "318a8c3c14068089ec25441c5bdf9ac86224f1241b3f59c3c6f9f3327468e675",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/bin/darwin-a830-cxx",
+      "old_sha256": "fb52f8eea984f9dfc15746f2e53a9bee4b83b55f233b226609333a827c21e08b",
+      "new_sha256": "d2f7f28606b69190b82bf0bf5fef8678a5d8572ba379702f569a3e8b5de0a7bd",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/bin/darwin-a830-ld",
+      "old_sha256": "39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196",
+      "new_sha256": "39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/build-bundle-f1-a830-debian.sh",
+      "old_sha256": "19b93f570af76600c6d1b376607c69c3dd9a3c30ca1034c660eaaacc38542c1a",
+      "new_sha256": "4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/f1-tools/check_bundle_macho.py",
+      "old_sha256": null,
+      "new_sha256": "5a997d100451c423a78d28377b5d6c9882ec76c30322bd051adfa9ee4ed1c1ac",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch",
+      "old_sha256": "0d684997e653510d6e32d2c436df189f3af1941c27fa65936b152a0094ed72ca",
+      "new_sha256": "256a4b9a19475d0d99fa51aff75474d68707d97864a6ffa278425b9be6869cf7",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "metal-v2/unixnu-nativemetal/linux-busybox/README.md",
+      "old_sha256": "9cc1a560413fc503454b12d7a6297140aa9348e205db5ec8afa42bfab832120c",
+      "new_sha256": "3eb2866d01e9b17c19b721333153a24e4265d1837cfc7e873d4dc0d1cf2a1abd",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "scripts/fetch-pins.py",
+      "old_sha256": "2634fac4c2ca19b26d9184ab93f2c538bdb9bf99c58143ecc9ea565bfe7138d2",
+      "new_sha256": "a84598e20beffb1f034e9aef6e60b05e023ad92713a4d47ba7defa951238ee2d",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/bootimg/build-ram-images.py",
+      "old_sha256": "3e1b869a31c8728f61ea68ae5adbbe83bd3902432a079f62a2b04c0c1f99f32c",
+      "new_sha256": "aa9c35999b11ea3537180bc281d591515a16ebc0aeba8ee5f863a88639c29630",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/camera/extension/PianoCameraExtension.m",
+      "old_sha256": "8e42b2f8d4e387346fc97a5df9af5dff6ad69abd57bd6ebbc0df72d26e8f9158",
+      "new_sha256": "33fb483ec7fe5859330fa9b1c4cfb9e98ac8ea9b1609f9c051940716d40d0c4c",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/ci/k27-kernel.sh",
+      "old_sha256": "ba359ccce97d8ce8bd3263c014c07b4d903e9ba8d7459933ccbb8fbcb8a0eeac",
+      "new_sha256": "5c5c5523855a09745c93769839ac5afef49801f209bcaa04fa966cf9fd40309f",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/ci/release-assets.sh",
+      "old_sha256": "b1cf008d63a8ae4d3090a4b1a1366c4fa479014413c5d87390f6816dc5e38f4c",
+      "new_sha256": "5d0a09cd98ea934c387901ad850ed162aef6f3cd9b729401d456fc9271323a7d",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/firmware/build-fd.sh",
+      "old_sha256": "939d2c3799e28da76d6dd745a0320bcfec1838b07c332f2aa1a1a57f75319cad",
+      "new_sha256": "d0091c2147fb577c2b2644b6d0027c71fb84fb9832c0bd82d64a56ad6b327155",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/firmware/setup-mu.sh",
+      "old_sha256": "8a06ef04f9a08f2477ca05a30756e87287e73c0d8a7a9b4d876f300610f9dfa3",
+      "new_sha256": "1cdc9c671965cdb88846027c3241e8b4981e36a9fc129735c801c7048012ebf1",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-gop-display.sh",
+      "old_sha256": "2211ce1d56d4b1e14d35a4bbbe428fb783f9a4679200fcce2f99dd9c1f98ddad",
+      "new_sha256": "2211ce1d56d4b1e14d35a4bbbe428fb783f9a4679200fcce2f99dd9c1f98ddad",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-image.sh",
+      "old_sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
+      "new_sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-null-ethernet.sh",
+      "old_sha256": "d0cfbd0a3754cdd28b3dfc03085c8d43b18019da38258b6cecbefcad32a5382e",
+      "new_sha256": "d0cfbd0a3754cdd28b3dfc03085c8d43b18019da38258b6cecbefcad32a5382e",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-a830.sh",
+      "old_sha256": "ddfa0308a1018e533d4cc0dd2359dc7e23321c4d3e9281fef6baa76864cbbacf",
+      "new_sha256": "befa1566ef376ef6240dca8d7406e18e3835bdb965af58a5fc858bce289e45a7",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-audio.sh",
+      "old_sha256": "8d5977e3948f2309e8148cba118597f45f60d983b273fea27ee857ab2e00ed82",
+      "new_sha256": "8d5977e3948f2309e8148cba118597f45f60d983b273fea27ee857ab2e00ed82",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-backlight.sh",
+      "old_sha256": "a314868e89adc2abe8364008cd17f7ed4beb33744ee4e42bfb388228fcb5c11a",
+      "new_sha256": "a314868e89adc2abe8364008cd17f7ed4beb33744ee4e42bfb388228fcb5c11a",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-bluetooth.sh",
+      "old_sha256": "caa3b8ffeb1773378b82ec43ffbe7c7852c6d96c2c7ba42a54244aa88da18fe4",
+      "new_sha256": "caa3b8ffeb1773378b82ec43ffbe7c7852c6d96c2c7ba42a54244aa88da18fe4",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-camera.sh",
+      "old_sha256": "94cf4896fa6c420fe80d21829e7d63a0541b0fef75c4bb6ce4a2042c0a660eae",
+      "new_sha256": "94cf4896fa6c420fe80d21829e7d63a0541b0fef75c4bb6ce4a2042c0a660eae",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-dp.sh",
+      "old_sha256": "9465da41894939eb1042d728029f2dcf03d1053ebb88ed20e1c0c84213264ccd",
+      "new_sha256": "9465da41894939eb1042d728029f2dcf03d1053ebb88ed20e1c0c84213264ccd",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-dpu.sh",
+      "old_sha256": "fa12af9a1e7234348b6f9f91f9cfb966b922a8f734ed8048cba1ae1f8ea4eda9",
+      "new_sha256": "fa12af9a1e7234348b6f9f91f9cfb966b922a8f734ed8048cba1ae1f8ea4eda9",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-dwc3.sh",
+      "old_sha256": "50c5490b957b96005e833c6031661f0756b413334135a047344d3d982f556707",
+      "new_sha256": "50c5490b957b96005e833c6031661f0756b413334135a047344d3d982f556707",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-input.sh",
+      "old_sha256": "da80061fa3ce0f18722dd80239be843f422a57673bb2570ec70de21272ef83bf",
+      "new_sha256": "da80061fa3ce0f18722dd80239be843f422a57673bb2570ec70de21272ef83bf",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-ir.sh",
+      "old_sha256": "d982851adb41a4633f0339c8a5094324a919bb4629b68f9175008d130301cabc",
+      "new_sha256": "d982851adb41a4633f0339c8a5094324a919bb4629b68f9175008d130301cabc",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-keyboard.sh",
+      "old_sha256": "4f6cc9a35921e89c34f932dace76095eb354b1767463593394dca8410d39f460",
+      "new_sha256": "4f6cc9a35921e89c34f932dace76095eb354b1767463593394dca8410d39f460",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-policy.sh",
+      "old_sha256": "dbc833a5f92783cdc24d4d11935dc677af6caa7dd04908d938ef652cf4e93f9a",
+      "new_sha256": "dbc833a5f92783cdc24d4d11935dc677af6caa7dd04908d938ef652cf4e93f9a",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-power.sh",
+      "old_sha256": "7465e637389ce702117e1d727c69c35be50c23937df2c5fc1dc8158f41a73487",
+      "new_sha256": "ebd8bab247ebbf200ff61234c2d2dfe8a5da184359c18a52bc7aeff08b3d1a58",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-sensors.sh",
+      "old_sha256": "b3e4c7ce32b1c81a1585ac00a308abfcb3163de2223c19def3fc4c170a4ca33b",
+      "new_sha256": "b3e4c7ce32b1c81a1585ac00a308abfcb3163de2223c19def3fc4c170a4ca33b",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-thermal.sh",
+      "old_sha256": "2bd17e92199f3dfe77ea22eead03bc00f74f6cf53e620f32e07fb33f9cdafc87",
+      "new_sha256": "2bd17e92199f3dfe77ea22eead03bc00f74f6cf53e620f32e07fb33f9cdafc87",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-torch.sh",
+      "old_sha256": "3c1805898873ef41b73dcf18f9b8765ad1cb9ea51fc8a005bd3ddcb7d96a7eb4",
+      "new_sha256": "3c1805898873ef41b73dcf18f9b8765ad1cb9ea51fc8a005bd3ddcb7d96a7eb4",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-touch.sh",
+      "old_sha256": "9e7ffb555e3acedc8bc18f6683f80ae455a440fb6ce20e22c2d5e791eba63837",
+      "new_sha256": "9e7ffb555e3acedc8bc18f6683f80ae455a440fb6ce20e22c2d5e791eba63837",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-usbhost.sh",
+      "old_sha256": "ebbe5db2181b101d582bd9fbf7563357cde178cdee3e03fcf7479002ed36fbc0",
+      "new_sha256": "ebbe5db2181b101d582bd9fbf7563357cde178cdee3e03fcf7479002ed36fbc0",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-video.sh",
+      "old_sha256": "7427e38293b5d1b3236e35e9d0107dae8dadab67b77da85ca6b0d97995e3099f",
+      "new_sha256": "87be54571c42864a7886585efad59a8563965670b4a1d1621bae455312dcad45",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-wifi-ethernet.sh",
+      "old_sha256": "b59a404e3eb16f1f7a8d3f1d273d0fc27a74a9300c9d199813acb3c14788e05c",
+      "new_sha256": "b59a404e3eb16f1f7a8d3f1d273d0fc27a74a9300c9d199813acb3c14788e05c",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-wifi.sh",
+      "old_sha256": "c1b375ab26924de0b28cda6dd99c2bed6439d69600f692ffaf501053c3cf60de",
+      "new_sha256": "c1b375ab26924de0b28cda6dd99c2bed6439d69600f692ffaf501053c3cf60de",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-xhcihost.sh",
+      "old_sha256": "c08bd4e30067a19bc2cf05ab24015aa67cf928f94e247af6bdb7e4f3e1480a28",
+      "new_sha256": "483880bf28867abef23325f3d06844c90cddad01c044cb7974565459ac707fe2",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-ram-block.sh",
+      "old_sha256": "b1adfff34cb04628fc653f272e5ba26894f5a8356e1e78bc82a078564ae5ce99",
+      "new_sha256": "b1adfff34cb04628fc653f272e5ba26894f5a8356e1e78bc82a078564ae5ce99",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-soft-gpu.sh",
+      "old_sha256": "de1b008c87cfa932193f5370f94651b534128dbeaf2fbfe20f14756cb1dd438b",
+      "new_sha256": "de1b008c87cfa932193f5370f94651b534128dbeaf2fbfe20f14756cb1dd438b",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-software-aes.sh",
+      "old_sha256": "b62d2cfc035091d9cf82c90490fb7274f2cd71c7681985d97993153d06e3bf6a",
+      "new_sha256": "b62d2cfc035091d9cf82c90490fb7274f2cd71c7681985d97993153d06e3bf6a",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-standin.sh",
+      "old_sha256": "8c66e718f2ee5135e95486e999ac4536aff5766b9d6468bce38bb119931c9fb3",
+      "new_sha256": "8c66e718f2ee5135e95486e999ac4536aff5766b9d6468bce38bb119931c9fb3",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-ufs.sh",
+      "old_sha256": "548016851bd47c81768b5bf535a34d42de5fc0f3e04b218ff4c58ed6d3675ad1",
+      "new_sha256": "198da789d6ddc42b095a6d1ab1a36f6fdd28967473d6ea3df3f7f2c8808c8421",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-usbhost-standin.sh",
+      "old_sha256": "c6b8af394547ea716b870a7108b642bf8531acfb4ca78d30f82267d409394db1",
+      "new_sha256": "c6b8af394547ea716b870a7108b642bf8531acfb4ca78d30f82267d409394db1",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/stage-piano-gpu-firmware.py",
+      "old_sha256": "f4db5ac51b5bd53d937a8cfd68e4ee596c7c19ca7d4f0961d16ed416c8fbdb0b",
+      "new_sha256": "eb4ecc11601811d168891a3024089967ce0fd93d1fefb7863e3485b02d66f78f",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-cs-native4k.sh",
+      "old_sha256": "83212af04251aa90def9d316204ee2da09a82937000e50e7af1bcfe800ce9fb0",
+      "new_sha256": "03bb684fb5a1703540f3bc323fb027f54b4a4533896c81d188d3e3c380e9fd40",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-piano-bootargs.sh",
+      "old_sha256": "59945e1022b104c5cc58320cf70bdb29a8526b6b7fbb058c08627e58e1eb167f",
+      "new_sha256": "0e59f51c35ea61113d748ed558059f76d01946cdd7882e04e91164273c880c46",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-piano-guard.sh",
+      "old_sha256": "56798cd68d2df290187ae8a9dfff2f4a8138243d50ba2955a87d5197d94bd83f",
+      "new_sha256": "7f53eee93a3e42da1cd77ff0a5a4072be28eead98cb2c43ed0208e86667ecbf5",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-piano-halt.sh",
+      "old_sha256": "f7b68a5bea5017c40d80686a883d44aedce96ee8147f98440cd7fecf43fc953d",
+      "new_sha256": "707dcb064a6c908e02b113081f3c75ffedf378168f8e43f812b5732aedea10f9",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-piano-pm.sh",
+      "old_sha256": "f934b2cd207c55e2b8a0b27b088bd01cc16c7f30b402219888d43852fe5f304a",
+      "new_sha256": "b982f446c205c318be9909282b2aad219e8ac04dce8038855dbb8e8755435bea",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/test-uva47.sh",
+      "old_sha256": "ed1253c2ba5ff919c914d99f5559eba28bf2b0ba106b5a557e6c8851a5ed42e9",
+      "new_sha256": "5d4460bb27a17bd5a331e8b41ef7cca594f317561aaa84a0f8ddc2c6f6fba11f",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k273/build-k273-image.sh",
+      "old_sha256": "568985025725f9ed63bfe4ed6ec8bdf3fcbfe4ace0ca8bd8b005c577234f50cb",
+      "new_sha256": "399d1262a28e3d72c98488513d7e3b4d32f6ee5ee46b7e925984b24979f3bc83",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k273/prepare-k27-tree.sh",
+      "old_sha256": "f776591070e3ef0f5da8640a85849f3020f331d4b74b929f6fe8846b438a6197",
+      "new_sha256": "fbc316d70618b568214f10ff580a9596b3b55b499dd814d0b1b03980c9144030",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/kc/build-kc-k27.sh",
+      "old_sha256": "3bbf82b9470a3d4b02d6ce4de74a12b40ca841922e8d45aa1b96b75cb55244bd",
+      "new_sha256": "eea4ef2d594836346be52d514207ade16a23e43ef95089ed2b78a644f9b4deb8",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/metal/build-turnip-a830.sh",
+      "old_sha256": "2073c0ece0f8e2fdaf2ad26871a65e8873fbf2660e997e1ef60c0f8a26459333",
+      "new_sha256": "2073c0ece0f8e2fdaf2ad26871a65e8873fbf2660e997e1ef60c0f8a26459333",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-brightness-sync/piano-brightness-sync.m",
+      "old_sha256": "a79c9f81f08d9da8922ebe1046d4ca602d899d11e86ebd1d2b347e94a17b04bd",
+      "new_sha256": "46261ef304e987d8735dd0783d23b2f49117949d3f7625eed1128f6d01f8dc71",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-camera-grab/piano-camera-grab.c",
+      "old_sha256": "1b300eb1123ab57c251f6edafde57562e55830e0cd8d967de1a503eaf2b5c429",
+      "new_sha256": "12be123dbc01d282e25c46cd2b56112138ac4fd13db9668a7d3d4c5485fb09ce",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-ir/piano-ir.c",
+      "old_sha256": "498b60b1917139b32bafff4c8eaf1f28fc1d916acd0311b7d82f2b95b69d2445",
+      "new_sha256": "73f874bd2eba0d48b087f6188c96cd9e582ad43a9fae69b50d7faa20cec40c2d",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-mic-check/piano-mic-check.m",
+      "old_sha256": "749c764505e991fb9a97efd2a62e72f85d81d9f4ed307e4b82a22c7414f48aea",
+      "new_sha256": "098bc1cd0dada961cfb56d1878bef46af573a3099924283226a48bbd3e2e6a68",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-mic-diag.c",
+      "old_sha256": "bf2c10d345cb2481a0c8060d6d9ae179e496bb500ddafed858187d667d246f04",
+      "new_sha256": "b58c3a810e1537267108ae8b056896c6e2ec4fa14d00e45e8a890209eed3e61e",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-wifi-join/piano-wifi-join.m",
+      "old_sha256": "ef16560bcd371ee62849a9e9d6ef6611d884e41a1051a2569298b98c39e95a70",
+      "new_sha256": "5eff5a3368db55aa42b90f13ca88ee28f1794794ac677f48119b0b74fa6cb17b",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-wifi-port.c",
+      "old_sha256": "0375224446a69169cf08f1ce6bbc3c811c735410ccddfa748d18110244d86d31",
+      "new_sha256": "f832b7d8fb74e8d6bed7b24316a6fe99a6f146d99bea2b8c18c5b8543e367d70",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/switch/run-tests.sh",
+      "old_sha256": "fc0624c898317b3346ee3a3b66a6d98d66515f49154856675dfb85ebf4deaa9d",
+      "new_sha256": "bbb2568a786a0e423c02803d92f99b1f4ec7eaf7cc65dcf308d45cec30dbe0d2",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/unixnu.sh",
+      "old_sha256": "2d98f408039cdce9cd45af82e3586f86d779fd043978f664057bc0b2fa1f07d2",
+      "new_sha256": "11405c1b1667690f64976228042999b8569ea055499d2aa04ac07624f9de3245",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/userland/make-k273-data-seed-linux.sh",
+      "old_sha256": "3bec786a7598292cedc2b079ba47e1844bd77eba72c30907ed11dbd82fb42e0d",
+      "new_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/check-oss-buildability.py",
+      "old_sha256": "f871e9499b635b1f04b8fcd210cb91c54571e39f0a3606c9c1e721d9615ae9d2",
+      "new_sha256": "ee76c666de7729b0efdca76648a431c728d08bb888c7a97b7a1b9f824b5e4774",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_oss_buildability.py",
+      "old_sha256": "fcace5173fef9de06b3508d455c7d7c19a56186f2ee555c9c25e57f97ba0bf0a",
+      "new_sha256": "5602646bdf34f9c3393ef738568b7d08d18b210b22b86fecdb815f96696f04b1",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/windows/ram_boot.ps1",
+      "old_sha256": "4f4dd8c9c477d856eab73825f6754112fe41c97c4081acbeceef6128d9958b1d",
+      "new_sha256": "0ce74c3f10969db9098397088a7edcb56ac81c86dd5a83aab2e7d73812aa0b28",
+      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    }
+  ]
 }

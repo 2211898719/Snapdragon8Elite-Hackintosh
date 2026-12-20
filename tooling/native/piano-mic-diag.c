@@ -15,7 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "../../package/PianoAudio/AudioTiming.h"
+#include "../../drivers/PianoAudio/AudioTiming.h"
 #include "audio-cli.h"
 #include "audio-wav.h"
 

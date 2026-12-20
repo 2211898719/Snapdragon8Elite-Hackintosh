@@ -11,7 +11,7 @@
 //   piano-camera-grab: t <sensor> <W>x<H> r<row> p<part> <hex RGB of up to 24 pixels>     (tooling/camera/console-thumb.py)
 // Exit status 0 when every capture asked for gave a frame.
 // Build on the Mac (arm64, ad-hoc signed by the linker; configs/userland.toml):
-//   cc -O2 -Wall -Wextra -I package/PianoCamera -o piano-camera-grab piano-camera-grab.c -framework IOKit -framework CoreFoundation
+//   cc -O2 -Wall -Wextra -I drivers/PianoCamera -o piano-camera-grab piano-camera-grab.c -framework IOKit -framework CoreFoundation
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <errno.h>

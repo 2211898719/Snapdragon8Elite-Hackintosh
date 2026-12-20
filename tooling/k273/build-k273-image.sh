@@ -52,7 +52,9 @@ case ${K273_ROOT:-k273} in
     ;;
   k27)
     # The installed 27.0.1 root's volumes (configs/k27-adt.toml).
-    export PIANO_ROOT_VOLUME_UUID=C73696D4-CAC4-40A0-90CB-7D0463E4E3E6 PIANO_SYSTEMOS_UUID=8846FE78-2910-4297-AF97-D59BB6F8FC16
+    : "${PIANO_ROOT_VOLUME_UUID:?Set the OS volume UUID for K273_ROOT=k27}"
+    : "${PIANO_SYSTEMOS_UUID:?Set the SystemOS UUID for K273_ROOT=k27}"
+    export PIANO_ROOT_VOLUME_UUID PIANO_SYSTEMOS_UUID
     ;;
   *) echo "K273_ROOT must be k273 or k27" >&2; exit 2 ;;
 esac

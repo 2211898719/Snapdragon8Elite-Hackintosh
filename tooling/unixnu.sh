@@ -5,12 +5,12 @@
 # checkouts named in unixnu.lock (UniXNU, UniXNU-sm8750-common, Mu-Silicium-piano, piano-uefi).
 set -euo pipefail
 D=$(cd "$(dirname "$0")/.." && pwd)
-R=${UNIXNU_RESEARCH:-$HOME/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research}
+R=${UNIXNU_RESEARCH:-$D/unixnu-research}
 U=$R/UniXNU
 cmd=$1; shift
 extra=()
 case $cmd in
-  build|firmware|bootimg|release) extra=(--uefi "$R/Mu-Silicium-piano" --edk2 "$U/out/feeds/mu_basecore-8f10084c") ;;
+  build|firmware|bootimg|release) extra=(--uefi "$R/Mu-Silicium-piano" --edk2 "$R/Mu-Silicium-piano/Mu_Basecore") ;;
 esac
 # UniXNU's own submodule worktrees are empty in this checkout (only their .git files survived the 2026-11-10 history
 # rewrite); the standalone checkouts next to it are the same commits (unixnu.lock), so they stand in as local modules.
@@ -31,7 +31,7 @@ from repo_manifest import load_manifest
 print(load_manifest(sys.argv[2])['pin']['DarwinBoot']['commit'])
 PY
 )
-  head=$(cat "$R/DarwinBoot/.git/$(sed -n 's/^ref: //p' "$R/DarwinBoot/.git/HEAD")" 2>/dev/null || cat "$R/DarwinBoot/.git/HEAD")
+  head=$(git -C "$R/DarwinBoot" rev-parse HEAD)
   [ "$head" = "$pin" ] || echo "tooling/unixnu.sh: $R/DarwinBoot is at $head, unixnu.lock pins $pin" >&2
   rm -rf "$db.new"; mkdir -p "$db.new"
   (cd "$R/DarwinBoot" && tar --exclude .git -cf - .) | tar -xf - -C "$db.new"
@@ -42,5 +42,14 @@ PY
   if [ -d "$db" ] && diff -r -q "$db" "$db.new" > /dev/null; then rm -rf "$db.new"; else rm -rf "$db"; mv "$db.new" "$db"; fi
   extra+=(--local-module "DarwinBoot=$db")
 fi
+# Keep the upstream CLI's root manifests in an ignored compatibility view.
+VIEW="$D/out/unixnu-device"
+mkdir -p "$VIEW"
+for p in configs drivers dts firmware k27 tooling scripts; do
+  ln -sfn "$D/$p" "$VIEW/$p"
+done
+for p in board.toml feeds.toml unixnu.lock; do
+  cp "$D/configs/$p" "$VIEW/$p"
+done
 cd "$U"
-exec ./unixnu "$cmd" -D "$D" --local-module "soc:sm8750=$R/UniXNU-sm8750-common" ${extra[@]+"${extra[@]}"} "$@"
+exec ./unixnu "$cmd" -D "$VIEW" --local-module "soc:sm8750=$R/UniXNU-sm8750-common" ${extra[@]+"${extra[@]}"} "$@"

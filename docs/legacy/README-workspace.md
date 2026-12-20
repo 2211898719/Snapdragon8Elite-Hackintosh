@@ -59,7 +59,7 @@ D:\piano-macos\
 ## Quickstart (Windows Control Host)
 
 ### 1. Boot Verified `v13.18` Image into RAM (Never Flash)
-Put the tablet into Fastboot mode (`4f76883b`) and run:
+Put the tablet into Fastboot mode (`<serial>`) and run:
 
 ```powershell
 # 120 Hz profile (verifies SHA-256 against release manifest before booting)

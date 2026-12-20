@@ -14,5 +14,5 @@ S=$D/tooling/k27/piano-bootargs
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$S" \
   "$S/test_piano_bootargs_policy.c" -o "$T/test_piano_bootargs_policy_san"
 "$T/test_piano_bootargs_policy_san"
-python3 "$D/tooling/k27/check-policy-header.py" pexpert/arm/piano_bootargs_policy.h "$S/piano_bootargs_policy.h" "$D"/patches/k27/0066-*.patch
+python3 "$D/tooling/k27/check-policy-header.py" pexpert/arm/piano_bootargs_policy.h "$S/piano_bootargs_policy.h" "$D"/k27/patches/k27/0066-*.patch
 python3 "$D/tooling/adt/boot_args.py" --self-test

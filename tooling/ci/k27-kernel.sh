@@ -68,7 +68,7 @@ stage_xnu() {
   local am=(git -C "$T" -c user.name=k27-tree -c user.email=k27-tree@fetch.invalid am -q --whitespace=nowarn --committer-date-is-author-date)
   "${am[@]}" "$M"/patches/xnu-12377/00*.patch
   local p n
-  for p in "$D"/patches/k27/0*.patch; do
+  for p in "$D"/k27/patches/k27/0*.patch; do
     n=$(basename "$p"); n=${n%%-*}
     [ "$((10#$n))" -gt 54 ] && [ "$((10#$n))" -le "$((10#$TOP))" ] || continue
     "${am[@]}" "$p"

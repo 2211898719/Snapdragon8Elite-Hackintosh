@@ -96,6 +96,10 @@ def read_pins(lock):
         if name == "k27":
             if not spec.get("patches") or not valid_path(spec["patches"]):
                 raise ValueError(f"{label}.patches: expected a repository-relative path")
+            from pathlib import Path
+            patch_dir = Path(REPO) / spec['patches']
+            if not any(p.is_file() for p in patch_dir.glob('0*.patch')):
+                raise ValueError(f"{label}.patches: {spec['patches']} contains no numbered patches")
             if not isinstance(spec.get("tree"), str) or not SHA.fullmatch(spec["tree"]):
                 raise ValueError(f"{label}.tree: expected a 40-character lowercase hexadecimal SHA")
     return pins
@@ -165,7 +169,7 @@ def main():
     mode.add_argument("--outdated", action="store_true", help="report pins behind their upstream branch")
     ap.add_argument("--lock", default=os.path.join(REPO, "configs/unixnu.lock"))
     args = ap.parse_args()
-    root = os.environ.get("UNIXNU_RESEARCH", os.path.join(os.getcwd(), "unixnu-research"))
+    root = os.environ.get("UNIXNU_RESEARCH", os.path.join(REPO, "unixnu-research"))
     try:
         pins = read_pins(args.lock)
     except (OSError, ValueError) as e:

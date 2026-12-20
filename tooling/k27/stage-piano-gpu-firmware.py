@@ -72,7 +72,7 @@ def _auto_pins(args, pins, gen, firmware):
         if not copy.is_file() or copy.read_bytes() != data:
             shutil.copyfile(path, copy)
         label = '_' + pin['symbol']
-        lines += [f'    ".p2align 12\\n.globl {label}\\n{label}:\\n.incbin \"{copy.resolve()}\"\\n"',
+        lines += [f'    ".p2align 12\\n.globl {label}\\n{label}:\\n.incbin \\"{copy.resolve()}\\"\\n"',
                   f'    ".p2align 3\\n.globl {label}_size\\n{label}_size:\\n.quad {pin["bytes"]}\\n"']
         report[name] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'symbol': pin['symbol'], 'from': str(path)}
     lines.append('    );')
@@ -92,9 +92,12 @@ def main():
                         help='generate PianoGpuFirmwarePins.h + PianoA830Firmware.c directly from --source against '
                              '--pins-file (multi-OS profiles, e.g. OS3.0.303 / OS4.0.5); all images are validated '
                              'before anything is written, so a mismatch never leaves a stale/mixed Pins.h')
-    parser.add_argument('--pins-file', type=Path, default=PINS)
+    parser.add_argument('--pins-file', type=Path)
     parser.add_argument('--profile', default='OS3.0.303.0.WPYCNXM')
     args = parser.parse_args()
+    if args.profile != parser.get_default('profile') and not (args.auto_pins and args.pins_file):
+        parser.error('a non-default ROM profile requires --auto-pins and its own --pins-file')
+    args.pins_file = args.pins_file or PINS
     pins = json.loads((args.pins_file if args.auto_pins else PINS).read_text())['firmware']['files']
     gen, firmware = OUT / 'gen', OUT / 'firmware'
     if args.auto_pins:

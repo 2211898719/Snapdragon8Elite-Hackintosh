@@ -69,7 +69,7 @@ stage=$(mktemp -d "$A/.release-assets.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cp -- "$A/$build_sums" "$stage/BUILD-SHA256SUMS"
 # Take recipes and the skill from the release commit so local files and edits stay out of the archives.
-git archive --format=tar.gz -o "$stage/piano-recipes.tar.gz" HEAD -- unixnu.lock feeds.toml board.toml patches configs tooling/ci tooling/k27/fetch-k27-tree.sh \
+git archive --format=tar.gz -o "$stage/piano-recipes.tar.gz" HEAD -- k27/patches configs tooling/ci tooling/k27/fetch-k27-tree.sh \
   tooling/k27/build-native-image.sh tooling/k27/kext tooling/k273 tooling/kc scripts/fetch-pins.py docs/ci.md
 # The install skill (skills/install-piano-macos): the user side builds the root image and the kernel collection with it.
 if [ "$has_skill" = 1 ]; then
