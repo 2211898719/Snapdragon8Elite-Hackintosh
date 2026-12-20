@@ -127,15 +127,23 @@ def machine_env_path(explicit, environ=None):
     return default if default.exists() else None
 
 
+def strip_quotes(value):
+    """One matching pair of outer quotes ("..." or '...') stripped; anything else stays verbatim."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1]
+    return value
+
+
 def read_machine_env(path):
-    """KEY=VALUE lines of a machine-env file (comments and blanks skipped); the same shape gen-identity.py writes,
-    plus the optional PIANO_SOC_NAME (gen-identity.py does not write it, but a unit may keep it here)."""
+    """KEY=VALUE lines of a machine-env file (comments and blanks skipped; one matching pair of outer
+    quotes stripped); the same shape gen-identity.py writes, plus the optional PIANO_SOC_NAME (gen-identity.py
+    does not write it, but a unit may keep it here)."""
     values = {}
     for line in Path(path).read_text().splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             key, value = line.split('=', 1)
             if key.strip() in IDENTITY_KEYS or key.strip() == 'PIANO_SOC_NAME':
-                values[key.strip()] = value.strip()
+                values[key.strip()] = strip_quotes(value.strip())
     return values
 
 

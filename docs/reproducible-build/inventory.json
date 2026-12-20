@@ -2274,7 +2274,7 @@
     {
       "path": "tooling/adt/make-piano-adt.py",
       "old_sha256": "2edd224a27631d1e8f99ee28fbbf107a9dfab6a43591783d88dd034c14571276",
-      "new_sha256": "c52ecb83cdf4d15ebd210b0d8cb4753224cf1b2a49853d6a56b6a6ed5bc1897d",
+      "new_sha256": "a527dcb0200b487c88c2e79e00c7e7f7ed9df802f77b32f9265ca173f4e3871f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2290,7 +2290,7 @@
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
       "old_sha256": null,
-      "new_sha256": "574827d5d36e22b779d37ddc96a997eb369c03b6a74ca082e7759ce42361d808",
+      "new_sha256": "f34d7ac581f749961d26cb2cd14838bb936ded86a792a7504bd813817627b62a",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2498,7 +2498,7 @@
     {
       "path": "tools/tests/test_identity_and_en0.py",
       "old_sha256": null,
-      "new_sha256": "1db1ddc770a2c3cebb982f1039b56fb3c22a69b80606278c644ede0b785940db",
+      "new_sha256": "fc770fa1c9faaa3ad1cfbc8b966625ae185671e79e57fc210b0fbe4dc41b4d0f",
       "source": "public-main",
       "class": "A",
       "status": "committed"

@@ -53,11 +53,10 @@ class ProfileEn0Tests(unittest.TestCase):
         raw = profile.read_text()
         values = tomllib.loads(raw)
         # piano-wifi-en0=1 arms PianoWifiEthernet's built-in en0 takeover (PianoNullEthernet stands
-        # down); the old piano-wifi-en0-name=0 gate is gone so the preassigned en0 identity always
-        # applies on a successful hand-over.
+        # down); piano-wifi-en0-name=0 keeps the pre-registration naming off so IONetworkStack assigns
+        # en0 itself (a preassigned name leaves IOInterfaceState stuck at 0, Wi-Fi forced Off).
         self.assertIn('piano-wifi-en0=1', values['args'])
-        self.assertNotIn('piano-wifi-en0-name=0', values['args'])
-        self.assertNotIn('piano-wifi-en0-name', raw)
+        self.assertIn('piano-wifi-en0-name=0', values['args'])
         # The composed loader line and the merged boot-args stay inside their budgets.
         helper = load_module('profile_args_en0_test', ROOT / 'tooling/adt/profile_args.py')
         builder = load_module('ram_builder_en0_test', ROOT / 'tooling/bootimg/build-ram-images.py')
@@ -74,6 +73,15 @@ class ProfileEn0Tests(unittest.TestCase):
         self.assertLessEqual(merged_bytes, 4095)
         names = [x.split('=', 1)[0] for x in base]
         self.assertEqual(len(names), len(set(names)))
+
+    def test_wifi_ethernet_defaults_en0_name_off(self):
+        # The real-machine bug: a default-on preassignment writes "BSD Name"="en0" before
+        # IONetworkStack registers the interface, leaving IOInterfaceState stuck at 0 and the
+        # interface missing from ifconfig -l with Wi-Fi forced Off.
+        text = (ROOT / 'drivers/PianoWifi/PianoWifiEthernet.cpp').read_text()
+        self.assertIn('uint32_t en0Name = 0;', text)
+        self.assertNotIn('uint32_t en0Name = 1;', text)
+        self.assertIn('PE_parse_boot_argn("piano-wifi-en0-name"', text)
 
 
 class GenIdentityTests(unittest.TestCase):
@@ -196,6 +204,20 @@ class MakePianoAdtIdentityTests(unittest.TestCase):
         self.assertEqual(serial, 'ABCD123456')          # the exported variable wins
         self.assertEqual(mlb, SYNTHETIC_MLB)            # the file keeps the rest
         self.assertEqual(rom, SYNTHETIC_ROM)
+
+    def test_machine_env_strips_one_matching_quote_pair(self):
+        env_file = Path(self._tmp.name) / 'machine-quoted.env'
+        env_file.write_text('PIANO_SERIAL="ABCD123456"\n'
+                            "PIANO_MLB='0123456789ABCDEFG'\n"
+                            'PIANO_ROM=02abcdef0102\n'
+                            'PIANO_MAC_PREFIX="02:ab:cd:ef\n'
+                            'PIANO_SOC_NAME=""\n')
+        values = self.mod.read_machine_env(env_file)
+        self.assertEqual(values['PIANO_SERIAL'], 'ABCD123456')        # one matching pair stripped
+        self.assertEqual(values['PIANO_MLB'], '0123456789ABCDEFG')    # single quotes too
+        self.assertEqual(values['PIANO_ROM'], '02abcdef0102')         # unquoted stays verbatim
+        self.assertEqual(values['PIANO_MAC_PREFIX'], '"02:ab:cd:ef')  # unclosed quote stays
+        self.assertEqual(values['PIANO_SOC_NAME'], '')                # empty pair -> empty
 
     def test_soc_name_priority_chain(self):
         # --soc-name > the exported PIANO_SOC_NAME > the identity file's PIANO_SOC_NAME > the toml default (None).

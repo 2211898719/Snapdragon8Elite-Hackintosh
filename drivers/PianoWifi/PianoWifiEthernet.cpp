@@ -526,9 +526,11 @@ bool PianoWifiEthernet::start(IOService *provider)
   // and waits for the interface identity before declaring quiet.  The sheng port's verified path avoids
   // the cycle by publishing the complete en0 identity before registration.  Keep this behind its own bit:
   // it is only valid for the Wi-Fi en0 hand-over, and leaves the family naming path unchanged otherwise.
-  // r8: preassign by default on a successful en0 hand-over (piano-wifi-en0-name=0 restores the sheng-bit-only gate).
-  uint32_t en0Name = 1;
-  if (!PE_parse_boot_argn("piano-wifi-en0-name", &en0Name, sizeof en0Name)) en0Name = 1;
+  // Off by default: pre-naming the interface before IONetworkStack registers it leaves IOInterfaceState
+  // stuck at 0 on macOS 27.3 (no en0 in ifconfig -l, Wi-Fi forced Off), so IONetworkStack/configd assign
+  // the name; piano-wifi-en0-name=1 restores the explicit preassignment on a successful en0 hand-over.
+  uint32_t en0Name = 0;
+  if (!PE_parse_boot_argn("piano-wifi-en0-name", &en0Name, sizeof en0Name)) en0Name = 0;
   const bool preassigned = en0Free && (en0Name != 0 || (sheng & pianowifi::a80211::kShengInterfaceName));
   if (preassigned) {
     OSString *name = OSString::withCString("en0");
