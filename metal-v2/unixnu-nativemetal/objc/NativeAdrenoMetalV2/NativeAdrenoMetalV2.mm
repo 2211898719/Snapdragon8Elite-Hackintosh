@@ -413,6 +413,97 @@ static BOOL nm_v2_log_cache_enabled(void) {
     return sEnabled;
 }
 
+static inline BOOL nm_v2_compiler_pool_enabled(void) {
+    auto eval = []() -> BOOL {
+        const char *e = getenv("NM_V2_COMPILER_POOL");
+        if (e && e[0] != '\0') {
+            return (strcmp(e, "0") != 0) ? YES : NO;
+        }
+        return YES;
+    };
+#if defined(NM_V2_HOST_TEST)
+    return eval();
+#else
+    static const BOOL sEnabled = eval();
+    return sEnabled;
+#endif
+}
+
+static inline BOOL nm_v2_prewarm_cache_enabled(void) {
+    auto eval = []() -> BOOL {
+        const char *e = getenv("NM_V2_PREWARM_CACHE");
+        if (e && e[0] != '\0') {
+            return (strcmp(e, "0") != 0) ? YES : NO;
+        }
+        return YES;
+    };
+#if defined(NM_V2_HOST_TEST)
+    return eval();
+#else
+    static const BOOL sEnabled = eval();
+    return sEnabled;
+#endif
+}
+
+static inline BOOL nm_v2_is_safe_bundle_id_component(NSString *bid) {
+    return bid.length > 0u &&
+           ![bid containsString:@"/"] &&
+           ![bid isEqualToString:@"."] &&
+           ![bid isEqualToString:@".."];
+}
+
+// Walk enclosing `*.app/Contents/Info.plist` parents of `execPath` so helper GPU processes
+// (e.g. `.../App.app/Contents/Frameworks/App Helper (GPU).app/Contents/MacOS/...`) discover
+// both the inner helper CFBundleIdentifier and the outer host application CFBundleIdentifier
+// granted by Seatbelt `allow-metal-shader-cache`.
+static NSArray<NSString *> *nm_v2_candidate_bundle_ids_from_exec_path(const char *execPath,
+                                                                      NSString *primaryBundleId) {
+    NSMutableArray<NSString *> *ids = [NSMutableArray array];
+    auto addUnique = [&](NSString *cand) {
+        if (nm_v2_is_safe_bundle_id_component(cand) && ![ids containsObject:cand]) {
+            [ids addObject:cand];
+        }
+    };
+    addUnique(primaryBundleId);
+    if (!execPath || execPath[0] == '\0') return ids;
+    NSString *cur = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:execPath
+                                                                                length:strlen(execPath)];
+    for (unsigned depth = 0; depth < 16u && cur.length > 1u; ++depth) {
+        if ([cur.pathExtension isEqualToString:@"app"]) {
+            NSString *plistPath = [[cur stringByAppendingPathComponent:@"Contents"]
+                                   stringByAppendingPathComponent:@"Info.plist"];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+            id rawId = [info isKindOfClass:[NSDictionary class]] ? info[@"CFBundleIdentifier"] : nil;
+            if ([rawId isKindOfClass:[NSString class]]) {
+                addUnique((NSString *)rawId);
+            }
+        }
+        NSString *parent = [cur stringByDeletingLastPathComponent];
+        if (!parent || [parent isEqualToString:cur]) break;
+        cur = parent;
+    }
+    return ids;
+}
+
+// When Seatbelt `gpu.sb` blocks Mach IPC to `com.apple.bsd.dirhelper`, `confstr(_CS_DARWIN_USER_CACHE_DIR)`
+// returns 0 even though `TMPDIR` (`/var/folders/xx/.../T/`) is inherited in the environment and its sibling
+// `../C` IS the process's Darwin user cache directory whitelisted for `com.apple.metal`.
+static NSString *nm_v2_derive_darwin_cache_from_tmpdir(NSFileManager *fm, const char *tmpDirEnv) {
+    if (!fm || !tmpDirEnv || tmpDirEnv[0] == '\0') return nil;
+    NSString *tmpStr = [fm stringWithFileSystemRepresentation:tmpDirEnv length:strlen(tmpDirEnv)];
+    if (tmpStr.length == 0u) return nil;
+    while (tmpStr.length > 1u && [tmpStr hasSuffix:@"/"]) {
+        tmpStr = [tmpStr substringToIndex:(tmpStr.length - 1u)];
+    }
+    if (![tmpStr.lastPathComponent isEqualToString:@"T"]) return nil;
+    NSString *cDir = [[tmpStr stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"C"];
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:cDir isDirectory:&isDir] && isDir) {
+        return cDir;
+    }
+    return nil;
+}
+
 static BOOL nm_v2_probe_writable_dir(NSFileManager *fm, NSString *dir, const char *metalFilePrefix) {
     if (!dir || dir.length == 0) return NO;
     const char *utf8 = dir.fileSystemRepresentation;
@@ -434,6 +525,25 @@ static BOOL nm_v2_probe_writable_dir(NSFileManager *fm, NSString *dir, const cha
         }
     } else if (!isDir) {
         return NO;
+    }
+
+    if (metalFilePrefix && metalFilePrefix[0] != '\0') {
+        // Fast path for existing single-file Flat-Pack (`functions0.data` / `libraries0.data`):
+        // opening an existing whitelisted `.data` file O_RDWR requires zero directory create/unlink!
+        char data0Path[1024] = {0};
+        const int dn = snprintf(data0Path, sizeof(data0Path), "%s/%s0.data", utf8, metalFilePrefix);
+        if (dn > 0 && (size_t)dn < sizeof(data0Path)) {
+            const int efd = open(data0Path, O_RDWR | O_CLOEXEC);
+            if (efd >= 0) {
+                close(efd);
+                return YES;
+            }
+            const int cfd = open(data0Path, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+            if (cfd >= 0) {
+                close(cfd);
+                return YES;
+            }
+        }
     }
 
     // Verify real file creation + unlink instead of relying solely on access(W_OK|X_OK):
@@ -464,19 +574,24 @@ static NSString *nm_v2_pick_writable_cache_dir(NSString *subName,
     if (!subName || subName.length == 0) return nil;
     NSFileManager *fm = [NSFileManager defaultManager];
 
+    NSMutableArray<NSString *> *darwinRoots = [NSMutableArray array];
     char darwinCacheBuf[1024] = {0};
     const size_t dcLen = confstr(_CS_DARWIN_USER_CACHE_DIR, darwinCacheBuf, sizeof(darwinCacheBuf));
-    NSString *darwinCache = nil;
     if (dcLen > 1 && dcLen <= sizeof(darwinCacheBuf) && darwinCacheBuf[0] != '\0') {
-        darwinCache = [fm stringWithFileSystemRepresentation:darwinCacheBuf
-                                                      length:strlen(darwinCacheBuf)];
+        NSString *dc = [fm stringWithFileSystemRepresentation:darwinCacheBuf
+                                                       length:strlen(darwinCacheBuf)];
+        if (dc.length > 0u) [darwinRoots addObject:dc];
+    }
+    NSString *tmpSiblingC = nm_v2_derive_darwin_cache_from_tmpdir(fm, getenv("TMPDIR"));
+    if (tmpSiblingC.length > 0u && ![darwinRoots containsObject:tmpSiblingC]) {
+        [darwinRoots addObject:tmpSiblingC];
     }
 
-    NSString *bundleId = [NSBundle mainBundle].bundleIdentifier;
-    if (bundleId.length > 0 &&
-        ([bundleId containsString:@"/"] || [bundleId isEqualToString:@"."] || [bundleId isEqualToString:@".."])) {
-        bundleId = nil;
-    }
+    char execBuf[2048] = {0};
+    uint32_t execLen = sizeof(execBuf);
+    const char *execPtr = (_NSGetExecutablePath(execBuf, &execLen) == 0) ? execBuf : nullptr;
+    NSArray<NSString *> *bundleIds =
+        nm_v2_candidate_bundle_ids_from_exec_path(execPtr, [NSBundle mainBundle].bundleIdentifier);
 
     auto tryDir = ^BOOL(NSString *dir, const char *probePrefix, BOOL isMetalNaming) {
         if (!dir || dir.length == 0) return NO;
@@ -492,17 +607,14 @@ static NSString *nm_v2_pick_writable_cache_dir(NSString *subName,
         return NO;
     };
 
-    // 1. Unsandboxed reboot-persistent DARWIN_USER_CACHE_DIR/<subName> first.
-    if (darwinCache.length > 0) {
+    // 1. Unsandboxed reboot-persistent DARWIN_USER_CACHE_DIR/<subName> + gpu.sb com.apple.metal subtrees.
+    for (NSString *darwinCache in darwinRoots) {
         NSString *topDir = [darwinCache stringByAppendingPathComponent:subName];
         if (tryDir(topDir, nullptr, NO)) return topDir;
 
-        // 2. Sandbox-whitelisted Apple Metal shader cache subtree:
-        //    <DARWIN_USER_CACHE_DIR>/<bundleId>/com.apple.metal/<subName>/{libraries,functions}<N>.data(.tmp)
-        //    Explicitly granted by Chromium gpu.sb (allow-metal-shader-cache) and macOS app sandboxes.
         if (metalSandboxPrefix && metalSandboxPrefix[0] != '\0') {
-            if (bundleId.length > 0) {
-                NSString *bundleMetal = [[[darwinCache stringByAppendingPathComponent:bundleId]
+            for (NSString *bid in bundleIds) {
+                NSString *bundleMetal = [[[darwinCache stringByAppendingPathComponent:bid]
                                           stringByAppendingPathComponent:@"com.apple.metal"]
                                          stringByAppendingPathComponent:subName];
                 if (tryDir(bundleMetal, metalSandboxPrefix, YES)) return bundleMetal;
@@ -513,12 +625,30 @@ static NSString *nm_v2_pick_writable_cache_dir(NSString *subName,
         }
     }
 
-    // 3. ~/Library/Caches fallback (also reboot-persistent for unsandboxed apps).
+    // 3. ~/Library/Caches fallback (both direct <subName> and sandboxed <bundleId>/com.apple.metal/<subName>).
     NSString *userCaches =
         NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (userCaches.length == 0u) {
+        const char *homeEnv = getenv("HOME");
+        if (homeEnv && homeEnv[0] == '/') {
+            userCaches = [[fm stringWithFileSystemRepresentation:homeEnv length:strlen(homeEnv)]
+                          stringByAppendingPathComponent:@"Library/Caches"];
+        }
+    }
     if (userCaches.length > 0) {
         NSString *dir = [userCaches stringByAppendingPathComponent:subName];
         if (tryDir(dir, nullptr, NO)) return dir;
+        if (metalSandboxPrefix && metalSandboxPrefix[0] != '\0') {
+            for (NSString *bid in bundleIds) {
+                NSString *bundleMetal = [[[userCaches stringByAppendingPathComponent:bid]
+                                          stringByAppendingPathComponent:@"com.apple.metal"]
+                                         stringByAppendingPathComponent:subName];
+                if (tryDir(bundleMetal, metalSandboxPrefix, YES)) return bundleMetal;
+            }
+            NSString *rootMetal = [[userCaches stringByAppendingPathComponent:@"com.apple.metal"]
+                                   stringByAppendingPathComponent:subName];
+            if (tryDir(rootMetal, metalSandboxPrefix, YES)) return rootMetal;
+        }
     }
 
     // 4. NSTemporaryDirectory() (and TemporaryItems for transient Clang module caches) + /var/tmp.
@@ -3014,14 +3144,17 @@ struct NMV2IoSurfaceFaultLatch {
     // submissions referencing their gpuResourceID may still be executing.
     std::deque<std::pair<uint64_t, uint32_t>> _tier2TexRetireQueue;
     std::deque<std::pair<uint64_t, uint32_t>> _tier2SmpRetireQueue;
-    NMV2Lock _airCompilerLock; // NMV2_AIR_COMPILER_LOCK: held for whole cold compiles, never with `_lock`
+    NMV2Lock _airCompilerLock; // NMV2_AIR_COMPILER_LOCK: guards lazy _airCompilerPool creation & teardown timer state only
 #if NM_V2_HAS_AIR_COMPILER
-    NmAirCompiler *_airCompiler;
+    NmAirCompilerPool *_airCompilerPool;
     uint64_t _airCompilerLastUseNs;       // guarded by NMV2_AIR_COMPILER_LOCK
     BOOL _airCompilerTeardownPending;     // guarded by NMV2_AIR_COMPILER_LOCK
 #endif
 }
 - (instancetype)initWithAcceleratorPort:(io_service_t)port;
+#if NM_V2_HAS_AIR_COMPILER
+- (NmAirCompilerPool *)_ensureAirCompilerPool;
+#endif
 - (void)_dispatchCompletion:(dispatch_block_t)block;
 - (NMV2TransientBO *)_ensurePvtMemBOForTotalBytes:(uint64_t)totalBytes perItem:(uint32_t)perItem perWave:(BOOL)perWave;
 - (uint32_t)_allocTier2TexSlotWithDwords:(const uint32_t[16])dwords;
@@ -6169,6 +6302,18 @@ static inline uint64_t nm_v2_air_compiler_idle_teardown_ns(void) {
     return 10000ULL * 1000ULL * 1000ULL;
 }
 
+- (NmAirCompilerPool *)_ensureAirCompilerPool {
+    NmAirCompilerPool *pool = nullptr;
+    NMV2_AIR_COMPILER_LOCK(self) {
+        if (!_airCompilerPool) {
+            const uint32_t airChipId = _devInfo.chip_id ? _devInfo.chip_id : NM_AIR_CHIP_ADRENO_740;
+            (void)nm_air_compiler_pool_create(airChipId, 0u, &_airCompilerPool);
+        }
+        pool = _airCompilerPool;
+    }
+    return pool;
+}
+
 - (void)_armAirCompilerTeardownWithDelayNs:(uint64_t)delayNs {
     dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
     __weak NMV2DeviceState *weakSelf = self;
@@ -6176,27 +6321,28 @@ static inline uint64_t nm_v2_air_compiler_idle_teardown_ns(void) {
         NMV2DeviceState *strongSelf = weakSelf;
         if (!strongSelf) return;
         const uint64_t idleNs = nm_v2_air_compiler_idle_teardown_ns();
-        BOOL destroyed = NO;
-        uint64_t rearmDelayNs = 0ULL;
+        NmAirCompilerPool *pool = nullptr;
         NMV2_AIR_COMPILER_LOCK(strongSelf) {
-            const uint64_t curNs = nm_v2_uptime_ns();
-            const uint64_t lastNs = strongSelf->_airCompilerLastUseNs;
-            if (strongSelf->_airCompiler && lastNs != 0ULL && curNs >= lastNs && (curNs - lastNs) < idleNs) {
-                rearmDelayNs = idleNs - (curNs - lastNs);
-            } else {
-                if (strongSelf->_airCompiler) {
-                    nm_air_compiler_destroy(strongSelf->_airCompiler);
-                    strongSelf->_airCompiler = nullptr;
-                    destroyed = YES;
+            pool = strongSelf->_airCompilerPool;
+        }
+        uint64_t rearmDelayNs = 0ULL;
+        const uint32_t trimmed =
+            pool ? nm_air_compiler_pool_trim_idle(pool, nm_v2_uptime_ns(), idleNs, &rearmDelayNs) : 0u;
+        if (rearmDelayNs == 0ULL) {
+            NMV2_AIR_COMPILER_LOCK(strongSelf) {
+                if (!strongSelf->_airCompilerPool ||
+                    nm_air_compiler_pool_live_count(strongSelf->_airCompilerPool) == 0u) {
+                    strongSelf->_airCompilerTeardownPending = NO;
+                } else {
+                    rearmDelayNs = idleNs;
                 }
-                strongSelf->_airCompilerTeardownPending = NO;
             }
         }
         if (rearmDelayNs > 0ULL) {
             [strongSelf _armAirCompilerTeardownWithDelayNs:rearmDelayNs];
             return;
         }
-        if (destroyed) {
+        if (trimmed > 0u) {
             malloc_zone_pressure_relief(nullptr, 0);
         }
     });
@@ -9182,9 +9328,9 @@ static inline BOOL nmv2_bp_allow(void) {
         }
     }
 #if NM_V2_HAS_AIR_COMPILER
-    if (_airCompiler) {
-        nm_air_compiler_destroy(_airCompiler);
-        _airCompiler = nullptr;
+    if (_airCompilerPool) {
+        nm_air_compiler_pool_destroy(_airCompilerPool);
+        _airCompilerPool = nullptr;
     }
 #endif
     for (int i = 0; i < 8; ++i) {
@@ -17996,86 +18142,99 @@ static MTLDataType nm_v2_unmap_air_fc_type(uint32_t airType) {
 }
 
 #if NM_V2_HAS_AIR_CACHE
-// Read-only pre-warmed seed cache shipped inside NativeAdrenoMetal.bundle/Contents/Resources/air-cache
-// (or optional NATIVE_METAL_SEED_CACHE_DIR override). Never written to; serves cold-boot hits cleanly.
-static const char *nm_v2_bundle_air_seed_cache_dir(void) {
-    static char sSeedDir[1024] = {0};
-    static BOOL sSeedEnabled = NO;
+struct NMV2SeedPackCandidate {
+    std::string path;
+    BOOL allowMmap;
+};
+
+// Ordered read-only prewarmed NMAIRPK1 packs readable inside every graphics Seatbelt sandbox
+// (WindowServer UID 88, Weather, Maps, QQ gpu.sb, WebKit.GPU via XNU /Library/GPUBundles grant).
+static const std::vector<NMV2SeedPackCandidate> &nm_v2_prewarm_seed_packs(void) {
+    static std::vector<NMV2SeedPackCandidate> sPacks;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *disableEnv = getenv("NATIVE_METAL_DISABLE_DISK_CACHE");
         const char *disableSeedEnv = getenv("NATIVE_METAL_DISABLE_SEED_CACHE");
-        if ((disableEnv && disableEnv[0] == '1') || (disableSeedEnv && disableSeedEnv[0] == '1')) {
+        if ((disableEnv && disableEnv[0] == '1') ||
+            (disableSeedEnv && disableSeedEnv[0] == '1') ||
+            !nm_v2_prewarm_cache_enabled()) {
             return;
         }
-        NSString *dir = nil;
-        const char *seedEnv = getenv("NATIVE_METAL_SEED_CACHE_DIR");
-        if (seedEnv && seedEnv[0] != '\0') {
-            dir = [NSString stringWithUTF8String:seedEnv];
-        } else {
-            NSBundle *bundle = [NSBundle bundleForClass:[NMV2Function class]];
-            NSString *resPath = bundle ? bundle.resourcePath : nil;
-            if (resPath && resPath.length > 0) {
-                dir = [resPath stringByAppendingPathComponent:@"air-cache"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        auto tryAddPack = [&](NSString *cand, BOOL allowMmap) {
+            if (!cand || cand.length == 0u) return;
+            const char *utf8 = cand.fileSystemRepresentation;
+            if (!utf8 || utf8[0] == '\0') return;
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:cand isDirectory:&isDir] || isDir) return;
+            if (access(utf8, R_OK) != 0) return;
+            std::string s(utf8);
+            for (const auto &existing : sPacks) {
+                if (existing.path == s) return;
             }
+            sPacks.push_back(NMV2SeedPackCandidate{std::move(s), allowMmap});
+        };
+
+        const char *packEnv = getenv("NATIVE_METAL_SEED_CACHE_PACK");
+        if (packEnv && packEnv[0] != '\0') {
+            tryAddPack([NSString stringWithUTF8String:packEnv], NO);
         }
-        if (!dir || dir.length == 0) return;
-        const char *utf8 = dir.fileSystemRepresentation;
-        if (!utf8 || utf8[0] == '\0') return;
-        const size_t len = strlen(utf8);
-        if (len >= sizeof(sSeedDir)) return;
-        BOOL isDir = NO;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:dir isDirectory:&isDir] || !isDir) {
-            return;
+        NSBundle *bundle = [NSBundle bundleForClass:[NMV2Function class]];
+        NSString *resPath = bundle ? bundle.resourcePath : nil;
+        if (resPath.length > 0u) {
+            tryAddPack([[resPath stringByAppendingPathComponent:@"PrewarmedShaderCache"]
+                        stringByAppendingPathComponent:@"air-cache.nmpack"], YES);
+            tryAddPack([resPath stringByAppendingPathComponent:@"air-cache.nmpack"], YES);
         }
-        if (access(utf8, R_OK | X_OK) != 0) return;
-        memcpy(sSeedDir, utf8, len + 1u);
-        sSeedEnabled = YES;
+        tryAddPack(@"/Library/GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/PrewarmedShaderCache/air-cache.nmpack", YES);
+        tryAddPack(@"/Library/GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/air-cache.nmpack", YES);
+        tryAddPack(@"/Library/GPUBundles/NativeAdrenoMetal.cache/air-cache.nmpack", NO);
+        tryAddPack(@"/Library/GPUBundles/NativeAdrenoMetalV2.cache/air-cache.nmpack", NO);
     });
-    return sSeedEnabled ? sSeedDir : nullptr;
+    return sPacks;
 }
 
-// Single-file read-only NMAIRPK1 seed pack shipped in NativeAdrenoMetal.bundle/Contents/Resources/air-cache.nmpack
-// (or optional NATIVE_METAL_SEED_CACHE_PACK override). Shared read-only mmap across all sandboxed processes.
-static const char *nm_v2_bundle_air_seed_pack_path(BOOL *outAllowMmap) {
-    static char sPackPath[1024] = {0};
-    static BOOL sPackEnabled = NO;
-    static BOOL sPackAllowMmap = NO;
+// Ordered read-only prewarmed shader cache directories (.nmir3 fanout or single-file functions0.data).
+static const std::vector<std::string> &nm_v2_prewarm_seed_dirs(void) {
+    static std::vector<std::string> sDirs;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *disableEnv = getenv("NATIVE_METAL_DISABLE_DISK_CACHE");
-        if (disableEnv && disableEnv[0] == '1') {
+        const char *disableSeedEnv = getenv("NATIVE_METAL_DISABLE_SEED_CACHE");
+        if ((disableEnv && disableEnv[0] == '1') ||
+            (disableSeedEnv && disableSeedEnv[0] == '1') ||
+            !nm_v2_prewarm_cache_enabled()) {
             return;
         }
-        NSString *path = nil;
-        BOOL isBundlePack = NO;
-        const char *packEnv = getenv("NATIVE_METAL_SEED_CACHE_PACK");
-        if (packEnv && packEnv[0] != '\0') {
-            path = [NSString stringWithUTF8String:packEnv];
-        } else {
-            NSBundle *bundle = [NSBundle bundleForClass:[NMV2Function class]];
-            NSString *resPath = bundle ? bundle.resourcePath : nil;
-            if (resPath && resPath.length > 0) {
-                path = [resPath stringByAppendingPathComponent:@"air-cache.nmpack"];
-                isBundlePack = YES;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        auto tryAddDir = [&](NSString *cand) {
+            if (!cand || cand.length == 0u) return;
+            const char *utf8 = cand.fileSystemRepresentation;
+            if (!utf8 || utf8[0] == '\0') return;
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:cand isDirectory:&isDir] || !isDir) return;
+            if (access(utf8, R_OK | X_OK) != 0) return;
+            std::string s(utf8);
+            for (const auto &existing : sDirs) {
+                if (existing == s) return;
             }
+            sDirs.push_back(std::move(s));
+        };
+
+        const char *seedEnv = getenv("NATIVE_METAL_SEED_CACHE_DIR");
+        if (seedEnv && seedEnv[0] != '\0') {
+            tryAddDir([NSString stringWithUTF8String:seedEnv]);
         }
-        if (!path || path.length == 0) return;
-        const char *utf8 = path.fileSystemRepresentation;
-        if (!utf8 || utf8[0] == '\0') return;
-        const size_t len = strlen(utf8);
-        if (len >= sizeof(sPackPath)) return;
-        BOOL isDir = NO;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] || isDir) {
-            return;
+        NSBundle *bundle = [NSBundle bundleForClass:[NMV2Function class]];
+        NSString *resPath = bundle ? bundle.resourcePath : nil;
+        if (resPath.length > 0u) {
+            tryAddDir([resPath stringByAppendingPathComponent:@"PrewarmedShaderCache"]);
+            tryAddDir([resPath stringByAppendingPathComponent:@"air-cache"]);
         }
-        if (access(utf8, R_OK) != 0) return;
-        memcpy(sPackPath, utf8, len + 1u);
-        sPackAllowMmap = isBundlePack;
-        sPackEnabled = YES;
+        tryAddDir(@"/Library/GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/PrewarmedShaderCache");
+        tryAddDir(@"/Library/GPUBundles/NativeAdrenoMetalV2.cache/air-v3");
     });
-    if (outAllowMmap) *outAllowMmap = sPackAllowMmap;
-    return sPackEnabled ? sPackPath : nullptr;
+    return sDirs;
 }
 #endif
 
@@ -18448,10 +18607,9 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
         NmAirStatus ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
 #if NM_V2_HAS_AIR_CACHE
         const char *cacheDir = nm_v2_air_cache_dir();
-        const char *sysCacheDir = nm_v2_system_air_cache_dir();
-        BOOL seedPackAllowMmap = NO;
-        const char *seedPack = nm_v2_bundle_air_seed_pack_path(&seedPackAllowMmap);
-        const char *seedDir = nm_v2_bundle_air_seed_cache_dir();
+        const char *sysCacheDir = nm_v2_prewarm_cache_enabled() ? nm_v2_system_air_cache_dir() : nullptr;
+        const auto &seedPacks = nm_v2_prewarm_seed_packs();
+        const auto &seedDirs = nm_v2_prewarm_seed_dirs();
         const bool captureDebug =
             ((req.flags & (NM_AIR_FLAG_CAPTURE_DISASM | NM_AIR_FLAG_CAPTURE_NIR)) != 0u);
         static std::atomic<uint32_t> sAirCacheWritableHits{0};
@@ -18464,7 +18622,7 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
         bool haveKey = false;
         bool cacheHit = false;
         const uint32_t cacheChipId = st->_devInfo.chip_id ? st->_devInfo.chip_id : NM_AIR_CHIP_ADRENO_740;
-        if (!captureDebug && (cacheDir || sysCacheDir || seedPack || seedDir)) {
+        if (!captureDebug && (cacheDir || sysCacheDir || !seedPacks.empty() || !seedDirs.empty())) {
             if (nm_air_cache_compute_key(cacheChipId, &req, &cacheKey) == NM_AIR_OK) {
                 haveKey = true;
             }
@@ -18476,12 +18634,15 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
                 sAirCacheWritableHits.fetch_add(1u, std::memory_order_relaxed);
             }
         }
-        if (!cacheHit && haveKey && seedPack) {
-            if (nm_air_cache_load_pack_ex(seedPack, cacheChipId, &cacheKey,
-                                          seedPackAllowMmap ? 1 : 0, &compiled) == NM_AIR_CACHE_HIT) {
-                ast = NM_AIR_OK;
-                cacheHit = true;
-                sAirCachePackHits.fetch_add(1u, std::memory_order_relaxed);
+        if (!cacheHit && haveKey) {
+            for (const auto &sp : seedPacks) {
+                if (nm_air_cache_load_pack_ex(sp.path.c_str(), cacheChipId, &cacheKey,
+                                              sp.allowMmap ? 1 : 0, &compiled) == NM_AIR_CACHE_HIT) {
+                    ast = NM_AIR_OK;
+                    cacheHit = true;
+                    sAirCachePackHits.fetch_add(1u, std::memory_order_relaxed);
+                    break;
+                }
             }
         }
         if (!cacheHit && haveKey && sysCacheDir && (!cacheDir || strcmp(sysCacheDir, cacheDir) != 0)) {
@@ -18491,21 +18652,25 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
                 sAirCacheSysHits.fetch_add(1u, std::memory_order_relaxed);
             }
         }
-        if (!cacheHit && haveKey && seedDir && (!cacheDir || strcmp(seedDir, cacheDir) != 0)) {
-            if (nm_air_cache_load(seedDir, cacheChipId, &cacheKey, &compiled) == NM_AIR_CACHE_HIT) {
-                ast = NM_AIR_OK;
-                cacheHit = true;
-                sAirCacheSeedHits.fetch_add(1u, std::memory_order_relaxed);
-                static const bool sLogSeed = []() {
-                    const char *e = getenv("NATIVE_METAL_LOG_SEED_CACHE");
-                    return e && e[0] != '\0' && e[0] != '0';
-                }();
-                if (sLogSeed) {
-                    const uint64_t hits = sAirCacheSeedHits.load(std::memory_order_relaxed);
-                    if (hits == 1u || (hits % 32u) == 0u) {
-                        fprintf(stderr, "[NM-V2 pid=%d] SeedCache hits=%llu dir=%s\n",
-                                (int)getpid(), (unsigned long long)hits, seedDir);
+        if (!cacheHit && haveKey) {
+            for (const auto &sd : seedDirs) {
+                if (cacheDir && strcmp(sd.c_str(), cacheDir) == 0) continue;
+                if (nm_air_cache_load(sd.c_str(), cacheChipId, &cacheKey, &compiled) == NM_AIR_CACHE_HIT) {
+                    ast = NM_AIR_OK;
+                    cacheHit = true;
+                    sAirCacheSeedHits.fetch_add(1u, std::memory_order_relaxed);
+                    static const bool sLogSeed = []() {
+                        const char *e = getenv("NATIVE_METAL_LOG_SEED_CACHE");
+                        return e && e[0] != '\0' && e[0] != '0';
+                    }();
+                    if (sLogSeed) {
+                        const uint64_t hits = sAirCacheSeedHits.load(std::memory_order_relaxed);
+                        if (hits == 1u || (hits % 32u) == 0u) {
+                            fprintf(stderr, "[NM-V2 pid=%d] SeedCache hits=%llu dir=%s\n",
+                                    (int)getpid(), (unsigned long long)hits, sd.c_str());
+                        }
                     }
+                    break;
                 }
             }
         }
@@ -18532,33 +18697,29 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
                                 req.function_name ? req.function_name : "?");
                 ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
             } else {
-                BOOL needArmTeardown = NO;
-                NMV2_AIR_COMPILER_LOCK(st) {
-                    if (!st->_airCompiler) {
-                        const uint32_t airChipId = st->_devInfo.chip_id ? st->_devInfo.chip_id : NM_AIR_CHIP_ADRENO_740;
-                        (void)nm_air_compiler_create(airChipId, &st->_airCompiler);
-                    }
-                    if (st->_airCompiler) {
-                        st->_airCompilerLastUseNs = nm_v2_uptime_ns();
-                        ast = nm_air_compile(st->_airCompiler, &req, &compiled);
+                NmAirCompilerPool *pool = [st _ensureAirCompilerPool];
+                if (pool) {
+                    ast = nm_air_compiler_pool_compile(pool, nm_v2_uptime_ns(), &req, &compiled);
+                    BOOL needArmTeardown = NO;
+                    NMV2_AIR_COMPILER_LOCK(st) {
                         st->_airCompilerLastUseNs = nm_v2_uptime_ns();
                         if (!st->_airCompilerTeardownPending) {
                             st->_airCompilerTeardownPending = YES;
                             needArmTeardown = YES;
                         }
-                    } else {
-                        ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
                     }
+                    if (needArmTeardown) {
+                        [st _armAirCompilerTeardownWithDelayNs:nm_v2_air_compiler_idle_teardown_ns()];
+                    }
+                } else {
+                    ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
                 }
                 if (ast == NM_AIR_OK && haveKey && cacheDir) {
-                    // Persist cold-compiled shaders into writable cacheDir only (never touch read-only seedDir).
+                    // Persist cold-compiled shaders into writable cacheDir only (never touch read-only prewarmed dirs).
                     (void)nm_air_cache_store(cacheDir, &cacheKey, &compiled);
                 }
                 if (ast == NM_AIR_OK) {
                     [st _scheduleDebouncedMallocRelief];
-                }
-                if (needArmTeardown) {
-                    [st _armAirCompilerTeardownWithDelayNs:nm_v2_air_compiler_idle_teardown_ns()];
                 }
             }
         }
@@ -18569,29 +18730,25 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
                             req.function_name ? req.function_name : "?");
             ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
         } else {
-            BOOL needArmTeardown = NO;
-            NMV2_AIR_COMPILER_LOCK(st) {
-                if (!st->_airCompiler) {
-                    const uint32_t airChipId = st->_devInfo.chip_id ? st->_devInfo.chip_id : NM_AIR_CHIP_ADRENO_740;
-                    (void)nm_air_compiler_create(airChipId, &st->_airCompiler);
-                }
-                if (st->_airCompiler) {
-                    st->_airCompilerLastUseNs = nm_v2_uptime_ns();
-                    ast = nm_air_compile(st->_airCompiler, &req, &compiled);
+            NmAirCompilerPool *pool = [st _ensureAirCompilerPool];
+            if (pool) {
+                ast = nm_air_compiler_pool_compile(pool, nm_v2_uptime_ns(), &req, &compiled);
+                BOOL needArmTeardown = NO;
+                NMV2_AIR_COMPILER_LOCK(st) {
                     st->_airCompilerLastUseNs = nm_v2_uptime_ns();
                     if (!st->_airCompilerTeardownPending) {
                         st->_airCompilerTeardownPending = YES;
                         needArmTeardown = YES;
                     }
-                } else {
-                    ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
                 }
+                if (needArmTeardown) {
+                    [st _armAirCompilerTeardownWithDelayNs:nm_v2_air_compiler_idle_teardown_ns()];
+                }
+            } else {
+                ast = NM_AIR_ERR_BACKEND_UNAVAILABLE;
             }
             if (ast == NM_AIR_OK) {
                 [st _scheduleDebouncedMallocRelief];
-            }
-            if (needArmTeardown) {
-                [st _armAirCompilerTeardownWithDelayNs:nm_v2_air_compiler_idle_teardown_ns()];
             }
         }
 #endif
@@ -20224,18 +20381,18 @@ NMV2_INDIRECT_LAYOUT_UID(uniqueIdentifierForIntersectionFunctionTableAtIndex)
 static NMV2Function *nm_v2_clone_compiled_function(NMV2Function *src) {
     if (!src) return nil;
     NMV2Function *fn = [[NMV2Function alloc] init];
-    fn->_device = src->_device;
-    fn->_parentLibrary = src->_parentLibrary;
-    fn->_name = [src->_name copy];
-    fn->_specializedName = [src->_specializedName copy];
-    fn->_functionType = src->_functionType;
-    fn->_options = src->_options;
-    fn->_metallibData = src->_metallibData;
-    fn->_dependentLibraries = src->_dependentLibraries;
-    fn->_isStitched = src->_isStitched;
-    fn->_stitchData = src->_stitchData;
-    fn->_constantValuesSnapshot = src->_constantValuesSnapshot;
     NMV2_LOCK(src) {
+        fn->_device = src->_device;
+        fn->_parentLibrary = src->_parentLibrary;
+        fn->_name = [src->_name copy];
+        fn->_specializedName = [src->_specializedName copy];
+        fn->_functionType = src->_functionType;
+        fn->_options = src->_options;
+        fn->_metallibData = src->_metallibData;
+        fn->_dependentLibraries = src->_dependentLibraries;
+        fn->_isStitched = src->_isStitched;
+        fn->_stitchData = src->_stitchData;
+        fn->_constantValuesSnapshot = src->_constantValuesSnapshot;
         fn->_appleFunction = src->_appleFunction;
         fn->_glirData = src->_glirData;
         fn->_glirPluginData = src->_glirPluginData;
@@ -20251,91 +20408,91 @@ static NMV2Function *nm_v2_clone_compiled_function(NMV2Function *src) {
         fn->_stitchReturnType = src->_stitchReturnType;
         fn->_airReflectionArguments = src->_airReflectionArguments;
         fn->_hasAirReflectionArguments = src->_hasAirReflectionArguments;
-    }
-    fn->_ir3Bytecode = src->_ir3Bytecode;
-    fn->_immWordsData = src->_immWordsData;
-    fn->_immConstOffsetVec4 = src->_immConstOffsetVec4;
-    fn->_constsUboIdx = src->_constsUboIdx;
-    fn->_constantDataOffset = src->_constantDataOffset;
-    fn->_constantDataSize = src->_constantDataSize;
-    fn->_constlenVec4s = src->_constlenVec4s;
-    fn->_instrlenBlocks = src->_instrlenBlocks;
-    fn->_fullRegs = src->_fullRegs;
-    fn->_halfRegs = src->_halfRegs;
-    fn->_branchstack = src->_branchstack;
-    fn->_sharedSizeBytes = src->_sharedSizeBytes;
-    fn->_pvtmemSizeBytes = src->_pvtmemSizeBytes;
-    fn->_pvtmemPerWave = src->_pvtmemPerWave;
-    fn->_vsDriverParamOffsetVec4 = src->_vsDriverParamOffsetVec4;
-    fn->_vsDriverParamDwords = src->_vsDriverParamDwords;
-    fn->_vsWritesPsize = src->_vsWritesPsize;
-    fn->_vsClipMask = src->_vsClipMask;
-    fn->_shaderFlags = src->_shaderFlags;
-    fn->_csLocalIdRegid = src->_csLocalIdRegid;
-    fn->_csWgidConstid = src->_csWgidConstid;
-    fn->_csWgsizeConstid = src->_csWgsizeConstid;
-    fn->_csNumWorkgroupsConstid = src->_csNumWorkgroupsConstid;
-    fn->_csMaxWaves = src->_csMaxWaves;
-    fn->_csHasBarrier = src->_csHasBarrier;
-    fn->_vpcStride = src->_vpcStride;
-    fn->_posLoc = src->_posLoc;
-    fn->_psizeLoc = src->_psizeLoc;
-    fn->_numNonposVar = src->_numNonposVar;
-    fn->_vsOutCount = src->_vsOutCount;
-    fn->_vfdVertexRegid = src->_vfdVertexRegid;
-    fn->_vfdInstanceRegid = src->_vfdInstanceRegid;
-    fn->_psIjPerspPixelRegid = src->_psIjPerspPixelRegid;
-    fn->_psOutputRegid = src->_psOutputRegid;
-    fn->_psSysvalRegs = src->_psSysvalRegs;
-    memcpy(fn->_fsMrtRegid, src->_fsMrtRegid, sizeof(fn->_fsMrtRegid));
-    fn->_fsMrtHalfMask = src->_fsMrtHalfMask;
-    fn->_fsOutputConstMask = src->_fsOutputConstMask;
-    fn->_fsDepthRegid = src->_fsDepthRegid;
-    fn->_fsSmaskOutRegid = src->_fsSmaskOutRegid;
-    fn->_fsFragcoordCompmask = src->_fsFragcoordCompmask;
-    fn->_fsFaceRegid = src->_fsFaceRegid;
-    fn->_fsSampleIdRegid = src->_fsSampleIdRegid;
-    fn->_fsSampleMaskInRegid = src->_fsSampleMaskInRegid;
-    fn->_fsCoordXyRegid = src->_fsCoordXyRegid;
-    fn->_fsCoordZwRegid = src->_fsCoordZwRegid;
-    fn->_fsStencilrefRegid = src->_fsStencilrefRegid;
-    memcpy(fn->_fsIjRegid, src->_fsIjRegid, sizeof(fn->_fsIjRegid));
-    fn->_fsLinkFlags = src->_fsLinkFlags;
-    memcpy(fn->_vsOutReg, src->_vsOutReg, sizeof(fn->_vsOutReg));
-    memcpy(fn->_vsVpcDst, src->_vsVpcDst, sizeof(fn->_vsVpcDst));
-    fn->_fsPrefetch = src->_fsPrefetch;
-    memcpy(fn->_inlineSamplers, src->_inlineSamplers, sizeof(fn->_inlineSamplers));
-    fn->_inlineSamplerCount = src->_inlineSamplerCount;
-    fn->_uboSlotMask = src->_uboSlotMask;
-    fn->_usedBufSlotMask = src->_usedBufSlotMask;
-    fn->_rwBufSlotMask = src->_rwBufSlotMask;
-    fn->_usedTexSlotMaskLo = src->_usedTexSlotMaskLo;
-    fn->_usedTexSlotMaskHi = src->_usedTexSlotMaskHi;
-    fn->_rwTexSlotMaskLo = src->_rwTexSlotMaskLo;
-    fn->_rwTexSlotMaskHi = src->_rwTexSlotMaskHi;
-    fn->_fbFetchMask = src->_fbFetchMask;
-    fn->_subgroupSize = src->_subgroupSize;
-    fn->_maxReflectedBindlessSlot = src->_maxReflectedBindlessSlot;
-    memcpy(fn->_reflectedSlotMask, src->_reflectedSlotMask, sizeof(fn->_reflectedSlotMask));
-    fn->_hasReflectedSlotMask = src->_hasReflectedSlotMask;
-    fn->_usesArgbufSlots = src->_usesArgbufSlots;
-    fn->_usesBufferVaTable = src->_usesBufferVaTable;
-    fn->_dynTgSlotCount = src->_dynTgSlotCount;
-    memcpy(fn->_dynTgSlots, src->_dynTgSlots, sizeof(fn->_dynTgSlots));
-    fn->_mipWriteTexIndex = src->_mipWriteTexIndex;
-    fn->_mipWriteBaseSlot = src->_mipWriteBaseSlot;
-    fn->_mipWriteSlotCount = src->_mipWriteSlotCount;
-    fn->_usesDescSet1 = src->_usesDescSet1;
-    fn->_hasBindingReflection = src->_hasBindingReflection;
-    memcpy(fn->_bitCodeHash, src->_bitCodeHash, 32);
-    memcpy(fn->_fcHash, src->_fcHash, 32);
+        fn->_ir3Bytecode = src->_ir3Bytecode;
+        fn->_immWordsData = src->_immWordsData;
+        fn->_immConstOffsetVec4 = src->_immConstOffsetVec4;
+        fn->_constsUboIdx = src->_constsUboIdx;
+        fn->_constantDataOffset = src->_constantDataOffset;
+        fn->_constantDataSize = src->_constantDataSize;
+        fn->_constlenVec4s = src->_constlenVec4s;
+        fn->_instrlenBlocks = src->_instrlenBlocks;
+        fn->_fullRegs = src->_fullRegs;
+        fn->_halfRegs = src->_halfRegs;
+        fn->_branchstack = src->_branchstack;
+        fn->_sharedSizeBytes = src->_sharedSizeBytes;
+        fn->_pvtmemSizeBytes = src->_pvtmemSizeBytes;
+        fn->_pvtmemPerWave = src->_pvtmemPerWave;
+        fn->_vsDriverParamOffsetVec4 = src->_vsDriverParamOffsetVec4;
+        fn->_vsDriverParamDwords = src->_vsDriverParamDwords;
+        fn->_vsWritesPsize = src->_vsWritesPsize;
+        fn->_vsClipMask = src->_vsClipMask;
+        fn->_shaderFlags = src->_shaderFlags;
+        fn->_csLocalIdRegid = src->_csLocalIdRegid;
+        fn->_csWgidConstid = src->_csWgidConstid;
+        fn->_csWgsizeConstid = src->_csWgsizeConstid;
+        fn->_csNumWorkgroupsConstid = src->_csNumWorkgroupsConstid;
+        fn->_csMaxWaves = src->_csMaxWaves;
+        fn->_csHasBarrier = src->_csHasBarrier;
+        fn->_vpcStride = src->_vpcStride;
+        fn->_posLoc = src->_posLoc;
+        fn->_psizeLoc = src->_psizeLoc;
+        fn->_numNonposVar = src->_numNonposVar;
+        fn->_vsOutCount = src->_vsOutCount;
+        fn->_vfdVertexRegid = src->_vfdVertexRegid;
+        fn->_vfdInstanceRegid = src->_vfdInstanceRegid;
+        fn->_psIjPerspPixelRegid = src->_psIjPerspPixelRegid;
+        fn->_psOutputRegid = src->_psOutputRegid;
+        fn->_psSysvalRegs = src->_psSysvalRegs;
+        memcpy(fn->_fsMrtRegid, src->_fsMrtRegid, sizeof(fn->_fsMrtRegid));
+        fn->_fsMrtHalfMask = src->_fsMrtHalfMask;
+        fn->_fsOutputConstMask = src->_fsOutputConstMask;
+        fn->_fsDepthRegid = src->_fsDepthRegid;
+        fn->_fsSmaskOutRegid = src->_fsSmaskOutRegid;
+        fn->_fsFragcoordCompmask = src->_fsFragcoordCompmask;
+        fn->_fsFaceRegid = src->_fsFaceRegid;
+        fn->_fsSampleIdRegid = src->_fsSampleIdRegid;
+        fn->_fsSampleMaskInRegid = src->_fsSampleMaskInRegid;
+        fn->_fsCoordXyRegid = src->_fsCoordXyRegid;
+        fn->_fsCoordZwRegid = src->_fsCoordZwRegid;
+        fn->_fsStencilrefRegid = src->_fsStencilrefRegid;
+        memcpy(fn->_fsIjRegid, src->_fsIjRegid, sizeof(fn->_fsIjRegid));
+        fn->_fsLinkFlags = src->_fsLinkFlags;
+        memcpy(fn->_vsOutReg, src->_vsOutReg, sizeof(fn->_vsOutReg));
+        memcpy(fn->_vsVpcDst, src->_vsVpcDst, sizeof(fn->_vsVpcDst));
+        fn->_fsPrefetch = src->_fsPrefetch;
+        memcpy(fn->_inlineSamplers, src->_inlineSamplers, sizeof(fn->_inlineSamplers));
+        fn->_inlineSamplerCount = src->_inlineSamplerCount;
+        fn->_uboSlotMask = src->_uboSlotMask;
+        fn->_usedBufSlotMask = src->_usedBufSlotMask;
+        fn->_rwBufSlotMask = src->_rwBufSlotMask;
+        fn->_usedTexSlotMaskLo = src->_usedTexSlotMaskLo;
+        fn->_usedTexSlotMaskHi = src->_usedTexSlotMaskHi;
+        fn->_rwTexSlotMaskLo = src->_rwTexSlotMaskLo;
+        fn->_rwTexSlotMaskHi = src->_rwTexSlotMaskHi;
+        fn->_fbFetchMask = src->_fbFetchMask;
+        fn->_subgroupSize = src->_subgroupSize;
+        fn->_maxReflectedBindlessSlot = src->_maxReflectedBindlessSlot;
+        memcpy(fn->_reflectedSlotMask, src->_reflectedSlotMask, sizeof(fn->_reflectedSlotMask));
+        fn->_hasReflectedSlotMask = src->_hasReflectedSlotMask;
+        fn->_usesArgbufSlots = src->_usesArgbufSlots;
+        fn->_usesBufferVaTable = src->_usesBufferVaTable;
+        fn->_dynTgSlotCount = src->_dynTgSlotCount;
+        memcpy(fn->_dynTgSlots, src->_dynTgSlots, sizeof(fn->_dynTgSlots));
+        fn->_mipWriteTexIndex = src->_mipWriteTexIndex;
+        fn->_mipWriteBaseSlot = src->_mipWriteBaseSlot;
+        fn->_mipWriteSlotCount = src->_mipWriteSlotCount;
+        fn->_usesDescSet1 = src->_usesDescSet1;
+        fn->_hasBindingReflection = src->_hasBindingReflection;
+        memcpy(fn->_bitCodeHash, src->_bitCodeHash, 32);
+        memcpy(fn->_fcHash, src->_fcHash, 32);
 #if NM_V2_HAS_AIR_COMPILER
-    if (src->_hasAirCompiled) {
-        fn->_airCompiled = src->_airCompiled;
-        fn->_hasAirCompiled = YES;
-        fn->_airCompiledOwner = src->_airCompiledOwner ?: src;
-    }
+        if (src->_hasAirCompiled) {
+            fn->_airCompiled = src->_airCompiled;
+            fn->_hasAirCompiled = YES;
+            fn->_airCompiledOwner = src->_airCompiledOwner ?: src;
+        }
 #endif
+    }
     return fn;
 }
 
@@ -38231,12 +38388,42 @@ static NSString *nm_v2_msl_cache_dir(BOOL *outMetalSandboxNaming) {
     return sDir;
 }
 
+static NSString *nm_v2_ro_pcm_modules_dir(void) {
+    if (!nm_v2_prewarm_cache_enabled()) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    auto okRoDir = [&](NSString *cand) -> BOOL {
+        if (!cand || cand.length == 0u) return NO;
+        const char *utf8 = cand.fileSystemRepresentation;
+        if (!utf8 || utf8[0] == '\0') return NO;
+        BOOL isDir = NO;
+        return [fm fileExistsAtPath:cand isDirectory:&isDir] && isDir && (access(utf8, R_OK | X_OK) == 0);
+    };
+    const char *envRo = getenv("NM_V2_RO_PCM_DIR");
+    if (envRo && envRo[0] != '\0') {
+        NSString *cand = [NSString stringWithUTF8String:envRo];
+        return okRoDir(cand) ? cand : nil;
+    }
+    NSBundle *bundle = [NSBundle bundleForClass:[NMV2Function class]];
+    NSString *resPath = bundle ? bundle.resourcePath : nil;
+    if (resPath.length > 0u) {
+        NSString *bDir = [[resPath stringByAppendingPathComponent:@"PrewarmedShaderCache"]
+                          stringByAppendingPathComponent:@"msl-modules"];
+        if (okRoDir(bDir)) return bDir;
+    }
+    NSString *sysBDir = @"/Library/GPUBundles/NativeAdrenoMetalV2.bundle/Contents/Resources/PrewarmedShaderCache/msl-modules";
+    if (okRoDir(sysBDir)) return sysBDir;
+    NSString *sysCDir = @"/Library/GPUBundles/NativeAdrenoMetal.cache/msl-modules";
+    if (okRoDir(sysCDir)) return sysCDir;
+    return nil;
+}
+
 static NSString *nm_v2_msl_modules_cache_dir(void) {
     static NSString *sDir = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        sDir = [nm_v2_pick_writable_cache_dir(@"NativeAdrenoMetalV2-msl-modules",
-                                              nullptr, YES, nullptr) copy];
+        NSString *writable = nm_v2_pick_writable_cache_dir(@"NativeAdrenoMetalV2-msl-modules",
+                                                           nullptr, YES, nullptr);
+        sDir = [(writable.length > 0u ? writable : nm_v2_ro_pcm_modules_dir()) copy];
     });
     return sDir;
 }
@@ -39832,19 +40019,19 @@ static const char *nm_v2_compiler_rev_str(void) {
 #if NM_V2_HAS_AIR_COMPILER
 static NMV2Function *nm_v2_clone_function_for_compile(NMV2Function *src) {
     NMV2Function *fn = [[NMV2Function alloc] init];
-    fn->_device = src->_device;
-    fn->_parentLibrary = src->_parentLibrary;
-    fn->_name = [src->_name copy];
-    fn->_specializedName = [src->_specializedName copy];
-    fn->_functionType = src->_functionType;
-    fn->_options = src->_options;
-    fn->_metallibData = src->_metallibData;
-    fn->_dependentLibraries = src->_dependentLibraries;
-    fn->_isStitched = src->_isStitched;
-    fn->_stitchData = src->_stitchData;
-    fn->_constantValuesSnapshot = src->_constantValuesSnapshot;
-    fn->_usesBufferVaTable = src->_usesBufferVaTable;
     NMV2_LOCK(src) {
+        fn->_device = src->_device;
+        fn->_parentLibrary = src->_parentLibrary;
+        fn->_name = [src->_name copy];
+        fn->_specializedName = [src->_specializedName copy];
+        fn->_functionType = src->_functionType;
+        fn->_options = src->_options;
+        fn->_metallibData = src->_metallibData;
+        fn->_dependentLibraries = src->_dependentLibraries;
+        fn->_isStitched = src->_isStitched;
+        fn->_stitchData = src->_stitchData;
+        fn->_constantValuesSnapshot = src->_constantValuesSnapshot;
+        fn->_usesBufferVaTable = src->_usesBufferVaTable;
         fn->_appleFunction = src->_appleFunction;
         fn->_glirData = src->_glirData;
         fn->_glirPluginData = src->_glirPluginData;
@@ -39852,10 +40039,10 @@ static NMV2Function *nm_v2_clone_function_for_compile(NMV2Function *src) {
         fn->_glirBitcodeType = src->_glirBitcodeType;
         fn->_glirCompiled = src->_glirCompiled;
         fn->_specializedBitcodeData = src->_specializedBitcodeData;
+        memcpy(fn->_bitCodeHash, src->_bitCodeHash, 32);
+        memcpy(fn->_fcHash, src->_fcHash, 32);
     }
     [fn _copyFunctionConstantMetadataFrom:src];
-    memcpy(fn->_bitCodeHash, src->_bitCodeHash, 32);
-    memcpy(fn->_fcHash, src->_fcHash, 32);
     return fn;
 }
 #endif
@@ -40349,53 +40536,109 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
         }
         return has;
     };
+    auto fnAlreadyCompiledUnlinked = [](NMV2Function *fn) -> BOOL {
+        if (!fn) return NO;
+        BOOL ready = NO;
+        NMV2_LOCK(fn) {
+            ready = (fn->_hasAirCompiled && fn->_ir3Bytecode && fn->_ir3Bytecode.length > 0u);
+        }
+        return ready;
+    };
+
     const BOOL vsHasAirSource = fnHasAirSource(vsFn);
-    if (vsResolvedLinked.count > 0 && vsMissingLinked == 0 && vsHasAirSource) {
-        NMV2Function *linkedVs = nm_v2_clone_function_for_compile(vsFn);
-        if (!nm_v2_compile_air_function(st, linkedVs, nil, descriptor.vertexLinkedFunctions, error, vsPreloaded)) {
-            nm_v2_diag_logf("newRenderPipelineState -> nil (vs linked compile failed vs=%s err=%s)",
-                            vsFn->_name.UTF8String ?: "",
-                            (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
-            return nil;
-        }
-        vsFn = linkedVs;
-    } else if (vsHasAirSource) {
-        // P0-2: Always synchronize via nm_v2_compile_air_function fast-path on shared MTLFunctions.
-        if (!nm_v2_compile_air_function(st, vsFn, nil, descriptor.vertexLinkedFunctions, error, vsPreloaded)) {
-            nm_v2_oslog_err("newRenderPSO -> nil (vs compile failed vs=%s err=%s)",
-                            vsFn->_name.UTF8String ?: "",
-                            (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
-            nm_v2_diag_logf("newRenderPipelineState -> nil (vs compile failed vs=%s err=%s)",
-                            vsFn->_name.UTF8String ?: "",
-                            (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
-            return nil;
-        }
-    }
-    if (!synthesizedEmptyDepthFs) {
-        const BOOL fsHasAirSource = fnHasAirSource(fsFn);
-        const uint32_t pipelineSamples = (uint32_t)nm_v2_effective_sample_count(descriptor.rasterSampleCount, nm_v2_state_chip_id(st));
-        const BOOL needSampleClone = (pipelineSamples == 2u || pipelineSamples == 4u);
-        if (((fsResolvedLinked.count > 0 && fsMissingLinked == 0) || needSampleClone) && fsHasAirSource) {
-            NMV2Function *specializedFs = nm_v2_clone_function_for_compile(fsFn);
-            if (!nm_v2_compile_air_function_ex(st, specializedFs, nil, descriptor.fragmentLinkedFunctions,
-                                               NO, YES, nullptr, error, pipelineSamples, nullptr, fsPreloaded)) {
-                nm_v2_diag_logf("newRenderPipelineState -> nil (fs linked/msaa compile failed fs=%s samp=%u err=%s)",
-                                fsFn->_name.UTF8String ?: "", pipelineSamples,
-                                (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
-                return nil;
+    const BOOL vsNeedsClone = (vsResolvedLinked.count > 0 && vsMissingLinked == 0 && vsHasAirSource);
+    NMV2Function *vsTarget = vsNeedsClone ? nm_v2_clone_function_for_compile(vsFn) : (vsHasAirSource ? vsFn : nil);
+
+    const BOOL fsHasAirSource = (!synthesizedEmptyDepthFs && fnHasAirSource(fsFn));
+    const uint32_t pipelineSamples =
+        (uint32_t)nm_v2_effective_sample_count(descriptor.rasterSampleCount, nm_v2_state_chip_id(st));
+    const BOOL needSampleClone = (pipelineSamples == 2u || pipelineSamples == 4u);
+    const BOOL fsNeedsClone = (((fsResolvedLinked.count > 0 && fsMissingLinked == 0) || needSampleClone) && fsHasAirSource);
+    NMV2Function *fsTarget = fsNeedsClone ? nm_v2_clone_function_for_compile(fsFn) : (fsHasAirSource ? fsFn : nil);
+    const uint32_t fsCompileSamples = fsNeedsClone ? pipelineSamples : 1u;
+
+    const BOOL canOverlapVsFs =
+        (vsTarget != nil && fsTarget != nil && vsTarget != fsTarget &&
+         nm_v2_compiler_pool_enabled() &&
+         (vsNeedsClone || !fnAlreadyCompiledUnlinked(vsTarget)) &&
+         (fsNeedsClone || !fnAlreadyCompiledUnlinked(fsTarget)));
+
+    if (canOverlapVsFs) {
+        MTLLinkedFunctions *vsLinked = descriptor.vertexLinkedFunctions;
+        MTLLinkedFunctions *fsLinked = descriptor.fragmentLinkedFunctions;
+        __block BOOL vsOk = NO;
+        __block NSError *vsErr = nil;
+        dispatch_group_t grp = dispatch_group_create();
+        dispatch_queue_t q = dispatch_get_global_queue(qos_class_self(), 0);
+        dispatch_group_async(grp, q, ^{
+            NSError *localErr = nil;
+            vsOk = nm_v2_compile_air_function(st, vsTarget, nil, vsLinked, &localErr, vsPreloaded);
+            vsErr = localErr;
+        });
+        NSError *fsErr = nil;
+        const BOOL fsOk = nm_v2_compile_air_function_ex(st, fsTarget, nil, fsLinked,
+                                                        NO, YES, nullptr, &fsErr,
+                                                        fsCompileSamples, nullptr, fsPreloaded);
+        dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+        if (!vsOk) {
+            if (error) *error = vsErr;
+            if (!vsNeedsClone) {
+                nm_v2_oslog_err("newRenderPSO -> nil (vs compile failed vs=%s err=%s)",
+                                vsFn->_name.UTF8String ?: "",
+                                vsErr ? vsErr.localizedDescription.UTF8String : "unknown");
             }
-            fsFn = specializedFs;
-        } else if (fsHasAirSource) {
-            if (!nm_v2_compile_air_function_ex(st, fsFn, nil, descriptor.fragmentLinkedFunctions,
-                                               NO, YES, nullptr, error, 1u, nullptr, fsPreloaded)) {
+            nm_v2_diag_logf("newRenderPipelineState -> nil (vs%s compile failed vs=%s err=%s)",
+                            vsNeedsClone ? " linked" : "",
+                            vsFn->_name.UTF8String ?: "",
+                            vsErr ? vsErr.localizedDescription.UTF8String : "unknown");
+            return nil;
+        }
+        vsFn = vsTarget;
+        if (!fsOk) {
+            if (error) *error = fsErr;
+            if (!fsNeedsClone) {
                 nm_v2_oslog_err("newRenderPSO -> nil (fs compile failed fs=%s err=%s)",
                                 fsFn->_name.UTF8String ?: "",
-                                (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
-                nm_v2_diag_logf("newRenderPipelineState -> nil (fs compile failed fs=%s err=%s)",
-                                fsFn->_name.UTF8String ?: "",
+                                fsErr ? fsErr.localizedDescription.UTF8String : "unknown");
+            }
+            nm_v2_diag_logf("newRenderPipelineState -> nil (fs%s compile failed fs=%s samp=%u err=%s)",
+                            fsNeedsClone ? " linked/msaa" : "",
+                            fsFn->_name.UTF8String ?: "", fsCompileSamples,
+                            fsErr ? fsErr.localizedDescription.UTF8String : "unknown");
+            return nil;
+        }
+        fsFn = fsTarget;
+    } else {
+        if (vsTarget != nil) {
+            if (!nm_v2_compile_air_function(st, vsTarget, nil, descriptor.vertexLinkedFunctions, error, vsPreloaded)) {
+                if (!vsNeedsClone) {
+                    nm_v2_oslog_err("newRenderPSO -> nil (vs compile failed vs=%s err=%s)",
+                                    vsFn->_name.UTF8String ?: "",
+                                    (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+                }
+                nm_v2_diag_logf("newRenderPipelineState -> nil (vs%s compile failed vs=%s err=%s)",
+                                vsNeedsClone ? " linked" : "",
+                                vsFn->_name.UTF8String ?: "",
                                 (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
                 return nil;
             }
+            vsFn = vsTarget;
+        }
+        if (fsTarget != nil) {
+            if (!nm_v2_compile_air_function_ex(st, fsTarget, nil, descriptor.fragmentLinkedFunctions,
+                                               NO, YES, nullptr, error, fsCompileSamples, nullptr, fsPreloaded)) {
+                if (!fsNeedsClone) {
+                    nm_v2_oslog_err("newRenderPSO -> nil (fs compile failed fs=%s err=%s)",
+                                    fsFn->_name.UTF8String ?: "",
+                                    (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+                }
+                nm_v2_diag_logf("newRenderPipelineState -> nil (fs%s compile failed fs=%s samp=%u err=%s)",
+                                fsNeedsClone ? " linked/msaa" : "",
+                                fsFn->_name.UTF8String ?: "", fsCompileSamples,
+                                (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+                return nil;
+            }
+            fsFn = fsTarget;
         }
     }
 #else
@@ -42325,11 +42568,11 @@ extern "C" BOOL nm_v2_host_test_has_air_compiler(id<MTLDevice> device) {
     NMV2DeviceState *st = nm_v2_state(device);
     if (!st) return NO;
 #if NM_V2_HAS_AIR_COMPILER
-    BOOL alive = NO;
+    NmAirCompilerPool *pool = nullptr;
     NMV2_AIR_COMPILER_LOCK(st) {
-        alive = (st->_airCompiler != nullptr);
+        pool = st->_airCompilerPool;
     }
-    return alive;
+    return (pool && nm_air_compiler_pool_live_count(pool) > 0u) ? YES : NO;
 #else
     return NO;
 #endif
@@ -42339,26 +42582,22 @@ extern "C" BOOL nm_v2_host_test_touch_air_compiler(id<MTLDevice> device) {
     NMV2DeviceState *st = nm_v2_state(device);
     if (!st) return NO;
 #if NM_V2_HAS_AIR_COMPILER
-    BOOL alive = NO;
+    NmAirCompilerPool *pool = [st _ensureAirCompilerPool];
+    if (!pool) return NO;
+    const uint64_t nowNs = nm_v2_uptime_ns();
+    if (nm_air_compiler_pool_touch(pool, nowNs) != NM_AIR_OK) return NO;
     BOOL needArmTeardown = NO;
     NMV2_AIR_COMPILER_LOCK(st) {
-        if (!st->_airCompiler) {
-            const uint32_t airChipId = st->_devInfo.chip_id ? st->_devInfo.chip_id : NM_AIR_CHIP_ADRENO_740;
-            (void)nm_air_compiler_create(airChipId, &st->_airCompiler);
-        }
-        if (st->_airCompiler) {
-            st->_airCompilerLastUseNs = nm_v2_uptime_ns();
-            if (!st->_airCompilerTeardownPending) {
-                st->_airCompilerTeardownPending = YES;
-                needArmTeardown = YES;
-            }
-            alive = YES;
+        st->_airCompilerLastUseNs = nowNs;
+        if (!st->_airCompilerTeardownPending) {
+            st->_airCompilerTeardownPending = YES;
+            needArmTeardown = YES;
         }
     }
     if (needArmTeardown) {
         [st _armAirCompilerTeardownWithDelayNs:nm_v2_air_compiler_idle_teardown_ns()];
     }
-    return alive;
+    return (nm_air_compiler_pool_live_count(pool) > 0u) ? YES : NO;
 #else
     return NO;
 #endif
@@ -42710,6 +42949,22 @@ extern "C" uint64_t nm_v2_host_test_heap_max_free_span(id<MTLHeap> heapObj) {
         }
     }
     return maxFree;
+}
+extern "C" BOOL nm_v2_host_test_compiler_pool_enabled(void) {
+    return nm_v2_compiler_pool_enabled();
+}
+extern "C" BOOL nm_v2_host_test_prewarm_cache_enabled(void) {
+    return nm_v2_prewarm_cache_enabled();
+}
+extern "C" NSString *nm_v2_host_test_derive_darwin_cache_from_tmpdir(const char *tmpDirEnv) {
+    return nm_v2_derive_darwin_cache_from_tmpdir([NSFileManager defaultManager], tmpDirEnv);
+}
+extern "C" NSArray<NSString *> *nm_v2_host_test_candidate_bundle_ids(const char *execPath,
+                                                                     NSString *primaryId) {
+    return nm_v2_candidate_bundle_ids_from_exec_path(execPath, primaryId);
+}
+extern "C" NSString *nm_v2_host_test_ro_pcm_modules_dir(void) {
+    return nm_v2_ro_pcm_modules_dir();
 }
 
 #endif

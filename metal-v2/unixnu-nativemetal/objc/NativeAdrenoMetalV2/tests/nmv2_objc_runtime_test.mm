@@ -83,6 +83,11 @@ extern "C" BOOL nm_v2_host_test_resource_has_cpu_ptr(id resource);
 extern "C" NSUInteger nm_v2_host_test_texture_bytes_per_row(id<MTLTexture> tex);
 extern "C" NSData *nm_v2_host_test_extract_air_mtlb_data(const uint8_t *bytes, size_t len);
 extern "C" BOOL nm_v2_host_test_render_pso_has_cached_rust_pso(id<MTLRenderPipelineState> pso);
+extern "C" BOOL nm_v2_host_test_compiler_pool_enabled(void);
+extern "C" BOOL nm_v2_host_test_prewarm_cache_enabled(void);
+extern "C" NSString *nm_v2_host_test_derive_darwin_cache_from_tmpdir(const char *tmpDirEnv);
+extern "C" NSArray<NSString *> *nm_v2_host_test_candidate_bundle_ids(const char *execPath, NSString *primaryId);
+extern "C" NSString *nm_v2_host_test_ro_pcm_modules_dir(void);
 extern "C" id<MTLFunction> nm_v2_host_test_make_reflected_fn(id<MTLDevice> device,
                                                              const char *name,
                                                              NSUInteger fnType,
@@ -7103,6 +7108,69 @@ static void test_w4b_objc_core_fixes(id<MTLDevice> dev) {
     printf("PASS: test_w4b_objc_core_fixes\n");
 }
 
+static void test_compiler_pool_prewarm_and_flatpack_paths(id<MTLDevice> dev) {
+    (void)dev;
+    // 1. Runtime rollback switches: NM_V2_COMPILER_POOL and NM_V2_PREWARM_CACHE default ON and toggle cleanly.
+    unsetenv("NM_V2_COMPILER_POOL");
+    unsetenv("NM_V2_PREWARM_CACHE");
+    assert(nm_v2_host_test_compiler_pool_enabled() == YES);
+    assert(nm_v2_host_test_prewarm_cache_enabled() == YES);
+    setenv("NM_V2_COMPILER_POOL", "0", 1);
+    setenv("NM_V2_PREWARM_CACHE", "0", 1);
+    assert(nm_v2_host_test_compiler_pool_enabled() == NO);
+    assert(nm_v2_host_test_prewarm_cache_enabled() == NO);
+    unsetenv("NM_V2_COMPILER_POOL");
+    unsetenv("NM_V2_PREWARM_CACHE");
+
+    // 2. gpu.sb dirhelper-blocked TMPDIR -> ../C discovery & nested Helper.app -> outer Host.app bundle-ID walk.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *base = [NSString stringWithFormat:@"/tmp/nmv2-pool-cache-%d", (int)getpid()];
+    [fm removeItemAtPath:base error:nil];
+    NSString *tDir = [base stringByAppendingPathComponent:@"T"];
+    NSString *cDir = [base stringByAppendingPathComponent:@"C"];
+    NSString *roPcm = [base stringByAppendingPathComponent:@"ro-pcm"];
+    assert([fm createDirectoryAtPath:tDir withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([fm createDirectoryAtPath:cDir withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([fm createDirectoryAtPath:roPcm withIntermediateDirectories:YES attributes:nil error:nil]);
+
+    NSString *derivedC =
+        nm_v2_host_test_derive_darwin_cache_from_tmpdir([[tDir stringByAppendingString:@"/"] fileSystemRepresentation]);
+    assert(derivedC != nil && [derivedC isEqualToString:cDir]);
+
+    NSString *outerContents = [[base stringByAppendingPathComponent:@"OuterApp.app"]
+                               stringByAppendingPathComponent:@"Contents"];
+    NSString *innerContents = [[[outerContents stringByAppendingPathComponent:@"Frameworks"]
+                                stringByAppendingPathComponent:@"OuterApp Helper (GPU).app"]
+                               stringByAppendingPathComponent:@"Contents"];
+    NSString *innerExec = [[innerContents stringByAppendingPathComponent:@"MacOS"]
+                           stringByAppendingPathComponent:@"OuterApp Helper (GPU)"];
+    assert([fm createDirectoryAtPath:[innerExec stringByDeletingLastPathComponent]
+         withIntermediateDirectories:YES attributes:nil error:nil]);
+    assert([@{@"CFBundleIdentifier": @"org.example.outer"}
+            writeToFile:[outerContents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    assert([@{@"CFBundleIdentifier": @"org.example.outer.helper.gpu"}
+            writeToFile:[innerContents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+
+    NSArray<NSString *> *bids =
+        nm_v2_host_test_candidate_bundle_ids(innerExec.fileSystemRepresentation, @"org.example.primary");
+    assert(bids.count == 3u);
+    assert([bids[0] isEqualToString:@"org.example.primary"]);
+    assert([bids[1] isEqualToString:@"org.example.outer.helper.gpu"]);
+    assert([bids[2] isEqualToString:@"org.example.outer"]);
+
+    // 3. RO-PCM prewarmed Clang module directory resolution & runtime rollback disablement.
+    setenv("NM_V2_RO_PCM_DIR", roPcm.fileSystemRepresentation, 1);
+    NSString *pickedRo = nm_v2_host_test_ro_pcm_modules_dir();
+    assert(pickedRo != nil && [pickedRo isEqualToString:roPcm]);
+    setenv("NM_V2_PREWARM_CACHE", "0", 1);
+    assert(nm_v2_host_test_ro_pcm_modules_dir() == nil);
+    unsetenv("NM_V2_PREWARM_CACHE");
+    unsetenv("NM_V2_RO_PCM_DIR");
+
+    [fm removeItemAtPath:base error:nil];
+    printf("PASS: test_compiler_pool_prewarm_and_flatpack_paths\n");
+}
+
 int main() {
     // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
     // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
@@ -7178,6 +7246,7 @@ int main() {
         NMV2_RUN_TEST(test_tiled63_depth_stencil_mips, dev);
         NMV2_RUN_TEST(test_w3c_gpu_private_pool_mps_userdict_and_bga, dev);
         NMV2_RUN_TEST(test_w4b_objc_core_fixes, dev);
+        NMV2_RUN_TEST(test_compiler_pool_prewarm_and_flatpack_paths, dev);
         NMV2_RUN_TEST(bench_realtime_waiter_under_cpu_contention, dev);
     }
     printf("ALL NMV2 OBJC++ HOST RUNTIME TESTS PASSED\n");

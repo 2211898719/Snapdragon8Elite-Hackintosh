@@ -19,7 +19,8 @@ extern "C" {
 #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
 #define NM_AIR_INVALID_REGID        UINT32_C(0xFC)
 
-typedef struct NmAirCompiler NmAirCompiler;
+typedef struct NmAirCompiler     NmAirCompiler;
+typedef struct NmAirCompilerPool NmAirCompilerPool;
 
 typedef enum NmAirShaderStage {
     NM_AIR_STAGE_VERTEX   = 0,
@@ -583,6 +584,34 @@ void        nm_air_free_inspected_argument_buffer(NmAirInspectedArgBuf *argbuf);
 NmAirStatus nm_air_compile(NmAirCompiler *compiler,
                            const NmAirCompileRequest *req,
                            NmAirCompiledShader *out_shader);
+
+/* Bounded multi-slot AIR -> NIR -> IR3 compiler pool with 16 MiB stack persistent worker threads
+ * and deadlock-free VS || FS dual-stage parallel compilation.
+ * Runtime rollback switch: NM_V2_COMPILER_POOL=0 forces 1-slot inline serial execution on the caller thread;
+ * NATIVE_METAL_AIR_COMPILER_WORKERS=1..8 configures slot count (default 4 when max_workers == 0). */
+NmAirStatus nm_air_compiler_pool_create(uint32_t chip_id,
+                                        uint32_t max_workers,
+                                        NmAirCompilerPool **out_pool);
+void        nm_air_compiler_pool_destroy(NmAirCompilerPool *pool);
+uint32_t    nm_air_compiler_pool_worker_limit(const NmAirCompilerPool *pool);
+uint32_t    nm_air_compiler_pool_live_count(NmAirCompilerPool *pool);
+NmAirStatus nm_air_compiler_pool_touch(NmAirCompilerPool *pool, uint64_t now_ns);
+uint32_t    nm_air_compiler_pool_trim_idle(NmAirCompilerPool *pool,
+                                           uint64_t now_ns,
+                                           uint64_t idle_timeout_ns,
+                                           uint64_t *out_next_delay_ns);
+NmAirStatus nm_air_compiler_pool_compile(NmAirCompilerPool *pool,
+                                         uint64_t now_ns,
+                                         const NmAirCompileRequest *req,
+                                         NmAirCompiledShader *out_shader);
+void        nm_air_compiler_pool_compile_pair(NmAirCompilerPool *pool,
+                                              uint64_t now_ns,
+                                              const NmAirCompileRequest *req_a,
+                                              NmAirCompiledShader *out_a,
+                                              NmAirStatus *out_status_a,
+                                              const NmAirCompileRequest *req_b,
+                                              NmAirCompiledShader *out_b,
+                                              NmAirStatus *out_status_b);
 
 void        nm_air_shader_free(NmAirCompiledShader *shader);
 

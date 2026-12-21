@@ -6,6 +6,8 @@
 #include "air_to_nir_internal.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,9 +15,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace {
 
@@ -2591,6 +2595,440 @@ NmAirStatus nm_air_link_vs_fs(const NmAirReflection *vs,
         out_link->vs_vpc_dst[i / 4u] |= (static_cast<uint32_t>(vars[i].loc) << ((i & 3u) * 8u));
     }
     return NM_AIR_OK;
+}
+
+} // extern "C"
+
+namespace {
+
+constexpr uint32_t kDefaultCompilerPoolWorkers = 4u;
+constexpr uint32_t kMaxCompilerPoolWorkers     = 8u;
+constexpr size_t   kCompilerWorkerStackBytes   = 16u * 1024u * 1024u;
+
+bool compiler_pool_env_enabled() {
+    const char *e = std::getenv("NM_V2_COMPILER_POOL");
+    if (e && e[0] != '\0') {
+        return std::strcmp(e, "0") != 0;
+    }
+    return true;
+}
+
+uint32_t resolve_pool_worker_count(uint32_t requested, bool &out_use_worker_threads) {
+    if (!compiler_pool_env_enabled()) {
+        out_use_worker_threads = false;
+        return 1u;
+    }
+    out_use_worker_threads = true;
+    if (requested > 0u) {
+        return std::min(requested, kMaxCompilerPoolWorkers);
+    }
+    const char *env = std::getenv("NATIVE_METAL_AIR_COMPILER_WORKERS");
+    if (env && env[0] != '\0') {
+        char *endp = nullptr;
+        const unsigned long v = std::strtoul(env, &endp, 10);
+        if (endp && endp != env && v >= 1ul) {
+            if (v == 1ul) {
+                return 1u;
+            }
+            return static_cast<uint32_t>(std::min<unsigned long>(v, kMaxCompilerPoolWorkers));
+        }
+    }
+    return kDefaultCompilerPoolWorkers;
+}
+
+struct NmAirPoolSlot {
+    NmAirCompiler *compiler = nullptr;
+    bool busy = false;
+    uint64_t last_use_ns = 0;
+
+    std::mutex worker_mu;
+    std::condition_variable worker_cv;
+    std::condition_variable done_cv;
+    bool thread_started = false;
+    bool stop_thread = false;
+    bool has_work = false;
+    const NmAirCompileRequest *work_req = nullptr;
+    NmAirCompiledShader *work_out = nullptr;
+    NmAirStatus work_status = NM_AIR_ERR_BACKEND_UNAVAILABLE;
+    pthread_t thread{};
+};
+
+void *nm_air_pool_worker_main(void *arg) {
+    auto *slot = static_cast<NmAirPoolSlot *>(arg);
+    for (;;) {
+        const NmAirCompileRequest *req = nullptr;
+        NmAirCompiledShader *out = nullptr;
+        NmAirCompiler *comp = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(slot->worker_mu);
+            slot->worker_cv.wait(lk, [&]() { return slot->stop_thread || slot->has_work; });
+            if (slot->stop_thread && !slot->has_work) {
+                break;
+            }
+            req = slot->work_req;
+            out = slot->work_out;
+            comp = slot->compiler;
+        }
+        const NmAirStatus st = comp ? nm_air_compile(comp, req, out) : NM_AIR_ERR_BACKEND_UNAVAILABLE;
+        {
+            std::lock_guard<std::mutex> lk(slot->worker_mu);
+            slot->work_status = st;
+            slot->work_req = nullptr;
+            slot->work_out = nullptr;
+            slot->has_work = false;
+            slot->done_cv.notify_one();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+struct NmAirCompilerPool {
+    uint32_t chip_id = 0;
+    uint32_t max_workers = 1;
+    bool use_worker_threads = true;
+    // Serializes Mesa ir3_compiler_create / destroy (glsl_type_singleton_init_or_ref, fd_dev_info_raw).
+    // Never held during nm_air_compile() so all active slots compile IR3 concurrently.
+    std::mutex lifecycle_mu;
+    std::mutex queue_mu;
+    std::condition_variable queue_cv;
+    std::vector<std::unique_ptr<NmAirPoolSlot>> slots;
+};
+
+namespace {
+
+NmAirStatus ensure_pool_slot_compiler(NmAirCompilerPool *pool, NmAirPoolSlot &slot) {
+    if (slot.compiler != nullptr) {
+        return NM_AIR_OK;
+    }
+    std::lock_guard<std::mutex> lk(pool->lifecycle_mu);
+    if (slot.compiler != nullptr) {
+        return NM_AIR_OK;
+    }
+    return nm_air_compiler_create(pool->chip_id, &slot.compiler);
+}
+
+bool dispatch_pool_slot_async(NmAirCompilerPool *pool,
+                              NmAirPoolSlot &slot,
+                              const NmAirCompileRequest *req,
+                              NmAirCompiledShader *out_shader,
+                              NmAirStatus *out_immediate_err) {
+    const NmAirStatus cst = ensure_pool_slot_compiler(pool, slot);
+    if (cst != NM_AIR_OK) {
+        if (out_immediate_err) *out_immediate_err = cst;
+        return false;
+    }
+    if (!pool->use_worker_threads) {
+        if (out_immediate_err) *out_immediate_err = NM_AIR_OK;
+        return false;
+    }
+    std::unique_lock<std::mutex> lk(slot.worker_mu);
+    if (!slot.thread_started) {
+        pthread_attr_t attr;
+        int rc = pthread_attr_init(&attr);
+        if (rc == 0) {
+            (void)pthread_attr_setstacksize(&attr, kCompilerWorkerStackBytes);
+            rc = pthread_create(&slot.thread, &attr, &nm_air_pool_worker_main, &slot);
+            (void)pthread_attr_destroy(&attr);
+        }
+        if (rc != 0) {
+            if (out_immediate_err) *out_immediate_err = NM_AIR_OK;
+            return false;
+        }
+        slot.thread_started = true;
+    }
+    slot.work_req = req;
+    slot.work_out = out_shader;
+    slot.work_status = NM_AIR_ERR_BACKEND_UNAVAILABLE;
+    slot.has_work = true;
+    slot.worker_cv.notify_one();
+    if (out_immediate_err) *out_immediate_err = NM_AIR_OK;
+    return true;
+}
+
+NmAirStatus wait_pool_slot_async(NmAirPoolSlot &slot) {
+    std::unique_lock<std::mutex> lk(slot.worker_mu);
+    slot.done_cv.wait(lk, [&]() { return !slot.has_work; });
+    return slot.work_status;
+}
+
+NmAirStatus execute_on_pool_slot(NmAirCompilerPool *pool,
+                                 NmAirPoolSlot &slot,
+                                 const NmAirCompileRequest *req,
+                                 NmAirCompiledShader *out_shader) {
+    NmAirStatus imm = NM_AIR_OK;
+    if (dispatch_pool_slot_async(pool, slot, req, out_shader, &imm)) {
+        return wait_pool_slot_async(slot);
+    }
+    if (imm != NM_AIR_OK) {
+        return imm;
+    }
+    return slot.compiler ? nm_air_compile(slot.compiler, req, out_shader) : NM_AIR_ERR_BACKEND_UNAVAILABLE;
+}
+
+int acquire_one_pool_slot_locked(NmAirCompilerPool *pool) {
+    int best_live = -1;
+    int best_empty = -1;
+    for (size_t i = 0; i < pool->slots.size(); ++i) {
+        NmAirPoolSlot &s = *pool->slots[i];
+        if (s.busy) continue;
+        if (s.compiler != nullptr) {
+            best_live = static_cast<int>(i);
+            break;
+        }
+        if (best_empty < 0) {
+            best_empty = static_cast<int>(i);
+        }
+    }
+    return (best_live >= 0) ? best_live : best_empty;
+}
+
+} // namespace
+
+extern "C" {
+
+NmAirStatus nm_air_compiler_pool_create(uint32_t chip_id,
+                                        uint32_t max_workers,
+                                        NmAirCompilerPool **out_pool) {
+    if (!out_pool) return NM_AIR_ERR_INVALID_ARGUMENT;
+    *out_pool = nullptr;
+    if (chip_id != NM_AIR_CHIP_ADRENO_740 &&
+        chip_id != NM_AIR_CHIP_ADRENO_750 &&
+        chip_id != NM_AIR_CHIP_ADRENO_830) {
+        return NM_AIR_ERR_UNSUPPORTED_CHIP;
+    }
+    bool use_threads = true;
+    const uint32_t workers = resolve_pool_worker_count(max_workers, use_threads);
+    std::unique_ptr<NmAirCompilerPool> pool(new (std::nothrow) NmAirCompilerPool());
+    if (!pool) return NM_AIR_ERR_OUT_OF_MEMORY;
+    pool->chip_id = chip_id;
+    pool->max_workers = workers;
+    pool->use_worker_threads = use_threads;
+    pool->slots.reserve(workers);
+    for (uint32_t i = 0; i < workers; ++i) {
+        std::unique_ptr<NmAirPoolSlot> slot(new (std::nothrow) NmAirPoolSlot());
+        if (!slot) return NM_AIR_ERR_OUT_OF_MEMORY;
+        pool->slots.push_back(std::move(slot));
+    }
+    *out_pool = pool.release();
+    return NM_AIR_OK;
+}
+
+void nm_air_compiler_pool_destroy(NmAirCompilerPool *pool) {
+    if (!pool) return;
+    for (auto &slot_ptr : pool->slots) {
+        NmAirPoolSlot &slot = *slot_ptr;
+        bool need_join = false;
+        {
+            std::lock_guard<std::mutex> lk(slot.worker_mu);
+            if (slot.thread_started) {
+                slot.stop_thread = true;
+                need_join = true;
+                slot.worker_cv.notify_one();
+            }
+        }
+        if (need_join) {
+            (void)pthread_join(slot.thread, nullptr);
+            slot.thread_started = false;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(pool->lifecycle_mu);
+        for (auto &slot_ptr : pool->slots) {
+            if (slot_ptr->compiler) {
+                nm_air_compiler_destroy(slot_ptr->compiler);
+                slot_ptr->compiler = nullptr;
+            }
+        }
+    }
+    delete pool;
+}
+
+uint32_t nm_air_compiler_pool_worker_limit(const NmAirCompilerPool *pool) {
+    return pool ? pool->max_workers : 0u;
+}
+
+uint32_t nm_air_compiler_pool_live_count(NmAirCompilerPool *pool) {
+    if (!pool) return 0u;
+    std::lock_guard<std::mutex> lk(pool->queue_mu);
+    uint32_t live = 0u;
+    for (const auto &s : pool->slots) {
+        if (s->compiler != nullptr || s->busy) {
+            ++live;
+        }
+    }
+    return live;
+}
+
+NmAirStatus nm_air_compiler_pool_touch(NmAirCompilerPool *pool, uint64_t now_ns) {
+    if (!pool) return NM_AIR_ERR_INVALID_ARGUMENT;
+    int idx = -1;
+    {
+        std::unique_lock<std::mutex> lk(pool->queue_mu);
+        pool->queue_cv.wait(lk, [&]() {
+            idx = acquire_one_pool_slot_locked(pool);
+            return idx >= 0;
+        });
+        pool->slots[static_cast<size_t>(idx)]->busy = true;
+        pool->slots[static_cast<size_t>(idx)]->last_use_ns = now_ns ? now_ns : 1ull;
+    }
+    const NmAirStatus st = ensure_pool_slot_compiler(pool, *pool->slots[static_cast<size_t>(idx)]);
+    {
+        std::lock_guard<std::mutex> lk(pool->queue_mu);
+        pool->slots[static_cast<size_t>(idx)]->last_use_ns = now_ns ? now_ns : 1ull;
+        pool->slots[static_cast<size_t>(idx)]->busy = false;
+        pool->queue_cv.notify_all();
+    }
+    return st;
+}
+
+uint32_t nm_air_compiler_pool_trim_idle(NmAirCompilerPool *pool,
+                                        uint64_t now_ns,
+                                        uint64_t idle_timeout_ns,
+                                        uint64_t *out_next_delay_ns) {
+    if (out_next_delay_ns) *out_next_delay_ns = 0ull;
+    if (!pool) return 0u;
+    std::vector<NmAirCompiler *> to_destroy;
+    uint64_t min_remaining = 0ull;
+    bool any_remaining = false;
+    {
+        std::lock_guard<std::mutex> lk(pool->queue_mu);
+        for (auto &slot_ptr : pool->slots) {
+            NmAirPoolSlot &s = *slot_ptr;
+            if (s.busy) {
+                const uint64_t rem = idle_timeout_ns ? idle_timeout_ns : 1ull;
+                if (!any_remaining || rem < min_remaining) {
+                    min_remaining = rem;
+                    any_remaining = true;
+                }
+                continue;
+            }
+            if (!s.compiler) continue;
+            if (idle_timeout_ns > 0ull && s.last_use_ns != 0ull &&
+                now_ns >= s.last_use_ns && (now_ns - s.last_use_ns) < idle_timeout_ns) {
+                const uint64_t rem = idle_timeout_ns - (now_ns - s.last_use_ns);
+                if (!any_remaining || rem < min_remaining) {
+                    min_remaining = rem;
+                    any_remaining = true;
+                }
+            } else {
+                to_destroy.push_back(s.compiler);
+                s.compiler = nullptr;
+            }
+        }
+    }
+    if (!to_destroy.empty()) {
+        std::lock_guard<std::mutex> lk(pool->lifecycle_mu);
+        for (NmAirCompiler *c : to_destroy) {
+            nm_air_compiler_destroy(c);
+        }
+    }
+    if (out_next_delay_ns && any_remaining) {
+        *out_next_delay_ns = min_remaining;
+    }
+    return static_cast<uint32_t>(to_destroy.size());
+}
+
+NmAirStatus nm_air_compiler_pool_compile(NmAirCompilerPool *pool,
+                                         uint64_t now_ns,
+                                         const NmAirCompileRequest *req,
+                                         NmAirCompiledShader *out_shader) {
+    if (!pool || !req || !out_shader) return NM_AIR_ERR_INVALID_ARGUMENT;
+    int idx = -1;
+    {
+        std::unique_lock<std::mutex> lk(pool->queue_mu);
+        pool->queue_cv.wait(lk, [&]() {
+            idx = acquire_one_pool_slot_locked(pool);
+            return idx >= 0;
+        });
+        pool->slots[static_cast<size_t>(idx)]->busy = true;
+        pool->slots[static_cast<size_t>(idx)]->last_use_ns = now_ns ? now_ns : 1ull;
+    }
+    NmAirPoolSlot &slot = *pool->slots[static_cast<size_t>(idx)];
+    const NmAirStatus st = execute_on_pool_slot(pool, slot, req, out_shader);
+    {
+        std::lock_guard<std::mutex> lk(pool->queue_mu);
+        if (now_ns > slot.last_use_ns) slot.last_use_ns = now_ns;
+        slot.busy = false;
+        pool->queue_cv.notify_all();
+    }
+    return st;
+}
+
+void nm_air_compiler_pool_compile_pair(NmAirCompilerPool *pool,
+                                       uint64_t now_ns,
+                                       const NmAirCompileRequest *req_a,
+                                       NmAirCompiledShader *out_a,
+                                       NmAirStatus *out_status_a,
+                                       const NmAirCompileRequest *req_b,
+                                       NmAirCompiledShader *out_b,
+                                       NmAirStatus *out_status_b) {
+    if (out_status_a) *out_status_a = NM_AIR_ERR_INVALID_ARGUMENT;
+    if (out_status_b) *out_status_b = NM_AIR_ERR_INVALID_ARGUMENT;
+    if (!pool || !req_a || !out_a || !req_b || !out_b) return;
+
+    int idx_b = -1;
+    int idx_a = -1;
+    {
+        std::unique_lock<std::mutex> lk(pool->queue_mu);
+        pool->queue_cv.wait(lk, [&]() {
+            idx_b = acquire_one_pool_slot_locked(pool);
+            return idx_b >= 0;
+        });
+        pool->slots[static_cast<size_t>(idx_b)]->busy = true;
+        pool->slots[static_cast<size_t>(idx_b)]->last_use_ns = now_ns ? now_ns : 1ull;
+        // Deadlock-free second-slot probe: never block while holding idx_b.
+        if (pool->use_worker_threads && pool->slots.size() >= 2u) {
+            idx_a = acquire_one_pool_slot_locked(pool);
+            if (idx_a >= 0) {
+                pool->slots[static_cast<size_t>(idx_a)]->busy = true;
+                pool->slots[static_cast<size_t>(idx_a)]->last_use_ns = now_ns ? now_ns : 1ull;
+            }
+        }
+    }
+
+    NmAirStatus st_a = NM_AIR_ERR_BACKEND_UNAVAILABLE;
+    NmAirStatus st_b = NM_AIR_ERR_BACKEND_UNAVAILABLE;
+    NmAirPoolSlot &slot_b = *pool->slots[static_cast<size_t>(idx_b)];
+    if (idx_a >= 0) {
+        NmAirPoolSlot &slot_a = *pool->slots[static_cast<size_t>(idx_a)];
+        NmAirStatus imm_a = NM_AIR_OK;
+        NmAirStatus imm_b = NM_AIR_OK;
+        const bool async_a = dispatch_pool_slot_async(pool, slot_a, req_a, out_a, &imm_a);
+        const bool async_b = dispatch_pool_slot_async(pool, slot_b, req_b, out_b, &imm_b);
+        if (async_b) {
+            st_b = wait_pool_slot_async(slot_b);
+        } else {
+            st_b = (imm_b != NM_AIR_OK)
+                ? imm_b
+                : (slot_b.compiler ? nm_air_compile(slot_b.compiler, req_b, out_b) : NM_AIR_ERR_BACKEND_UNAVAILABLE);
+        }
+        if (async_a) {
+            st_a = wait_pool_slot_async(slot_a);
+        } else {
+            st_a = (imm_a != NM_AIR_OK)
+                ? imm_a
+                : (slot_a.compiler ? nm_air_compile(slot_a.compiler, req_a, out_a) : NM_AIR_ERR_BACKEND_UNAVAILABLE);
+        }
+    } else {
+        st_b = execute_on_pool_slot(pool, slot_b, req_b, out_b);
+        st_a = execute_on_pool_slot(pool, slot_b, req_a, out_a);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(pool->queue_mu);
+        if (now_ns > slot_b.last_use_ns) slot_b.last_use_ns = now_ns;
+        slot_b.busy = false;
+        if (idx_a >= 0) {
+            NmAirPoolSlot &slot_a = *pool->slots[static_cast<size_t>(idx_a)];
+            if (now_ns > slot_a.last_use_ns) slot_a.last_use_ns = now_ns;
+            slot_a.busy = false;
+        }
+        pool->queue_cv.notify_all();
+    }
+    if (out_status_a) *out_status_a = st_a;
+    if (out_status_b) *out_status_b = st_b;
 }
 
 } // extern "C"
