@@ -144,7 +144,7 @@ QcomSmem gSmem;
 QcomSmemPartition gPart;
 bool gHavePart;
 QcomSmp2p gP2p;
-int gStopEntry = -1;
+[[maybe_unused]] int gStopEntry = -1;
 QcomQmp gQmp;
 QcomGlink gGlink;
 bool gGlinkStarted;
