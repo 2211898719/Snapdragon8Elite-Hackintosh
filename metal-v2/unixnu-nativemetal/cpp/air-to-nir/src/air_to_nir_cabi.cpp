@@ -59,7 +59,7 @@ bool a830_early_preamble_disabled() {
     return sDisabled;
 }
 
-constexpr const char *kRevisionPrefix = "air-to-nir-v36-a740noep-a750r3-up67-a830fix10";
+constexpr const char *kRevisionPrefix = "air-to-nir-v37-a740noep-a750r3-up84-a830w3";
 constexpr const char *kRevisionMesaSuffix = "+mesa-85fda3b36405bcaea8bffc64aa4f2651dc90770d";
 
 char *dup_string(const std::string &s, size_t *out_len = nullptr) {
@@ -104,7 +104,8 @@ uint32_t last_bit_u32(uint32_t mask) {
 constexpr uint32_t kHarvestSemanticFlagsMask =
     NM_AIR_FLAG_ALLOW_FP16 | NM_AIR_FLAG_BINDLESS | NM_AIR_FLAG_FS_DESC_SET_1 |
     NM_AIR_FLAG_RASTER_SAMPLES_2 | NM_AIR_FLAG_RASTER_SAMPLES_4 |
-    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF;
+    NM_AIR_FLAG_SINGLE_SAMPLE | NM_AIR_FLAG_TIER2_ARGBUF |
+    NM_AIR_FLAG_TEX_MIP_TABLE | NM_AIR_FLAG_GFX_BUF_VA_TABLE;
 
 std::mutex g_fc_harvest_mu;
 std::unordered_set<std::string> g_fc_harvest_seen;
@@ -422,11 +423,22 @@ int nm_air_compiler_has_mesa_backend(const NmAirCompiler *compiler) {
 
 const char *nm_air_compiler_revision(void) {
     static const std::string sRev = []() {
+        auto env_on = [](const char *k) -> bool {
+            const char *e = std::getenv(k);
+            return e && e[0] != '\0' && e[0] != '0';
+        };
         std::string r = kRevisionPrefix;
         r += alias_rt_disabled() ? "-noaliasrt" : "-aliasrt";
         r += preamble_consts_disabled() ? "-nopreimm" : "-preimm";
         if (a740_early_preamble_enabled()) r += "-a740ep";
         if (a740_preamble_consts_enabled() && !preamble_consts_disabled()) r += "-a740pre";
+        if (env_on("NM_AIR_FORCE_FINE_DERIV")) r += "-finederiv";
+        if (env_on("NM_AIR_NO_SHFL_DERIV")) r += "-noshflderiv";
+        if (env_on("NM_AIR_NO_WIDEN_F16_DIV")) r += "-nof16div";
+        if (env_on("NM_AIR_NO_FP16_SUBNORMAL_PROMOTE")) r += "-nofp16sub";
+        if (env_on("NM_AIR_FORCE_FP16_FTZ_PROMOTE")) r += "-f16ftz";
+        if (env_on("NM_AIR_ENABLE_TEX_MIP_TABLE")) r += "-texmiptbl";
+        if (env_on("NM_AIR_ENABLE_GFX_BUF_VA_TABLE")) r += "-gfxvatable";
         r += kRevisionMesaSuffix;
         return r;
     }();
@@ -1753,6 +1765,8 @@ NmAirStatus nm_air_compile(NmAirCompiler *compiler,
     lopts.fs_desc_set_1 = (req->flags & NM_AIR_FLAG_FS_DESC_SET_1) != 0;
     lopts.single_sample = (req->flags & NM_AIR_FLAG_SINGLE_SAMPLE) != 0;
     lopts.tier2_argbuf = (req->flags & NM_AIR_FLAG_TIER2_ARGBUF) != 0;
+    lopts.enable_tex_mip_table = (req->flags & NM_AIR_FLAG_TEX_MIP_TABLE) != 0;
+    lopts.enable_gfx_buf_va_table = (req->flags & NM_AIR_FLAG_GFX_BUF_VA_TABLE) != 0;
     lopts.capture_disasm = (req->flags & NM_AIR_FLAG_CAPTURE_DISASM) != 0;
     lopts.capture_nir = (req->flags & NM_AIR_FLAG_CAPTURE_NIR) != 0;
     lopts.raster_sample_count = lopts.single_sample

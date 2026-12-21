@@ -58,8 +58,10 @@ enum NmAirCompileFlags {
     NM_AIR_FLAG_FS_DESC_SET_1   = 1u << 5, /* Emit Fragment bindless resources in desc_set=1 (SP_BINDLESS_BASE[1]) for VS/FS isolation */
     NM_AIR_FLAG_RASTER_SAMPLES_2 = 1u << 6, /* Render pipeline rasterSampleCount == 2 (air.get_num_samples) */
     NM_AIR_FLAG_RASTER_SAMPLES_4 = 1u << 7, /* Render pipeline rasterSampleCount == 4 (air.get_num_samples) */
-    NM_AIR_FLAG_SINGLE_SAMPLE    = 1u << 8, /* Lower texture2d_ms/MS fb-fetch/sample queries to 1x 2D */
-    NM_AIR_FLAG_TIER2_ARGBUF     = 1u << 9, /* Lower air.indirect_buffer pointers as Tier-2 64-bit GlobalAddr / desc_set 2&3 */
+    NM_AIR_FLAG_SINGLE_SAMPLE    = 1u << 8,  /* Lower texture2d_ms/MS fb-fetch/sample queries to 1x 2D */
+    NM_AIR_FLAG_TIER2_ARGBUF     = 1u << 9,  /* Lower air.indirect_buffer pointers as Tier-2 64-bit GlobalAddr / desc_set 2&3 */
+    NM_AIR_FLAG_TEX_MIP_TABLE    = 1u << 10, /* Redirect non-zero/dynamic LOD image writes to per-mip table slots 232..247 */
+    NM_AIR_FLAG_GFX_BUF_VA_TABLE = 1u << 11, /* Populate __nm_buf_va_table (UBO slot 31) on VS/FS graphics encoders */
 };
 
 enum NmAirReflectionFlags {
@@ -96,8 +98,10 @@ typedef enum NmAirBindingKind {
     NM_AIR_BIND_SAMPLER            = 5,
     NM_AIR_BIND_INLINE_SAMPLER     = 6,
     NM_AIR_BIND_FRAMEBUFFER_FETCH  = 7,
-    NM_AIR_BIND_ARGUMENT_BUFFER    = 8, /* Metal [[buffer(B)]] argument buffer (POD UBO at slot B; resource fields at 256+B*32+id) */
-    NM_AIR_BIND_VISIBLE_FN_TABLE   = 9, /* Metal visible_function_table at [[buffer(N)]] */
+    NM_AIR_BIND_ARGUMENT_BUFFER    = 8,  /* Metal [[buffer(B)]] argument buffer (POD UBO at slot B; resource fields at 256+B*32+id) */
+    NM_AIR_BIND_VISIBLE_FN_TABLE   = 9,  /* Metal visible_function_table at [[buffer(N)]] */
+    NM_AIR_BIND_ARGBUF_TP_PTR      = 10, /* Promoted read-only Tier-2 argbuf 64-bit buffer ptr -> TP L1 descriptor (slots 200..231) */
+    NM_AIR_BIND_TEX_MIP_TABLE      = 11, /* Per-mip image-store descriptor table (slots 232..247); metal_index=T, buffer_size=slot_count */
 } NmAirBindingKind;
 
 typedef enum NmAirAccessFlags {
