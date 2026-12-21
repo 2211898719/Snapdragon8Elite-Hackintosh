@@ -239,12 +239,30 @@ impl IovaAllocator {
         let mut chosen: Option<(u64, u64, u64)> = None;
         for (&start, &len) in &self.free_ranges {
             let end = start.saturating_add(len);
-            let Some(aligned_start) = start.checked_add(a - 1).map(|v| v & !(a - 1)) else {
+            let Some(mut aligned_start) = start.checked_add(a - 1).map(|v| v & !(a - 1)) else {
                 continue;
             };
-            let Some(alloc_end) = aligned_start.checked_add(aligned_size) else {
+            let Some(mut alloc_end) = aligned_start.checked_add(aligned_size) else {
                 continue;
             };
+            // Adreno Gen8 CP/SP 32-bit offset arithmetic wraps modulo 4 GiB if a single BO
+            // straddles a 2^32 boundary. Advance across the 4 GiB line when needed; the skipped
+            // [orig_start, aligned_start) gap is re-inserted into free_ranges below.
+            if aligned_size <= (1u64 << 32)
+                && (aligned_start >> 32) != (alloc_end.saturating_sub(1) >> 32)
+            {
+                let Some(next_4g) = (aligned_start | 0xFFFF_FFFF).checked_add(1) else {
+                    continue;
+                };
+                let Some(bumped) = next_4g.checked_add(a - 1).map(|v| v & !(a - 1)) else {
+                    continue;
+                };
+                let Some(bumped_end) = bumped.checked_add(aligned_size) else {
+                    continue;
+                };
+                aligned_start = bumped;
+                alloc_end = bumped_end;
+            }
             if alloc_end <= end {
                 chosen = Some((start, len, aligned_start));
                 break;
@@ -3658,6 +3676,24 @@ mod tests {
     use super::*;
     use crate::transport::MockXnuTransport;
     use native_metal_schema::{ImageLayout, PixelFormat, ResourceKind, ADRENO740_CHIP_ID};
+
+    /* NO_32B_ROLLOVER in the 63.5 GiB WindowServer window: a BO that would straddle a 4 GiB
+     * line advances to the next line, the skipped pre-boundary gap stays free and is reclaimable. */
+    #[test]
+    fn test_iova_no_32b_rollover() {
+        let mut a = IovaAllocator::new(0x2000_0000, 0xF_E000_0000).unwrap(); /* [0.5, 64) GiB */
+        let first = a.alloc(0xDFFF_F000, 0x1000).unwrap();   /* 4 KiB short of the 3.5 GiB room */
+        assert_eq!(first, 0x2000_0000);
+        let second = a.alloc(0x2000, 0x1000).unwrap();       /* 8 KiB: never straddles 4 GiB */
+        assert_eq!(second, 0x1_0000_0000);
+        let third = a.alloc(0x1000, 0x1000).unwrap();        /* reclaims the preserved 4 KiB gap */
+        assert_eq!(third, 0x0000_FFFF_F000);                 /* 0x20000000 + 0xDFFFF000 = 4 GiB - 4 KiB */
+        let mut b = IovaAllocator::new(0x2000_0000, 0xF_E000_0000).unwrap();
+        let over = b.alloc(0xE010_0000, 0x1000).unwrap();    /* 3.5 GiB + 64 KiB from the window start */
+        assert_eq!(over, 0x1_0000_0000);                     /* advanced across the 4 GiB line … */
+        let gap = b.alloc(0x1000, 0x1000).unwrap();          /* … and the preserved gap is still free */
+        assert_eq!(gap, 0x2000_0000);
+    }
 
     #[test]
     fn xnu_backend_owned_coherent_vs_iosurface_host_import_cache_contract() {
