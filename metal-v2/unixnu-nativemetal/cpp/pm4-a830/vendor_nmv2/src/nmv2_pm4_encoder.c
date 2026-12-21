@@ -1791,8 +1791,23 @@ nmv2_status_t nmv2_pm4_emit_preamble_a830(nmv2_pm4_stream_t *stream,
                            nmv2_a8xx_sp_const_config(8u, 1u));
     if (st != NMV2_OK) return st;
 
-    /* Initial sysmem CCU + VPC GMEM carveout setup on BR */
+    /* Initial sysmem CCU + VPC GMEM carveout setup on BR, paired with segment-entry
+     * CCU + UCHE clean-then-invalidate so cross-process IOSurface / CPU-updated BOs
+     * never hit stale cache lines from an earlier IB1 segment. Note: WFI below
+     * drains writebacks without emitting CP_WAIT_MEM_WRITES in the preamble. */
     st = emit_thread_control(stream, NMV2_CP_SET_THREAD_BR);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CCU_CLEAN_COLOR);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CCU_INVALIDATE_COLOR);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CCU_CLEAN_DEPTH);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CCU_INVALIDATE_DEPTH);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CACHE_CLEAN);
+    if (st != NMV2_OK) return st;
+    st = emit_event7(stream, NMV2_EV_CACHE_INVALIDATE7);
     if (st != NMV2_OK) return st;
     st = emit_ccu_cntl(stream, false);
     if (st != NMV2_OK) return st;
@@ -1893,13 +1908,19 @@ nmv2_status_t nmv2_pm4_emit_segment_end_clean(nmv2_pm4_stream_t *stream,
     if (clean_ccu_color) {
         st = emit_event7(stream, NMV2_EV_CCU_CLEAN_COLOR);
         if (st != NMV2_OK) return st;
+        st = emit_event7(stream, NMV2_EV_CCU_INVALIDATE_COLOR);
+        if (st != NMV2_OK) return st;
     }
     if (clean_ccu_depth) {
         st = emit_event7(stream, NMV2_EV_CCU_CLEAN_DEPTH);
         if (st != NMV2_OK) return st;
+        st = emit_event7(stream, NMV2_EV_CCU_INVALIDATE_DEPTH);
+        if (st != NMV2_OK) return st;
     }
     if (clean_uche) {
         st = emit_event7(stream, NMV2_EV_CACHE_CLEAN);
+        if (st != NMV2_OK) return st;
+        st = emit_event7(stream, NMV2_EV_CACHE_INVALIDATE7);
         if (st != NMV2_OK) return st;
     }
     st = nmv2_pm4_emit_pkt7(stream, NMV2_CP_WAIT_MEM_WRITES, NULL, 0u);
@@ -4900,6 +4921,11 @@ static nmv2_status_t emit_draw_blend_state(nmv2_pm4_stream_t *stream,
     uint32_t a2o      = (cabi && cabi->has_cabi_linkage && cabi->alpha_to_one) ? 1u : 0u;
     const uint32_t eff_samples = (cabi && cabi->rp_sample_count > 1u) ? (uint32_t)cabi->rp_sample_count : 1u;
     const uint32_t eff_sample_mask = (eff_samples > 1u && eff_samples <= 8u) ? ((1u << eff_samples) - 1u) : 0xFFFFu;
+    /* PR #92: Under CABI MRT tracking (has_cabi_mrt), any MRT index omitted from
+     * color_blend_mask is unbound/nil in the active render pass and MUST disable
+     * COMPONENT_ENABLE (0u) rather than enabling 4-channel writes to a null RT VA.
+     * Legacy non-CABI direct encoder tests without cabi->has_cabi_mrt keep (0xFu << 7). */
+    const uint32_t inactive_mrt_w0 = (cabi && cabi->has_cabi_mrt) ? 0u : (0xFu << 7);
     if (draw->color_blend_mask == 0u) {
         st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_RB_BLEND_CNTL,
                                nmv2_a8xx_rb_blend_cntl(0u, 0u, dual_src, a2c, a2o, eff_sample_mask));
@@ -4908,11 +4934,11 @@ static nmv2_status_t emit_draw_blend_state(nmv2_pm4_stream_t *stream,
                                nmv2_a8xx_sp_blend_cntl(0u, 0u, dual_src, a2c, a2o));
         if (st != NMV2_OK) return st;
 
-        uint32_t mrt_ctrl[2] = { (0xFu << 7), 0u };
+        uint32_t mrt_ctrl[2] = { inactive_mrt_w0, 0u };
         for (uint32_t i = 0; i < NMV2_MAX_COLOR_RTS; i++) {
             st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_RB_MRT_CONTROL(i), mrt_ctrl, 2u);
             if (st != NMV2_OK) return st;
-            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_SP_MRT_BLEND_CNTL(i), (0xFu << 7));
+            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_SP_MRT_BLEND_CNTL(i), inactive_mrt_w0);
             if (st != NMV2_OK) return st;
         }
         return NMV2_OK;
@@ -4948,9 +4974,9 @@ static nmv2_status_t emit_draw_blend_state(nmv2_pm4_stream_t *stream,
                                                              src_a, alpha_op, dst_a);
             sp_mrts[i] = nmv2_a8xx_sp_mrt_blend_cntl(en, en, wmask);
         } else {
-            mrt_ctrls[i][0] = (0xFu << 7);
+            mrt_ctrls[i][0] = inactive_mrt_w0;
             mrt_ctrls[i][1] = 0u;
-            sp_mrts[i] = (0xFu << 7);
+            sp_mrts[i] = inactive_mrt_w0;
         }
     }
 

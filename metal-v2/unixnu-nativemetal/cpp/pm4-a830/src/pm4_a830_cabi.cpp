@@ -876,14 +876,18 @@ static NmEmitStatus flush_segment(EmitContext &ctx) {
      * always clean dirty CCU color/depth (out-of-pass A2D blits / SYSMEM passes) AND UCHE
      * before closing a top-level segment so DRAM/SLC observes every write coherently.
      */
-    const bool need_ccu_color = ctx.ccu_or_a2d_dirty && !ctx.barrier_ccu_cleaned;
+    const bool has_uncleaned_blit =
+        ((ctx.cur_seg_flags & NM_IB_SEG_CONTAINS_BLIT) != 0u) && !ctx.barrier_ccu_cleaned && ctx.ccu_or_a2d_dirty;
+    const bool need_ccu_color = (ctx.ccu_or_a2d_dirty && !ctx.barrier_ccu_cleaned) || has_uncleaned_blit;
     const bool need_ccu_depth = ctx.ccu_depth_dirty && !ctx.barrier_ccu_cleaned;
-    const bool need_uche = (ctx.cs_uche_dirty || ctx.has_gpu_writes || need_ccu_color || need_ccu_depth) &&
+    const bool need_uche = (ctx.cs_uche_dirty || ctx.cp_mem_write_dirty || ctx.has_gpu_writes ||
+                            need_ccu_color || need_ccu_depth) &&
                            !ctx.barrier_uche_cleaned;
-    if (ctx.sysmem_end_flush_deferred && ctx.stream.word_count + 16u <= ctx.max_dwords_per_ib) {
+    if (ctx.sysmem_end_flush_deferred && ctx.stream.word_count + 24u <= ctx.max_dwords_per_ib) {
         ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
         (void)nmv2_pm4_emit_rb_to_tpl1_barrier(&ctx.stream, need_ccu_color, need_ccu_depth, true, true);
         ctx.cs_uche_dirty = false;
+        ctx.cp_mem_write_dirty = false;
         ctx.ccu_or_a2d_dirty = false;
         ctx.ccu_depth_dirty = false;
         ctx.has_gpu_writes = false;
@@ -895,15 +899,18 @@ static NmEmitStatus flush_segment(EmitContext &ctx) {
         ctx.barrier_wfi_done = true;
     } else if (!ctx.sysmem_end_flush_deferred &&
                (need_ccu_color || need_ccu_depth || need_uche) &&
-               ctx.stream.word_count + 16u <= ctx.max_dwords_per_ib) {
+               ctx.stream.word_count + 24u <= ctx.max_dwords_per_ib) {
         ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
         (void)nmv2_pm4_emit_segment_end_clean(&ctx.stream, need_ccu_color, need_ccu_depth, need_uche);
         ctx.cs_uche_dirty = false;
+        ctx.cp_mem_write_dirty = false;
         ctx.ccu_or_a2d_dirty = false;
         ctx.ccu_depth_dirty = false;
         ctx.has_gpu_writes = false;
         ctx.barrier_ccu_cleaned = true;
         ctx.barrier_uche_cleaned = true;
+        ctx.barrier_uche_invalidated = need_uche || ctx.barrier_uche_invalidated;
+        ctx.barrier_cche_invalidated = need_uche || ctx.barrier_cche_invalidated;
         ctx.barrier_wfi_done = true;
     }
     uint32_t pkt_cnt = 0u;
@@ -1035,6 +1042,55 @@ static NmEmitStatus flush_deferred_sysmem_if_needed(EmitContext &ctx) {
     return NM_EMIT_OK;
 }
 
+/* D-1 domain-crossing handoffs:
+ * 1) CCU -> ME/UCHE (`CP_MEM_TO_MEM` / `CP_MEM_WRITE`): flush AND invalidate dirty CCU lines so
+ *    subsequent CCU eviction or A2D RMW can never overwrite or shadow ME writes on shared 64B lines.
+ * 2) ME/UCHE -> CCU (`nmv2_pm4_emit_blit_2d_surfaces` / `nmv2_pm4_emit_clear_2d`): clean AND
+ *    invalidate UCHE whenever ME or compute dirtied UCHE/DRAM so A2D reads fresh staging data and
+ *    UCHE cannot later evict stale lines over A2D's destination. Zero packets on same-domain runs. */
+static NmEmitStatus flush_ccu_before_me_write(EmitContext &ctx) {
+    if (!ctx.ccu_or_a2d_dirty && !ctx.ccu_depth_dirty) {
+        return NM_EMIT_OK;
+    }
+    const NmEmitStatus rst = ensure_room_or_split(ctx, 24u, 0u);
+    if (rst != NM_EMIT_OK) return rst;
+    if (!ctx.ccu_or_a2d_dirty && !ctx.ccu_depth_dirty) {
+        return NM_EMIT_OK;
+    }
+    const nmv2_status_t bst = nmv2_pm4_emit_gmem_sysmem_barrier(
+        &ctx.stream, false, ctx.ccu_or_a2d_dirty, ctx.ccu_depth_dirty, false);
+    if (bst != NMV2_OK) return map_nmv2_status(bst);
+    ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
+    ctx.ccu_or_a2d_dirty = false;
+    ctx.ccu_depth_dirty = false;
+    ctx.sysmem_end_flush_deferred = false;
+    ctx.barrier_ccu_cleaned = true;
+    ctx.barrier_wfi_done = true;
+    return NM_EMIT_OK;
+}
+
+static NmEmitStatus flush_uche_before_a2d(EmitContext &ctx) {
+    if (!ctx.cp_mem_write_dirty && !ctx.cs_uche_dirty) {
+        return NM_EMIT_OK;
+    }
+    const NmEmitStatus rst = ensure_room_or_split(ctx, 24u, 0u);
+    if (rst != NM_EMIT_OK) return rst;
+    if (!ctx.cp_mem_write_dirty && !ctx.cs_uche_dirty) {
+        return NM_EMIT_OK;
+    }
+    const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
+        &ctx.stream, false, false, true, true);
+    if (bst != NMV2_OK) return map_nmv2_status(bst);
+    ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
+    ctx.cp_mem_write_dirty = false;
+    ctx.cs_uche_dirty = false;
+    ctx.barrier_uche_cleaned = true;
+    ctx.barrier_uche_invalidated = true;
+    ctx.barrier_cche_invalidated = true;
+    ctx.barrier_wfi_done = true;
+    return NM_EMIT_OK;
+}
+
 static NmEmitStatus emit_mem_write_u32_ctx(EmitContext &ctx,
                                            uint64_t dst_va,
                                            uint64_t size_bytes,
@@ -1050,14 +1106,21 @@ static NmEmitStatus emit_mem_write_u32_ctx(EmitContext &ctx,
     if (uniform_byte && rem >= 4096ULL) {
         const uint64_t head = (64ULL - (cur_dst & 63ULL)) & 63ULL;
         if (head > 0ULL && head <= rem) {
+            const NmEmitStatus fst = flush_ccu_before_me_write(ctx);
+            if (fst != NM_EMIT_OK) return fst;
             const NmEmitStatus hst = ensure_room_or_split(ctx, 24u, 0u);
             if (hst != NM_EMIT_OK) return hst;
             const nmv2_status_t st = emit_mem_write_u32(&ctx.stream, cur_dst, head, fill_dw);
             if (st != NMV2_OK) return map_nmv2_status(st);
             ctx.cp_mem_write_dirty = true;
+            ctx.cs_uche_dirty = true;
             ctx.has_gpu_writes = true;
             cur_dst += head;
             rem -= head;
+        }
+        if (rem >= 4096ULL) {
+            const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+            if (ust != NM_EMIT_OK) return ust;
         }
         const float ch = static_cast<float>(b0) / 255.0f;
         const float rgba[4] = { ch, ch, ch, ch };
@@ -1088,6 +1151,10 @@ static NmEmitStatus emit_mem_write_u32_ctx(EmitContext &ctx,
         }
     }
     const uint64_t total_dw = rem / 4ULL;
+    if (total_dw > 0ULL) {
+        const NmEmitStatus fst = flush_ccu_before_me_write(ctx);
+        if (fst != NM_EMIT_OK) return fst;
+    }
     uint64_t written = 0ULL;
     uint32_t pkt[2 + 64]{};
     while (written < total_dw) {
@@ -1101,6 +1168,7 @@ static NmEmitStatus emit_mem_write_u32_ctx(EmitContext &ctx,
         const nmv2_status_t st = nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_MEM_WRITE, pkt, 2u + chunk);
         if (st != NMV2_OK) return map_nmv2_status(st);
         ctx.cp_mem_write_dirty = true;
+        ctx.cs_uche_dirty = true;
         ctx.has_gpu_writes = true;
         written += chunk;
     }
@@ -1111,6 +1179,10 @@ static NmEmitStatus emit_mem_copy_m2m_chunked(EmitContext &ctx,
                                               uint64_t src_va,
                                               uint64_t dst_va,
                                               uint64_t size_bytes) {
+    if (size_bytes > 0ULL) {
+        const NmEmitStatus fst = flush_ccu_before_me_write(ctx);
+        if (fst != NM_EMIT_OK) return fst;
+    }
     uint64_t copied = 0ULL;
     while (copied < size_bytes) {
         const NmEmitStatus bst = ensure_room_or_split(ctx, 12u, 0u);
@@ -1131,6 +1203,7 @@ static NmEmitStatus emit_mem_copy_m2m_chunked(EmitContext &ctx,
         const nmv2_status_t st = nmv2_pm4_emit_pkt7(&ctx.stream, PM4_A830_PKT_CP_MEM_TO_MEM, pkt, 5u);
         if (st != NMV2_OK) return map_nmv2_status(st);
         ctx.cp_mem_write_dirty = true;
+        ctx.cs_uche_dirty = true;
         ctx.has_gpu_writes = true;
         copied += step;
     }
@@ -1160,6 +1233,10 @@ static NmEmitStatus emit_mem_copy_ctx(EmitContext &ctx,
             cur_src += head;
             cur_dst += head;
             rem -= head;
+        }
+        if (rem >= 64ULL) {
+            const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+            if (ust != NM_EMIT_OK) return ust;
         }
         while (rem >= 64ULL) {
             uint32_t row_bytes = 0u;
@@ -1686,9 +1763,25 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     mrts[0].dst_alpha_factor = static_cast<uint8_t>(pl.dst_alpha_factor);
                     mrts[0].alpha_blend_op = static_cast<uint8_t>(pl.alpha_blend_op);
                 }
+                /* PR #92: Mask off any MRT slot i that the active render pass leaves nil
+                 * (no backing BO and not memoryless, or pixel_format == NM_FMT_NONE). */
+                uint32_t pass_color_mask = 0u;
+                const uint32_t rp_mrt_lim = std::min<uint32_t>(nm_rp.color_count, 8u);
+                for (uint32_t i = 0u; i < rp_mrt_lim; ++i) {
+                    const bool has_att =
+                        (rp_pl.colors[i].pixel_format != NM_FMT_NONE) &&
+                        (nm_rp.color[i].surface.bo != nullptr ||
+                         ((nm_rp.color_surface_flags[i] & NMV2_SURFACE_FLAG_MEMORYLESS) != 0u));
+                    if (has_att) {
+                        pass_color_mask |= (1u << i);
+                    }
+                }
                 draw.color_blend_mask = 0u;
                 for (uint32_t i = 0u; i < 8u; ++i) {
-                    if (i < eff_mrt_count && (mrts[i].pixel_format != NM_FMT_NONE || (!mrt_ext_ptr && i == 0u))) {
+                    draw.color_blend[i] = nmv2_color_blend_desc_t{};
+                    const bool slot_backed = (pass_color_mask & (1u << i)) != 0u;
+                    if (slot_backed && i < eff_mrt_count &&
+                        (mrts[i].pixel_format != NM_FMT_NONE || (!mrt_ext_ptr && i == 0u))) {
                         draw.color_blend[i].blend_enable = mrts[i].blend_enable ? 1u : 0u;
                         draw.color_blend[i].rgb_op = map_blend_op(mrts[i].rgb_blend_op);
                         draw.color_blend[i].alpha_op = map_blend_op(mrts[i].alpha_blend_op);
@@ -1829,7 +1922,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 t.vfd_vertex_regid = sanitize_regid(pl.vfd_vertex_regid);
                 t.vfd_instance_regid = sanitize_regid(pl.vfd_instance_regid);
 
-                t.mrt_count = eff_mrt_count;
+                t.mrt_count = std::min<uint32_t>(eff_mrt_count, rp_mrt_lim);
                 t.fs_depth_regid = fs_depth_regid;
                 t.fs_smask_regid = fs_smask_regid;
                 const uint32_t raw_const_mask = ext2_ptr ? ext2_ptr->reserved0 : 0u;
@@ -1837,10 +1930,11 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 uint32_t out_const_mask = 0u;
                 for (uint32_t i = 0u; i < 8u; ++i) {
                     const uint32_t r_cm = (raw_const_mask >> (i * 4u)) & 0xFu;
-                    const bool active = ((draw.color_blend_mask & (1u << i)) != 0u) ||
-                                        (t.fs_dual_src_blend != 0u && i == 1u &&
-                                         (mrts[1].ps_output_regid != 0xFCu || r_cm != 0u));
-                    const uint32_t out_r = sanitize_out_regid(mrts[i].ps_output_regid);
+                    const bool dual_src1_active =
+                        (t.fs_dual_src_blend != 0u) && (i == 1u) && ((pass_color_mask & 1u) != 0u) &&
+                        (mrts[1].ps_output_regid != 0xFCu || r_cm != 0u);
+                    const bool active = ((draw.color_blend_mask & (1u << i)) != 0u) || dual_src1_active;
+                    const uint32_t out_r = active ? sanitize_out_regid(mrts[i].ps_output_regid) : 0xFCu;
                     t.frag_out_reg[i] = out_r | ((out_r != 0xFCu && mrts[i].ps_output_half != 0u) ? (1u << 8u) : 0u);
                     if (active && (out_r != 0xFCu || r_cm != 0u)) {
                         out_mask |= (0xFu << (i * 4u));
@@ -3100,8 +3194,20 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
 
                 const uint32_t push_dwords = ((cmd.payload_bytes + 15u) / 16u) * 4u;
                 const uint32_t need_dw = 128u + (push_dwords ? (8u + push_dwords) : 0u);
-                if (ensure_room_or_split_cs(need_dw, 1u, cmd) != NM_EMIT_OK) {
+                if (ensure_room_or_split_cs(need_dw + 16u, 1u, cmd) != NM_EMIT_OK) {
                     return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "cs budget");
+                }
+                if (ctx.ccu_or_a2d_dirty || ctx.ccu_depth_dirty || ctx.cp_mem_write_dirty) {
+                    const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
+                        &ctx.stream, ctx.ccu_or_a2d_dirty, ctx.ccu_depth_dirty,
+                        ctx.cp_mem_write_dirty || ctx.ccu_or_a2d_dirty, true);
+                    if (bst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(bst), __FILE__, __LINE__, ci, cmd.opcode, "cs pre-a2d barrier");
+                    }
+                    ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
+                    ctx.ccu_or_a2d_dirty = false;
+                    ctx.ccu_depth_dirty = false;
+                    ctx.cp_mem_write_dirty = false;
                 }
                 const NmEmitStatus fst = flush_cs_pipeline_and_pending();
                 if (fst != NM_EMIT_OK) {
@@ -3152,13 +3258,18 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                 if (ensure_room_or_split_cs(need_dw, 1u, cmd) != NM_EMIT_OK) {
                     return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "ind budget");
                 }
-                /* CP ME reads indirect args outside SP's UCHE coherency domain: flush dirty GPU writes first. */
-                if (ctx.cs_uche_dirty || ctx.ccu_or_a2d_dirty) {
-                    (void)nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_WAIT_FOR_IDLE, nullptr, 0u);
-                    const uint32_t ev_clean = nmv2_a8xx_cp_event_write7(NMV2_EV_CACHE_CLEAN);
-                    (void)nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_EVENT_WRITE7, &ev_clean, 1u);
-                    (void)nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_WAIT_MEM_WRITES, nullptr, 0u);
+                /* CP ME reads indirect args outside SP's UCHE/CCU coherency domains: flush dirty GPU writes first. */
+                if (ctx.cs_uche_dirty || ctx.ccu_or_a2d_dirty || ctx.ccu_depth_dirty || ctx.cp_mem_write_dirty) {
+                    const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
+                        &ctx.stream, ctx.ccu_or_a2d_dirty, ctx.ccu_depth_dirty, true, true);
+                    if (bst != NMV2_OK) {
+                        return fail_at(map_nmv2_status(bst), __FILE__, __LINE__, ci, cmd.opcode, "ind pre-barrier");
+                    }
                     (void)nmv2_pm4_emit_pkt7(&ctx.stream, NMV2_CP_WAIT_FOR_ME, nullptr, 0u);
+                    ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
+                    ctx.ccu_or_a2d_dirty = false;
+                    ctx.ccu_depth_dirty = false;
+                    ctx.cp_mem_write_dirty = false;
                 }
                 const NmEmitStatus fst = flush_cs_pipeline_and_pending();
                 if (fst != NM_EMIT_OK) {
@@ -3480,24 +3591,25 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                             }
                         }
                         if (!any_load) {
-                            bool keep_gmem = false;
-                            if (target_bytes <= (1ULL << 20) && pass_draws < 8u &&
-                                !has_fb_fetch && !any_blend) {
-                                keep_gmem = false;
-                            } else if (pass_draws >= 2u || any_clear || any_blend || has_fb_fetch) {
-                                keep_gmem = true;
-                            } else {
-                                keep_gmem = false;
-                            }
+                            /* Wave 3 A-1: DontCare / Clear 1x passes pay zero GMEM tile-load cost.
+                             * Admit all Liquid Glass blur-pyramid / downsample / filter single-quad
+                             * passes >= 64 KiB into GMEM; only tiny sub-64 KiB 1-draw non-clear
+                             * lookup probes stay in SYSMEM (by_small_rt). */
+                            const bool keep_gmem = has_fb_fetch || any_blend || any_clear ||
+                                (pass_draws >= 2u) ||
+                                (pass_draws >= 1u && target_bytes >= (64ULL << 10));
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
                             }
                         } else {
+                            /* Wave 3 A-1: Admit all blended Load passes (any_blend && pass_draws >= 1)
+                             * so Liquid Glass incremental translucent compositing keeps RMW in GMEM,
+                             * while 1-draw opaque Load dirty-rect stamps stay in SYSMEM. */
                             const bool keep_gmem = has_fb_fetch ||
-                                (any_blend && pass_draws >= 4u) ||
-                                (target_bytes >= (4ULL << 20) && pass_draws >= 6u) ||
-                                pass_draws >= 12u;
+                                (any_blend && pass_draws >= 1u) ||
+                                (target_bytes >= (4ULL << 20) && pass_draws >= 4u) ||
+                                pass_draws >= 6u;
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
@@ -3732,41 +3844,55 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                 ctx.gfx.fs_const = StageConstShadow{};
                 ctx.gfx.vs_ubo_mask = 0u;
                 ctx.gfx.fs_ubo_mask = 0u;
-                if ((gplan.use_gmem || pass_uses_fb_fetch) && ctx.sysmem_end_flush_deferred) {
+                if (ctx.sysmem_end_flush_deferred) {
                     const NmEmitStatus dfst = flush_deferred_sysmem_if_needed(ctx);
                     if (dfst != NM_EMIT_OK) {
                         return fail_at(dfst, __FILE__, __LINE__, ci, cmd.opcode, "defer sysmem flush predraw");
                     }
                 }
-                if (!gplan.use_gmem && pass_uses_fb_fetch &&
-                    (ctx.ccu_or_a2d_dirty || ctx.has_gpu_writes || !ctx.barrier_uche_invalidated || !ctx.barrier_wfi_done)) {
+                /* Wave 3 D-1c: Publish any uncleaned A2D blit, prior-RT CCU write, compute UCHE write,
+                 * or ME write before ANY render pass (normal 1x texture-sampling OR fb_fetch, SYSMEM
+                 * OR GMEM). Emits 0 packets when a prior NM_CMD_BARRIER or pass end already cleaned. */
+                const bool need_prepass_sync =
+                    ctx.ccu_or_a2d_dirty || ctx.ccu_depth_dirty || ctx.cs_uche_dirty || ctx.cp_mem_write_dirty ||
+                    (!gplan.use_gmem && pass_uses_fb_fetch &&
+                     (ctx.has_gpu_writes || !ctx.barrier_uche_invalidated || !ctx.barrier_wfi_done));
+                if (need_prepass_sync) {
                     const NmEmitStatus sst = ensure_room_or_split(ctx, 24u, 0u);
                     if (sst != NM_EMIT_OK) {
-                        return fail_at(sst, __FILE__, __LINE__, ci, cmd.opcode, "fb_fetch sysmem flush");
+                        return fail_at(sst, __FILE__, __LINE__, ci, cmd.opcode, "prepass sync room");
                     }
-                    const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
-                        &ctx.stream, true, ctx.ccu_depth_dirty, true, true);
-                    if (bst != NMV2_OK) {
-                        return fail_at(map_nmv2_status(bst), __FILE__, __LINE__, ci, cmd.opcode, "fb_fetch sysmem barrier");
+                    if (ctx.ccu_or_a2d_dirty || ctx.ccu_depth_dirty || ctx.cs_uche_dirty || ctx.cp_mem_write_dirty ||
+                        (!gplan.use_gmem && pass_uses_fb_fetch &&
+                         (ctx.has_gpu_writes || !ctx.barrier_uche_invalidated || !ctx.barrier_wfi_done))) {
+                        const bool clean_c = ctx.ccu_or_a2d_dirty || (!gplan.use_gmem && pass_uses_fb_fetch);
+                        const bool clean_d = ctx.ccu_depth_dirty;
+                        const bool clean_u = ctx.cs_uche_dirty || ctx.cp_mem_write_dirty || clean_c || clean_d;
+                        const nmv2_status_t bst = nmv2_pm4_emit_rb_to_tpl1_barrier(
+                            &ctx.stream, clean_c, clean_d, clean_u, true);
+                        if (bst != NMV2_OK) {
+                            return fail_at(map_nmv2_status(bst), __FILE__, __LINE__, ci, cmd.opcode, "prepass sync barrier");
+                        }
+                        ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
+                        ctx.ccu_or_a2d_dirty = false;
+                        ctx.ccu_depth_dirty = false;
+                        ctx.cs_uche_dirty = false;
+                        ctx.cp_mem_write_dirty = false;
+                        ctx.has_gpu_writes = false;
+                        ctx.sysmem_end_flush_deferred = false;
+                        ctx.barrier_ccu_cleaned = ctx.barrier_ccu_cleaned || clean_c;
+                        ctx.barrier_uche_cleaned = ctx.barrier_uche_cleaned || clean_u;
+                        ctx.barrier_uche_invalidated = true;
+                        ctx.barrier_cche_invalidated = true;
+                        ctx.barrier_wfi_done = true;
                     }
-                    ctx.cur_seg_flags |= NM_IB_SEG_HAS_POST_BARRIER;
-                    ctx.ccu_or_a2d_dirty = false;
-                    ctx.ccu_depth_dirty = false;
-                    ctx.cs_uche_dirty = false;
-                    ctx.has_gpu_writes = false;
-                    ctx.sysmem_end_flush_deferred = false;
-                    ctx.barrier_ccu_cleaned = true;
-                    ctx.barrier_uche_cleaned = true;
-                    ctx.barrier_uche_invalidated = true;
-                    ctx.barrier_cche_invalidated = true;
-                    ctx.barrier_wfi_done = true;
                 }
                 const GfxStateShadow pass_entry_gfx = ctx.gfx;
                 ctx.cur_seg_flags |= NM_IB_SEG_CONTAINS_RENDER_PASS;
                 if (gplan.use_gmem) {
                     g_gmem_emitted.fetch_add(1ULL, std::memory_order_relaxed);
                     if (rp.sample_count > 1u) g_msaa_gmem_emitted.fetch_add(1ULL, std::memory_order_relaxed);
-                    g_fb_gmem_kept.fetch_add(1ULL, std::memory_order_relaxed);
+                    if (pass_uses_fb_fetch) g_fb_gmem_kept.fetch_add(1ULL, std::memory_order_relaxed);
                     if (gplan.active_bin_x1 <= gplan.active_bin_x0 ||
                         gplan.active_bin_y1 <= gplan.active_bin_y0) {
                         pst = nmv2_pm4_emit_render_pass_begin_planned(&ctx.stream, &rp, &gplan);
@@ -3959,6 +4085,10 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                 if (!map_nm_to_nmv2_pixel_format(nm_fmt, &pf)) {
                     return fail_at(NM_EMIT_ERR_UNSUPPORTED_FEATURE, __FILE__, __LINE__, ci, cmd.opcode, "clear fmt");
                 }
+                {
+                    const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+                    if (ust != NM_EMIT_OK) return fail_at(ust, __FILE__, __LINE__, ci, cmd.opcode, "clear uche sync");
+                }
                 if (ensure_room_or_split(ctx, 96u, 1u) != NM_EMIT_OK) {
                     return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "clear budget");
                 }
@@ -4005,6 +4135,10 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                 if (!map_nm_to_nmv2_pixel_format(static_cast<uint16_t>(cmd.inline_args[4] & 0xFFFFu), &spf) ||
                     !map_nm_to_nmv2_pixel_format(static_cast<uint16_t>((cmd.inline_args[4] >> 16u) & 0xFFFFu), &dpf)) {
                     return fail_at(NM_EMIT_ERR_UNSUPPORTED_FEATURE, __FILE__, __LINE__, ci, cmd.opcode, "copy tex fmt");
+                }
+                {
+                    const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+                    if (ust != NM_EMIT_OK) return fail_at(ust, __FILE__, __LINE__, ci, cmd.opcode, "copy tex uche sync");
                 }
                 if (ensure_room_or_split(ctx, 112u, 2u) != NM_EMIT_OK) {
                     return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "copy tex budget");
@@ -4071,20 +4205,33 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     ((cp.tex_va & 63ULL) == 0ULL) &&
                     ((cp.buf_bytes_per_row & 63u) == 0u) &&
                     ((cp.tex_bytes_per_row & 63u) == 0u);
-                if (!a2d_aligned && cp.tex_layout == NM_LAYOUT_TILED_6_3) {
-                    /* fix12 Q1 ①.2: 2D CP_BLIT needs a 64B-aligned LINEAR side; TILE6_3 staging with
-                     * unaligned rows -> per-row h=1 2D blits from 64B-aligned row bases. */
-                    const uint64_t cpp64 = static_cast<uint64_t>(finfo.bpp);
-                    if (((cp.tex_va | static_cast<uint64_t>(cp.tex_bytes_per_row)) & 63ULL) != 0ULL) {
+                const uint64_t cpp64 = static_cast<uint64_t>(finfo.bpp);
+                const bool tex_64b_aligned =
+                    ((cp.tex_va | static_cast<uint64_t>(cp.tex_bytes_per_row)) & 63ULL) == 0ULL;
+                const bool buf_pixel_aligned =
+                    (cpp64 > 0ULL) && ((cpp64 & (cpp64 - 1ULL)) == 0ULL) &&
+                    (((cp.buf_va | static_cast<uint64_t>(cp.buf_bytes_per_row)) & (cpp64 - 1ULL)) == 0ULL);
+                if (!a2d_aligned &&
+                    (cp.tex_layout == NM_LAYOUT_TILED_6_3 ||
+                     (cp.tex_layout == NM_LAYOUT_LINEAR && tex_64b_aligned && buf_pixel_aligned))) {
+                    /* Wave 3 D-1a + fix12 Q1 ①.2: 2D CP_BLIT needs a 64B-aligned LINEAR base;
+                     * staging buffers with unaligned row pitch (e.g. Chromium/Skia 150x150 or
+                     * 200x200 RGBA8 QR-code uploads) emit per-row h=1 2D blits from 64B-aligned
+                     * row bases with pixel x-offset `src_x`, keeping the entire upload inside the
+                     * single A2D/CCU cache domain with zero CP_MEM_TO_MEM cache-line clobbering. */
+                    if (!tex_64b_aligned) {
                         return fail_at(NM_EMIT_ERR_INVALID_ALIGNMENT, __FILE__, __LINE__, ci, cmd.opcode, "b2t t63 tex align");
                     }
+                    const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+                    if (ust != NM_EMIT_OK) return fail_at(ust, __FILE__, __LINE__, ci, cmd.opcode, "b2t row uche sync");
+                    const uint32_t is_tiled = (cp.tex_layout == NM_LAYOUT_TILED_6_3) ? 1u : 0u;
                     for (uint32_t row = 0u; row < tx_copy_h; ++row) {
                         const uint64_t row_va = cp.buf_va + static_cast<uint64_t>(row) * static_cast<uint64_t>(cp.buf_bytes_per_row);
                         if ((row_va & (cpp64 - 1ULL)) != 0ULL) {
-                            return fail_at(NM_EMIT_ERR_INVALID_ALIGNMENT, __FILE__, __LINE__, ci, cmd.opcode, "b2t t63 row va align");
+                            return fail_at(NM_EMIT_ERR_INVALID_ALIGNMENT, __FILE__, __LINE__, ci, cmd.opcode, "b2t row va align");
                         }
                         if (ensure_room_or_split(ctx, 112u, 2u) != NM_EMIT_OK) {
-                            return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "b2t t63 row budget");
+                            return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "b2t row budget");
                         }
                         const uint64_t aligned_va = row_va & ~63ULL;
                         const uint32_t src_x = static_cast<uint32_t>((row_va & 63ULL) / cpp64);
@@ -4095,13 +4242,13 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                         rtbo.handle = 2ULL; rtbo.iova = cp.tex_va;
                         nmv2_surface_desc_t rbs{}, rts{};
                         rbs.bo = &rbbo; rbs.width = src_x + tx_copy_w; rbs.height = 1u; rbs.stride_bytes = buf_pitch; rbs.format = pf; rbs.sample_count = 1u;
-                        rts.bo = &rtbo; rts.width = tx_tex_w; rts.height = tx_tex_h; rts.stride_bytes = cp.tex_bytes_per_row; rts.format = pf; rts.sample_count = 1u; rts.tiled = 1u;
+                        rts.bo = &rtbo; rts.width = tx_tex_w; rts.height = tx_tex_h; rts.stride_bytes = cp.tex_bytes_per_row; rts.format = pf; rts.sample_count = 1u; rts.tiled = is_tiled;
                         nmv2_rect_t rbr{src_x, 0u, tx_copy_w, 1u};
                         nmv2_rect_t rtr{tx_origin_x, tx_origin_y + row, tx_copy_w, 1u};
                         const nmv2_status_t rst2 = (cmd.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE)
                             ? nmv2_pm4_emit_blit_2d_surfaces(&ctx.stream, &rbs, &rbr, &rts, &rtr, false)
                             : nmv2_pm4_emit_blit_2d_surfaces(&ctx.stream, &rts, &rtr, &rbs, &rbr, false);
-                        if (rst2 != NMV2_OK) return fail_at(map_nmv2_status(rst2), __FILE__, __LINE__, ci, cmd.opcode, "b2t t63 row blit");
+                        if (rst2 != NMV2_OK) return fail_at(map_nmv2_status(rst2), __FILE__, __LINE__, ci, cmd.opcode, "b2t row blit");
                     }
                     ctx.ccu_or_a2d_dirty = true;
                     ctx.has_gpu_writes = true;
@@ -4125,6 +4272,10 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     }
                     reset_barrier_satisfied(ctx);
                     break;
+                }
+                {
+                    const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+                    if (ust != NM_EMIT_OK) return fail_at(ust, __FILE__, __LINE__, ci, cmd.opcode, "b2t uche sync");
                 }
                 if (ensure_room_or_split(ctx, 112u, 2u) != NM_EMIT_OK) {
                     return fail_at(NM_EMIT_ERR_OUT_OF_CAPACITY, __FILE__, __LINE__, ci, cmd.opcode, "b2t budget");
@@ -4170,6 +4321,10 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     mp.width0, mp.height0, mp.pixel_format, mp.mip_levels,
                     mp.array_layers ? mp.array_layers : 1u, mp.pitch0, &ml);
                 if (lst != NM_EMIT_OK) return fail_at(lst, __FILE__, __LINE__, ci, cmd.opcode, "mipgen layout calc");
+                {
+                    const NmEmitStatus ust = flush_uche_before_a2d(ctx);
+                    if (ust != NM_EMIT_OK) return fail_at(ust, __FILE__, __LINE__, ci, cmd.opcode, "mipgen uche sync");
+                }
                 const uint32_t layers = mp.array_layers ? mp.array_layers : 1u;
                 const uint64_t layer_stride = mp.layer_size_bytes ? mp.layer_size_bytes : ml.layer_size_bytes;
                 for (uint32_t layer = 0u; layer < layers; ++layer) {

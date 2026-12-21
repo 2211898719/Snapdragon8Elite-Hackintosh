@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // fix13 Stage 1 §2A/§2E: A830 FlexRender/GMEM planner host tests.
 #include "pm4_a830/pm4_a830_cabi.h"
+#include "pm4_a830/pm4_a830_regs_ext.h"
 #include "native_metal/command_batch.h"
 #include "nmv2_pm4_a830.h"
 
@@ -1765,6 +1766,201 @@ static int run_case_large_sysmem_indexed_sequence() {
     return failures;
 }
 
+static int run_case_wave3_blit_coherency_and_nil_mrt() {
+    int failures = 0;
+    auto check = [&](const char *what, long long got, long long want) {
+        if (got != want) {
+            std::fprintf(stderr, "[FAIL] wave3_blit_coherency_and_nil_mrt: %s = %lld (want %lld) %s\n",
+                         what, got, want,
+                         nm_pm4_a830_last_error_detail() ? nm_pm4_a830_last_error_detail() : "");
+            ++failures;
+        }
+    };
+
+    /* (1) Unaligned 150x150 RGBA8 QR-code staging upload (buf_bytes_per_row = 600, not 64B-aligned;
+     *     tex_bytes_per_row = 640, 64B-aligned) -> 1x normal render pass (!fb_fetch):
+     *     - Must use 100% A2D CP_BLIT (ZERO CP_MEM_TO_MEM cache-line clobbering!).
+     *     - Must emit CCU_CLEAN_COLOR + CACHE_INVALIDATE7 AFTER the last CP_BLIT and BEFORE
+     *       CP_DRAW_INDX_OFFSET even without an explicit NM_CMD_BARRIER or fb_fetch.
+     *     - Non-fbfetch GMEM pass must leave fb_gmem_kept == 0 (honest telemetry A-2). */
+    {
+        BatchBuilder bb;
+        bb.add_resource(0x10000000ULL, 128ULL * 1024ULL, NM_FMT_NONE, 0u, 0u, 0u);
+        bb.add_resource(0x11000000ULL, 640ULL * 160ULL, NM_FMT_RGBA8_UNORM, 150u, 150u, 640u);
+        bb.add_resource(0x12000000ULL, 1024ULL * 256ULL, NM_FMT_BGRA8_UNORM, 256u, 256u, 1024u);
+
+        NmBufferTextureCopyPayload cp{};
+        cp.buf_va = 0x10000010ULL;   /* non-64B base + 600 B/row unaligned pitch */
+        cp.tex_va = 0x11000000ULL;
+        cp.tex_size_bytes = 640ULL * 160ULL;
+        cp.buf_bytes_per_row = 600u;
+        cp.tex_bytes_per_row = 640u;
+        cp.tex_width = 150u;
+        cp.tex_height = 150u;
+        cp.copy_width = 150u;
+        cp.copy_height = 150u;
+        cp.pixel_format = NM_FMT_RGBA8_UNORM;
+        cp.tex_layout = NM_LAYOUT_LINEAR;
+        const uint32_t cp_off = append_payload(bb.payload, cp);
+        bb.add_cmd(NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE, cp_off, static_cast<uint32_t>(sizeof(cp)),
+                   cp.buf_va, cp.tex_va);
+
+        NmRenderPassBeginPayload rp{};
+        rp.color_count = 1u;
+        rp.render_width = 256u;
+        rp.render_height = 256u;
+        rp.sample_count = 1u;
+        rp.render_mode = NM_RENDER_MODE_GMEM;
+        rp.colors[0].va = 0x12000000ULL;
+        rp.colors[0].size_bytes = 1024ULL * 256ULL;
+        rp.colors[0].width = 256u;
+        rp.colors[0].height = 256u;
+        rp.colors[0].stride_bytes = 1024u;
+        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        rp.colors[0].layout = NM_LAYOUT_LINEAR;
+        rp.colors[0].load_action = NM_LOAD_ACTION_DONT_CARE;
+        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+        rp.colors[0].sample_count = 1u;
+        const uint32_t rp_off = append_payload(bb.payload, rp);
+        bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+
+        NmRenderPipelinePayload pl{};
+        pl.vs_va = 0x100000ULL;
+        pl.fs_va = 0x200000ULL;
+        pl.vs_instrlen = 1u;
+        pl.fs_instrlen = 1u;
+        pl.vs_full_regs = 16u;
+        pl.fs_full_regs = 16u;
+        pl.vs_out_count = 1u;
+        pl.color_write_mask = 0xFu;
+        pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+        pl.ps_output_regid = 0u;
+        pl.sample_count = 1u;
+        const uint32_t pl_off = append_payload(bb.payload, pl);
+        bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off, static_cast<uint32_t>(sizeof(pl)));
+        bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+        bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+        auto bytes = bb.finalize();
+        nm_pm4_a830_reset_pass_emit_stats();
+        NmPm4SegmentedResult res{};
+        const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+        check("b2t+pass rc", rc, NM_EMIT_OK);
+        NmPm4PassEmitStats pstats{};
+        NmPm4FbGuardStats fbstats{};
+        nm_pm4_a830_get_pass_emit_stats(&pstats);
+        nm_pm4_a830_get_fb_guard_stats(&fbstats);
+        check("256x256 DontCare 1-quad admitted to GMEM", pstats.gmem_emitted, 1);
+        check("non-fbfetch GMEM pass leaves fb_gmem_kept == 0", fbstats.gmem_kept, 0);
+
+        const long i_m2m = find_type7_first(res.words, res.word_count, PM4_A830_PKT_CP_MEM_TO_MEM);
+        check("zero CP_MEM_TO_MEM on pixel-aligned linear B2T", i_m2m, -1);
+        const long i_blit0 = find_type7_first(res.words, res.word_count, NMV2_CP_BLIT);
+        const long i_draw = find_type7_first(res.words, res.word_count, NMV2_CP_DRAW_INDX_OFFSET);
+        check("A2D CP_BLIT emitted", i_blit0 >= 0 ? 1 : 0, 1);
+        check("draw emitted after CP_BLIT", (i_draw > i_blit0) ? 1 : 0, 1);
+        const long i_ccu_clean = (i_blit0 >= 0)
+            ? find_event7_first(res.words, res.word_count, NMV2_EV_CCU_CLEAN_COLOR, i_blit0 + 1)
+            : -1;
+        const long i_uche_inv = (i_ccu_clean >= 0)
+            ? find_event7_first(res.words, res.word_count, NMV2_EV_CACHE_INVALIDATE7, i_ccu_clean + 1)
+            : -1;
+        check("pre-pass CCU_CLEAN_COLOR between B2T and draw",
+              (i_ccu_clean > i_blit0 && i_ccu_clean < i_draw) ? 1 : 0, 1);
+        check("pre-pass CACHE_INVALIDATE7 between CCU_CLEAN and draw",
+              (i_uche_inv > i_ccu_clean && i_uche_inv < i_draw) ? 1 : 0, 1);
+        nm_pm4_a830_result_free(&res);
+    }
+
+    /* (2) PR #92 nil-MRT masking: PSO compiled with 2 MRT outputs (MRT0 + MRT1), bound inside a
+     *     render pass where MRT0 is backed and MRT1 is nil (pixel_format == NM_FMT_NONE, va == 0).
+     *     Must mask off RB_MRT_CONTROL(1) (0u, COMPONENT_ENABLE == 0), SP_PS_OUTPUT_MASK[7:4] == 0,
+     *     and SP_PS_OUTPUT_REG(1) == 0xFC. */
+    {
+        BatchBuilder bb;
+        const uint32_t stride = 64u * 4u;
+        const uint64_t size = static_cast<uint64_t>(stride) * 64u;
+        bb.add_resource(0x10000000ULL, size, NM_FMT_BGRA8_UNORM, 64u, 64u, stride);
+
+        NmRenderPassBeginPayload rp{};
+        rp.color_count = 1u;   /* MRT1 is nil in this pass */
+        rp.render_width = 64u;
+        rp.render_height = 64u;
+        rp.sample_count = 1u;
+        rp.render_mode = NM_RENDER_MODE_SYSMEM;
+        rp.colors[0].va = 0x10000000ULL;
+        rp.colors[0].size_bytes = size;
+        rp.colors[0].width = 64u;
+        rp.colors[0].height = 64u;
+        rp.colors[0].stride_bytes = stride;
+        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        rp.colors[0].layout = NM_LAYOUT_LINEAR;
+        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+        rp.colors[0].sample_count = 1u;
+        const uint32_t rp_off = append_payload(bb.payload, rp);
+        bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+
+        NmRenderPipelinePayload pl{};
+        pl.vs_va = 0x100000ULL;
+        pl.fs_va = 0x200000ULL;
+        pl.vs_instrlen = 1u;
+        pl.fs_instrlen = 1u;
+        pl.vs_full_regs = 16u;
+        pl.fs_full_regs = 16u;
+        pl.vs_out_count = 1u;
+        pl.color_write_mask = 0xFu;
+        pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+        pl.ps_output_regid = 0u;
+        pl.sample_count = 1u;
+        NmRenderPipelineMrtExtPayload mrt_ext{};
+        mrt_ext.mrt_count = 2u;
+        mrt_ext.fs_depth_regid = 0xFCu;
+        mrt_ext.fs_smask_regid = 0xFCu;
+        for (uint32_t i = 0u; i < 8u; ++i) mrt_ext.mrts[i].ps_output_regid = 0xFCu;
+        mrt_ext.mrts[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        mrt_ext.mrts[0].color_write_mask = 0xFu;
+        mrt_ext.mrts[0].ps_output_regid = 0u;
+        mrt_ext.mrts[1].pixel_format = NM_FMT_RGBA16_FLOAT;
+        mrt_ext.mrts[1].color_write_mask = 0xFu;
+        mrt_ext.mrts[1].blend_enable = 1u;
+        mrt_ext.mrts[1].ps_output_regid = 4u;
+        while ((bb.payload.size() & 7u) != 0u) bb.payload.push_back(0u);
+        const uint32_t pl_off = static_cast<uint32_t>(bb.payload.size());
+        const uint8_t *p0 = reinterpret_cast<const uint8_t *>(&pl);
+        const uint8_t *p1 = reinterpret_cast<const uint8_t *>(&mrt_ext);
+        bb.payload.insert(bb.payload.end(), p0, p0 + sizeof(pl));
+        bb.payload.insert(bb.payload.end(), p1, p1 + sizeof(mrt_ext));
+        bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off,
+                   static_cast<uint32_t>(sizeof(pl) + sizeof(mrt_ext)));
+        bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+        bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+        auto bytes = bb.finalize();
+        NmPm4SegmentedResult res{};
+        const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+        check("nil-mrt rc", rc, NM_EMIT_OK);
+        uint32_t mrt1_ctrl[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+        const int i_mrt1 = find_type4_pkt(res.words, res.word_count, NMV2_REG_A6XX_RB_MRT_CONTROL(1), 2u, mrt1_ctrl);
+        check("RB_MRT_CONTROL(1) emitted", i_mrt1 >= 0 ? 1 : 0, 1);
+        check("RB_MRT_CONTROL(1) masked to 0", mrt1_ctrl[0], 0u);
+        uint32_t out_mask_reg = 0xFFFFFFFFu;
+        const int i_om = find_type4_pkt(res.words, res.word_count, NMV2_REG_A6XX_SP_PS_OUTPUT_MASK, 1u, &out_mask_reg);
+        check("SP_PS_OUTPUT_MASK emitted", i_om >= 0 ? 1 : 0, 1);
+        check("SP_PS_OUTPUT_MASK == 0xF (MRT1 masked off)", out_mask_reg, 0xFu);
+        uint32_t out_regs[8]{};
+        const int i_or = find_type4_pkt(res.words, res.word_count, NMV2_REG_A6XX_SP_PS_OUTPUT_REG(0), 8u, out_regs);
+        check("SP_PS_OUTPUT_REG(0..7) emitted", i_or >= 0 ? 1 : 0, 1);
+        check("SP_PS_OUTPUT_REG(1) == 0xFC", out_regs[1], 0xFCu);
+        nm_pm4_a830_result_free(&res);
+    }
+
+    if (failures == 0) {
+        std::printf("[PASS] wave3_blit_coherency_and_nil_mrt: single-domain A2D B2T, pre-pass sync, honest fb_gmem_kept, and nil-MRT masking verified\n");
+    }
+    return failures;
+}
+
 int main() {
     int astcFailures = 0;
     /* ASTC 4x4 @256x256: 64 blocks/row * 16B = 1024B pitch, 64 block rows -> exactly 64 KiB. */
@@ -1787,6 +1983,12 @@ int main() {
          NM_LOAD_ACTION_LOAD, false, 1, true, false, true, ExpectMode::Gmem},
         {"flex_load_5blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Gmem},
+        {"flex_load_1blend_liquidglass_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Gmem},
+        {"flex_dontcare_1quad_blur_800x534_rgba16f", 800, 534, NM_FMT_RGBA16_FLOAT, 8, 1,
+         NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Gmem},
+        {"flex_dontcare_tiny_probe_16x16_bgra8", 16, 16, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Sysmem},
         {"flex_load_1opaque_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, false, false, false, ExpectMode::Sysmem},
         {"flex_replay_cap_20bins_x200_ds", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
@@ -1812,6 +2014,7 @@ int main() {
     failures += run_case_maps_mt_b3_mixed_attachments();
     failures += run_case_maps_mt_b5_multitile_clip_isolation();
     failures += run_case_maps_mt_b6_indirect_sync();
+    failures += run_case_wave3_blit_coherency_and_nil_mrt();
     std::printf("pm4_a830_flex_test: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }
