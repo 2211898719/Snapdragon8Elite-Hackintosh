@@ -114,13 +114,15 @@ inline uint32_t downRateLimitUs(const scmi::Domain &dom, uint32_t fcRateLimitUs 
   return hw > kDownRateLimitUs ? hw : kDownRateLimitUs;
 }
 
+constexpr uint32_t kThreadFlagBackground = 1u << 0;
+
 // Kept in the thread's perfcontrol state (<= 64 B); only the core switching the thread touches it.
 struct ThreadLoad {
   uint64_t stamp;    // last update; 0 before the first switch seen
   uint32_t util;     // wall-clock PELT, kUtilOne = always running
   uint32_t fiUtil;   // frequency-invariant PELT (kernel/sched/pelt.c), kUtilOne = 100% at max OPP
   uint32_t fiEst;    // UTIL_EST EWMA of fiUtil (kernel/sched/fair.c util_est_update)
-  uint32_t pad;
+  uint32_t flags;    // bit 0: PERFCONTROL_CLASS_UTILITY / PERFCONTROL_CLASS_BACKGROUND
 };
 
 // One core. slot/fiSlot = (stamp - base) << 12 | running << 11 | utilisation in kSlotOne units.
@@ -209,11 +211,14 @@ class Tracker {
     } else if (halfLife && now > bStamp) {
       burst = fade(burst, remains(now - bStamp, halfLife >> 2));
     }
-    if (off && on) {
-      burst += kHandoffBoost;
-    } else if (!off && on && halfLife && core.lastIdleStamp && now >= core.lastIdleStamp &&
-               (now - core.lastIdleStamp) < (halfLife >> 5)) {
-      burst += kRapidWakeBoost;
+    const bool onBg = on && (on->flags & kThreadFlagBackground) != 0;
+    if (!onBg) {
+      if (off && on) {
+        burst += kHandoffBoost;
+      } else if (!off && on && halfLife && core.lastIdleStamp && now >= core.lastIdleStamp &&
+                 (now - core.lastIdleStamp) < (halfLife >> 5)) {
+        burst += kRapidWakeBoost;
+      }
     }
     if (burst > kInteractiveMax) burst = kInteractiveMax;
     __atomic_store_n(&core.burstSlot, (since << 12) | burst, __ATOMIC_RELAXED);
@@ -226,19 +231,28 @@ class Tracker {
       core.lastIdleStamp = 0;
       if (!on->stamp) {
         // Linux post_init_entity_util_avg (kernel/sched/fair.c): new thread starts at half capacity.
-        on->util = kUtilOne / 2;
-        on->fiUtil = kUtilOne / 2;
+        on->util = onBg ? (kUtilOne / 4) : (kUtilOne / 2);
+        on->fiUtil = onBg ? (kUtilOne / 4) : (kUtilOne / 2);
       } else if (now > on->stamp) {
-        const uint64_t f = remains(now - on->stamp, halfLife);
+        const uint64_t sleepDelta = now - on->stamp;
+        const uint64_t f = remains(sleepDelta, halfLife);
         on->util = fade(on->util, f);
         on->fiUtil = fade(on->fiUtil, f);
+        if (halfLife && sleepDelta >= halfLife && on->fiEst) {
+          on->fiEst = fade(on->fiEst, f);
+        }
       }
       on->stamp = now;
-      const uint32_t activeFi = on->fiEst > on->fiUtil ? on->fiEst : on->fiUtil;
-      const uint32_t inWallSlot = on->util >> 10;
-      const uint32_t inFiSlot = activeFi >> 10;
-      const uint32_t effWall = rqWallSlot > inWallSlot ? rqWallSlot : inWallSlot;
-      const uint32_t effFi = rqFiSlot > inFiSlot ? rqFiSlot : inFiSlot;
+      const uint32_t activeFi = (!onBg && on->fiEst > on->fiUtil) ? on->fiEst : on->fiUtil;
+      uint32_t inWallSlot = on->util >> 10;
+      uint32_t inFiSlot = activeFi >> 10;
+      if (onBg) {
+        constexpr uint32_t kBgCapSlot = kSlotOne / 2;
+        if (inWallSlot > kBgCapSlot) inWallSlot = kBgCapSlot;
+        if (inFiSlot > kBgCapSlot) inFiSlot = kBgCapSlot;
+      }
+      const uint32_t effWall = onBg ? inWallSlot : (rqWallSlot > inWallSlot ? rqWallSlot : inWallSlot);
+      const uint32_t effFi = onBg ? inFiSlot : (rqFiSlot > inFiSlot ? rqFiSlot : inFiSlot);
       slot = since << 12 | 1u << 11 | effWall;
       fiSlot = since << 12 | 1u << 11 | effFi;
     } else {
@@ -398,7 +412,7 @@ inline uint32_t busyFloorKhz(const scmi::Domain &dom, unsigned current, int busy
   return dom.levels[loadLevel(dom, current, unsigned(busyPermille))].khz;
 }
 
-enum class FastRequest { Demand, RiseOnly, SetUnknown, Clamp };
+enum class FastRequest { Demand, RiseOnly, SetUnknown, Clamp, IdleDrop };
 
 // Per-domain schedutil state shared between IRQ-disabled csw fast-switch and the 100 ms poll loop.
 struct SchedutilDomain {
@@ -459,9 +473,10 @@ struct SchedutilDomain {
     target = clampLevel(target);
     const unsigned current = __atomic_load_n(&nextLevel, __ATOMIC_RELAXED);
     const bool rising = target > current;
+    const bool useFastLimit = rising || request == FastRequest::IdleDrop;
     if ((request == FastRequest::RiseOnly && !rising) ||
-        (request == FastRequest::Demand && target == current) ||
-        (request != FastRequest::Clamp && !shouldUpdate(clock(), rising)) ||
+        ((request == FastRequest::Demand || request == FastRequest::IdleDrop) && target == current) ||
+        (request != FastRequest::Clamp && !shouldUpdate(clock(), useFastLimit)) ||
         !scmi::fastLevelSet(fc, dom, target)) return -1;
     const uint64_t doneAt = clock();
     __atomic_store_n(&lastUpdate, doneAt, __ATOMIC_RELEASE);

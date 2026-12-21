@@ -1018,8 +1018,10 @@ IOReturn AGXDeviceUserClient::clientMemoryForType(UInt32 type,IOOptionBits *opti
     View *v=viewSlot(type);
     if(v && v->descriptor && v->token==type) {
         v->descriptor->retain();*memory=v->descriptor;*options=kIOMapAnywhere|cache;
-        if(NativeAdrenoMemory *b=live_?box_->core.memoryForToken(type):nullptr)
+        if(NativeAdrenoMemory *b=live_?box_->core.memoryForToken(type):nullptr) {
             if(b->unmapped())*options=kIOMapAnywhere|(b->writeCombined()?kIOMapWriteCombineCache:kIOMapDefaultCache);
+            else if(b->writeCombined())*options=kIOMapAnywhere|kIOMapWriteCombineCache;
+        }
         native_adreno_view_diag[2]=native_adreno_view_diag[2]+1;
         IOLockUnlock(lock_);
         return kIOReturnSuccess;
@@ -1062,7 +1064,7 @@ IOReturn AGXDeviceUserClient::clientMemoryForType(UInt32 type,IOOptionBits *opti
                 } else {
                     v->token=type;v->descriptor=descriptor;descriptor->retain();
                     *memory=descriptor;
-                    *options=kIOMapAnywhere|cache;
+                    *options=kIOMapAnywhere|(backing->writeCombined()?kIOMapWriteCombineCache:cache);
                     native_adreno_view_diag[1]=native_adreno_view_diag[1]+1;
                     status=kIOReturnSuccess;
                 }

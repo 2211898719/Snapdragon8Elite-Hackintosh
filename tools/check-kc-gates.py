@@ -272,6 +272,7 @@ DEFAULT_ADT_DIFF_ALLOW = frozenset({
     "/chosen:piano-boot-args-ram",
     "/chosen:random-seed",
     "/product:product-soc-name",
+    *(f"/cpus/cpu{i}:clock-frequency" for i in range(8)),
 })
 
 # Per-unit/private values: the diff report shows their length and a marker,

@@ -242,6 +242,11 @@ void A830Dcvs::noteSubmit()
 void A830Dcvs::noteInput()
 {
     __atomic_fetch_add(&inputEvents_,1u,__ATOMIC_RELEASE);
+    const uint64_t now=env_.nowNs(env_.context);
+    const bool activeNotIdle=power_ && power_->phase()==A830PowerActive && !__atomic_load_n(&idle_,__ATOMIC_ACQUIRE);
+    const uint64_t prevWake=__atomic_load_n(&lastInputWakeNs_,__ATOMIC_RELAXED);
+    if(activeNotIdle && prevWake && now>=prevWake && now-prevWake<ms(80))return;
+    __atomic_store_n(&lastInputWakeNs_,now,__ATOMIC_RELAXED);
     env_.wake(env_.context);
 }
 
@@ -307,9 +312,11 @@ void A830Dcvs::requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz)
     if(!holdMs)holdMs=config_.touchHoldMs;
     if(holdMs>5000)holdMs=5000;
     const uint64_t now=env_.nowNs(env_.context),until=now+ms(holdMs);
+    bool capTightened=false;
     if(capKhz) {
         /* gpu/fullopp1: the lowest cap of the caps in force, until the latest of their ends */
         const uint32_t held=boostCap(now);
+        if(!held || capKhz<held)capTightened=true;
         __atomic_store_n(&boostCapKhz_,held && held<capKhz?held:capKhz,__ATOMIC_RELEASE);
         if(until>__atomic_load_n(&boostCapUntilNs_,__ATOMIC_ACQUIRE))__atomic_store_n(&boostCapUntilNs_,until,__ATOMIC_RELEASE);
     }
@@ -320,6 +327,12 @@ void A830Dcvs::requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz)
     if(until>end)__atomic_store_n(&boostUntilNs_,until,__ATOMIC_RELEASE);
     if(isInput)__atomic_fetch_add(&inputEvents_,1u,__ATOMIC_RELEASE);
     __atomic_fetch_add(&stats_.boostRequests,1u,__ATOMIC_RELAXED);
+    const bool activeNotIdle=power_ && power_->phase()==A830PowerActive && !__atomic_load_n(&idle_,__ATOMIC_ACQUIRE);
+    if(activeNotIdle && !capTightened && end>now && (end-now)>=ms(200) && khz<=floor) {
+        const uint64_t prevWake=__atomic_load_n(&lastInputWakeNs_,__ATOMIC_RELAXED);
+        if(prevWake && now>=prevWake && now-prevWake<ms(80))return;
+    }
+    __atomic_store_n(&lastInputWakeNs_,now,__ATOMIC_RELAXED);
     env_.wake(env_.context);
 }
 
