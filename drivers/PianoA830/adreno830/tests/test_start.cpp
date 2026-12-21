@@ -2185,8 +2185,8 @@ int main()
         diagCases+=2;
     }
 #ifdef ADRENO830_MACOS
-    /* ---- UniXNU-piano: piano-gpu-idle (A830Idle.h) through the board hook: 0 as before; 1 no wake boost, the 250 ms idle window,
-     * no touch pre-wake; 2 also P1's full slumber after idle-ms (unless pagani-gpu-slumber chose) and the idle votes on the DCVS
+    /* ---- UniXNU-piano: piano-gpu-idle (A830Idle.h) through the board hook: 0 as before; 1 the 250 ms idle window,
+     * touch pre-wake stays enabled (event-driven input boosts, no slumber polling); 2 also P1's full slumber after idle-ms (unless pagani-gpu-slumber chose) and the idle votes on the DCVS
      * thread: down after the quiet time (DDR to the display's floor, the rails to NOM_L1), held while quiet, up at the next submission
      * (rails, then the DDR floor S5 left), a line for each; a failed vote puts back what went down and ends them for the boot. --- */
     unsigned idleCases=0;
@@ -2199,9 +2199,10 @@ int main()
             b=board13t();
             if(m.knob) {b.knobs.slumber=0;b.flags|=1u<<Adreno830KnobSlumber;}
             CHECK(run(&b)==kIOReturnSuccess && powerStarted);
-            CHECK(powerConfig.slumber==m.want && powerConfig.touchPrewake==(m.mode==0) &&
+            CHECK(powerConfig.slumber==m.want && powerConfig.touchPrewake &&
                   (m.want==A830SlumberOff || powerConfig.idleMs==1000));
-            CHECK(lastDcvs.wakeBoostKhz==525000u && lastDcvs.idleWindowMs==(m.mode?250u:0u) &&
+            CHECK(lastDcvs.wakeBoostKhz==660000u && lastDcvs.wakeBoostMs==80u && lastDcvs.touchBoostKhz==734000u &&
+                  lastDcvs.idleWindowMs==(m.mode?250u:0u) &&
                   (lastDcvsOps.idleTick!=nullptr)==m.tick);
             ++idleCases;
         }

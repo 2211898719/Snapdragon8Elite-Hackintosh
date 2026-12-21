@@ -2290,7 +2290,7 @@
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
       "old_sha256": "d36f158829159ef3419b4c82195a044efcb8e67026b6c67499801131b6b0e363",
-      "new_sha256": "2b0319bd82d364e00f1675040a847f2e96ff25d87435e9a751cb6d3ff352d0ea",
+      "new_sha256": "4f4c8bf76d3df048904eeffc226bec26a01e6fd5d9dfd915af6ddbcaaadd2868",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2378,7 +2378,7 @@
     {
       "path": "tools/tests/test_profile_and_userland.py",
       "old_sha256": "24f338a44f0ddec51e706822b58dbc3538538f4cb277b1ce2000f3b4c82cc7a6",
-      "new_sha256": "7fb50969913f41b733ccea736fa2503b8cbeae14885863c255ce5e0af1dc59a4",
+      "new_sha256": "54952e3664fceac4ad7e6a9122094dbd5ca7056df0f39704bbfd0de6f0ce0579",
       "source": "public-main",
       "class": "A",
       "status": "committed"

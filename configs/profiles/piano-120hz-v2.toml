@@ -140,6 +140,5 @@ args = [
   "native-gop-display-dyn-refresh=1" ,
   "piano-power-hv=1" ,
   "piano-power-hv-caps=1" ,
-  "piano-gpu-input-floor=525" ,
   "piano-gpu-pt-2m=1" ,
 ]

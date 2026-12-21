@@ -843,9 +843,10 @@ extern "C" void adreno830_board_idle(A830IdleConfig *config)
 {
   if (!config) return;
   config->mode = uint8_t(bootArg("piano-gpu-idle", 1) > 2 ? 2 : bootArg("piano-gpu-idle", 1));
-  const uint32_t ms = bootArg("piano-gpu-idle-ms", 1000);
+  // 4 s quiet window avoids slumber/wake churn between interactive taps while slumbering cleanly on desktop idle.
+  const uint32_t ms = bootArg("piano-gpu-idle-ms", 4000);
   config->idleMs = ms < 100 ? 100 : ms > 60000 ? 60000 : ms;
-  config->slumber = bootArg("piano-gpu-idle-slumber", 0) != 0;
+  config->slumber = bootArg("piano-gpu-idle-slumber", 1) != 0;
   config->railVlvl = bootArg("piano-gpu-idle-rails", 0x140);
   // The scanout: the GOP framebuffer the panel reads from DDR at ABL's 120 Hz (NativeGopDisplay copies frames into it).
   const Adreno830Board *board = piano_a830_board();
