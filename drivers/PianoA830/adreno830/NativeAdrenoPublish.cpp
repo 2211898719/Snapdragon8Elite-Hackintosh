@@ -560,17 +560,23 @@ void nativeAdrenoMailboxPoller(void *,wait_result_t)
         IOLockLock(g.lock);
         /* Nothing to serve: sleep until the render server's connection maps the page (or the doorbell rings). */
         while(!gMailboxOwner || !gMailboxMapped || !gMailboxWords)IOLockSleep(g.lock,&gMailboxDoorbell,THREAD_UNINT);
-        const uint64_t now=nowUs();
-        AbsoluteTime deadline=0;
 #ifdef ADRENO830_MACOS
-        /* 1 ms after a request and 16 ms otherwise was the pace before 2026-11-12 (piano-gpu-mailbox-poll=1 keeps it): now a look every
-         * 100 ms while the doorbell rings for the requests, and the display-off wait (board/PianoGpuIdle.h). */
-        (void)active_until;
-        clock_interval_to_deadline(gMailboxPace.waitMs(now,__atomic_load_n(&gMailboxDark,__ATOMIC_ACQUIRE)!=0),kMillisecondScale,&deadline);
+        const uint32_t rings_now=__atomic_load_n(&gMailboxRings,__ATOMIC_ACQUIRE);
+        const bool should_sleep=pianogpu::mailboxShouldSleep(rings_now,rings_seen,gMailboxWords[1],last,gMailboxWords[2]);
 #else
-        clock_interval_to_deadline(now<active_until?1:16,kMillisecondScale,&deadline);
+        const bool should_sleep=!(gMailboxWords[1]!=last && gMailboxWords[1]!=gMailboxWords[2]);
 #endif
-        IOLockSleepDeadline(g.lock,&gMailboxDoorbell,deadline,THREAD_UNINT);
+        if(should_sleep) {
+            const uint64_t now=nowUs();
+            AbsoluteTime deadline=0;
+#ifdef ADRENO830_MACOS
+            (void)active_until;
+            clock_interval_to_deadline(gMailboxPace.waitMs(now,__atomic_load_n(&gMailboxDark,__ATOMIC_ACQUIRE)!=0),kMillisecondScale,&deadline);
+#else
+            clock_interval_to_deadline(now<active_until?1:16,kMillisecondScale,&deadline);
+#endif
+            IOLockSleepDeadline(g.lock,&gMailboxDoorbell,deadline,THREAD_UNINT);
+        }
         AGXDeviceUserClient *owner=gMailboxOwner;
         if(owner)owner->retain();
         IOLockUnlock(g.lock);
@@ -588,7 +594,7 @@ void nativeAdrenoMailboxPoller(void *,wait_result_t)
             if(gMailboxPace.request(nowUs(),rang)) {
                 char line[200];
                 snprintf(line,sizeof line,"mailbox: %s (%u requests found after a ring, %u without)%s",
-                         gMailboxPace.trusted()?"the render server rings the doorbell: a look every 100 ms, no 1 ms polling"
+                         gMailboxPace.trusted()?"the render server rings the doorbell: a look every 1000 ms, no 1 ms polling"
                                                :"requests without the doorbell: polled again (1 ms for a second after each, else 16 ms)",
                          gMailboxPace.rung,gMailboxPace.unrung,gMailboxPace.trusted()?"":"; trusted again only while one in 64 at most is unrung");
                 boot_progress_gpu_event(line);

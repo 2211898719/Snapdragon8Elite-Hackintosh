@@ -82,7 +82,7 @@
       "id": "kernel.src.NativeAdrenoVm.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
-      "sha256": "0e07a9e310230f30209cffca9ec185a7bbc5b46dd89edcbd3d866ff5454f071f",
+      "sha256": "ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -2289,8 +2289,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": null,
-      "new_sha256": "d36f158829159ef3419b4c82195a044efcb8e67026b6c67499801131b6b0e363",
+      "old_sha256": "d36f158829159ef3419b4c82195a044efcb8e67026b6c67499801131b6b0e363",
+      "new_sha256": "2b0319bd82d364e00f1675040a847f2e96ff25d87435e9a751cb6d3ff352d0ea",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2377,8 +2377,8 @@
     },
     {
       "path": "tools/tests/test_profile_and_userland.py",
-      "old_sha256": null,
-      "new_sha256": "24f338a44f0ddec51e706822b58dbc3538538f4cb277b1ce2000f3b4c82cc7a6",
+      "old_sha256": "24f338a44f0ddec51e706822b58dbc3538538f4cb277b1ce2000f3b4c82cc7a6",
+      "new_sha256": "7fb50969913f41b733ccea736fa2503b8cbeae14885863c255ce5e0af1dc59a4",
       "source": "public-main",
       "class": "A",
       "status": "committed"

@@ -3705,3 +3705,8 @@ extern "C" void erhai_gpu_gmu_power_state(uint32_t *rpmh_state,uint32_t *gx_pwr_
     if(rpmh_state)*rpmh_state=rpmh;
     if(gx_pwr_clk)*gx_pwr_clk=gx;
 }
+
+extern "C" uint32_t adreno830_smmu_tlb_timeouts(void)
+{
+    return g830.smmu.tlbTimeouts();
+}

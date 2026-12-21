@@ -128,6 +128,7 @@ args = [
   "piano-backlight-full-range=1" ,
   "piano-wifi-ps=1" ,
   "piano-gpu-idle=2" ,
+  "piano-gpu-idle-ddr=8" ,
   "piano-wifi-en0=1" ,
   # piano-wifi-en0=1 lets PianoNullEthernet stand down from en0; piano-wifi-en0-name=0 keeps
   # PianoWifiEthernet from pre-naming the interface before IONetworkStack registers it (a
