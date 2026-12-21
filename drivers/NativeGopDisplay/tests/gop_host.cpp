@@ -36,6 +36,7 @@
 #include <vector>
 #include "../CopyRows.h"
 #include "GopCompose.h"
+#include "GopFrameInfo.h"
 #include "GopFence.h"
 #include "GopRefresh.h"
 #include "GopShotDiagnostics.h"
@@ -2436,6 +2437,106 @@ static void testSwapChainDeferredRelbuf()
     CHECK(rm.scanoutSwapID == 0u && rm.events.size() == 5 && rm.events[4].swapID == 14u && rm.events[4].tsAbs == 500ULL);
 }
 
+// ------------------------------------------------------------------------------------------------------------------- frame info / swap sync
+static void testFrameInfo()
+{
+  char key[64];
+  unsigned count = 0, mask = 0xdead;
+  static const char *const kNames[5] = {"Presentation_time", "Presentation_delta", "Requested_presentation",
+                                        "Flags", "CA_mode"};
+  for (unsigned i = 0; i < gopframeinfo::kKeyCount; ++i) {
+    CHECK(gopframeinfo::supported(i, &count, &key, &mask));
+    CHECK(count == gopframeinfo::kKeyCount && mask == 0);
+    CHECK(std::strcmp(key, kNames[i]) == 0);
+    bool cleanTail = true;
+    const size_t n = std::strlen(kNames[i]);
+    for (size_t k = n; k < gopframeinfo::kKeySize; ++k)
+      if (key[k] != '\0') cleanTail = false;
+    CHECK(cleanTail);
+  }
+  CHECK(!gopframeinfo::supported(gopframeinfo::kKeyCount, &count, &key, &mask));
+  CHECK(!gopframeinfo::supported(~0u, &count, &key, &mask));
+}
+
+static void testSwapSyncTable()
+{
+  SwapSyncTable t;
+  SwapSync s;
+  s.valid = true;   // a dirty out param must never survive a miss
+  t.record(0, 7, false, 0);                       // swapID 0 is never recorded
+  CHECK(!t.take(0, &s));
+  t.record(17, 0, false, 0);                      // an empty record never clobbers the slot
+  CHECK(!t.take(17, &s));
+  t.record(17, 0, true, 42);                      // fenced-only record
+  CHECK(t.take(17, &s) && s.swapID == 17 && s.holdWatermark == 0 && s.fenced && s.fence == 42);
+  CHECK(!t.take(17, &s));                         // take cleared it
+  t.record(17, 99, false, 0);
+  t.record(33, 55, false, 0);                     // 33 % 16 == 17 % 16: the newer write wins the slot …
+  CHECK(!t.take(17, &s));                         // … and the stale ID never takes it back
+  CHECK(t.take(33, &s) && s.holdWatermark == 55);
+  t.record(5, 0, true, 9);
+  t.cancel(21);                                   // 21 % 16 == 5 but the IDs differ: untouched
+  CHECK(t.take(5, &s) && s.fenced && s.fence == 9);
+  t.record(6, 1, false, 0);
+  t.cancel(6);
+  CHECK(!t.take(6, &s));
+  t.record(7, 2, false, 0);
+  t.reset();
+  CHECK(!t.take(7, &s));
+
+  HoldFenceCover c;
+  Job j;
+  j.fenced = true;
+  j.fence = 10;
+  CHECK(c.needsFence(j, true));                   // nothing waited yet: the job's fence stands
+  CHECK(!c.needsFence(j, false));                  // hold not retired (timeout / unanswered): never chases
+  j.fenced = false;
+  CHECK(!c.needsFence(j, true));
+  j.fenced = true;
+  c.noteWaited(1, 99);                            // ring 1 is not tracked
+  CHECK(!c.hasRing0);
+  c.noteWaited(0, 50);
+  CHECK(c.hasRing0 && c.waitedRing0 == 50);
+  j.fence = 50;
+  CHECK(!c.needsFence(j, true));                  // equal: already covered
+  j.fence = 49;
+  CHECK(!c.needsFence(j, true));                  // older: already covered
+  j.fence = 51;
+  CHECK(c.needsFence(j, true));                   // newer: wait
+  c.noteWaited(0, 0xfffffffeu);
+  j.fence = 0xffffffffu;
+  CHECK(c.needsFence(j, true));                   // newer across the 32-bit wrap
+  j.fence = 0xfffffffeu;
+  CHECK(!c.needsFence(j, true));
+  // Monotonic ring-0 tracking + syncJobFence preservation across merged jobs and non-ring-0 holds:
+  HoldFenceCover m;
+  m.noteWaited(0, 500);
+  m.noteWaited(0, 495);                           // out-of-order older seqno never moves waitedRing0 backwards
+  CHECK(m.waitedRing0 == 500);
+  Job mergedNewer;
+  mergedNewer.holdWatermark = 1;
+  mergedNewer.fenced = true;
+  mergedNewer.fence = 505;
+  CHECK(m.needsFence(mergedNewer, true));         // 505 > 500: must still wait 505 before syncJobFence
+  HoldFenceCover::syncJobFence(mergedNewer, true, 500);
+  CHECK(mergedNewer.fenced && mergedNewer.fence == 505); // timeout on 500 never downgrades job.fence 505
+  Job mergedOlder;
+  mergedOlder.holdWatermark = 1;
+  mergedOlder.fenced = true;
+  mergedOlder.fence = 498;
+  CHECK(!m.needsFence(mergedOlder, true));        // 498 <= 500: already covered
+  HoldFenceCover::syncJobFence(mergedOlder, true, 500);
+  CHECK(mergedOlder.fenced && mergedOlder.fence == 500); // advances job.fence to 500 for fNeedFence
+  Job pureHoldRing1;
+  pureHoldRing1.holdWatermark = 1;
+  pureHoldRing1.fenced = false;
+  HoldFenceCover r1;
+  r1.noteWaited(1, 77);
+  CHECK(!r1.needsFence(pureHoldRing1, true));     // unfenced job stays unfenced during needsFence check
+  HoldFenceCover::syncJobFence(pureHoldRing1, true, 77);
+  CHECK(pureHoldRing1.fenced && pureHoldRing1.fence == 77);
+}
+
 int main()
 {
     testM3ModeFallback();
@@ -2456,6 +2557,8 @@ int main()
   testCompose();
   testLayers();
   testJobs();
+  testFrameInfo();
+  testSwapSyncTable();
   testPanel();
   testRefresh();
   testDamage();
