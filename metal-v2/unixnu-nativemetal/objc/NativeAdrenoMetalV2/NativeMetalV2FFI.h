@@ -1016,7 +1016,16 @@ int32_t nm_v2_batch_draw_indexed_multi(
     const NmV2DrawIndexedItem *items,
     uint32_t count);
 
+typedef struct NmV2CachedRenderPipeline NmV2CachedRenderPipeline;
+NmV2CachedRenderPipeline *nm_v2_cached_render_pipeline_create(const NmV2DrawBundle *template_bnd);
+void nm_v2_cached_render_pipeline_destroy(NmV2CachedRenderPipeline *pso);
+
 int32_t nm_v2_batch_commit_draw_bundle(NmV2CommandBatch *batch, const NmV2DrawBundle *bundle);
+int32_t nm_v2_batch_commit_draw_bundle_cached(NmV2CommandBatch *batch,
+                                              const NmV2DrawBundle *bundle,
+                                              const NmV2CachedRenderPipeline *cached_pso,
+                                              uint32_t cached_cull_mode,
+                                              uint32_t cached_front_facing_cw);
 int32_t nm_v2_batch_dispatch_compute_indirect_ex(NmV2CommandBatch *batch,
                                                  uint64_t ind_id, uint32_t ind_gen,
                                                  uint16_t ind_kind, uint16_t ind_flags,
