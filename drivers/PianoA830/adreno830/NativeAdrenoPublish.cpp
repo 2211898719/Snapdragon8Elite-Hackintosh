@@ -412,6 +412,9 @@ class AGXDeviceUserClient : public IOUserClient {
     static IOReturn action(OSObject *target,void *reference,IOExternalMethodArguments *arguments);
     IOReturn run(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size);
     IOReturn locked(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size,NativeAdrenoFailureSnapshot *failure=nullptr);
+    /* BoMap/BoFree only: the connection lock with the slumber gate around the SMMU-touching
+     * dispatch (see the definition); gateRefused tells runCore the gate turned the touch down. */
+    IOReturn lockMapOrFree(uint32_t method,const void *input,size_t input_size,void *output,size_t output_size,NativeAdrenoFailureSnapshot *snapshot,bool &gateRefused);
     IOReturn waitFence(const void *input,size_t input_size,void *output,size_t output_size);
     /* refusal (optional, UniXNU-piano): why the core refused the last try (lastSubmitRefusal, copied under the connection lock). */
     IOReturn submit(const void *input,size_t input_size,void *output,size_t output_size,NativeAdrenoSubmitRefusal *refusal=nullptr);
@@ -462,6 +465,13 @@ bool anyOrphan()
  * and kept the dead connection's BOs and imports for good), at the end of a recovery, and once a second by native_adreno_client_tick. */
 unsigned reapOrphans()
 {
+    /* Slumber guard: the teardown below unmaps through the VM's SMMU TLB syncs, which time out — and latch the VM's
+     * poison — while the GPU's CX and context banks are off. accessBegin is the lock-free short-reader gate (true only
+     * while Active; a transition waits for its readers to drain), so it is safe under g.lock (every caller holds it)
+     * and safe to nest with the tick's own guard. Not Active — slumber, entering, waking, recovering, lost: no orphans
+     * this pass; native_adreno_client_tick reaps them a second later once the GPU is Active again. */
+    A830PowerState *power=adreno830_power_state();
+    if(power && !power->accessBegin(false))return 0;
     CoreBox **orphans[NativeAdrenoMaxClients+1];
     unsigned count=0;
     for(unsigned s=0;s<NativeAdrenoMaxClients;++s)if(g.slots[s].orphan)orphans[count++]=&g.slots[s].orphan;
@@ -481,7 +491,40 @@ unsigned reapOrphans()
         ++reaped;
     }
     if(wakeRenderOpener)IOLockWakeup(g.lock,&g.gate.recovering,false);
+    if(power)power->accessEnd(false);
     return reaped;
+}
+
+/* The wake-aware reap the mount path uses: a plain reapOrphans() skips a GPU in slumber — its
+ * internal guard — so a slot parked by a close-in-slumber would otherwise wedge the mount until
+ * its deadline and fail. Called under g.lock: try the plain reap; if orphans remain and the device
+ * is usable, take the lock-free access gate — when slumber holds it, drop g.lock (acquire() takes
+ * the power mutex; never hold g.lock across it), wake the GPU, re-take g.lock, re-confirm
+ * admission (the wake opened a window the caller's checks predate) and only then reap. Returns
+ * whether g.lock was dropped and re-taken: the caller re-confirms admission when it was, since
+ * a non-render-server client sees no slot-0 orphan and would otherwise mount onto the flipped
+ * state. */
+template<class Admitted>
+static bool wakeAwareReap(Admitted admitted)
+{
+    if(!anyOrphan())return false;
+    reapOrphans();
+    if(!anyOrphan() || recovering() || lost())return false;
+    A830PowerState *power=adreno830_power_state();
+    if(!power)return false;
+    if(power->accessBegin(false)) {   /* Active: the plain gate already lets the reap through */
+        power->accessEnd(false);
+        reapOrphans();
+        return false;
+    }
+    IOLockUnlock(g.lock);
+    const IOReturn woke=power->acquire();
+    IOLockLock(g.lock);
+    if(woke==kIOReturnSuccess) {
+        if(admitted() && !recovering() && !lost())reapOrphans();
+        power->release();   /* lock-free; safe under g.lock */
+    }
+    return true;   /* g.lock was dropped and re-taken: the caller re-confirms admission */
 }
 }
 
@@ -684,10 +727,23 @@ IOReturn AGXDeviceUserClient::mount(bool kernel,unsigned limit,const char *&why)
         return status;
     };
     bool orphanBusy=false;
-    IOReturn status=NativeAdrenoPrepareMount([&] {return openWaitingLocked(render_server);},refusal,
-        [] {if(anyOrphan())reapOrphans();},[&]() -> const NativeAdrenoStatus * {
-            return render_server && g.slots[0].orphan?&g.slots[0].orphan->status:nullptr;
-        },sleep,why,orphanBusy);
+    /* The wake-aware reap: a plain reap skips a GPU in slumber (its internal guard), so a slot
+     * parked by a close-in-slumber would wedge the mount until its deadline; the helper wakes the
+     * GPU (dropping g.lock across the wake) and re-confirms admission — blocked() and refusal() —
+     * under the re-taken lock before reaping. When the helper dropped the lock and admission
+     * flipped inside the window, run the whole preparation again: a non-render-server client sees
+     * no slot-0 orphan, so the re-check is the only thing standing between the flip and a mount
+     * onto a recovering, lost or closing GPU. */
+    bool dropped=false;
+    IOReturn status=kIOReturnSuccess;
+    do {
+        dropped=false;
+        status=NativeAdrenoPrepareMount([&] {return openWaitingLocked(render_server);},refusal,
+            [&] {if(wakeAwareReap([&] {return !openWaitingLocked(render_server) && !refusal();}))dropped=true;},
+            [&]() -> const NativeAdrenoStatus * {
+                return render_server && g.slots[0].orphan?&g.slots[0].orphan->status:nullptr;
+            },sleep,why,orphanBusy);
+    } while(!status && dropped && (openWaitingLocked(render_server) || refusal()));
     if(status) {
         if(orphanBusy)noteMountFailure(1,kIOReturnBusy,0);
         IOLockUnlock(g.lock);
@@ -706,7 +762,25 @@ IOReturn AGXDeviceUserClient::mount(bool kernel,unsigned limit,const char *&why)
             for(unsigned i=0;i<NativeAdrenoMaxClients;++i)taken[i]=!slotFree(i);
             slot=NativeAdrenoClientSlotFor(render_server,large,listed,g.windows,taken,decoder);
         }
-        if(slot==NativeAdrenoMaxClients && !attempt)reapOrphans();   /* a slot an orphan held may be free now */
+        if(slot==NativeAdrenoMaxClients && !attempt) {
+            /* A slot an orphan held may be free now — the wake-aware reap keeps a slumber GPU
+             * from wedging the search. When it dropped g.lock and admission flipped inside the
+             * window, prepare again (plain reap: the wake already happened) and answer with its
+             * verdict rather than opening onto the flipped state. */
+            if(wakeAwareReap([&] {return !openWaitingLocked(render_server) && !refusal();})
+               && (openWaitingLocked(render_server) || refusal())) {
+                status=NativeAdrenoPrepareMount([&] {return openWaitingLocked(render_server);},refusal,
+                    [] {if(anyOrphan())reapOrphans();},[&]() -> const NativeAdrenoStatus * {
+                        return render_server && g.slots[0].orphan?&g.slots[0].orphan->status:nullptr;
+                    },sleep,why,orphanBusy);
+                if(status!=kIOReturnSuccess) {
+                    if(orphanBusy)noteMountFailure(1,kIOReturnBusy,0);
+                    IOLockUnlock(g.lock);
+                    delete box;IOLockFree(lock);
+                    return status;
+                }
+            }
+        }
     }
     /* The render server's connections (in whatever slot) and the kernel's own client hold up to 16384 objects; every other connection
      * fewer and it leaves the render server its reserve of the shared VM tables and of the BO pool (NativeAdrenoClientTermsFor). */
@@ -819,8 +893,21 @@ IOReturn AGXDeviceUserClient::clientClose()
         if(live_) {
             const uint64_t peak=box_->core.windowPeak();
             box_->core.setAllocationCancel(nullptr);
-            /* Match existing 2 s (2000000 us) client close wait before parking an orphan slot. */
-            const IOReturn status=box_->core.releaseAll(&g.clock,2000000);
+            /* Slumber guard: releaseAll waits the connection's range and frees every BO through the VM's unmap — SMMU
+             * MMIO that times out (and latches the VM's poison) while the GPU's CX and context banks are off. A close
+             * never wakes the GPU: the lock-free accessBegin (true only while Active; a transition waits for its
+             * readers to drain) decides, with the same recovering()/lost() pre-checks the tick's reap uses. When the
+             * access is not allowed the core parks as an orphan with Busy — the existing path below keeps it and
+             * reapOrphans() retires it once the GPU is Active again. Match the existing 2 s (2000000 us) client close
+             * wait before parking an orphan slot. */
+            A830PowerState *power=adreno830_power_state();
+            IOReturn status;
+            if(!recovering() && !lost() && (!power || power->accessBegin(false))) {
+                status=box_->core.releaseAll(&g.clock,2000000);
+                if(power)power->accessEnd(false);
+            } else {
+                status=kIOReturnBusy;
+            }
             live_=false;
             IOLockLock(g.lock);
             /* Cancel the dead context's jobs so replay skips their IBs; storage stays pinned until retirement or reset. */
@@ -1020,6 +1107,45 @@ IOReturn AGXDeviceUserClient::locked(uint32_t method,const void *input,size_t in
 #ifdef ADRENO830_MACOS
     if(failure[0]) {boot_progress_gpu_event(failure);boot_progress_gpu_event(totals);}
 #endif
+    return status;
+}
+
+/* BoMap/BoFree only: the connection lock with the slumber gate around the SMMU-touching dispatch.
+ * The gate holds the lock-free access only for the microseconds the connection lock is owned — a
+ * slow BoAlloc elsewhere can never cause a false registerAccessInProgress loss — and a recovery or
+ * a device loss that began while the call waited for the lock refuses the touch here (gateRefused,
+ * not a dispatch) instead of poisoning the VM; runCore's BoMap/BoFree loop retries it on its own
+ * 2 s bound. */
+IOReturn AGXDeviceUserClient::lockMapOrFree(uint32_t method,const void *input,size_t input_size,void *output,
+    size_t output_size,NativeAdrenoFailureSnapshot *snapshot,bool &gateRefused)
+{
+#ifndef ADRENO830_MACOS
+    (void)snapshot;
+#endif
+    gateRefused=false;
+    if(lock_)lockMetered(lock_,Adreno830WaitConnection);
+    IOReturn status;
+    bool gated=false;
+    if(lock_ && live_) {
+        A830PowerState *power=adreno830_power_state();
+        gated=!recovering() && !lost() && !closing() && (!power || power->accessBegin(false));
+        if(gated) {
+            status=box_->core.dispatch(method,input,input_size,output,output_size,&g.clock);
+            if(power)power->accessEnd(false);
+        } else {
+            status=kIOReturnNotReady;
+            gateRefused=true;
+        }
+    } else {
+        status=kIOReturnNotReady;
+    }
+#ifdef ADRENO830_MACOS
+    if(gated && status && snapshot && method==NativeAdrenoMethodBoMap) {
+        NativeAdrenoCaptureFailure(snapshot,box_->core,__atomic_add_fetch(&native_adreno_failure_sequence,1ull,__ATOMIC_RELAXED));
+        rememberFailure(*snapshot,slot_,proc_selfpid(),method,status);
+    }
+#endif
+    if(lock_)IOLockUnlock(lock_);
     return status;
 }
 /* WaitFence (ARCHITECTURE 4.13.3): one zero-timeout core call under the connection lock validates the fence and reaps it when it already
@@ -1290,8 +1416,35 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
     IOReturn status;
     if(method==NativeAdrenoMethodWaitFence)status=connection->waitFence(input,input_size,output,output_size);
     else if(method==NativeAdrenoMethodSubmit)status=connection->submit(input,input_size,output,output_size,refusal);
-    else {
-        status=connection->locked(method,input,input_size,output,output_size,snapshot);
+    else if(method==NativeAdrenoMethodBoMap || method==NativeAdrenoMethodBoFree) {
+        /* Slumber guard: BoMap's mapClient (the 2 MiB block split's bbmSync, mapLocked) and BoFree's unmap reach
+         * ArmSmmu4KSyncContextTlb*, which times out — and latches the VM's poison — while the GPU's CX and context
+         * banks are off in slumber. Hold the GPU awake exactly like Submit does: acquire() before the connection
+         * lock (never acquire under lock_ or g.lock — Submit's lock order), release() after the call returns. A
+         * transition, a recovery or a suspend is waited out with 1 ms sleeps up to 2 s; a lost device answers
+         * NotResponding and a closing connection Aborted; exhaustion answers Busy. lockMapOrFree() holds the same
+         * lock-free access gate around the dispatch itself (plus recovering/lost/closing), so a recovery or a loss
+         * that began while the call waited for the connection lock refuses the touch instead of poisoning the VM —
+         * this loop retries it on the same bound. The mailbox poller dispatches through here too. */
+        A830PowerState *power=adreno830_power_state();
+        const uint64_t deadline=nowUs()+2000000;
+        for(;;) {
+            if(power && power->acquire()!=kIOReturnSuccess) {
+                if(lost()) {status=NativeAdrenoReturnNotResponding;break;}
+                if(connection->closing()) {status=NativeAdrenoReturnAborted;break;}
+                if(nowUs()>=deadline) {status=kIOReturnBusy;break;}
+                IOSleep(1);
+                continue;
+            }
+            bool gateRefused=false;
+            status=connection->lockMapOrFree(method,input,input_size,output,output_size,snapshot,gateRefused);
+            if(power)power->release();
+            if(!gateRefused)break;
+            if(lost()) {status=NativeAdrenoReturnNotResponding;break;}
+            if(connection->closing()) {status=NativeAdrenoReturnAborted;break;}
+            if(nowUs()>=deadline) {status=kIOReturnBusy;break;}
+            IOSleep(1);
+        }
         if(method==NativeAdrenoMethodBoMap && !status && !connection->kernel_ && connection->lock_) {
             lockMetered(connection->lock_,Adreno830WaitConnection);
             const uint64_t peak=connection->live_?connection->box_->core.windowPeak():0;
@@ -1302,8 +1455,11 @@ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const vo
             notePast4G(connection->name_,connection->slot_,static_cast<const NativeAdrenoAbiBoMap *>(input)->iova,peak);
             IOLockUnlock(g.lock);
         }
-        if(freed_token && !status)connection->dropViews(freed_token);
     }
+    else {
+        status=connection->locked(method,input,input_size,output,output_size,snapshot);
+    }
+    if(freed_token && !status)connection->dropViews(freed_token);
     native_adreno_metal_diag.inflight=0;
     native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;
     native_adreno_metal_diag.last_selector=method;
@@ -2184,7 +2340,15 @@ extern "C" unsigned native_adreno_client_tick(Adreno830StatusClients *out)
          * TLBIASID + TLBSYNC, then the pages go back), the audit every piano-gpu-pt-audit seconds, and the `gpu pt:` lines with the va/map
          * cadence (every 30 s while they move, at once after a refused BoMap or a failed audit). */
         if(g.vm && g.vm->paged()) {
-            (void)g.vm->trimTables();
+            /* Slumber guard: trimming issues one TLBIASID + TLBSYNC per emptied table — SMMU MMIO that times out (and
+             * latches the VM's poison) while the GPU's CX and context banks are off. The same lock-free access as the
+             * orphan reap above: only while the power state allows it, never waking the GPU from a tick. The audit and
+             * the stats below are read-only host walks and stay outside the guard. */
+            A830PowerState *power=adreno830_power_state();
+            if(!power || power->accessBegin(false)) {
+                (void)g.vm->trimTables();
+                if(power)power->accessEnd(false);
+            }
             static uint32_t auditAt,ptAt;
             static uint64_t ptSignature;
             bool failed=false;

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Run the Adreno830 host tests (IMPLEMENTATION_PLAN 0.3 C1).
 
-Every test is compiled with xcrun clang/clang++ -O2 -Wall -Wextra -Werror -fsanitize=address,undefined against host
+Every test is compiled with xcrun clang/clang++ (or the bare clang/clang++ on a host without xcrun) -O2 -Wall -Wextra -Werror -fsanitize=address,undefined against host
 doubles: IOKit/IOTypes.h and the other kernel headers the driver includes are replaced by tests/XnuMemoryFixture.h (and
 kern/clock.h by tests/Adreno830HostClock.h). Each test must exit 0 and print its PASS line; known tests must print exactly
 the pinned line. Tests not in the table (new modules) are discovered: tests/test_sm8750_<name>.c is built with the
@@ -16,15 +16,46 @@ The two GPU tier tests use -O1 -g -fno-sanitize-recover=all, including their lin
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / 'tests'
-FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global', '-Wno-format', '-fsanitize=address,undefined']
+# -Wno-unknown-warning-option first: the two -Wno entries below exist for compilers that know
+# them; an older Apple clang does not, and without this flag it fails the build on the unknown
+# option names instead of ignoring them (GCC already ignores unknown -Wno-* entries silently).
+# -Wno-deprecated-volatile: the volatile-qualified loads the VM's host build uses are deprecated
+# under the standard the older Apple clang releases settle on; the sources stay as written.
+FLAGS = ['-O2', '-Wno-unknown-warning-option', '-Wno-deprecated-volatile', '-Wall', '-Wextra', '-Werror', '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global', '-Wno-format', '-fsanitize=address,undefined']
 TIER_FLAGS = ['-O1', '-g', *FLAGS[1:], '-fno-sanitize-recover=all']
 TIER_TESTS = {'test_a830gputier', 'test_tier_boalloc'}
+
+
+def _tool(name):
+    """The compiler command for `name`: xcrun wraps the toolchain on macOS; a host without xcrun
+    (Linux CI) gets the bare tool, so neither the standard probe nor a build ever hits
+    FileNotFoundError."""
+    return ['xcrun', name] if shutil.which('xcrun') else [name]
+
+
+def _cpp_std():
+    """The suite's C++ standard flag: c++23 wherever the compiler takes it, and c++2b on the
+    older Apple clang releases (the CommandLineTools default on some macOS hosts) that stop
+    there — probed once, so neither a newer toolchain nor an older host changes behaviour."""
+    try:
+        for candidate in ('-std=c++23', '-std=c++2b'):
+            probe = subprocess.run(_tool('clang++') + [candidate, '-x', 'c++', '-fsyntax-only', '-'],
+                                   input='int main(){}\n', capture_output=True, text=True)
+            if probe.returncode == 0:
+                return candidate
+    except OSError:
+        pass
+    return '-std=c++2b'
+
+
+CPP_STD = _cpp_std()
 # ArmSmmu4K (the static builder) and ArmSmmu4KPaged (the on-demand tables, GPU-PAGED P0a): test_pagedvm compares them.
 SMMU_HOST = ['ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KLive', 'ArmSmmu4KStreams', 'ArmSmmu4K', 'ArmSmmu4KPaged']
 CORE = ['NativeAdrenoMemory.cpp', 'NativeAdrenoSmmuMemory.cpp']
@@ -158,7 +189,7 @@ class Runner:
                     source = self.out / 'proc-host.c'
                     source.write_text('int proc_selfpid(void);\nint proc_selfpid(void) {return 100;}\n')
                     obj = self.out / f'proc{suffix}'
-                    result_ = run(['xcrun', 'clang', '-std=c11', *flags, '-c', source, '-o', obj])
+                    result_ = run(_tool('clang') + ['-std=c11', *flags, '-c', source, '-o', obj])
                     if result_.returncode:
                         raise SystemExit(f'host double proc_selfpid: {result_.stderr[-2000:]}')
                     self.objects[key] = [obj]
@@ -169,7 +200,7 @@ class Runner:
                 built = []
                 for stem in stems:
                     obj = self.out / f'{stem}{suffix}'
-                    result_ = run(['xcrun', 'clang', '-std=c11', *flags, '-c', kit / f'{stem}.c', '-o', obj])
+                    result_ = run(_tool('clang') + ['-std=c11', *flags, '-c', kit / f'{stem}.c', '-o', obj])
                     if result_.returncode:
                         raise SystemExit(f'host kit {stem}: {result_.stderr[-2000:]}')
                     built.append(obj)
@@ -186,17 +217,17 @@ class Runner:
         includes = self.includes + ['-I', self.kits / 'ArmSmmu4K', '-I', self.kits / 'AdrenoPM4',
                                     '-I', self.kits / 'AdrenoFirmware', '-I', ROOT / 'platform/sm8750']
         if test.suffix == '.c' and not cpp_sources:
-            command = ['xcrun', 'clang', '-std=c11', *flags, '-I', ROOT / 'platform/sm8750', '-I', TESTS, test, *c_sources,
+            command = _tool('clang') + ['-std=c11', *flags, '-I', ROOT / 'platform/sm8750', '-I', TESTS, test, *c_sources,
                        '-o', binary]
         else:
             for source in c_sources:
                 obj = self.out / f'{name}-{source.stem}.o'
-                result = run(['xcrun', 'clang', '-std=c11', *flags, *includes, '-c', source, '-o', obj])
+                result = run(_tool('clang') + ['-std=c11', *flags, *includes, '-c', source, '-o', obj])
                 if result.returncode:
                     return None, result.stdout + result.stderr
                 objects.append(obj)
-            std = '-std=c++17' if name == 'test_vm_alias' else '-std=c++23'
-            command = ['xcrun', 'clang++', std, *flags, '-DADRENO830_HOST_TEST', *includes, *cpp_sources, test, *objects,
+            std = '-std=c++17' if name == 'test_vm_alias' else CPP_STD
+            command = _tool('clang++') + [std, *flags, '-DADRENO830_HOST_TEST', *includes, *cpp_sources, test, *objects,
                        '-o', binary]
         result = run(command)
         if result.returncode:
