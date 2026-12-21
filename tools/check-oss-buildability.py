@@ -52,7 +52,8 @@ LEAK_PATTERNS = [
 MESA_PATCH = 'metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch'
 MESA_PATHS = {
     'meson.build', 'src/freedreno/ir3/ir3.c', 'src/freedreno/ir3/ir3_compiler.c',
-    'src/freedreno/ir3/ir3_delay.c', 'src/freedreno/ir3/ir3_legalize.c',
+    'src/freedreno/ir3/ir3_compiler_nir.c', 'src/freedreno/ir3/ir3_delay.c',
+    'src/freedreno/ir3/ir3_legalize.c', 'src/freedreno/ir3/ir3_nir.c',
     'src/util/cache_ops_aarch64.c', 'src/util/os_misc.c',
 }
 

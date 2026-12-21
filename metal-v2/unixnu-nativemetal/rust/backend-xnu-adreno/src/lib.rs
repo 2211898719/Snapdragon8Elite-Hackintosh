@@ -24,11 +24,12 @@ use native_metal_schema::{
 };
 
 use crate::abi::{
-    access_flags, as_bytes, as_bytes_mut, device_flags, manifest_flags, map_flag, map_perm, method,
-    params_flags, status_page, NativeAdrenoAbiBoAlloc, NativeAdrenoAbiBoAllocReply, NativeAdrenoAbiBoCpuMap,
-    NativeAdrenoAbiBoCpuMapReply, NativeAdrenoAbiBoCpuUnmap, NativeAdrenoAbiBoFree,
-    NativeAdrenoAbiBoImport, NativeAdrenoAbiBoMap, NativeAdrenoAbiBoMapReply,
-    NativeAdrenoAbiDeviceInfo, NativeAdrenoAbiParams, NativeAdrenoAbiPriority,
+    access_flags, as_bytes, as_bytes_mut, fence_page, manifest_flags, map_flag,
+    map_perm, method, params_flags, status_page, NativeAdrenoAbiBoAlloc,
+    NativeAdrenoAbiBoAllocReply, NativeAdrenoAbiBoCpuMap, NativeAdrenoAbiBoCpuMapReply,
+    NativeAdrenoAbiBoCpuUnmap, NativeAdrenoAbiBoFree, NativeAdrenoAbiBoImport,
+    NativeAdrenoAbiBoMap, NativeAdrenoAbiBoMapReply, NativeAdrenoAbiDeviceInfo,
+    NativeAdrenoAbiFencePage, NativeAdrenoAbiParams, NativeAdrenoAbiPriority,
     NativeAdrenoAbiQueue, NativeAdrenoAbiQueueReply, NativeAdrenoAbiStatus, NativeAdrenoAbiSubmit,
     NativeAdrenoAbiSubmitAccess, NativeAdrenoAbiSubmitAccessLegacy, NativeAdrenoAbiSubmitBuffer,
     NativeAdrenoAbiSubmitManifest, NativeAdrenoAbiSubmitManifestFlexHdr, NativeAdrenoAbiSubmitReply,
@@ -375,6 +376,7 @@ fn arm64_clean_invalidate_dcache_range(ptr: *const u8, len: usize) {
 
 const PM4_RING_BYTES: usize = 4 * 1024 * 1024;
 const PM4_RING_BYTES_A830: usize = 8 * 1024 * 1024;
+#[cfg(any(target_os = "macos", test))]
 const PM4_RING_INITIAL_BYTES_CLIENT: usize = 256 * 1024;
 const PM4_RING_MAX_SUBMIT_BYTES: usize = 2 * 1024 * 1024;
 const PM4_RING_MIN_FREE_IOVA: u64 = 16 * 1024 * 1024;
@@ -465,8 +467,38 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         if ptr.is_null() {
             return None;
         }
-        // SAFETY: `ptr` points to a 64-byte-aligned read-only NativeAdrenoSharedStatus page.
+        // SAFETY: Both `NativeAdrenoSharedStatus` ('ADRS', 64B) and `NativeAdrenoAbiFencePage`
+        // ('FNC1', 24B) begin with `{ magic: u32, version: u32 }` at offsets 0 and 4.
         unsafe {
+            let magic = (&*(&(*ptr).magic as *const u32 as *const AtomicU32)).load(Ordering::Acquire);
+            let ver = (&*(&(*ptr).version as *const u32 as *const AtomicU32)).load(Ordering::Relaxed);
+            if magic == fence_page::MAGIC && ver == fence_page::VERSION {
+                let fp = ptr.cast::<NativeAdrenoAbiFencePage>();
+                let flags = (&*(&(*fp).flags as *const u32 as *const AtomicU32)).load(Ordering::Acquire);
+                let epoch = (&*(&(*fp).epoch as *const u32 as *const AtomicU32)).load(Ordering::Acquire);
+                let retired = (&*(&(*fp).retired as *const u32 as *const AtomicU32)).load(Ordering::Acquire);
+                let healthy = flags == 0 && epoch != 0;
+                return Some(NativeAdrenoSharedStatus {
+                    magic: status_page::MAGIC,
+                    version: status_page::VERSION,
+                    seq: 2,
+                    flags: if healthy {
+                        status_page::FLAG_IRQ_RETIRE
+                    } else {
+                        status_page::FLAG_POISONED
+                    },
+                    submitted: retired,
+                    global_retired: retired,
+                    ring_retired: [retired, 0],
+                    fault_epoch: 0,
+                    suspends: 0,
+                    recovery_epoch: epoch,
+                    reserved: [0; 5],
+                });
+            }
+            if magic != status_page::MAGIC || ver != status_page::VERSION {
+                return None;
+            }
             let seq_atom = &*(&(*ptr).seq as *const u32 as *const AtomicU32);
             let flags_atom = &*(&(*ptr).flags as *const u32 as *const AtomicU32);
             let sub_atom = &*(&(*ptr).submitted as *const u32 as *const AtomicU32);
@@ -537,10 +569,16 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         let mut q_rep = NativeAdrenoAbiQueueReply::default();
         transport.call_tunnel(method::CREATE_QUEUE, as_bytes(&q_req), as_bytes_mut(&mut q_rep))?;
 
-        // M4.9 R2-1: Map RO shared status page and read initial snapshot strictly BEFORE initial
-        // GET_STATUS so `cached_fault_epoch <= observed kernel epoch` (never misses a fault!).
+        // M4.9 R2-1 + G-P1-4: Map RO shared status page ('STAT') or PianoA830 retired-fence page
+        // (0x464E 'FNC1') strictly BEFORE initial GET_STATUS so epoch tracking never misses a fault!
+        let a830_fence_page_disabled =
+            std::env::var("NM_V2_DISABLE_A830_FENCE_PAGE").as_deref() == Ok("1");
         let status_page = if (params.flags & params_flags::STATUS_PAGE) != 0 {
             transport.map_status_page().map(SharedStatusPagePtr)
+        } else if dev_info.chip_id == ADRENO830_CHIP_ID && !a830_fence_page_disabled {
+            transport
+                .map_fence_page()
+                .map(|fp| SharedStatusPagePtr(fp.cast::<NativeAdrenoSharedStatus>()))
         } else {
             None
         };
@@ -920,6 +958,32 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         } else {
             (self.params.flags & params_flags::OWNED_COHERENT) != 0
         }
+    }
+
+    fn force_a830_owned_dc_cvac() -> bool {
+        static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *FORCE.get_or_init(|| {
+            matches!(
+                std::env::var("NM_V2_A830_FORCE_OWNED_DC_CVAC").as_deref(),
+                Ok(v) if !v.is_empty() && v != "0"
+            )
+        })
+    }
+
+    /// G-P0-4: On `PianoA830`, all non-imported owned BOs, PM4 rings, and IB pool BOs are mapped
+    /// Write-Combined / `InhibitCache` (`VM_WIMG_WCOMB` / `kIOMapWriteCombineCache`), holding zero
+    /// dirty lines in Oryon L1/L2 WB data caches — only `dsb ishst` store-buffer drain is needed!
+    #[inline]
+    pub fn owned_skips_cpu_dcache_clean(&self) -> bool {
+        self.owned_is_coherent() || (self.is_a830() && !Self::force_a830_owned_dc_cvac())
+    }
+
+    /// G-P0-4: `PianoA830` publishes `"NativeAdrenoCoherentImports" = 1` on `AGXAccelerator`
+    /// once boot-time V9a SMMU inner-shareable snoop verification passes, mapping GPU-RO imports
+    /// `WB + SH_ISH` so Oryon CPU caches are hardware-snooped without 437k `dc cvac` instructions!
+    #[inline]
+    pub fn coherent_ro_imports_supported(&self) -> bool {
+        self.owned_is_coherent() || self.transport.coherent_imports_level() >= 1
     }
 
     fn is_compositor_exe_name(name: &str) -> bool {
@@ -1645,9 +1709,11 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
                     core::ptr::write_bytes(ptr.add(flag_len), 0, total_len - flag_len);
                 }
             }
-            if !self.owned_is_coherent() {
+            if !self.owned_skips_cpu_dcache_clean() {
                 arm64_clean_dcache_range(ptr, total_len);
                 self.cpu_clean_count += 1;
+            } else {
+                arm64_release_store_barrier();
             }
         }
         Ok(())
@@ -1717,9 +1783,11 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
                     flag_len,
                 );
             }
-            if !self.owned_is_coherent() {
+            if !self.owned_skips_cpu_dcache_clean() {
                 arm64_clean_dcache_range(sub_ptr, flag_len);
                 self.cpu_clean_count += 1;
+            } else {
+                arm64_release_store_barrier();
             }
         }
         Ok(())
@@ -2145,8 +2213,8 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
             let flags = if is_compressed { 0 } else { visibility_flags::GMEM_APPROVED_BY_BACKEND };
             (CoherencyMode::NonCoherent, flags)
         } else {
-            let coherent = prep.owned_is_coherent;
-            let mode = if coherent {
+            let skips_dcache = prep.owned_is_coherent || (self.is_a830() && !Self::force_a830_owned_dc_cvac());
+            let mode = if skips_dcache {
                 CoherencyMode::OwnedCoherent
             } else {
                 CoherencyMode::NonCoherent
@@ -2161,7 +2229,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
             } else if !is_compressed && prep.req.layout == native_metal_schema::ImageLayout::Linear as u16 {
                 flags |= visibility_flags::SCANOUT_COMPATIBLE;
             }
-            if !coherent {
+            if !skips_dcache {
                 flags |= visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU
                     | visibility_flags::REQUIRES_CPU_INVALIDATE_AFTER_GPU;
             }
@@ -2332,9 +2400,14 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         } else {
             visibility_flags::SCANOUT_COMPATIBLE
         };
+        static FORCE_RO_CACHE_OP_FIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let force_ro_cache_op = *FORCE_RO_CACHE_OP_FIN.get_or_init(|| {
+            std::env::var_os("NM_V2_FORCE_IMPORT_CACHE_OP").is_some()
+                || std::env::var_os("X1E_FORCE_IMPORT_CACHE_OP").is_some()
+        });
         let effective_gpu_ro = (mapped.mapped_permissions & map_perm::WRITE) == 0;
         let (eff_coherency, eff_vis_flags, eff_gpu_access_mask) = if effective_gpu_ro {
-            if self.owned_is_coherent() {
+            if self.owned_is_coherent() || (!force_ro_cache_op && self.coherent_ro_imports_supported()) {
                 (
                     CoherencyMode::OwnedCoherent,
                     visibility_flags::EXTERNAL_SHARED | ro_scanout_flag,
@@ -2764,6 +2837,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
         let mut uploaded: Vec<(u64, Option<u32>, Option<*mut u8>, u64, u64)> =
             Vec::with_capacity(segments.len());
         let coherent = self.owned_is_coherent();
+        let skips_ib_dcache = self.owned_skips_cpu_dcache_clean();
         let rollback_gen = self.address_space_generation;
 
         // Pre-validate every segment & IB2 patch layout BEFORE touching either the PM4 ring or IB pool.
@@ -2924,7 +2998,7 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
                     };
                     cur_off += prep.aligned_64;
                 }
-                if coherent {
+                if skips_ib_dcache {
                     arm64_release_store_barrier();
                 } else {
                     arm64_clean_dcache_range(unsafe { ring_ptr.add(slice_start) }, total_ring_bytes);
@@ -3117,7 +3191,9 @@ impl<T: XnuAdrenoTransport> XnuAdrenoBackend<T> {
                     core::ptr::copy_nonoverlapping(hi.as_ptr(), dst.add(4), 4);
                 }
             }
-            if !coherent {
+            if skips_ib_dcache {
+                arm64_release_store_barrier();
+            } else {
                 // G2-2: Clean BOTH IB1 prefix AND all appended IB2 blocks!
                 arm64_clean_dcache_range(ptr, total_bytes);
                 self.cpu_clean_count += 1;
@@ -4135,8 +4211,8 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
                         }
                     }
                 }
-                let coherent = self.owned_is_coherent();
-                let mode = if coherent {
+                let skips_dcache = self.owned_skips_cpu_dcache_clean();
+                let mode = if skips_dcache {
                     CoherencyMode::OwnedCoherent
                 } else {
                     CoherencyMode::NonCoherent
@@ -4155,7 +4231,7 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
                 } else if !is_compressed && req.layout == native_metal_schema::ImageLayout::Linear as u16 {
                     flags |= visibility_flags::SCANOUT_COMPATIBLE;
                 }
-                if !coherent {
+                if !skips_dcache {
                     flags |= visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU
                         | visibility_flags::REQUIRES_CPU_INVALIDATE_AFTER_GPU;
                 }
@@ -4346,7 +4422,7 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
         };
         let effective_gpu_ro = is_imported && (mapped_permissions & map_perm::WRITE) == 0;
         let (eff_coherency, eff_vis_flags, eff_gpu_access_mask) = if effective_gpu_ro {
-            if self.owned_is_coherent() {
+            if self.owned_is_coherent() || (!force_import_cache_op && self.coherent_ro_imports_supported()) {
                 // UniXNU `NativeAdrenoUserClient::mapBo`: `(imported && native_adreno_io_coherent && !(perms & 2))`
                 // upgrades this mapping to WB inner-shareable (`import ro`), eliminating map/unmap/submit/complete
                 // ARM64 cache sweeps in both kernel and userspace while forbidding GPU writes at SMMU PTE level.

@@ -1850,8 +1850,8 @@ static int run_case_wave3_blit_coherency_and_nil_mrt() {
         NmPm4FbGuardStats fbstats{};
         nm_pm4_a830_get_pass_emit_stats(&pstats);
         nm_pm4_a830_get_fb_guard_stats(&fbstats);
-        check("256x256 DontCare 1-quad admitted to GMEM", pstats.gmem_emitted, 1);
-        check("non-fbfetch GMEM pass leaves fb_gmem_kept == 0", fbstats.gmem_kept, 0);
+        check("256x256 DontCare 1-quad kept hot in SYSMEM (<=2.5 MiB LLCC rule)", pstats.sysmem_emitted, 1);
+        check("non-fbfetch pass leaves fb_gmem_kept == 0", fbstats.gmem_kept, 0);
 
         const long i_m2m = find_type7_first(res.words, res.word_count, PM4_A830_PKT_CP_MEM_TO_MEM);
         check("zero CP_MEM_TO_MEM on pixel-aligned linear B2T", i_m2m, -1);
@@ -1961,6 +1961,155 @@ static int run_case_wave3_blit_coherency_and_nil_mrt() {
     return failures;
 }
 
+static int run_case_wave4_ib2_depth16_scissor_memoryless() {
+    int failures = 0;
+    auto check = [&](const char *label, long got, long want) {
+        if (got != want) {
+            std::printf("[FAIL] wave4_core: %s got=%ld want=%ld\n", label, got, want);
+            ++failures;
+        }
+    };
+
+    /* (1) Multi-tile 4x MSAA GMEM IB2 draw-body reuse + Depth16Unorm + unused Memoryless MRT1 pruning
+     *     + 0x0 empty scissor draw elision. */
+    BatchBuilder bb;
+    const uint32_t w = 1600u, h = 1024u;
+    const uint32_t c_stride = w * 16u; /* 4x MSAA BGRA8 */
+    const uint64_t c_size = static_cast<uint64_t>(c_stride) * h;
+    const uint32_t d_stride = w * 8u;  /* 4x MSAA Depth16Unorm */
+    const uint64_t d_size = static_cast<uint64_t>(d_stride) * h;
+    bb.add_resource(0x20000000ULL, c_size, NM_FMT_BGRA8_UNORM, w, h, c_stride);
+    bb.add_resource(0x30000000ULL, c_size * 2ULL, NM_FMT_RGBA16_FLOAT, w, h, c_stride * 2u);
+    bb.add_resource(0x40000000ULL, d_size, NM_FMT_DEPTH16_UNORM, w, h, d_stride);
+
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 2u;
+    rp.render_width = w;
+    rp.render_height = h;
+    rp.sample_count = 4u;
+    rp.render_mode = NM_RENDER_MODE_GMEM;
+    rp.colors[0].va = 0x20000000ULL;
+    rp.colors[0].size_bytes = c_size;
+    rp.colors[0].width = w;
+    rp.colors[0].height = h;
+    rp.colors[0].stride_bytes = c_stride;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_TILED_6_3;
+    rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+    rp.colors[0].store_action = NM_STORE_ACTION_DONT_CARE;
+    rp.colors[0].sample_count = 4u;
+    /* Unused Memoryless MRT1 with non-zero BO VA: must be pruned by 6-condition rule! */
+    rp.colors[1].va = 0x30000000ULL;
+    rp.colors[1].size_bytes = c_size * 2ULL;
+    rp.colors[1].width = w;
+    rp.colors[1].height = h;
+    rp.colors[1].stride_bytes = c_stride * 2u;
+    rp.colors[1].pixel_format = NM_FMT_RGBA16_FLOAT;
+    rp.colors[1].layout = NM_LAYOUT_TILED_6_3;
+    rp.colors[1].load_action = NM_LOAD_ACTION_CLEAR;
+    rp.colors[1].store_action = NM_STORE_ACTION_DONT_CARE;
+    rp.colors[1].sample_count = 4u;
+    rp.colors[1].flags = NM_ATT_FLAG_MEMORYLESS;
+    rp.has_depth_stencil = 1u;
+    rp.depth_stencil.va = 0x40000000ULL;
+    rp.depth_stencil.size_bytes = d_size;
+    rp.depth_stencil.width = w;
+    rp.depth_stencil.height = h;
+    rp.depth_stencil.stride_bytes = d_stride;
+    rp.depth_stencil.pixel_format = NM_FMT_DEPTH16_UNORM;
+    rp.depth_stencil.layout = NM_LAYOUT_TILED_6_3;
+    rp.depth_stencil.load_action = NM_LOAD_ACTION_CLEAR;
+    rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
+    rp.depth_stencil.sample_count = 4u;
+    const float dclr = 0.5f;
+    std::memcpy(&rp.depth_stencil.clear_value[0], &dclr, 4u);
+    const uint32_t rp_off = append_payload(bb.payload, rp);
+    bb.add_cmd(NM_CMD_BEGIN_PASS, rp_off, static_cast<uint32_t>(sizeof(rp)));
+
+    NmRenderPipelinePayload pl{};
+    pl.vs_va = 0x100000ULL;
+    pl.fs_va = 0x200000ULL;
+    pl.vs_instrlen = 1u;
+    pl.fs_instrlen = 1u;
+    pl.vs_full_regs = 16u;
+    pl.fs_full_regs = 16u;
+    pl.vs_out_count = 1u;
+    pl.color_write_mask = 0xFu;
+    pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+    pl.ps_output_regid = 0u;
+    pl.sample_count = 4u;
+    const uint32_t pl_off = append_payload(bb.payload, pl);
+    bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, pl_off, static_cast<uint32_t>(sizeof(pl)));
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+    auto bytes = bb.finalize();
+    NmPm4EmitConfig cfg{};
+    cfg.max_dwords_per_ib = 1000000u;
+    cfg.max_bo_refs_per_ib = 120u;
+    cfg.max_relocs_per_ib = 4096u;
+    cfg.max_segments = 256u;
+    cfg.chip_id = PM4_A830_CHIP_ID;
+    cfg.flags = NM_PM4_EMIT_FLAG_GMEM_IB2 | NM_PM4_EMIT_FLAG_NO_RELOC_TABLES;
+
+    NmPm4SegmentedResult res{};
+    const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess_borrowed(
+        bytes.data(), bytes.size(), 0u, &cfg, &res);
+    check("wave4 gmem ib2 + depth16 + memoryless rc", rc, NM_EMIT_OK);
+    check("gmem ib2 recorded draw body once", res.ib2_word_count > 0u ? 1 : 0, 1);
+    check("gmem ib2 patched across multiple tiles", res.ib2_patch_count >= 2u ? 1 : 0, 1);
+    const long i_ib2 = find_type7_first(res.words, res.word_count, NMV2_CP_INDIRECT_BUFFER);
+    check("IB1 emits CP_INDIRECT_BUFFER (0x3F)", i_ib2 >= 0 ? 1 : 0, 1);
+    nm_pm4_a830_release_borrowed();
+
+    /* (2) Empty 0x0 MTLScissorRect draw elision in SYSMEM. */
+    BatchBuilder bb2;
+    bb2.add_resource(0x50000000ULL, 64ULL * 256ULL, NM_FMT_BGRA8_UNORM, 64u, 64u, 256u);
+    NmRenderPassBeginPayload rp2{};
+    rp2.color_count = 1u;
+    rp2.render_width = 64u;
+    rp2.render_height = 64u;
+    rp2.sample_count = 1u;
+    rp2.render_mode = NM_RENDER_MODE_SYSMEM;
+    rp2.colors[0].va = 0x50000000ULL;
+    rp2.colors[0].size_bytes = 64ULL * 256ULL;
+    rp2.colors[0].width = 64u;
+    rp2.colors[0].height = 64u;
+    rp2.colors[0].stride_bytes = 256u;
+    rp2.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp2.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp2.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+    rp2.colors[0].store_action = NM_STORE_ACTION_STORE;
+    rp2.colors[0].sample_count = 1u;
+    bb2.add_cmd(NM_CMD_BEGIN_PASS, append_payload(bb2.payload, rp2), static_cast<uint32_t>(sizeof(rp2)));
+    pl.sample_count = 1u;
+    bb2.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, append_payload(bb2.payload, pl), static_cast<uint32_t>(sizeof(pl)));
+    NmViewportScissorPayload vp0{};
+    vp0.width = 64.0;
+    vp0.height = 64.0;
+    vp0.zfar = 1.0;
+    vp0.scissor_x = 0u;
+    vp0.scissor_y = 0u;
+    vp0.scissor_w = 0u;
+    vp0.scissor_h = 0u;
+    bb2.add_cmd(NM_CMD_SET_VIEWPORT_SCISSOR, append_payload(bb2.payload, vp0), static_cast<uint32_t>(sizeof(vp0)));
+    bb2.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb2.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+    auto bytes2 = bb2.finalize();
+    NmPm4SegmentedResult res2{};
+    const NmEmitStatus rc2 = nm_pm4_a830_emit_batch_inprocess(bytes2.data(), bytes2.size(), 0u, nullptr, &res2);
+    check("0x0 scissor rc", rc2, NM_EMIT_OK);
+    check("0x0 scissor elides CP_DRAW_INDX_OFFSET",
+          find_type7_first(res2.words, res2.word_count, NMV2_CP_DRAW_INDX_OFFSET), -1);
+    nm_pm4_a830_result_free(&res2);
+
+    if (failures == 0) {
+        std::printf("[PASS] wave4_ib2_depth16_scissor_memoryless: GMEM IB2, Depth16Unorm, Memoryless pruning, and 0x0 scissor verified\n");
+    }
+    return failures;
+}
+
 int main() {
     int astcFailures = 0;
     /* ASTC 4x4 @256x256: 64 blocks/row * 16B = 1024B pitch, 64 block rows -> exactly 64 KiB. */
@@ -1982,11 +2131,15 @@ int main() {
         {"flex_load_fbfetch_1draw_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, true, false, true, ExpectMode::Gmem},
         {"flex_load_5blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Sysmem},
+        {"flex_load_8blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_LOAD, false, 8, true, true, false, ExpectMode::Gmem},
         {"flex_load_1blend_liquidglass_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Sysmem},
         {"flex_dontcare_1quad_blur_800x534_rgba16f", 800, 534, NM_FMT_RGBA16_FLOAT, 8, 1,
-         NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Sysmem},
+        {"flex_dontcare_4quad_blur_800x534_rgba16f", 800, 534, NM_FMT_RGBA16_FLOAT, 8, 1,
+         NM_LOAD_ACTION_DONT_CARE, false, 4, true, false, false, ExpectMode::Gmem},
         {"flex_dontcare_tiny_probe_16x16_bgra8", 16, 16, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Sysmem},
         {"flex_load_1opaque_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
@@ -2015,6 +2168,7 @@ int main() {
     failures += run_case_maps_mt_b5_multitile_clip_isolation();
     failures += run_case_maps_mt_b6_indirect_sync();
     failures += run_case_wave3_blit_coherency_and_nil_mrt();
+    failures += run_case_wave4_ib2_depth16_scissor_memoryless();
     std::printf("pm4_a830_flex_test: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }

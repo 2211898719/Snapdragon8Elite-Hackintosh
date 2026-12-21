@@ -97,9 +97,7 @@ void mark_readonly_global_loads(nir_shader *nir) {
         if (has_global_write) break;
     }
     nir_foreach_function_impl (impl, nir) {
-        nir_block *entry_block = nir_start_block(impl);
         nir_foreach_block (block, impl) {
-            const bool is_entry = (block == entry_block);
             nir_foreach_instr (instr, block) {
                 if (instr->type != nir_instr_type_intrinsic) continue;
                 nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
@@ -108,11 +106,9 @@ void mark_readonly_global_loads(nir_shader *nir) {
                     if (!has_global_write) {
                         acc |= ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER;
                     }
-                    if (is_entry &&
-                        (acc & (ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER)) ==
-                            (ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER)) {
-                        acc |= ACCESS_CAN_SPECULATE;
-                    }
+                    /* G-P0-11: Never set ACCESS_CAN_SPECULATE on raw 64-bit load_global pointers:
+                     * hoisting an unvalidated Tier-2 argument-buffer pointer into the preamble
+                     * triggers an SMMU translation fault when active lanes bypassed the load. */
                     nir_intrinsic_set_access(intr, static_cast<enum gl_access_qualifier>(acc));
                 }
             }

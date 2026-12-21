@@ -617,6 +617,9 @@ pub struct CommandPlan {
     /// Pass-scoped separate stencil attachments (`(pass_id, attachment)`) when a render pass
     /// pairs distinct depth and stencil textures. Empty on combined/depth-only/stencil-only passes.
     pass_separate_stencil: Vec<(u32, RenderPassAttachment)>,
+    /// Pass-scoped `MTLStorageModeMemoryless` attachment bitmasks (`bits 0..7` = color `0..7`,
+    /// `bit 8` = `depth_stencil`, `bit 9` = `separate_stencil`).
+    pass_memoryless_masks: Vec<(u32, u16)>,
     /// Batch-scoped 32B-aligned OQ scratch buffer `(token, gpu_va, size_bytes)` for `NmPm4OqConfig`.
     oq_scratch: Option<(NmResourceToken, u64, u32)>,
     /// Conservative emitter IB budget limits used to ensure planner GMEM fusion never exceeds
@@ -644,6 +647,7 @@ impl CommandPlan {
             pass_use_resources: BTreeMap::new(),
             pass_visibility: Vec::new(),
             pass_separate_stencil: Vec::new(),
+            pass_memoryless_masks: Vec::new(),
             oq_scratch: None,
             max_ib_dwords: 16384,
             max_ib_bo_refs: 256,
@@ -676,6 +680,7 @@ impl CommandPlan {
             pass_use_resources: BTreeMap::new(),
             pass_visibility: Vec::new(),
             pass_separate_stencil: Vec::new(),
+            pass_memoryless_masks: Vec::new(),
             oq_scratch: None,
             max_ib_dwords: 16384,
             max_ib_bo_refs: 256,
@@ -717,6 +722,7 @@ impl CommandPlan {
         self.pass_use_resources.clear();
         self.pass_visibility.clear();
         self.pass_separate_stencil.clear();
+        self.pass_memoryless_masks.clear();
         self.oq_scratch = None;
         self.committed = false;
     }
@@ -992,6 +998,19 @@ impl CommandPlan {
             self.pass_separate_stencil.push((pid, st));
         }
         Ok(pid)
+    }
+
+    /// Record `MTLStorageModeMemoryless` attachment bits (`bits 0..7` = color `0..7`,
+    /// `bit 8` = `depth_stencil`, `bit 9` = `separate_stencil`) for `pass_id`.
+    pub fn set_pass_memoryless_mask(&mut self, pass_id: u32, mask: u16) {
+        if pass_id == 0 || mask == 0 {
+            return;
+        }
+        if let Some(slot) = self.pass_memoryless_masks.iter_mut().find(|(p, _)| *p == pass_id) {
+            slot.1 |= mask;
+        } else {
+            self.pass_memoryless_masks.push((pass_id, mask));
+        }
     }
 
     /// Attach a `visibilityResultBuffer` to the currently open render pass (only before draws).
@@ -3434,6 +3453,7 @@ impl CommandPlan {
         let arenas = &self.arenas;
         let pass_visibility = &self.pass_visibility;
         let pass_separate_stencil = &self.pass_separate_stencil;
+        let pass_memoryless_masks = &self.pass_memoryless_masks;
         let mut cur_pass_vis_buf_size: u64 = 0;
         // Per-op & per-pass scratch borrowed from `PrepareScratch` (zero per-batch Vec allocs).
         let ext2_relocs = &mut scratch.ext2_relocs;
@@ -3473,6 +3493,10 @@ impl CommandPlan {
                     pass_read_synced.clear();
                     let vis_entry = pass_visibility_for(pass_visibility, pass_id);
                     let sep_stencil_entry = pass_separate_stencil_for(pass_separate_stencil, pass_id);
+                    let pass_memless_mask = pass_memoryless_masks
+                        .iter()
+                        .find(|&&(p, _)| p == pass_id)
+                        .map_or(0u16, |&(_, m)| m);
                     let mut pay_off = 0u32;
                     let mut pay_len = 0u32;
                     att_relocs.clear();
@@ -3831,7 +3855,13 @@ impl CommandPlan {
                                     | StoreAction::StoreAndMultisampleResolve
                             );
                             gmem_checks.push(PassGmemAttachment::color(&rdesc, &att_eff));
-                            let mut att_flags = 0u32;
+                            let mut att_flags = if rdesc.gpu_addr.va == 0
+                                || (pass_memless_mask & (1u16 << i)) != 0
+                            {
+                                native_metal_schema::attachment_flags::MEMORYLESS
+                            } else {
+                                0u32
+                            };
                             if wants_resolve {
                                 if samples <= 1 {
                                     return Err(PlanError::Emit(EmitStatus::UnsupportedFeature));
@@ -4027,11 +4057,18 @@ impl CommandPlan {
                                 skip_stencil_plane: has_sep_stencil,
                                 stencil_plane_only: false,
                             });
-                            let ds_flags = if has_sep_stencil {
+                            let ds_memless = if rdesc.gpu_addr.va == 0
+                                || (pass_memless_mask & (1u16 << 8)) != 0
+                            {
+                                native_metal_schema::attachment_flags::MEMORYLESS
+                            } else {
+                                0u32
+                            };
+                            let ds_flags = (if has_sep_stencil {
                                 rp.stencil_flags | native_metal_schema::attachment_flags::HAS_SEPARATE_STENCIL
                             } else {
                                 rp.stencil_flags & !native_metal_schema::attachment_flags::HAS_SEPARATE_STENCIL
-                            };
+                            }) | ds_memless;
                             pl.depth_stencil = NmRenderPassAttachmentDesc {
                                 va: rdesc.gpu_addr.va,
                                 size_bytes: rdesc.gpu_addr.size_bytes,
@@ -4109,6 +4146,13 @@ impl CommandPlan {
                                     skip_stencil_plane: false,
                                     stencil_plane_only: true,
                                 });
+                                let st_memless = if st_rdesc.gpu_addr.va == 0
+                                    || (pass_memless_mask & (1u16 << 9)) != 0
+                                {
+                                    native_metal_schema::attachment_flags::MEMORYLESS
+                                } else {
+                                    0u32
+                                };
                                 sep_stencil_att_pl = Some(NmRenderPassAttachmentDesc {
                                     va: st_rdesc.gpu_addr.va,
                                     size_bytes: st_rdesc.gpu_addr.size_bytes,
@@ -4122,7 +4166,7 @@ impl CommandPlan {
                                     store_action: s_store as u16,
                                     clear_value: [rp.stencil_clear_value & 0xFF, 0, 0, 0],
                                     sample_count: samples,
-                                    flags: 0,
+                                    flags: st_memless,
                                 });
                                 att_relocs.push((st_ridx, st_rdesc.gpu_addr.va));
                             }

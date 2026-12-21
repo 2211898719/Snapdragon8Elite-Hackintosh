@@ -244,6 +244,11 @@ enum NmIbSegmentFlags {
 #define NM_ATT_FLAG_HAS_STENCIL_ACTIONS  (1u << 4)
 #define NM_ATT_FLAG_HAS_RESOLVE_TARGET   (1u << 5)
 #define NM_ATT_FLAG_HAS_SEPARATE_STENCIL (1u << 6)
+#define NM_ATT_FLAG_MEMORYLESS           (1u << 7)
+
+/* Optional 8-byte payload flags for NM_CMD_DRAW_INDEXED_PRIMITIVES[_INDIRECT]. */
+#define NM_PRIM_RESTART_FLAG_DISABLE      (1u << 0)
+#define NM_PRIM_RESTART_FLAG_CUSTOM_INDEX (1u << 1)
 
 /* Inline flag bits for NM_CMD_SET_DEPTH_BIAS (inline_args[2]). */
 #define NM_DEPTH_BIAS_FLAG_POLY_OFFSET_EN  (1u << 0)

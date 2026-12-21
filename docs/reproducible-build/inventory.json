@@ -1698,7 +1698,7 @@
     {
       "path": "metal-v2/patches/mesa/0001-mesa-85fda3b-darwin-a830-gen8.patch",
       "old_sha256": "0d684997e653510d6e32d2c436df189f3af1941c27fa65936b152a0094ed72ca",
-      "new_sha256": "256a4b9a19475d0d99fa51aff75474d68707d97864a6ffa278425b9be6869cf7",
+      "new_sha256": "433cfec15d466ff035c483a012ac6160e8069001033e29a9d5109ca4f3472080",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2194,7 +2194,7 @@
     {
       "path": "tools/check-oss-buildability.py",
       "old_sha256": "f871e9499b635b1f04b8fcd210cb91c54571e39f0a3606c9c1e721d9615ae9d2",
-      "new_sha256": "ee76c666de7729b0efdca76648a431c728d08bb888c7a97b7a1b9f824b5e4774",
+      "new_sha256": "cbaa1872bb6d5e2617398e7786f31100327bc7bf9a569cbe14909561250215b2",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"

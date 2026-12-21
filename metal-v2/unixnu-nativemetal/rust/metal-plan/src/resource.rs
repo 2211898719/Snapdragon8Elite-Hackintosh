@@ -645,7 +645,30 @@ impl ResourceRegistry {
                         },
                     }
                 } else {
-                    AliasDomain::WholeRoot(p.root_token)
+                    // G-P0-10: Disambiguate non-heap sub-range child views (e.g. Liquid Glass
+                    // multi-mip variable-blur pyramid views sharing one root BO at distinct VAs)
+                    // via byte-range AliasDomain::HeapRange while keeping effective_heap_range = None
+                    // so heap_subresources accounting remains untouched.
+                    let sub_domain = self.get_any(p.root_token).and_then(|root| {
+                        let root_va = root.descriptor.gpu_addr.va;
+                        let root_sz = root.descriptor.gpu_addr.size_bytes;
+                        let child_va = descriptor.gpu_addr.va;
+                        let child_sz = descriptor.gpu_addr.size_bytes;
+                        if root_va != 0 && root_sz > 0 && child_va >= root_va && child_sz > 0 {
+                            let rel_off = child_va - root_va;
+                            if rel_off.checked_add(child_sz).is_some_and(|end| end <= root_sz)
+                                && (rel_off != 0 || child_sz < root_sz)
+                            {
+                                return Some(AliasDomain::HeapRange(HeapSubRange {
+                                    heap_token: p.root_token,
+                                    offset: rel_off,
+                                    size: child_sz,
+                                }));
+                            }
+                        }
+                        None
+                    });
+                    sub_domain.unwrap_or(AliasDomain::WholeRoot(p.root_token))
                 };
                 (p.root_token, p.root_is_heap, eff_hr, domain)
             } else {

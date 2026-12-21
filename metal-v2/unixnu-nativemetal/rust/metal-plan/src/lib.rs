@@ -4567,9 +4567,12 @@ mod tests {
             )
             .unwrap();
 
-        // Verify alias matrix.
+        // Verify alias matrix (G-P0-10: disjoint non-heap sub-range views [0,16384) vs
+        // [16384,32768) do NOT alias; overlapping [0,32768) vs [16384,32768) and root DO alias).
         assert!(reg.resources_alias(standalone, view2));
-        assert!(reg.resources_alias(view2, sibling_view));
+        assert!(reg.resources_alias(standalone, sibling_view));
+        assert!(reg.resources_alias(view1, sibling_view));
+        assert!(!reg.resources_alias(view2, sibling_view));
         assert!(!reg.resources_alias(view2, unrelated));
         assert!(reg.resources_alias(heap, h_view));
         assert!(reg.resources_alias(h_view, h_overlap));

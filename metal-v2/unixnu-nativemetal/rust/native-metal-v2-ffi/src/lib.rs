@@ -4893,6 +4893,8 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
             store_action: StoreAction::DontCare,
             clear_value: [0; 4],
         };
+        const ATT_TOKEN_FLAG_MEMORYLESS: u16 = 0x8000;
+        let mut memless_mask: u16 = 0;
         let mut colors = [empty; 8];
         let mut active_colors = 0u32;
         for i in 0..d.color_count as usize {
@@ -4905,6 +4907,9 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                 continue;
             }
             active_colors += 1;
+            if (a.token_flags & ATT_TOKEN_FLAG_MEMORYLESS) != 0 {
+                memless_mask |= 1u16 << i;
+            }
             let Some(store_action) = map_store_action_strict(a.store_action) else {
                 return NM_V2_ERR_UNSUPPORTED;
             };
@@ -4924,13 +4929,18 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                     r.token_id,
                     r.token_generation,
                     r.token_kind,
-                    r.token_flags,
+                    r.token_flags & !ATT_TOKEN_FLAG_MEMORYLESS,
                 ))
             } else {
                 None
             };
             colors[i] = RenderPassAttachment {
-                texture: token_from_raw(a.token_id, a.token_generation, a.token_kind, a.token_flags),
+                texture: token_from_raw(
+                    a.token_id,
+                    a.token_generation,
+                    a.token_kind,
+                    a.token_flags & !ATT_TOKEN_FLAG_MEMORYLESS,
+                ),
                 resolve_texture: res_tex,
                 load_action: map_load_action(a.load_action),
                 store_action,
@@ -4945,6 +4955,9 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
             if ds.token_id == 0 {
                 return NM_V2_ERR_INVALID_ARG;
             }
+            if (ds.token_flags & ATT_TOKEN_FLAG_MEMORYLESS) != 0 {
+                memless_mask |= 1u16 << 8;
+            }
             let Some(store_action) = map_store_action_strict(ds.store_action) else {
                 return NM_V2_ERR_UNSUPPORTED;
             };
@@ -4955,7 +4968,12 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                 return NM_V2_ERR_UNSUPPORTED;
             }
             Some(RenderPassAttachment {
-                texture: token_from_raw(ds.token_id, ds.token_generation, ds.token_kind, ds.token_flags),
+                texture: token_from_raw(
+                    ds.token_id,
+                    ds.token_generation,
+                    ds.token_kind,
+                    ds.token_flags & !ATT_TOKEN_FLAG_MEMORYLESS,
+                ),
                 resolve_texture: None,
                 load_action: map_load_action(ds.load_action),
                 store_action,
@@ -4972,6 +4990,9 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
             if st.token_id == 0 {
                 return NM_V2_ERR_INVALID_ARG;
             }
+            if (st.token_flags & ATT_TOKEN_FLAG_MEMORYLESS) != 0 {
+                memless_mask |= 1u16 << 9;
+            }
             let Some(store_action) = map_store_action_strict(st.store_action) else {
                 return NM_V2_ERR_UNSUPPORTED;
             };
@@ -4982,7 +5003,12 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                 return NM_V2_ERR_UNSUPPORTED;
             }
             Some(RenderPassAttachment {
-                texture: token_from_raw(st.token_id, st.token_generation, st.token_kind, st.token_flags),
+                texture: token_from_raw(
+                    st.token_id,
+                    st.token_generation,
+                    st.token_kind,
+                    st.token_flags & !ATT_TOKEN_FLAG_MEMORYLESS,
+                ),
                 resolve_texture: None,
                 load_action: map_load_action(st.load_action),
                 store_action,
@@ -5015,10 +5041,15 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                 render_array_length,
                 Some((vis_tok, vis_type)),
             ) {
-                Ok(_) => match p.set_oq_scratch(scratch_tok, scratch_va, scratch_bytes) {
-                    Ok(()) => NM_V2_OK,
-                    Err(_) => NM_V2_ERR_INVALID_ARG,
-                },
+                Ok(pid) => {
+                    if memless_mask != 0 {
+                        p.set_pass_memoryless_mask(pid, memless_mask);
+                    }
+                    match p.set_oq_scratch(scratch_tok, scratch_va, scratch_bytes) {
+                        Ok(()) => NM_V2_OK,
+                        Err(_) => NM_V2_ERR_INVALID_ARG,
+                    }
+                }
                 Err(metal_plan::PlanError::Emit(
                     native_metal_schema::EmitStatus::UnsupportedFeature,
                 )) => NM_V2_ERR_UNSUPPORTED,
@@ -5042,7 +5073,12 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
                 render_array_length,
                 None,
             ) {
-                Ok(_) => NM_V2_OK,
+                Ok(pid) => {
+                    if memless_mask != 0 {
+                        p.set_pass_memoryless_mask(pid, memless_mask);
+                    }
+                    NM_V2_OK
+                }
                 Err(metal_plan::PlanError::Emit(
                     native_metal_schema::EmitStatus::UnsupportedFeature,
                 )) => NM_V2_ERR_UNSUPPORTED,
@@ -9061,11 +9097,12 @@ fn batch_commit_impl(
             match prepared {
                 Err(rc) => Err(rc),
                 Ok(prepared) => {
-                    let mut lrz_va = 0u64;
-                    let mut lrz_bytes = 0u32;
-                    let mut lrz_reset = false;
-                    let mut vsc_va = 0u64;
-                    let mut vsc_bytes = 0u32;
+                    #[cfg(not(all(target_os = "macos", not(test), not(feature = "host-mock"))))]
+                    let (lrz_va, lrz_bytes, lrz_reset, vsc_va, vsc_bytes) =
+                        (0u64, 0u32, false, 0u64, 0u32);
+                    #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+                    let (mut lrz_va, mut lrz_bytes, mut lrz_reset, mut vsc_va, mut vsc_bytes) =
+                        (0u64, 0u32, false, 0u64, 0u32);
                     let lrz_invals = if g.pending_lrz_invalidations.is_empty() {
                         Vec::new()
                     } else {
@@ -9077,7 +9114,9 @@ fn batch_commit_impl(
                 let lrz_disabled = *LRZ_DISABLED.get_or_init(|| {
                     matches!(std::env::var("NATIVE_METAL_DISABLE_LRZ").as_deref(), Ok(v) if !v.is_empty() && v != "0")
                 });
-                if !lrz_disabled {
+                // Guardrail A + G-P1-1: Hardware LRZ is disabled on Adreno 830 in Wave 4; skip
+                // allocating and zeroing an unused 6 MiB wired LRZ scratch BO per 3D process!
+                if !lrz_disabled && d.chip_id != ADRENO830_CHIP_ID {
                     // Only allocate the 2 MiB wired LRZ scratch BO when a batch actually contains
                     // a depth pass (2D desktop/UI clients with color-only passes pay 0 bytes!).
                     let has_depth_rp = prepared.telemetry.depth_pass_count > 0;
@@ -9235,11 +9274,23 @@ fn batch_commit_impl(
                     }
                 }
             }
-            let mut prof_va = 0u64;
-            let mut prof_cpu = 0usize;
-            let mut prof_tok: Option<NmResourceToken> = None;
-            let mut prof_from_trigger = false;
-            let mut prof_trigger_path: Option<String> = None;
+            #[cfg(not(all(target_os = "macos", not(test), not(feature = "host-mock"))))]
+            let (prof_va, prof_cpu, prof_tok, prof_from_trigger, prof_trigger_path): (
+                u64,
+                usize,
+                Option<NmResourceToken>,
+                bool,
+                Option<String>,
+            ) = (0u64, 0usize, None, false, None);
+            #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+            let (
+                mut prof_va,
+                mut prof_cpu,
+                mut prof_tok,
+                mut prof_from_trigger,
+                mut prof_trigger_path,
+            ): (u64, usize, Option<NmResourceToken>, bool, Option<String>) =
+                (0u64, 0usize, None, false, None);
             #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
             {
                 static PROF_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
