@@ -3,7 +3,7 @@
 //! frozen `CommandBatch` serialization, and completion-driven `BatchLifecycleManager`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[inline]
 fn disable_indirect_clean_only() -> bool {
@@ -190,6 +190,21 @@ fn check_bindless_slice(slot: u32, offset: u64, slice_bytes: u64) -> Result<(), 
     Ok(())
 }
 
+/// Pre-built immutable render pipeline descriptor cached across command buffers (`Arc`),
+/// eliminating per-draw `build_render_pipeline_args` validation and 720-byte struct copies.
+#[derive(Debug, Clone)]
+pub struct PrebuiltRenderPipeline {
+    pub pso: RenderPipelineState,
+    pub mrt_ext: Option<RenderPipelineMrtExt>,
+    pub linkage_ext: Option<NmRenderPipelineLinkageExtPayload>,
+    pub ext2: Option<NmRenderPipelineExt2Payload>,
+    pub ext2_bos: Vec<NmResourceToken>,
+    pub sds_va: u64,
+    pub sds_dwords: u32,
+    pub bin_sds_dwords: u32,
+    pub sds_bo: Option<NmResourceToken>,
+}
+
 /// Render-pipeline bind payload, kept out of line so `PlannedOp` stays small and `Copy`.
 #[derive(Debug, Clone, Copy)]
 struct PlannedRenderPipeline {
@@ -227,6 +242,7 @@ struct PlanArenas {
     /// Color-attachment vectors of reset pass descriptors, reused by `begin_render_pass_from_parts`.
     spare_color_vecs: Vec<Vec<RenderPassAttachment>>,
     render_pipelines: Vec<PlannedRenderPipeline>,
+    inline_render_pipelines: Vec<Arc<PrebuiltRenderPipeline>>,
     compute_pipelines: Vec<PlannedComputePipeline>,
     viewports: Vec<(ViewportRect, ScissorRect, u32, u32)>,
     vb_bindings: Vec<VertexBufferBindingSpec>,
@@ -245,6 +261,7 @@ struct PlanArenas {
 struct ArenaMark {
     pass_descs: usize,
     render_pipelines: usize,
+    inline_render_pipelines: usize,
     compute_pipelines: usize,
     viewports: usize,
     vb_bindings: usize,
@@ -274,6 +291,7 @@ impl PlanArenas {
         ArenaMark {
             pass_descs: self.pass_descs.len(),
             render_pipelines: self.render_pipelines.len(),
+            inline_render_pipelines: self.inline_render_pipelines.len(),
             compute_pipelines: self.compute_pipelines.len(),
             viewports: self.viewports.len(),
             vb_bindings: self.vb_bindings.len(),
@@ -288,6 +306,7 @@ impl PlanArenas {
     fn truncate_to(&mut self, m: ArenaMark) {
         self.pass_descs.truncate(m.pass_descs);
         self.render_pipelines.truncate(m.render_pipelines);
+        self.inline_render_pipelines.truncate(m.inline_render_pipelines);
         self.compute_pipelines.truncate(m.compute_pipelines);
         self.viewports.truncate(m.viewports);
         self.vb_bindings.truncate(m.vb_bindings);
@@ -307,6 +326,7 @@ impl PlanArenas {
         }
         clear_and_cap(&mut self.pass_descs);
         clear_and_cap(&mut self.render_pipelines);
+        clear_and_cap(&mut self.inline_render_pipelines);
         clear_and_cap(&mut self.compute_pipelines);
         clear_and_cap(&mut self.viewports);
         clear_and_cap(&mut self.vb_bindings);
@@ -337,6 +357,13 @@ enum PlannedOp {
     BindRenderPipeline {
         /// Index into `PlanArenas::render_pipelines`.
         pipeline: u32,
+    },
+    BindPrebuiltRenderPipeline {
+        /// Index into `PlanArenas::inline_render_pipelines`.
+        pipeline: u32,
+        fill_mode: u32,
+        cull_mode: CullMode,
+        front_facing_cw: bool,
     },
     SetViewportScissor {
         viewport: ViewportRect,
@@ -1278,6 +1305,46 @@ impl CommandPlan {
             sds_bo,
         });
         self.ops.push(PlannedOp::BindRenderPipeline { pipeline });
+        Ok(())
+    }
+
+    /// Binds a pre-validated `Arc<PrebuiltRenderPipeline>` with dynamic per-draw rasterizer overrides
+    /// (`fill_mode`, `cull_mode`, `front_facing_cw`) in O(1) without copying 720B of pipeline payloads.
+    pub fn bind_prebuilt_render_pipeline(
+        &mut self,
+        prebuilt: &Arc<PrebuiltRenderPipeline>,
+        fill_mode: u32,
+        cull_mode: CullMode,
+        front_facing_cw: bool,
+    ) -> Result<(), PlanError> {
+        if self.active_pass_id == 0 {
+            return Err(PlanError::PassNotOpen);
+        }
+        if prebuilt.pso.vs_shader.id == 0 {
+            return Err(EmitStatus::InvalidArgument.into());
+        }
+        self.explicit_leases.add(prebuilt.pso.vs_shader, ACCESS_EXEC);
+        if prebuilt.pso.fs_shader.id != 0 {
+            self.explicit_leases.add(prebuilt.pso.fs_shader, ACCESS_EXEC);
+        }
+        for &tok in &prebuilt.ext2_bos {
+            if tok.id != 0 {
+                self.explicit_leases.add(tok, ACCESS_READ | ACCESS_WRITE);
+            }
+        }
+        if let Some(tok) = prebuilt.sds_bo {
+            if tok.id != 0 {
+                self.explicit_leases.add(tok, ACCESS_READ);
+            }
+        }
+        let pipeline = self.arenas.inline_render_pipelines.len() as u32;
+        self.arenas.inline_render_pipelines.push(Arc::clone(prebuilt));
+        self.ops.push(PlannedOp::BindPrebuiltRenderPipeline {
+            pipeline,
+            fill_mode,
+            cull_mode,
+            front_facing_cw,
+        });
         Ok(())
     }
 
@@ -3277,6 +3344,12 @@ impl CommandPlan {
                             set_pass_flag(pass_flags, scan_pid, PASS_FLAG_FB_FETCH_BARRIER);
                         }
                     }
+                    PlannedOp::BindPrebuiltRenderPipeline { pipeline, .. } if scan_pid != 0 => {
+                        let pso = &arenas.inline_render_pipelines[*pipeline as usize].pso;
+                        if ((pso.fs_flags >> 8) & 0xFF) != 0 {
+                            set_pass_flag(pass_flags, scan_pid, PASS_FLAG_FB_FETCH_BARRIER);
+                        }
+                    }
                     PlannedOp::ExplicitBarrier { fb_fetch_only, .. } if scan_pid != 0 => {
                         // OPT-NM1: General mid-pass barriers (memoryBarrierWithScope: /
                         // textureBarrier) require SYSMEM CCU flush; FB-fetch-only barriers
@@ -4549,8 +4622,9 @@ impl CommandPlan {
                     cur_pass_vis_buf_size = 0;
                     pass_read_synced.clear();
                 }
-                PlannedOp::BindRenderPipeline { pipeline } => {
-                    let PlannedRenderPipeline {
+                PlannedOp::BindRenderPipeline { .. }
+                | PlannedOp::BindPrebuiltRenderPipeline { .. } => {
+                    let (
                         pso,
                         mrt_ext,
                         linkage_ext,
@@ -4561,8 +4635,47 @@ impl CommandPlan {
                         sds_dwords,
                         bin_sds_dwords,
                         sds_bo,
-                    } = arenas.render_pipelines[pipeline as usize];
-                    let ext2_bos = ext2_bos.of(&arenas.tokens);
+                    ) = match op {
+                        PlannedOp::BindRenderPipeline { pipeline } => {
+                            let rp = &arenas.render_pipelines[pipeline as usize];
+                            (
+                                rp.pso,
+                                rp.mrt_ext,
+                                rp.linkage_ext,
+                                rp.ext2,
+                                rp.ext2_bos.of(&arenas.tokens),
+                                rp.fill_mode,
+                                rp.sds_va,
+                                rp.sds_dwords,
+                                rp.bin_sds_dwords,
+                                rp.sds_bo,
+                            )
+                        }
+                        PlannedOp::BindPrebuiltRenderPipeline {
+                            pipeline,
+                            fill_mode,
+                            cull_mode,
+                            front_facing_cw,
+                        } => {
+                            let pre = &arenas.inline_render_pipelines[pipeline as usize];
+                            let mut pso = pre.pso;
+                            pso.cull_mode = cull_mode;
+                            pso.front_facing_cw = front_facing_cw;
+                            (
+                                pso,
+                                pre.mrt_ext,
+                                pre.linkage_ext,
+                                pre.ext2,
+                                pre.ext2_bos.as_slice(),
+                                fill_mode,
+                                pre.sds_va,
+                                pre.sds_dwords,
+                                pre.bin_sds_dwords,
+                                pre.sds_bo,
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
                     let vs_idx = ensure_res(pso.vs_shader, &mut resources, res_index_by_id)?;
                     let fs_idx = ensure_res(pso.fs_shader, &mut resources, res_index_by_id)?;
                     let vs_desc = resources[vs_idx as usize];
@@ -8027,6 +8140,19 @@ fn estimate_fused_gmem_ib_budget(
                 bos.insert(rp.pso.fs_shader.id);
                 relocs = relocs.saturating_add(2);
                 for tok in rp.ext2_bos.of(&arenas.tokens) {
+                    if tok.id != 0 {
+                        bos.insert(tok.id);
+                        relocs = relocs.saturating_add(1);
+                    }
+                }
+            }
+            PlannedOp::BindPrebuiltRenderPipeline { pipeline, .. } => {
+                let rp = &arenas.inline_render_pipelines[*pipeline as usize];
+                body_words = body_words.saturating_add(380);
+                bos.insert(rp.pso.vs_shader.id);
+                bos.insert(rp.pso.fs_shader.id);
+                relocs = relocs.saturating_add(2);
+                for tok in &rp.ext2_bos {
                     if tok.id != 0 {
                         bos.insert(tok.id);
                         relocs = relocs.saturating_add(1);

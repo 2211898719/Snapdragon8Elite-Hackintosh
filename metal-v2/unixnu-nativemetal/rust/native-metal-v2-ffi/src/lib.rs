@@ -437,12 +437,125 @@ fn ex_root_key(tok: NmResourceToken) -> ExRootKey {
     (tok.id, tok.generation, tok.kind, tok.flags)
 }
 
+/// Zero-syscall inline atomic lock for short/uncontended leaf critical sections
+/// (`NmV2CommandBatch::plan`, `batch_pools`, `pending_cpu_writes`, `pending_destroys`,
+/// `pending_heap_ops`). Avoids ~1,200 `pthread_mutex_lock/unlock` dyld calls/frame.
+struct FastMutex<T> {
+    locked: AtomicBool,
+    data: std::cell::UnsafeCell<T>,
+}
+unsafe impl<T: Send> Send for FastMutex<T> {}
+unsafe impl<T: Send> Sync for FastMutex<T> {}
+
+struct FastMutexGuard<'a, T> {
+    lock: &'a FastMutex<T>,
+}
+impl<T> std::ops::Deref for FastMutexGuard<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.lock.data.get() }
+    }
+}
+impl<T> std::ops::DerefMut for FastMutexGuard<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.lock.data.get() }
+    }
+}
+impl<T> Drop for FastMutexGuard<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+    }
+}
+impl<T> FastMutex<T> {
+    #[inline(always)]
+    const fn new(val: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            data: std::cell::UnsafeCell::new(val),
+        }
+    }
+    #[inline(always)]
+    fn lock(&self) -> Result<FastMutexGuard<'_, T>, ()> {
+        if self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            return Ok(FastMutexGuard { lock: self });
+        }
+        self.lock_slow()
+    }
+    #[cold]
+    #[inline(never)]
+    fn lock_slow(&self) -> Result<FastMutexGuard<'_, T>, ()> {
+        let mut spins = 0u32;
+        loop {
+            while self.locked.load(Ordering::Relaxed) {
+                if spins < 64 {
+                    std::hint::spin_loop();
+                    spins += 1;
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            if self
+                .locked
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(FastMutexGuard { lock: self });
+            }
+        }
+    }
+}
+
+/// Cached immutable metadata of a live heap BO so `nm_v2_resource_alloc_in_heap` executes
+/// completely outside `d.inner.lock()` on Linear and Tiled6_3 heaps.
+#[derive(Clone, Copy)]
+struct HeapMetaSnapshot {
+    heap_tok: NmResourceToken,
+    heap_va: u64,
+    size_bytes: u64,
+    cpu_ptr: usize,
+    cpu_size: usize,
+    coherency_mode: u32,
+}
+
+/// Ordered FIFO heap sub-resource mutations queued when `nm_v2_resource_alloc_in_heap`,
+/// `nm_v2_resource_make_aliasable`, or `nm_v2_resource_set_sample_count` executes without
+/// blocking on `d.inner.lock()`, drained atomically before view/query/commit/destroy ops.
+enum PendingHeapOp {
+    AllocSubresource {
+        heap_tok: NmResourceToken,
+        sub_tok: NmResourceToken,
+        byte_offset: u64,
+        size_bytes: u64,
+        eff_align: u32,
+        img_layout: ImageLayout,
+        pixel_format: u16,
+        width: u32,
+        height: u32,
+        stride_bytes: u32,
+    },
+    MakeAliasable(NmResourceToken),
+    SetSampleCount {
+        token_id: u64,
+        sample_count: u32,
+    },
+}
+
+pub struct NmV2CachedRenderPipeline {
+    inner: Arc<metal_plan::PrebuiltRenderPipeline>,
+}
+
 struct DeviceInner {
     backend: XnuAdrenoBackend<ActiveTransport>,
     registry: ResourceRegistry,
     lifecycle: BatchLifecycleManager,
     cache: CacheOwnershipTracker,
-    next_view_seq: u64,
     last_submitted_fence: u64,
     last_completed_fence: u64,
     start_time: std::time::Instant,
@@ -539,7 +652,10 @@ struct DeviceInner {
     last_error: String,
     /// Shared leaf-locked batch buffer pools (same `Arc` as `NmV2Device::batch_pools`; lock order
     /// strictly `inner -> batch_pools`, NEVER reversed).
-    batch_pools: Arc<Mutex<BatchPools>>,
+    batch_pools: Arc<FastMutex<BatchPools>>,
+    /// Cached immutable heap metadata mirrored from `NmV2Device::heap_meta_mirror` (same `Arc`),
+    /// cleared wholesale on an address-space generation change.
+    heap_meta_mirror: Arc<std::sync::RwLock<metal_plan::FxHashMap<u64, HeapMetaSnapshot>>,
     /// Shared highest retired fence atomic (same `Arc` as `NmV2Device::retired_fence`) updated on
     /// every `retire_completed_fences_up_to` so `nm_v2_wait_fence` hits its 0-lock fast path.
     retired_fence: Arc<AtomicU64>,
@@ -822,6 +938,11 @@ impl DeviceInner {
                     self.retired_freed_ex_roots.insert(key);
                 }
             } else {
+                if tok.kind == ResourceKind::Heap as u16 {
+                    if let Ok(mut hm) = self.heap_meta_mirror.write() {
+                        hm.remove(&tok.id);
+                    }
+                }
                 let freed_va = if self.lrz_scratch_bo.is_some() {
                     self.backend
                         .bo_descriptor(tok)
@@ -950,6 +1071,9 @@ impl DeviceInner {
     fn sync_registry_generation(&mut self) {
         let bg = self.backend.address_space_generation();
         if bg > self.registry.address_space_generation() {
+            if let Ok(mut hm) = self.heap_meta_mirror.write() {
+                hm.clear();
+            }
             self.retired_fence.store(0, Ordering::Release);
             let retired = self.lifecycle.on_device_reset(&mut self.registry, bg);
             self.finish_retired_tokens(retired);
@@ -976,14 +1100,23 @@ pub struct NmV2Device {
     status_page_ptr: Option<usize>,
     /// Leaf lock (always acquired AFTER `inner` if nested, never before) for lock-free-to-`inner`
     /// `nm_v2_resource_mark_cpu_written[_range]` queuing, drained at commit / CPU-read / destroy.
-    pending_cpu_writes: Mutex<Vec<(NmResourceToken, Option<(u64, u64)>)>>,
+    pending_cpu_writes: FastMutex<Vec<(NmResourceToken, Option<(u64, u64)>)>>,
     /// Leaf lock (always acquired AFTER `inner` if nested, never before) for non-blocking
     /// fire-and-forget `nm_v2_resource_destroy` queuing when `inner` is contended.
-    pending_destroys: Mutex<Vec<NmResourceToken>>,
+    pending_destroys: FastMutex<Vec<NmResourceToken>>,
     pending_destroys_nonempty: AtomicBool,
     /// Shared leaf-locked batch pools (`plan_pool`, `wire_buf_pool`, `prepared_vecs_pool`,
     /// `lease_set_pool`), decoupled from `inner`.
-    batch_pools: Arc<Mutex<BatchPools>>,
+    batch_pools: Arc<FastMutex<BatchPools>>,
+    /// Monotonic view-token sequence (atomic: minted outside `d.inner` on heap fast paths).
+    next_view_seq: AtomicU64,
+    /// Cached immutable metadata of live heap BOs so `nm_v2_resource_alloc_in_heap` and friends
+    /// execute completely outside `d.inner` on Linear and Tiled6_3 heaps.
+    heap_meta_mirror: Arc<std::sync::RwLock<metal_plan::FxHashMap<u64, HeapMetaSnapshot>>>,
+    /// Ordered FIFO heap sub-resource mutations queued when the leaf lock is contended, drained
+    /// atomically before view/query/commit/destroy ops.
+    pending_heap_ops: FastMutex<Vec<PendingHeapOp>>,
+    has_pending_heap_ops: AtomicBool,
     /// Cross-pass persistent Hardware LRZ slot tracker (acquired ONLY unlocked in Phase 2).
     #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
     lrz_tracker: Mutex<NmPm4LrzTracker>,
@@ -991,7 +1124,75 @@ pub struct NmV2Device {
 }
 
 impl NmV2Device {
+    fn drain_pending_heap_ops(&self, g: &mut DeviceInner) {
+        if !self.has_pending_heap_ops.load(Ordering::Acquire) {
+            return;
+        }
+        let ops = {
+            let Ok(mut pq) = self.pending_heap_ops.lock() else {
+                return;
+            };
+            self.has_pending_heap_ops.store(false, Ordering::Release);
+            if pq.is_empty() {
+                return;
+            }
+            core::mem::take(&mut *pq)
+        };
+        for op in ops {
+            match op {
+                PendingHeapOp::AllocSubresource {
+                    heap_tok,
+                    sub_tok,
+                    byte_offset,
+                    size_bytes,
+                    eff_align,
+                    img_layout,
+                    pixel_format,
+                    width,
+                    height,
+                    stride_bytes,
+                } => {
+                    if g.registry.get_live(heap_tok).is_err() {
+                        continue;
+                    }
+                    let root_tok = g.root_bo_token(heap_tok);
+                    if g.registry
+                        .create_heap_subresource(
+                            heap_tok,
+                            sub_tok,
+                            byte_offset,
+                            size_bytes,
+                            eff_align,
+                            img_layout,
+                            pixel_format,
+                            width,
+                            height,
+                            stride_bytes,
+                        )
+                        .is_ok()
+                    {
+                        g.view_to_root.insert(sub_tok.id, root_tok);
+                    }
+                }
+                PendingHeapOp::MakeAliasable(tok) => {
+                    let _ = g.registry.mark_aliasable(tok);
+                }
+                PendingHeapOp::SetSampleCount {
+                    token_id,
+                    sample_count,
+                } => {
+                    if sample_count > 1 {
+                        g.tiled_sample_counts.insert(token_id, sample_count);
+                    } else {
+                        g.tiled_sample_counts.remove(&token_id);
+                    }
+                }
+            }
+        }
+    }
+
     fn drain_pending_destroys(&self, g: &mut DeviceInner) {
+        self.drain_pending_heap_ops(g);
         if !self.pending_destroys_nonempty.load(Ordering::Acquire) {
             return;
         }
@@ -1013,6 +1214,7 @@ impl NmV2Device {
         }
     }
     fn drain_pending_cpu_writes(&self, g: &mut DeviceInner) {
+        self.drain_pending_heap_ops(g);
         let toks = {
             let Ok(mut pw) = self.pending_cpu_writes.lock() else {
                 return;
@@ -1091,7 +1293,7 @@ impl NmV2Device {
 
 pub struct NmV2CommandBatch {
     owner_device_id: u64,
-    plan: Mutex<CommandPlan>,
+    plan: FastMutex<CommandPlan>,
 }
 
 fn guard_ffi<F>(f: F) -> i32
@@ -1129,12 +1331,17 @@ fn device_create_with_backend(backend: XnuAdrenoBackend<ActiveTransport>) -> *mu
     #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
     let status_page_ptr = backend.status_page_raw_ptr();
     let registry = ResourceRegistry::new(backend.address_space_generation(), limits);
-    let batch_pools = Arc::new(Mutex::new(BatchPools::default()));
+    let batch_pools = Arc::new(FastMutex::new(BatchPools::default()));
+    let heap_meta_mirror = Arc::new(std::sync::RwLock::new(metal_plan::FxHashMap::default()));
     let retired_fence = Arc::new(AtomicU64::new(0));
     let dev = Box::new(NmV2Device {
         device_id,
         chip_id,
         next_batch_id: AtomicU64::new(1),
+        next_view_seq: AtomicU64::new(1),
+        heap_meta_mirror: Arc::clone(&heap_meta_mirror),
+        pending_heap_ops: FastMutex::new(Vec::with_capacity(128)),
+        has_pending_heap_ops: AtomicBool::new(false),
         retired_fence: Arc::clone(&retired_fence),
         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
         prof_poll_seq: AtomicU64::new(0),
@@ -1144,8 +1351,8 @@ fn device_create_with_backend(backend: XnuAdrenoBackend<ActiveTransport>) -> *mu
         queue_id,
         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
         status_page_ptr,
-        pending_cpu_writes: Mutex::new(Vec::with_capacity(64)),
-        pending_destroys: Mutex::new(Vec::with_capacity(64)),
+        pending_cpu_writes: FastMutex::new(Vec::with_capacity(64)),
+        pending_destroys: FastMutex::new(Vec::with_capacity(64)),
         pending_destroys_nonempty: AtomicBool::new(false),
         batch_pools: Arc::clone(&batch_pools),
         #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
@@ -1155,7 +1362,7 @@ fn device_create_with_backend(backend: XnuAdrenoBackend<ActiveTransport>) -> *mu
             registry,
             lifecycle: BatchLifecycleManager::new(DESKTOP_MAX_INFLIGHT_BATCHES),
             cache: CacheOwnershipTracker::default(),
-            next_view_seq: 1,
+            heap_meta_mirror: Arc::clone(&heap_meta_mirror),
             last_submitted_fence: 0,
             last_completed_fence: 0,
             start_time: std::time::Instant::now(),
@@ -1827,7 +2034,69 @@ fn resource_alloc_impl(
     };
     const K_IORETURN_BAD_ARGUMENT: i32 = 0xe000_02c2u32 as i32;
     let d = unsafe { &*dev };
-    let (mut g, desc) = {
+    // Unlocked 3-step BO_ALLOC / BO_IMPORT: Step 1 reserves the IOVA under a microsecond leaf
+    // lock (2 MiB SMMU alignment and NO_32B_ROLLOVER preserved via `alloc_iova_prefer_huge`),
+    // Step 2 runs the kernel traps completely outside `d.inner`, Step 3 commits under the leaf
+    // lock. Any failure, `NM_V2_DISABLE_UNLOCKED_ALLOC=1`, or the mailbox/test/host-mock build
+    // falls back cleanly to the locked path below.
+    #[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+    let unlocked_desc: Option<(std::sync::MutexGuard<'_, DeviceInner>, NmResourceDescriptor)> = (|| {
+        if std::env::var_os("NM_V2_DISABLE_UNLOCKED_ALLOC").is_some_and(|v| v == "1") {
+            return None;
+        }
+        let (connect, selector) = d.wait_fence_handle?;
+        if host_import_addr == 0 {
+            let prep = {
+                let mut g0 = d.inner.lock().ok()?;
+                match g0.backend.prepare_owned_alloc(&req) {
+                    Ok(p) => p,
+                    Err(backend_xnu_adreno::XnuAdrenoError::VaSpaceExhausted) => {
+                        d.drain_pending_destroys(&mut g0);
+                        g0.poll_status_page_retire();
+                        g0.backend.purge_ib_pool();
+                        g0.backend.retry_quarantined_raw_bos();
+                        g0.retry_pending_bo_frees();
+                        g0.backend.prepare_owned_alloc(&req).ok()?
+                    }
+                    Err(_) => return None,
+                }
+            };
+            let outcome = backend_xnu_adreno::execute_prepared_owned_alloc_tunnel_raw(
+                connect, selector, &prep,
+            );
+            let mut g1 = d.inner.lock().ok()?;
+            let d0 = g1.backend.finish_prepared_owned_alloc(prep, outcome).ok()?;
+            Some((g1, d0))
+        } else {
+            let prep = {
+                let mut g0 = d.inner.lock().ok()?;
+                match g0.backend.prepare_host_import(&req) {
+                    Ok(p) => p,
+                    Err(backend_xnu_adreno::XnuAdrenoError::VaSpaceExhausted) => {
+                        d.drain_pending_destroys(&mut g0);
+                        g0.poll_status_page_retire();
+                        g0.backend.purge_ib_pool();
+                        g0.backend.retry_quarantined_raw_bos();
+                        g0.retry_pending_bo_frees();
+                        g0.backend.prepare_host_import(&req).ok()?
+                    }
+                    Err(_) => return None,
+                }
+            };
+            let outcome = backend_xnu_adreno::execute_prepared_host_import_tunnel_raw(
+                connect, selector, &prep,
+            );
+            let mut g1 = d.inner.lock().ok()?;
+            let d0 = g1.backend.finish_prepared_host_import(prep, outcome).ok()?;
+            Some((g1, d0))
+        }
+    })();
+    #[cfg(not(all(target_os = "macos", not(test), not(feature = "host-mock"))))]
+    let unlocked_desc: Option<(std::sync::MutexGuard<'_, DeviceInner>, NmResourceDescriptor)> =
+        None;
+    let (mut g, desc) = if let Some((g, desc)) = unlocked_desc {
+        (g, desc)
+    } else {
         let Ok(mut g) = d.inner.lock() else {
             return NM_V2_ERR_FAULT;
         };
@@ -2002,6 +2271,26 @@ fn resource_alloc_impl(
             }
         }
         return NM_V2_ERR_PLAN;
+    }
+    if desc.token.kind == ResourceKind::Heap as u16 {
+        let (cp, csz) = g
+            .backend
+            .bo_cpu_ptr(desc.token)
+            .map(|(p, sz)| (p as usize, sz))
+            .unwrap_or((0, 0));
+        if let Ok(mut hm) = d.heap_meta_mirror.write() {
+            hm.insert(
+                desc.token.id,
+                HeapMetaSnapshot {
+                    heap_tok: desc.token,
+                    heap_va: desc.gpu_addr.va,
+                    size_bytes: desc.gpu_addr.size_bytes,
+                    cpu_ptr: cp,
+                    cpu_size: csz,
+                    coherency_mode: desc.visibility.coherency_mode,
+                },
+            );
+        }
     }
     if host_import_addr != 0 {
         // R15-1 / R16-1: Initial host-imported bytes (including verified Managed NoCopy roots) may
@@ -2226,6 +2515,7 @@ fn resource_create_view_impl(
     let Ok(mut g) = d.inner.lock() else {
         return NM_V2_ERR_FAULT;
     };
+    d.drain_pending_heap_ops(&mut g);
     g.last_error.clear();
     let parent_tok = token_from_raw(parent_id, parent_gen, parent_kind, parent_flags);
     let parent_desc = match g.registry.get_live(parent_tok) {
@@ -2417,8 +2707,7 @@ fn resource_create_view_impl(
         })
         .unwrap_or(core::ptr::null_mut());
 
-    let seq = g.next_view_seq;
-    g.next_view_seq += 1;
+    let seq = d.next_view_seq.fetch_add(1, Ordering::Relaxed);
     let view_tok = NmResourceToken {
         id: VIEW_TOKEN_TAG | seq,
         generation: parent_desc.token.generation,
@@ -2647,9 +2936,84 @@ pub extern "C" fn nm_v2_resource_alloc_in_heap(
         }
 
         let d = unsafe { &*dev };
+        if img_layout != ImageLayout::Ubwc4 {
+            let snap_opt = d.heap_meta_mirror.read().ok().and_then(|hm| hm.get(&heap_id).copied());
+            if let Some(snap) = snap_opt {
+                let heap_tok = token_from_raw(heap_id, heap_gen, heap_kind, heap_flags);
+                if snap.heap_tok != heap_tok {
+                    return NM_V2_ERR_PLAN;
+                }
+                let Some(sub_va) = snap.heap_va.checked_add(byte_offset) else {
+                    return NM_V2_ERR_INVALID_ARG;
+                };
+                let Some(end_off) = byte_offset.checked_add(size_bytes) else {
+                    return NM_V2_ERR_INVALID_ARG;
+                };
+                if end_off > snap.size_bytes {
+                    return NM_V2_ERR_INVALID_ARG;
+                }
+                let seq = d.next_view_seq.fetch_add(1, Ordering::Relaxed);
+                let sub_tok = NmResourceToken {
+                    id: VIEW_TOKEN_TAG | seq,
+                    generation: snap.heap_tok.generation,
+                    kind: if res_kind == 0 {
+                        ResourceKind::Buffer as u16
+                    } else {
+                        res_kind
+                    },
+                    flags: 0,
+                };
+                let sub_cpu_ptr: *mut c_void = if snap.cpu_ptr != 0
+                    && (byte_offset as usize).saturating_add(size_bytes as usize) <= snap.cpu_size
+                {
+                    (snap.cpu_ptr as *mut u8).add(byte_offset as usize) as *mut c_void
+                } else {
+                    core::ptr::null_mut()
+                };
+                let queued_len = {
+                    let Ok(mut pq) = d.pending_heap_ops.lock() else {
+                        return NM_V2_ERR_FAULT;
+                    };
+                    pq.push(PendingHeapOp::AllocSubresource {
+                        heap_tok: snap.heap_tok,
+                        sub_tok,
+                        byte_offset,
+                        size_bytes,
+                        eff_align,
+                        img_layout,
+                        pixel_format,
+                        width,
+                        height,
+                        stride_bytes,
+                    });
+                    d.has_pending_heap_ops.store(true, Ordering::Release);
+                    pq.len()
+                };
+                if queued_len >= 512 {
+                    if let Ok(mut g) = d.inner.try_lock() {
+                        d.drain_pending_heap_ops(&mut g);
+                    }
+                }
+                unsafe {
+                    *out_res = NmV2ResourceInfo {
+                        token_id: sub_tok.id,
+                        token_generation: sub_tok.generation,
+                        token_kind: sub_tok.kind,
+                        token_flags: sub_tok.flags,
+                        gpu_va: sub_va,
+                        size_bytes,
+                        cpu_ptr: sub_cpu_ptr,
+                        coherency_mode: snap.coherency_mode,
+                        stride_bytes,
+                    };
+                }
+                return NM_V2_OK;
+            }
+        }
         let Ok(mut g) = d.inner.lock() else {
             return NM_V2_ERR_FAULT;
         };
+        d.drain_pending_heap_ops(&mut g);
         let heap_tok = token_from_raw(heap_id, heap_gen, heap_kind, heap_flags);
         let heap_desc = match g.registry.get_live(heap_tok) {
             Ok(r) => r.descriptor,
@@ -2665,8 +3029,7 @@ pub extern "C" fn nm_v2_resource_alloc_in_heap(
             return NM_V2_ERR_INVALID_ARG;
         }
 
-        let seq = g.next_view_seq;
-        g.next_view_seq += 1;
+        let seq = d.next_view_seq.fetch_add(1, Ordering::Relaxed);
         let sub_tok = NmResourceToken {
             id: VIEW_TOKEN_TAG | seq,
             generation: heap_desc.token.generation,
@@ -2783,13 +3146,25 @@ pub extern "C" fn nm_v2_resource_make_aliasable(
             return NM_V2_ERR_INVALID_ARG;
         }
         let d = unsafe { &*dev };
-        let Ok(mut g) = d.inner.lock() else {
-            return NM_V2_ERR_FAULT;
-        };
         let tok = token_from_raw(token_id, token_generation, token_kind, token_flags);
-        match g.registry.mark_aliasable(tok) {
-            Ok(_) => NM_V2_OK,
-            Err(_) => NM_V2_ERR_PLAN,
+        match d.inner.try_lock() {
+            Ok(mut g) => {
+                d.drain_pending_heap_ops(&mut g);
+                match g.registry.mark_aliasable(tok) {
+                    Ok(_) => NM_V2_OK,
+                    Err(_) => NM_V2_ERR_PLAN,
+                }
+            }
+            Err(_) if (token_id & VIEW_TOKEN_TAG) != 0 => {
+                if let Ok(mut pq) = d.pending_heap_ops.lock() {
+                    pq.push(PendingHeapOp::MakeAliasable(tok));
+                    d.has_pending_heap_ops.store(true, Ordering::Release);
+                    NM_V2_OK
+                } else {
+                    NM_V2_ERR_FAULT
+                }
+            }
+            Err(_) => NM_V2_ERR_FAULT,
         }
     })
 }
@@ -2808,9 +3183,10 @@ pub extern "C" fn nm_v2_resource_is_aliasable(
             return NM_V2_ERR_INVALID_ARG;
         }
         let d = unsafe { &*dev };
-        let Ok(g) = d.inner.lock() else {
+        let Ok(mut g) = d.inner.lock() else {
             return NM_V2_ERR_FAULT;
         };
+        d.drain_pending_heap_ops(&mut g);
         let tok = token_from_raw(token_id, token_generation, token_kind, token_flags);
         match g.registry.is_aliasable(tok) {
             Ok(a) => {
@@ -2835,15 +3211,29 @@ pub extern "C" fn nm_v2_resource_set_sample_count(
             return NM_V2_ERR_INVALID_ARG;
         }
         let d = unsafe { &*dev };
-        let Ok(mut g) = d.inner.lock() else {
-            return NM_V2_ERR_FAULT;
-        };
-        if sample_count > 1 {
-            g.tiled_sample_counts.insert(token_id, sample_count);
-        } else {
-            g.tiled_sample_counts.remove(&token_id);
+        match d.inner.try_lock() {
+            Ok(mut g) => {
+                d.drain_pending_heap_ops(&mut g);
+                if sample_count > 1 {
+                    g.tiled_sample_counts.insert(token_id, sample_count);
+                } else {
+                    g.tiled_sample_counts.remove(&token_id);
+                }
+                NM_V2_OK
+            }
+            Err(_) => {
+                if let Ok(mut pq) = d.pending_heap_ops.lock() {
+                    pq.push(PendingHeapOp::SetSampleCount {
+                        token_id,
+                        sample_count,
+                    });
+                    d.has_pending_heap_ops.store(true, Ordering::Release);
+                    NM_V2_OK
+                } else {
+                    NM_V2_ERR_FAULT
+                }
+            }
         }
-        NM_V2_OK
     })
 }
 
@@ -2880,6 +3270,7 @@ pub extern "C" fn nm_v2_resource_reconfigure_texture(
         let Ok(mut g) = d.inner.lock() else {
             return NM_V2_ERR_FAULT;
         };
+        d.drain_pending_heap_ops(&mut g);
         g.last_error.clear();
         /* fix14 §1B B1: the caller's sample count is now authoritative; the stored table is only a
          * cache and is rewritten below so ObjC and Rust can never disagree again. */
@@ -2962,6 +3353,11 @@ fn resource_destroy_locked(
     let token_id = tok.id;
     let key = ex_root_key(tok);
     let is_view = g.is_view_token(token_id);
+    if !is_view && tok.kind == ResourceKind::Heap as u16 {
+        if let Ok(mut hm) = d.heap_meta_mirror.write() {
+            hm.remove(&token_id);
+        }
+    }
 
     // Proactively retire GPU-completed fences via 0-trap status page so destroyed BOs are
     // unwired/freed immediately rather than accumulating as PendingDestroy zombies.
@@ -3000,7 +3396,6 @@ fn resource_destroy_locked(
         return (NM_V2_OK, NM_V2_DESTROY_FREED);
     }
 
-    let _ = d;
     match g.registry.request_destroy(tok) {
         Ok(true) => {
             // Zero active GPU leases -> immediately safe to retire!
@@ -3507,6 +3902,7 @@ pub extern "C" fn nm_v2_resource_reset_ubwc_flags(
         let Ok(mut g) = d.inner.lock() else {
             return NM_V2_ERR_FAULT;
         };
+        d.drain_pending_heap_ops(&mut g);
         let tok = token_from_raw(token_id, token_gen, token_kind, token_flags);
         let root_tok = g.root_bo_token(tok);
         if let Err(e) = g.backend.reset_ubwc_flag_plane(
@@ -3685,7 +4081,7 @@ pub extern "C" fn nm_v2_batch_create(
         let plan = d.checkout_plan(bid);
         let batch = Box::new(NmV2CommandBatch {
             owner_device_id: d.device_id,
-            plan: Mutex::new(plan),
+            plan: FastMutex::new(plan),
         });
         unsafe {
             *out_batch = Box::into_raw(batch);
@@ -5609,9 +6005,10 @@ pub extern "C" fn nm_v2_batch_has_write_to(
             return 0;
         }
         let d = unsafe { &*dev };
-        let Ok(g) = d.inner.lock() else {
+        let Ok(mut g) = d.inner.lock() else {
             return 0;
         };
+        d.drain_pending_heap_ops(&mut g);
         let target_root_id = g
             .view_to_root
             .get(&token_id)
@@ -7710,9 +8107,79 @@ pub unsafe extern "C" fn nm_v2_batch_draw_indexed_multi(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn nm_v2_batch_commit_draw_bundle(
+pub extern "C" fn nm_v2_cached_render_pipeline_create(
+    template_bnd: *const NmV2DrawBundle,
+) -> *mut NmV2CachedRenderPipeline {
+    if template_bnd.is_null() {
+        return core::ptr::null_mut();
+    }
+    let bnd = unsafe { &*template_bnd };
+    let Ok((pso, mrt_ext, linkage_ext, ext2, ext2_bos)) = build_render_pipeline_args(
+        bnd.pipe_desc,
+        bnd.mrt_ext,
+        bnd.linkage_ext,
+        bnd.ext2,
+        bnd.vs_pvt_id,
+        bnd.vs_pvt_gen,
+        bnd.vs_pvt_kind,
+        bnd.vs_pvt_flags,
+        bnd.fs_pvt_id,
+        bnd.fs_pvt_gen,
+        bnd.fs_pvt_kind,
+        bnd.fs_pvt_flags,
+    ) else {
+        return core::ptr::null_mut();
+    };
+    if (bnd.sds_va != 0 || bnd.sds_dwords != 0)
+        && (bnd.sds_va == 0
+            || (bnd.sds_va & 0xF) != 0
+            || bnd.sds_dwords == 0
+            || bnd.sds_dwords > 0xFFFF)
+    {
+        return core::ptr::null_mut();
+    }
+    if bnd.bin_sds_dwords > 0xFFFF || (bnd.bin_sds_dwords != 0 && bnd.sds_va == 0) {
+        return core::ptr::null_mut();
+    }
+    let sds_bo = if bnd.sds_bo_id != 0 {
+        Some(token_from_raw(
+            bnd.sds_bo_id,
+            bnd.sds_bo_gen,
+            bnd.sds_bo_kind,
+            bnd.sds_bo_flags,
+        ))
+    } else {
+        None
+    };
+    let prebuilt = Arc::new(metal_plan::PrebuiltRenderPipeline {
+        pso,
+        mrt_ext,
+        linkage_ext,
+        ext2,
+        ext2_bos: ext2_bos.as_slice().to_vec(),
+        sds_va: bnd.sds_va,
+        sds_dwords: bnd.sds_dwords,
+        bin_sds_dwords: bnd.bin_sds_dwords,
+        sds_bo,
+    });
+    Box::into_raw(Box::new(NmV2CachedRenderPipeline { inner: prebuilt }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_cached_render_pipeline_destroy(pso: *mut NmV2CachedRenderPipeline) {
+    if !pso.is_null() {
+        unsafe {
+            drop(Box::from_raw(pso));
+        }
+    }
+}
+
+fn batch_commit_draw_bundle_impl(
     batch: *mut NmV2CommandBatch,
     bundle: *const NmV2DrawBundle,
+    cached_pso: *const NmV2CachedRenderPipeline,
+    cached_cull_mode: u32,
+    cached_front_facing_cw: u32,
 ) -> i32 {
     guard_ffi(|| {
         if batch.is_null() || bundle.is_null() {
@@ -7776,7 +8243,7 @@ pub extern "C" fn nm_v2_batch_commit_draw_bundle(
         }
 
         // Pre-validate & unpack all optional sections BEFORE acquiring `b.plan` lock.
-        let pipe_args = if (f & NM_V2_DRAW_BUNDLE_BIND_PIPELINE) != 0 {
+        let pipe_args = if (f & NM_V2_DRAW_BUNDLE_BIND_PIPELINE) != 0 && cached_pso.is_null() {
             match build_render_pipeline_args(
                 bnd.pipe_desc,
                 bnd.mrt_ext,
@@ -7984,6 +8451,18 @@ pub extern "C" fn nm_v2_batch_commit_draw_bundle(
         };
 
         let tx_res: Result<(), i32> = p.run_transactional(|p| {
+            if (f & NM_V2_DRAW_BUNDLE_BIND_PIPELINE) != 0 && !cached_pso.is_null() {
+                if p.bind_prebuilt_render_pipeline(
+                    &unsafe { &*cached_pso }.inner,
+                    bnd.fill_mode,
+                    map_cull_mode(cached_cull_mode),
+                    cached_front_facing_cw != 0,
+                )
+                .is_err()
+                {
+                    return Err(NM_V2_ERR_PLAN);
+                }
+            }
             if let Some((pso, ext, link, ext2_opt, ext2_bos)) = pipe_args {
                 let sds_bo = if bnd.sds_bo_id != 0 {
                     Some(token_from_raw(
@@ -8185,6 +8664,25 @@ pub extern "C" fn nm_v2_batch_commit_draw_bundle(
             Err(rc) => rc,
         }
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_batch_commit_draw_bundle(
+    batch: *mut NmV2CommandBatch,
+    bundle: *const NmV2DrawBundle,
+) -> i32 {
+    batch_commit_draw_bundle_impl(batch, bundle, core::ptr::null(), 0, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_batch_commit_draw_bundle_cached(
+    batch: *mut NmV2CommandBatch,
+    bundle: *const NmV2DrawBundle,
+    cached_pso: *const NmV2CachedRenderPipeline,
+    cached_cull_mode: u32,
+    cached_front_facing_cw: u32,
+) -> i32 {
+    batch_commit_draw_bundle_impl(batch, bundle, cached_pso, cached_cull_mode, cached_front_facing_cw)
 }
 
 #[unsafe(no_mangle)]
@@ -10136,14 +10634,28 @@ pub extern "C" fn nm_v2_wait_fence(
                 if d.retired_fence.load(Ordering::Acquire) >= fence_value {
                     return NM_V2_OK;
                 }
+                // PR #84: fetch the status outside `d.inner` (raw tunnel GET_STATUS when no RO
+                // status page is mapped) so neither poll syscall runs under the device lock.
+                let unlocked_status = if d.status_page_ptr.is_none() {
+                    Some(backend_xnu_adreno::transport::iokit::poll_status_tunnel_raw(
+                        connect, selector,
+                    ))
+                } else {
+                    None
+                };
                 let Ok(mut g) = d.inner.lock() else {
                     return NM_V2_ERR_FAULT;
                 };
-                if g.last_completed_fence >= fence_value && g.backend.poll_status().is_ok() {
+                let poll_ok = match unlocked_status {
+                    Some(Ok(st)) => g.backend.apply_polled_status(st).is_ok(),
+                    Some(Err(_)) => false,
+                    None => g.backend.poll_status().is_ok(),
+                };
+                if g.last_completed_fence >= fence_value && poll_ok {
                     d.retired_fence.store(g.last_completed_fence, Ordering::Release);
                     return NM_V2_OK;
                 }
-                let poll_err = g.backend.poll_status().is_err();
+                let poll_err = !poll_ok;
                 let as_gen = g.backend.address_space_generation();
                 let retire_to = if poll_err {
                     fence_value
@@ -18363,6 +18875,350 @@ mod tests {
                 NM_V2_OK
             );
         }
+        nm_v2_device_destroy(dev);
+    }
+
+    #[test]
+    fn wave3_heap_alloc_executes_while_device_inner_locked_and_drains_before_view_or_commit() {
+        let mut dev: *mut NmV2Device = core::ptr::null_mut();
+        assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
+        let mut heap = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev, ResourceKind::Heap as u16, 262_144, 4096, 0, 262_144, 1, 262_144, 0, &mut heap
+            ),
+            NM_V2_OK
+        );
+        let mut parent = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev, ResourceKind::Buffer as u16, 65_536, 4096, 0, 65_536, 1, 65_536, 0, &mut parent
+            ),
+            NM_V2_OK
+        );
+        let mut view = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_create_view(
+                dev,
+                parent.token_id, parent.token_generation, parent.token_kind, parent.token_flags,
+                ResourceKind::Buffer as u16, 0, 8192, 0, 8192, 1, 8192, &mut view
+            ),
+            NM_V2_OK
+        );
+        // Hold `d.inner` on THIS thread: the three calls below must complete with zero `d.inner`
+        // acquisition — a blocking attempt on the same thread would deadlock immediately.
+        let _held = unsafe { &*dev }.inner.lock().unwrap();
+        let mut sub = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_in_heap(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+                ResourceKind::Buffer as u16, 8192, 8192, 4096, 0, ImageLayout::Linear as u16,
+                8192, 1, 8192, &mut sub
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(sub.gpu_va, heap.gpu_va + 8192);
+        assert_eq!(
+            nm_v2_resource_make_aliasable(
+                dev, view.token_id, view.token_generation, view.token_kind, view.token_flags
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(nm_v2_resource_set_sample_count(dev, heap.token_id, 1), NM_V2_OK);
+        drop(_held);
+        // Dropping the lock drains the queued heap ops before the next view/query runs.
+        let mut view2 = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_create_view(
+                dev,
+                parent.token_id, parent.token_generation, parent.token_kind, parent.token_flags,
+                ResourceKind::Buffer as u16, 16_384, 8192, 0, 8192, 1, 8192, &mut view2
+            ),
+            NM_V2_OK
+        );
+        let mut is_alias = 0u32;
+        assert_eq!(
+            nm_v2_resource_is_aliasable(
+                dev, view.token_id, view.token_generation, view.token_kind, view.token_flags,
+                &mut is_alias
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(is_alias, 1);
+        nm_v2_resource_destroy(dev, parent.token_id, parent.token_generation,
+                               parent.token_kind, parent.token_flags);
+        nm_v2_resource_destroy(dev, heap.token_id, heap.token_generation,
+                               heap.token_kind, heap.token_flags);
+        nm_v2_device_destroy(dev);
+    }
+
+    /// W3B-R2 regression probe for the two `MTLHeap` deferred-op gaps:
+    /// (a) `nm_v2_batch_has_write_to` must drain `pending_heap_ops` before resolving
+    ///     `view_to_root`, so a recorded batch write to heap buffer A is detected as a RAW
+    ///     hazard on sibling heap buffer B even though both sub-resources were allocated
+    ///     through the lock-free `nm_v2_resource_alloc_in_heap` fast path and are still queued;
+    /// (b) destroying an in-flight `MTLHeap` (active GPU lease -> `PendingDestroy`/`Ok(false)`)
+    ///     must evict its `heap_meta_mirror` snapshot immediately (no dangling `cpu_ptr` leak),
+    ///     and a subsequent `nm_v2_resource_alloc_in_heap` against that `PendingDestroy` heap
+    ///     must fail closed with `NM_V2_ERR_PLAN` instead of resurrecting the stale mirror.
+    #[test]
+    fn wave3_heap_pending_destroy_evicts_mirror_and_sibling_raw_hazard_drains() {
+        let mut dev: *mut NmV2Device = core::ptr::null_mut();
+        assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
+        let mut heap = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev, ResourceKind::Heap as u16, 262_144, 4096, 0, 262_144, 1, 262_144, 0, &mut heap
+            ),
+            NM_V2_OK
+        );
+
+        // (a) Two sibling buffers through the lock-free fast path (queued, not yet in
+        // `view_to_root`). Record a GPU write on the first BEFORE any commit, then query the
+        // second: the drain inside `nm_v2_batch_has_write_to` must resolve both siblings to the
+        // shared heap root so the write is a hazard on the sibling.
+        let mut buf_a = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_in_heap(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+                ResourceKind::Buffer as u16, 0, 8192, 4096, 0, ImageLayout::Linear as u16,
+                8192, 1, 8192, &mut buf_a
+            ),
+            NM_V2_OK
+        );
+        let mut buf_b = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_in_heap(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+                ResourceKind::Buffer as u16, 8192, 8192, 4096, 0, ImageLayout::Linear as u16,
+                8192, 1, 8192, &mut buf_b
+            ),
+            NM_V2_OK
+        );
+        let mut batch: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut batch), NM_V2_OK);
+        assert_eq!(
+            nm_v2_batch_write_timestamp(
+                batch, buf_a.token_id, buf_a.token_generation, buf_a.token_kind,
+                buf_a.token_flags, 0
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_batch_has_write_to(dev, batch, buf_b.token_id),
+            1,
+            "a recorded write to heap buffer A must be a RAW hazard on sibling heap buffer B"
+        );
+        nm_v2_batch_destroy(batch);
+
+        // (b) In-flight heap: a committed (unwaited) read-only batch on a sibling leases the heap
+        // root through the sibling's parent chain, exactly like the driver's unretired command
+        // buffer keeps an `MTLHeap` resident while its batches are still in flight.
+        let mut sibling = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_in_heap(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+                ResourceKind::Buffer as u16, 16_384, 8192, 4096, 0, ImageLayout::Linear as u16,
+                8192, 1, 8192, &mut sibling
+            ),
+            NM_V2_OK
+        );
+        let mut batch_lease: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut batch_lease), NM_V2_OK);
+        assert_eq!(
+            nm_v2_batch_use_resource(
+                batch_lease, sibling.token_id, sibling.token_generation, sibling.token_kind,
+                sibling.token_flags, 0
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(nm_v2_batch_barrier(batch_lease, 1, 1), NM_V2_OK);
+        let mut fence = 0u64;
+        assert_eq!(nm_v2_batch_commit(dev, batch_lease, &mut fence), NM_V2_OK);
+        assert!(fence > 0);
+        let heap_tok = token_from_raw(
+            heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+        );
+        let root_leases = {
+            let d = unsafe { &*dev };
+            let g = d.inner.lock().unwrap();
+            let root = g.root_bo_token(heap_tok);
+            g.registry.get_any(root).map(|r| r.active_leases).unwrap_or(0)
+        };
+        assert!(
+            root_leases > 0,
+            "in-flight batch must hold active_leases > 0 on the heap root (PendingDestroy precondition)"
+        );
+        assert!(
+            unsafe { &*dev }
+                .heap_meta_mirror
+                .read()
+                .unwrap()
+                .contains_key(&heap.token_id),
+            "live heap must be mirrored before destroy"
+        );
+        // Destroy while leased -> `PendingDestroy` (`Ok(false)`); the mirror entry must be evicted
+        // immediately instead of leaking a dangling `HeapMetaSnapshot`.
+        assert_eq!(
+            nm_v2_resource_destroy(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags
+            ),
+            NM_V2_OK
+        );
+        assert!(
+            !unsafe { &*dev }
+                .heap_meta_mirror
+                .read()
+                .unwrap()
+                .contains_key(&heap.token_id),
+            "PendingDestroy heap must evict its heap_meta_mirror entry immediately"
+        );
+        // A raw sub-allocation against the `PendingDestroy` heap must fail closed with
+        // `NM_V2_ERR_PLAN` (the stale-mirror fast path must not resurrect it).
+        let mut resurrect = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_in_heap(
+                dev, heap.token_id, heap.token_generation, heap.token_kind, heap.token_flags,
+                ResourceKind::Buffer as u16, 32_768, 8192, 4096, 0, ImageLayout::Linear as u16,
+                8192, 1, 8192, &mut resurrect
+            ),
+            NM_V2_ERR_PLAN
+        );
+
+        // Retire the in-flight lease (the heap retires PendingDestroy -> Destroyed on completion),
+        // then clean up the sibling view and the device.
+        assert_eq!(nm_v2_wait_fence(dev, fence, 1_000_000), NM_V2_OK);
+        nm_v2_batch_destroy(batch_lease);
+        assert_eq!(
+            nm_v2_resource_destroy(
+                dev, sibling.token_id, sibling.token_generation, sibling.token_kind,
+                sibling.token_flags
+            ),
+            NM_V2_OK
+        );
+        nm_v2_device_destroy(dev);
+    }
+
+    #[test]
+    fn wave3_lease_set_64_slot_cache_handles_64_distinct_bindings_and_rollback() {
+        let mut ls = metal_plan::ResourceLeaseSet::default();
+        ls.reserve(64, 64);
+        let mut tokens = [NmResourceToken {
+            id: 0,
+            generation: 1,
+            kind: ResourceKind::Buffer as u16,
+            flags: 0,
+        }; 64];
+        for (i, t) in tokens.iter_mut().enumerate() {
+            t.id = u64::from(i as u32 + 1);
+            ls.add(*t, 1);
+        }
+        // A repeated identical add is a no-op skip-cache hit, not a duplicate lease.
+        ls.add(tokens[0], 1);
+        ls.begin_tx();
+        ls.add(tokens[0], 2);
+        ls.rollback_tx();
+        ls.add(tokens[0], 1);
+        ls.clear();
+        ls.add(tokens[63], 1);
+    }
+
+    #[test]
+    fn wave3_cached_render_pipeline_serializes_identically_to_uncached_bundle() {
+        let mut dev: *mut NmV2Device = core::ptr::null_mut();
+        assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
+        let mut vs = NmV2ResourceInfo::default();
+        let mut fs = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(dev, ResourceKind::ShaderBinary as u16, 4096, 4096, 0, 4096, 1, 4096, 0, &mut vs),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_alloc(dev, ResourceKind::ShaderBinary as u16, 4096, 4096, 0, 4096, 1, 4096, 0, &mut fs),
+            NM_V2_OK
+        );
+        let mut rt = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev, ResourceKind::Texture2D as u16, 262_144, 4096,
+                PixelFormat::Bgra8Unorm as u16, 256, 256, 1024, 0, &mut rt
+            ),
+            NM_V2_OK
+        );
+        let mut pso = NmV2RenderPipelineDesc::default();
+        pso.vs_token_id = vs.token_id;
+        pso.vs_token_generation = vs.token_generation;
+        pso.vs_token_kind = vs.token_kind;
+        pso.vs_token_flags = vs.token_flags;
+        pso.vs_instrlen = 1;
+        pso.fs_token_id = fs.token_id;
+        pso.fs_token_generation = fs.token_generation;
+        pso.fs_token_kind = fs.token_kind;
+        pso.fs_token_flags = fs.token_flags;
+        pso.fs_instrlen = 1;
+        pso.sample_count = 1;
+        pso.color_write_mask = 0xF;
+        pso.mrt0_format = PixelFormat::Bgra8Unorm as u32;
+        let mut rp = NmV2RenderPassDesc::default();
+        rp.color_count = 1;
+        rp.render_width = 256;
+        rp.render_height = 256;
+        rp.sample_count = 1;
+        rp.render_mode = RenderMode::Gmem as u32;
+        rp.colors[0].token_id = rt.token_id;
+        rp.colors[0].token_generation = rt.token_generation;
+        rp.colors[0].token_kind = rt.token_kind;
+        rp.colors[0].token_flags = rt.token_flags;
+        rp.colors[0].load_action = LoadAction::Clear as u32;
+        rp.colors[0].store_action = StoreAction::Store as u32;
+        let mut bundle: NmV2DrawBundle = unsafe { core::mem::zeroed() };
+        bundle.flags = NM_V2_DRAW_BUNDLE_BIND_PIPELINE;
+        bundle.pipe_desc = &pso;
+        let cached = nm_v2_cached_render_pipeline_create(&bundle);
+        assert!(!cached.is_null());
+        let mut b_a: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut b_a), NM_V2_OK);
+        assert_eq!(nm_v2_batch_begin_render_pass_mrt_ex(b_a, &rp, core::ptr::null(), 0, 0), NM_V2_OK);
+        assert_eq!(nm_v2_batch_commit_draw_bundle(b_a, &bundle), NM_V2_OK);
+        assert_eq!(nm_v2_batch_end_render_pass(b_a), NM_V2_OK);
+        let mut b_b: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut b_b), NM_V2_OK);
+        assert_eq!(nm_v2_batch_begin_render_pass_mrt_ex(b_b, &rp, core::ptr::null(), 0, 0), NM_V2_OK);
+        assert_eq!(nm_v2_batch_commit_draw_bundle_cached(b_b, &bundle, cached, 0, 0), NM_V2_OK);
+        assert_eq!(nm_v2_batch_end_render_pass(b_b), NM_V2_OK);
+        // Dynamic per-draw rasterizer override flows through the cached path.
+        let mut b_c: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut b_c), NM_V2_OK);
+        assert_eq!(nm_v2_batch_begin_render_pass_mrt_ex(b_c, &rp, core::ptr::null(), 0, 0), NM_V2_OK);
+        assert_eq!(nm_v2_batch_commit_draw_bundle_cached(b_c, &bundle, cached, 2, 1), NM_V2_OK);
+        assert_eq!(nm_v2_batch_end_render_pass(b_c), NM_V2_OK);
+        {
+            let d = unsafe { &*dev };
+            let g = d.inner.lock().unwrap();
+            let as_gen = g.backend.address_space_generation();
+            let mut p_a = unsafe { &*b_a }.plan.lock().unwrap();
+            let mut p_b = unsafe { &*b_b }.plan.lock().unwrap();
+            let plan_a = core::mem::replace(&mut *p_a, CommandPlan::new(1, BackendKind::XnuAdreno, 0, 0));
+            let plan_b = core::mem::replace(&mut *p_b, CommandPlan::new(2, BackendKind::XnuAdreno, 0, 0));
+            let mut cache_a = CacheOwnershipTracker::default();
+            let mut cache_b = CacheOwnershipTracker::default();
+            let frozen_a = plan_a.freeze_to_batch_inprocess(&g.registry, &mut cache_a, as_gen).unwrap();
+            let frozen_b = plan_b.freeze_to_batch_inprocess(&g.registry, &mut cache_b, as_gen).unwrap();
+            assert_eq!(frozen_a.batch_bytes.len(), frozen_b.batch_bytes.len());
+            assert_eq!(&frozen_a.batch_bytes[..40], &frozen_b.batch_bytes[..40]);
+            assert_eq!(
+                &frozen_a.batch_bytes[48..],
+                &frozen_b.batch_bytes[48..],
+                "cached PSO commit MUST serialize byte-identically to the uncached bundle!"
+            );
+        }
+        nm_v2_cached_render_pipeline_destroy(cached);
+        nm_v2_batch_destroy(b_a);
+        nm_v2_batch_destroy(b_b);
+        nm_v2_batch_destroy(b_c);
+        nm_v2_resource_destroy(dev, rt.token_id, rt.token_generation, rt.token_kind, rt.token_flags);
+        nm_v2_resource_destroy(dev, vs.token_id, vs.token_generation, vs.token_kind, vs.token_flags);
+        nm_v2_resource_destroy(dev, fs.token_id, fs.token_generation, fs.token_kind, fs.token_flags);
         nm_v2_device_destroy(dev);
     }
 }

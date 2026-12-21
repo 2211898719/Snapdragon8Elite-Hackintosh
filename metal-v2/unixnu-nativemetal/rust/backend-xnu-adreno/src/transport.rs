@@ -154,6 +154,121 @@ pub mod iokit {
     // SAFETY: Exclusively owned behind `&mut self` (and `Mutex` in `NmV2Device`).
     unsafe impl Send for IoKitAdrenoTransport {}
 
+    /// Executes an arbitrary `Tunnel`-mode ABI call directly on an IOKit `io_connect_t` without
+    /// requiring `&mut IoKitAdrenoTransport` so blocking `BO_ALLOC` / `BO_CPU_MAP` / `BO_IMPORT` /
+    /// `BO_MAP` / `GET_STATUS` traps run outside `DeviceInner`'s mutex.
+    pub fn call_tunnel_raw(
+        connect: IoConnect,
+        selector: u32,
+        abi_method: u32,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<usize, XnuAdrenoError> {
+        let total_len = 8 + input.len();
+        let mut stack_buf = [0u8; 4096];
+        let mut heap_buf: Vec<u8>;
+        let send_slice: &[u8] = if total_len <= stack_buf.len() {
+            stack_buf[0..4].copy_from_slice(&NATIVE_ADRENO_TUNNEL_MAGIC.to_le_bytes());
+            stack_buf[4..8].copy_from_slice(&abi_method.to_le_bytes());
+            if !input.is_empty() {
+                stack_buf[8..total_len].copy_from_slice(input);
+            }
+            &stack_buf[..total_len]
+        } else {
+            heap_buf = Vec::with_capacity(total_len);
+            heap_buf.extend_from_slice(&NATIVE_ADRENO_TUNNEL_MAGIC.to_le_bytes());
+            heap_buf.extend_from_slice(&abi_method.to_le_bytes());
+            heap_buf.extend_from_slice(input);
+            &heap_buf
+        };
+        let mut out_len = output.len();
+        let (out_ptr, out_len_ptr) = if out_len == 0 {
+            (core::ptr::null_mut(), core::ptr::null_mut())
+        } else {
+            (output.as_mut_ptr(), &mut out_len as *mut usize)
+        };
+        let kr: IoReturn = unsafe {
+            IOConnectCallStructMethod(
+                connect,
+                selector,
+                send_slice.as_ptr(),
+                send_slice.len(),
+                out_ptr,
+                out_len_ptr,
+            )
+        };
+        if kr != KERN_SUCCESS {
+            return Err(XnuAdrenoError::IoKitError {
+                method: abi_method,
+                status: kr,
+            });
+        }
+        Ok(out_len)
+    }
+
+    /// Maps a BO CPU view (`IOConnectMapMemory64`) directly on a `Tunnel`-mode IOKit connection
+    /// without requiring mutable access to the owning transport or holding `DeviceInner`.
+    pub fn map_cpu_view_raw(
+        connect: IoConnect,
+        token: u32,
+    ) -> Result<(*mut u8, usize), XnuAdrenoError> {
+        let mut addr: MachVmAddress = 0;
+        let mut size: MachVmSize = 0;
+        let kr = unsafe {
+            IOConnectMapMemory64(
+                connect,
+                token,
+                mach_task_self(),
+                &mut addr,
+                &mut size,
+                K_IO_MAP_ANYWHERE,
+            )
+        };
+        if kr != KERN_SUCCESS || addr == 0 || size == 0 {
+            return Err(XnuAdrenoError::IoKitError {
+                method: method::BO_CPU_MAP,
+                status: kr,
+            });
+        }
+        Ok((addr as *mut u8, size as usize))
+    }
+
+    /// Unmaps a previously mapped BO CPU view directly on a `Tunnel`-mode IOKit connection
+    /// without holding `DeviceInner`'s mutex.
+    pub fn unmap_cpu_view_raw(
+        connect: IoConnect,
+        token: u32,
+        addr: *mut u8,
+    ) -> Result<(), XnuAdrenoError> {
+        let kr = unsafe {
+            IOConnectUnmapMemory64(connect, token, mach_task_self(), addr as MachVmAddress)
+        };
+        if kr != KERN_SUCCESS {
+            return Err(XnuAdrenoError::IoKitError {
+                method: method::BO_CPU_UNMAP,
+                status: kr,
+            });
+        }
+        Ok(())
+    }
+
+    /// Fetches `NativeAdrenoAbiStatus` (`GET_STATUS`) directly on `(connect, selector)` outside
+    /// `DeviceInner`'s mutex.
+    pub fn poll_status_tunnel_raw(
+        connect: IoConnect,
+        selector: u32,
+    ) -> Result<crate::abi::NativeAdrenoAbiStatus, XnuAdrenoError> {
+        let mut st = crate::abi::NativeAdrenoAbiStatus::default();
+        let out_bytes = unsafe {
+            core::slice::from_raw_parts_mut(
+                (&mut st as *mut crate::abi::NativeAdrenoAbiStatus).cast::<u8>(),
+                core::mem::size_of::<crate::abi::NativeAdrenoAbiStatus>(),
+            )
+        };
+        call_tunnel_raw(connect, selector, method::GET_STATUS, &[], out_bytes)?;
+        Ok(st)
+    }
+
     /// Executes `NativeAdrenoMethodWaitFence` directly on a `Tunnel`-mode IOKit connection
     /// without requiring mutable access to the owning transport, matching `NativeAdrenoPublish.cpp:847`
     /// where `WAIT_FENCE` sleeps outside the kernel lock so other threads are never starved.
