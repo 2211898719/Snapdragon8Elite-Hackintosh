@@ -1714,7 +1714,7 @@
     {
       "path": "scripts/fetch-pins.py",
       "old_sha256": "2634fac4c2ca19b26d9184ab93f2c538bdb9bf99c58143ecc9ea565bfe7138d2",
-      "new_sha256": "a84598e20beffb1f034e9aef6e60b05e023ad92713a4d47ba7defa951238ee2d",
+      "new_sha256": "a84c3b157fc6589f34535d51f733aaf109be4ea1a6ae963a4248a8013fbc20bc",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2531,6 +2531,14 @@
       "path": "tools/tests/test_oss_ecosystem_defaults.py",
       "old_sha256": null,
       "new_sha256": "b2c6c75d1152815cf7c60ec2010a4bac6dcd24742f7117c2620ef1b6ef8fc2c2",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_fetch_pins.py",
+      "old_sha256": null,
+      "new_sha256": "a3470be774ef20ccc3f0f6cb3c2b5a1a9b6af958c78931908b511f095bddece7",
       "source": "public-main",
       "class": "A",
       "status": "committed"

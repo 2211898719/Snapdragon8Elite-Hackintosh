@@ -14,6 +14,10 @@ Why this exists: every build path in the repository assumes those checkouts alre
 Nothing here is a fork: the deltas stay in the device repository (firmware/patches, patches/, dts/).
 
 Special cases, matching tooling/unixnu.sh:
+  UniXNU        -> checked out at the pin with firmware/patches/unixnu applied on top (the
+                   devicetree patch raises the owned-memory cap above upstream's 8 GiB, which
+                   configs/k273-adt.toml needs); application is idempotent, probe-for-probe with
+                   tooling/firmware/setup-mu.sh, so either path leaves the same tree.
   Mu-Silicium   -> checked out as Mu-Silicium-piano (the checkout name the script and piano-uefi's
                    setup-deps.sh expect); its submodules are pinned in the lockfile too.
   piano-uefi    -> checked out as piano-uefi-UniXNU-piano, branch "unixnu" (the lockfile records it).
@@ -33,6 +37,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from repo_manifest import load_manifest
 
@@ -111,8 +116,10 @@ def checkout_head(dest):
     return ""
 
 
-def fetch_commit(dest, url, commit, blobs=True):
-    """dest's HEAD at commit: a shallow fetch of exactly that commit (a full fetch when the server refuses one)."""
+def fetch_commit(dest, url, commit, blobs=True, force=False):
+    """dest's HEAD at commit: a shallow fetch of exactly that commit (a full fetch when the server refuses one).
+    force carries --detach --force into the checkout: a patched research tree (UniXNU) holds local
+    changes a plain checkout refuses when the pin moves; the patches come straight back afterwards."""
     os.makedirs(dest, exist_ok=True)
     if not os.path.exists(os.path.join(dest, ".git")):
         sh(["git", "init", "-q", dest])
@@ -127,9 +134,45 @@ def fetch_commit(dest, url, commit, blobs=True):
         shallow = out(["git", "-C", dest, "rev-parse", "--is-shallow-repository"]) == "true"
         sh(["git", "-C", dest, "fetch", "-q", *(["--unshallow"] if shallow else []), *extra, "origin"])
     if blobs:
-        sh(["git", "-C", dest, "checkout", "-q", "--detach", commit])
+        sh(["git", "-C", dest, "checkout", "-q", "--detach", *(["--force"] if force else []), commit])
     else:
         sh(["git", "-C", dest, "cat-file", "-e", commit + "^{commit}"], quiet=True)
+
+
+def apply_patch_dir(dest, patch_dir, dry_run=False):
+    """Apply a directory's numbered patches on top of a pin checkout, idempotently.
+
+    A patch whose reverse applies cleanly is already in place -- the same probe
+    tooling/firmware/setup-mu.sh uses -- so re-runs and setup-mu.sh agree on the tree.
+    """
+    for patch in sorted(Path(patch_dir).glob("*.patch")):
+        applied = subprocess.run(["git", "-C", dest, "apply", "--reverse", "--check", str(patch)],
+                                 capture_output=True).returncode == 0
+        if applied:
+            continue
+        rel = os.path.relpath(str(patch), REPO)
+        if dry_run:
+            print(f"would apply {rel} -> {dest}")
+            continue
+        # A new-file hunk ("@@ -0,0", the +++ side optionally tab-separated-timestamped,
+        # as firmware/patches/unixnu/0003 writes it) refuses to apply over a file that
+        # already sits there untracked -- a pin bump's --detach --force checkout reverts
+        # tracked files but leaves such survivors behind. Remove exactly those: never a
+        # tracked file, never anything outside dest, never during a dry run.
+        lines = patch.read_text(errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            if not line.startswith("+++ b/"):
+                continue
+            target = line[6:].split("\t", 1)[0].strip()
+            following = lines[i + 1] if i + 1 < len(lines) else ""
+            if not following.startswith("@@ -0,0 ") or not valid_path(target):
+                continue
+            candidate = os.path.join(dest, target)
+            if os.path.isfile(candidate) and subprocess.run(
+                    ["git", "-C", dest, "ls-files", "--error-unmatch", "--", target],
+                    capture_output=True).returncode != 0:
+                os.unlink(candidate)
+        sh(["git", "-C", dest, "apply", str(patch)])
 
 
 def submodule_url(dest, sub, commit=None):
@@ -228,7 +271,16 @@ def main():
         if args.dry_run and head != commit:
             print(f"would fetch {name} -> {dest} @ {commit[:10]}")
         elif head != commit:
-            fetch_commit(dest, url, commit)
+            # A pin bump on an already-patched UniXNU checkout: force the switch (the research
+            # tree is repo-managed; apply_patch_dir puts the deltas straight back). Any other
+            # pin keeps the plain checkout, so unrelated edits are never touched.
+            fetch_commit(dest, url, commit, force=name == "UniXNU" and bool(head))
+        if name == "UniXNU":
+            # The ADT generator reads devicetree.py from this checkout: configs/k273-adt.toml's
+            # owned_memory_size (13 GiB - 2 MiB) needs firmware/patches/unixnu's raised cap, or
+            # generate() refuses it -- the clean-clone CI path runs through here.
+            apply_patch_dir(dest, os.path.join(REPO, "firmware", "patches", "unixnu"),
+                            dry_run=args.dry_run)
         for sub, sub_commit in submodules.items():
             sub_dest = os.path.join(dest, sub)
             if checkout_head(sub_dest) == sub_commit:
