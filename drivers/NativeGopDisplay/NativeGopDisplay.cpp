@@ -3140,7 +3140,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, PianoDpuFlipRequest *request,
                  static_cast<unsigned long long>(gopPlaneRowBytes), static_cast<unsigned long long>(gopPlaneBpe),
                  normalized ? 1u : 0u, pianoDpuFlipResultName(request->result));
         if (strcmp(diag, fFlipDiag) != 0) {
-            strcpy(fFlipDiag, diag);
+            strlcpy(fFlipDiag, diag, sizeof(fFlipDiag));
             GOPLOG("flip diag: %s\n", diag);
             setProperty("piano-gop-flip-diag", diag);
         }
