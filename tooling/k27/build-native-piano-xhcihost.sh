@@ -18,7 +18,9 @@
 #                                             other slot reaching the recorded symbol - directly or through a checked thunk
 #
 #   environment: KC_BASE (the Apple collection the KC is built from; default the 27.3 mac17j input), PIANO_K27_TREE (read only:
-#                the compile recipes), K27_OBJ (default k27-native-obj), CXX (host compiler for the test, default c++)
+#                the compile recipes), K27_OBJ (default k27-native-obj), CXX (host compiler for the test, default c++),
+#                DARWIN_CC (the arm64e compiler for the ABI thunks; default: the metal-v2/bin/darwin-a830-cc cross wrapper,
+#                xcrun clang -arch arm64e only on a bare Darwin host)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 P=$D/drivers/PianoXhciHost; O=$D/out/native-kexts/PianoXhciHost
@@ -32,7 +34,29 @@ python3 "$D/tooling/k27/xhci-abi.py" check-kc "$KC"
 python3 "$D/tooling/k27/xhci-abi.py" header --out "$O"
 python3 "$D/tooling/k27/build-native-kext.py" PianoXhciHost "$P/PianoXhciHost.cpp" -I "$P" -I "$O" --obj "${K27_OBJ:-k27-native-obj}"
 python3 "$D/tooling/k27/xhci-abi.py" thunks "$O/PianoXhciHost.o" --out "$O"
-"${DARWIN_CC:-$D/metal-v2/bin/darwin-a830-cc}" -c "$O/xhci-thunks.S" -o "$O/xhci-thunks.o"
+# The arm64e compiler for the ABI thunks: DARWIN_CC wins; on Linux (or any host that configured
+# the cross toolchain via CLANG/MACOS_SDK/LLVM_BIN) the repo's wrapper
+# metal-v2/bin/darwin-a830-cc (clang --target=arm64e-apple-macos14.0 -isysroot "$MACOS_SDK",
+# which honours CLANG/MACOS_SDK/LLVM_BIN itself); a bare Darwin host falls back to xcrun clang
+# -arch arm64e — the only xcrun use in this script — and otherwise the error says what to set.
+THUNK_CC=
+THUNK_FLAGS=()
+if [ -n "${DARWIN_CC:-}" ]; then
+  THUNK_CC=$DARWIN_CC
+elif [ "$(uname -s)" != Darwin ] || [ -n "${CLANG:-}" ] || [ -n "${MACOS_SDK:-}" ] || [ -n "${LLVM_BIN:-}" ]; then
+  THUNK_CC=$D/metal-v2/bin/darwin-a830-cc
+elif command -v xcrun >/dev/null 2>&1; then
+  THUNK_CC=xcrun
+  THUNK_FLAGS=(clang -arch arm64e)   # xcrun needs the tool name before its options
+else
+  {
+    echo "Error: no arm64e compiler for the xHCI ABI thunks."
+    echo "  Set DARWIN_CC, or configure the cross toolchain (CLANG/MACOS_SDK/LLVM_BIN for"
+    echo "  metal-v2/bin/darwin-a830-cc), or run on a Darwin host with xcrun."
+  } >&2
+  exit 1
+fi
+"$THUNK_CC" ${THUNK_FLAGS[@]+"${THUNK_FLAGS[@]}"} -c "$O/xhci-thunks.S" -o "$O/xhci-thunks.o"
 python3 "$D/tooling/k27/xhci-abi.py" check-object "$O/PianoXhciHost.o" --thunks "$O/xhci-thunks.o"
 python3 "$D/tooling/k27/xhci-abi.py" check-imports "$KC" --objects "$O/PianoXhciHost.o" "$O/xhci-thunks.o" \
   --descriptor "$D/tooling/k27/kext/PianoXhciHost.json"

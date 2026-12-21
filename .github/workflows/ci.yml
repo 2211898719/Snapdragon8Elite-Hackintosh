@@ -71,6 +71,114 @@ jobs:
           ./drivers/PianoVideo/tests/run-bringup-host.sh
       - name: Sensors host tests
         run: python3 drivers/PianoSensors/tests/run-host-tests.py
+      - name: Metal v2 A830 PM4 suite (ASan/UBSan, the runner's exact flags)
+        working-directory: metal-v2/unixnu-nativemetal
+        run: |
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("tools").resolve()))
+          from run_cpp_tests import run_pm4_a830_flex_tests
+          run_pm4_a830_flex_tests(Path.cwd())
+          PY
+      - name: NativeGopDisplay host test (gop_host)
+        run: |
+          mkdir -p "$RUNNER_TEMP/gop-host"
+          "$CXX" -std=c++20 -Wall -Wextra -Werror -I drivers/NativeGopDisplay \
+            drivers/NativeGopDisplay/tests/gop_host.cpp -o "$RUNNER_TEMP/gop-host/gop_host"
+          "$RUNNER_TEMP/gop-host/gop_host"
+      - name: Shell syntax (bash -n) across the build tooling
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            bash -n "$f" || status=1
+          done < <(find tooling -name '*.sh' -print0; find metal-v2 -maxdepth 1 -name '*.sh' -print0)
+          exit "$status"
+
+  clean-ubuntu-e2e-synthesis:
+    # The real user's front half of the build chain on a fully clean ubuntu-latest: a random
+    # single-machine identity -> the pinned UniXNU slices -> the real ADT generator on the
+    # 27.3-line identity table -> Gate 6A's boot properties -> the boot profile contract ->
+    # the userland runtime sync on a simulated root. No Apple/Qualcomm input and no
+    # maintainer paths: everything comes from the checkout, the pinned commits and apt.
+    runs-on: ubuntu-latest
+    env:
+      UNIXNU_RESEARCH: ${{ runner.temp }}/unixnu-research
+      # load_profile requires a Data-store window start for native-ufs-root-part=macos; CI
+      # has no device, so a simulated one exercises the format contract only.
+      PIANO_DATA_STORE_LBA: "1048576"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler
+      - name: Generate a clean-clone machine identity
+        run: python3 tools/gen-identity.py --env-file "$RUNNER_TEMP/ci-machine.env"
+      - name: Fetch the pinned UniXNU slices the ADT generator needs
+        run: python3 scripts/fetch-pins.py --only UniXNU,UniXNU-sm8750-common
+      - name: Build the 27.3-line ADT (real generator, pinned slices, generated identity)
+        run: |
+          python3 tooling/adt/make-piano-adt.py "$RUNNER_TEMP/piano-273.adt" \
+            --unique-chip-id 47554e5941480001 \
+            --identity configs/k273-adt.toml \
+            --machine-env "$RUNNER_TEMP/ci-machine.env" \
+            --no-bt-address
+      - name: Gate 6A boot properties (profile tail synthesized onto the generated ADT)
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          import sys
+
+          def load(name, rel):
+              spec = importlib.util.spec_from_file_location(name, rel)
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              return mod
+
+          profile_args = load("profile_args", "tooling/adt/profile_args.py")
+          boot_args = load("boot_args", "tooling/adt/boot_args.py")
+          gates = load("kc_gates", "tools/check-kc-gates.py")
+
+          # /chosen/piano-boot-args-ram is written during image packing — build-ram-images.py
+          # splits the loader line with boot_args.fit and stores the movable tail with
+          # boot_args.with_set — so make-piano-adt.py's raw output does not carry it and
+          # Gate 6A would (correctly) reject it. Synthesize exactly that packing step on the
+          # generated ADT, so the check runs the real end-to-end contract.
+          args = profile_args.load_profile("configs/profiles/piano-120hz-v2.toml", os.environ)
+          _line, tail = boot_args.fit(args, "ram", reserve=len(" sheng-smp=1"))
+          assert tail, "the 120 Hz profile must split a tail into /chosen/piano-boot-args-ram"
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "piano-273.adt"), "rb") as fh:
+              adt = fh.read()
+          adt = boot_args.with_set(adt, "ram", tail)
+          ok, detail = gates.gate6a_adt_boot_properties(adt)
+          print(("PASS" if ok else "FAIL") + "  Gate 6A: " + detail)
+          sys.exit(0 if ok else 1)
+          PY
+      - name: Boot profile contract (120 Hz, byte budget, AirDrop/continuity essentials)
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, "tooling/adt")
+          from profile_args import load_profile
+          # load_profile itself enforces refresh_hz == 120, piano-dpu-modes=120 and rejects
+          # forbidden/machine-specific tokens; check the AirDrop/continuity essentials and the
+          # merged boot-args budget (docs/usb-host-hdmi/ERHAI-REFERENCE-AUDIT.md: MERGED_MAX
+          # 4095 B after XNU merges /chosen/piano-boot-args-ram).
+          args = load_profile("configs/profiles/piano-120hz-v2.toml", os.environ)
+          required = ("piano-dpu-modes=120", "piano-wifi-awdl=1", "piano-bt=5", "smp=1")
+          missing = [token for token in required if token not in args]
+          assert not missing, f"profile lacks required tokens: {missing}"
+          total = sum(len(token) + 1 for token in args)
+          assert total <= 4095, f"merged boot-args {total} B exceeds the 4095 B budget"
+          print(f"PASS profile contract: {len(args)} tokens, {total} B <= 4095 B merged budget")
+          PY
+      - name: Userland runtime sync on a simulated root
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-root"
+          tooling/userland/sync-runtime.sh --root "$RUNNER_TEMP/ci-root" --apply --fix-wifi-en0
 
   rust-metal-v2-tests:
     runs-on: ubuntu-latest

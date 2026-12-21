@@ -30,9 +30,12 @@ fi
 if [ ! -d "$T" ]; then
   mkdir -p "$(dirname "$T")"
   if [ "$(uname -s)" = Linux ]; then
+    # GNU cp: --reflink=auto keeps it cheap on btrfs/xfs/apfs-with-reflinks and copies elsewhere.
     cp -a --reflink=auto -- "$SRC" "$T"
   else
-    cp -c -R "$SRC" "$T"
+    # BSD cp -c is an APFS clone: it fails off-APFS, cross-device or on older macOS — fall back
+    # to a plain recursive copy (clearing any partial output first) rather than dying.
+    cp -c -R "$SRC" "$T" 2>/dev/null || { rm -rf "$T"; cp -a "$SRC" "$T"; }
   fi
 fi
 # The tree's links to its sibling checkouts (sources/UniXNU -> ../../UniXNU: DarwinBoot's packed_ramdisk, ...) are relative: in

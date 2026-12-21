@@ -12,8 +12,9 @@
 #   5. out/k27/kext/PianoA830.json (tooling/k27/kext/PianoA830.json with @OUT@ filled in), printed last, for a test KC:
 #      PIANO_EXTRA_KEXTS=$(tooling/k27/build-native-piano-a830.sh | tail -1) tooling/k27/build-native-image.sh
 # Inert without the boot argument piano-gpu (1 read-only survey, 2 staged bring-up S1..S10 polled).
-#   environment: PIANO_K27_TREE (the k27 tree, read only: compile recipes, kernel), K27_OBJ (default k27-native-obj), MACOS_SDK (the
-#                SDK whose Kernel.framework has IOKit/graphics/IOAccelerator.h), PIANO_GPU_FW (the firmware source directory)
+#   environment: PIANO_K27_TREE (the k27 tree, read only: compile recipes, kernel), K27_OBJ (default k27-native-obj), MACOS_SDK /
+#                PIANO_MACOS_SDK (an SDK whose Kernel.framework has IOKit/graphics/IOAccelerator.h; probed at the common local
+#                locations, xcrun only on Darwin), PIANO_GPU_FW (the firmware source directory)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 P=$D/drivers/PianoA830; A=$P/adreno830; B=$P/board; K=$P/kits
@@ -40,10 +41,33 @@ if [ "$HT" = 1 ] || { [ "$HT" = auto ] && [ "$(cat "$O/host-tests/stamp" 2>/dev/
     || { echo "Error: Adreno830 host tests failed ($O/host-tests/*.log)" >&2; exit 1; }
   echo "$STAMP" > "$O/host-tests/stamp"
 fi
-if [ -z "${MACOS_SDK:-}" ] && [ "$(uname -s)" = Darwin ]; then
+# The SDK whose Kernel.framework headers carry IOKit/graphics (below). Resolution order:
+# MACOS_SDK, then PIANO_MACOS_SDK and the common local SDK locations (a clean Linux clone or
+# a cross setup drops an SDK somewhere — probe before any toolchain call), then xcrun, and
+# only on Darwin where it exists. Without any of these the failure says how to fix it instead
+# of dying on an empty expansion.
+if [ -z "${MACOS_SDK:-}" ]; then
+  for cand in "${PIANO_MACOS_SDK:-}" /opt/macos-sdk "$HOME/.local/share/macos-sdk" /usr/local/macos-sdk; do
+    if [ -n "$cand" ] && [ -d "$cand/System/Library/Frameworks/Kernel.framework/Headers/IOKit" ]; then
+      MACOS_SDK=$cand
+      break
+    fi
+  done
+fi
+if [ -z "${MACOS_SDK:-}" ] && [ "$(uname -s)" = Darwin ] && command -v xcrun >/dev/null 2>&1; then
   MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)
 fi
-SDK=${MACOS_SDK:?Set MACOS_SDK to an SDK with Kernel.framework headers}
+if [ -z "${MACOS_SDK:-}" ]; then
+  {
+    echo "Error: MACOS_SDK is unset and no local macOS SDK was found."
+    echo "  PianoA830 needs an SDK whose Kernel.framework headers carry IOKit/graphics/IOAccelerator.h."
+    echo "  Provide one with:  MACOS_SDK=/path/to/MacOSX.sdk tooling/k27/build-native-piano-a830.sh"
+    echo "  (or PIANO_MACOS_SDK, or a copy under /opt/macos-sdk, ~/.local/share/macos-sdk or"
+    echo "  /usr/local/macos-sdk). On macOS the Xcode/CLT SDK is found automatically via xcrun."
+  } >&2
+  exit 1
+fi
+SDK=$MACOS_SDK
 GFX=$D/out/k27/inc-gfx   # IOKit/graphics alone, so no other Kernel.framework header comes before xnu's own
 mkdir -p "$GFX/IOKit"
 ln -sfn "$SDK/System/Library/Frameworks/Kernel.framework/Headers/IOKit/graphics" "$GFX/IOKit/graphics"

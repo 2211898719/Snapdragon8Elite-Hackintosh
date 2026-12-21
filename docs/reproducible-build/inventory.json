@@ -686,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
+      "sha256": "73ac925186b50a40ce56d01f19b93dde2e3edb8f3072607f5b2998dbf410faab",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -696,7 +696,7 @@
       "id": "script.build-kc-k27.sh",
       "category": "scripts",
       "path": "tooling/kc/build-kc-k27.sh",
-      "sha256": "eea4ef2d594836346be52d514207ade16a23e43ef95089ed2b78a644f9b4deb8",
+      "sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -1777,9 +1777,9 @@
     },
     {
       "path": "tooling/k27/build-native-image.sh",
-      "old_sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
-      "new_sha256": "2df46c69ebe7fbf76a174b9da9c380d328a3eb9da913cbee614ef0fedbe08714",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "116c479c2a11cf546f06ffb8c356ebe6b5ffff68bfa5f126de3bbf16ef37c0dc",
+      "new_sha256": "73ac925186b50a40ce56d01f19b93dde2e3edb8f3072607f5b2998dbf410faab",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
@@ -1793,9 +1793,9 @@
     },
     {
       "path": "tooling/k27/build-native-piano-a830.sh",
-      "old_sha256": "ddfa0308a1018e533d4cc0dd2359dc7e23321c4d3e9281fef6baa76864cbbacf",
-      "new_sha256": "befa1566ef376ef6240dca8d7406e18e3835bdb965af58a5fc858bce289e45a7",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "befa1566ef376ef6240dca8d7406e18e3835bdb965af58a5fc858bce289e45a7",
+      "new_sha256": "f7a6ac3f07a5019e43ee0b44137c3b4deaedd472eb8dfab390c5bf016e1e43f9",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
@@ -1937,9 +1937,9 @@
     },
     {
       "path": "tooling/k27/build-native-piano-video.sh",
-      "old_sha256": "7427e38293b5d1b3236e35e9d0107dae8dadab67b77da85ca6b0d97995e3099f",
-      "new_sha256": "5a3192b85c177312d11024c8e5b7b5c09a760949c2f62577d4260d054be5c155",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "5a3192b85c177312d11024c8e5b7b5c09a760949c2f62577d4260d054be5c155",
+      "new_sha256": "c658655cd7f38b0cccf5fe4e3575bfd9a49c627293f2c34719e222baff39e679",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
@@ -1961,9 +1961,9 @@
     },
     {
       "path": "tooling/k27/build-native-piano-xhcihost.sh",
-      "old_sha256": "c08bd4e30067a19bc2cf05ab24015aa67cf928f94e247af6bdb7e4f3e1480a28",
-      "new_sha256": "483880bf28867abef23325f3d06844c90cddad01c044cb7974565459ac707fe2",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "dbe79e46107731e42c65d1b16ba7478d9e92e604365c06869bc0f9c10300b3d8",
+      "new_sha256": "66e2e0ba729ab6cb6edb52999991bd6c26d3c23da3cb77842c3475d96634ca61",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
@@ -2081,17 +2081,17 @@
     },
     {
       "path": "tooling/k273/prepare-k27-tree.sh",
-      "old_sha256": "f776591070e3ef0f5da8640a85849f3020f331d4b74b929f6fe8846b438a6197",
-      "new_sha256": "fbc316d70618b568214f10ff580a9596b3b55b499dd814d0b1b03980c9144030",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "fbc316d70618b568214f10ff580a9596b3b55b499dd814d0b1b03980c9144030",
+      "new_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/kc/build-kc-k27.sh",
-      "old_sha256": "3bbf82b9470a3d4b02d6ce4de74a12b40ca841922e8d45aa1b96b75cb55244bd",
-      "new_sha256": "eea4ef2d594836346be52d514207ade16a23e43ef95089ed2b78a644f9b4deb8",
-      "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "old_sha256": "0ab4ebc3b03216f4d2d8533fe98cae5bc9b2acad560cdb7e1d3c30db9c752c61",
+      "new_sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
@@ -2513,9 +2513,9 @@
     },
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
-      "old_sha256": null,
-      "new_sha256": "21986aa020ad262523430f90037df18ae6cf1e5453d813ade0fd93fac4958563",
-      "source": "public-main",
+      "old_sha256": "5b433f692bc6c0c0831f8d571f8532bf79dabcf5f68154044ff7023354429d9d",
+      "new_sha256": "bf34c6f1a2be26a35a7bd7091ce33735dff2c0340db8d9f93827875bacfabacb",
+      "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },

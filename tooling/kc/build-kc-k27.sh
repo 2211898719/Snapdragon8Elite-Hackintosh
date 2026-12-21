@@ -12,6 +12,8 @@
 #   KC_BASE    the Apple 27.0.1 (26A434) vma2 kernelcache the KC is built from (default $PIANO_K27_TREE/out/kc/kc27.bin)
 #   KC_BUILDER the tree's builder (default k27/kc-build27-piano.py; the 27.3 line: k27/kc-build273-piano.py of its tree,
 #              tooling/k273/prepare-k27-tree.sh)
+#   LLVM_NM /  the llvm-nm for the .nm dump (default: PATH, newest LLVM first, then llvm-nm-23..18;
+#   LLVM_BIN    Homebrew's llvm only as a last resort on Darwin)
 #   KC_NATIVE_PLACEMENT  best-fit (the default here): the native kexts' segments largest first into the smallest gaps that hold
 #              them, with patches/k27-kc/0001 applied to the tree's builder (without it: first fit in link order, and a note);
 #              first-fit: as the unpatched builder. KC_NATIVE_CONST_TO_TEXT=1 (patches/k27-kc/0002): relocation-free constant
@@ -35,7 +37,35 @@ fi
 . "$PIANO_REPO/tooling/k27/k27-tree.sh"
 T=$PIANO_K27_TREE
 KC_BASE=${KC_BASE:-$T/out/kc/kc27.bin}
-NM=${LLVM_NM:-llvm-nm}
+# llvm-nm (the .nm dump below): LLVM_NM (a command or a path) wins; then LLVM_BIN (a directory
+# holding it); then the PATH names, newest LLVM first — a clean Debian/Ubuntu clone ships
+# llvm-nm-NN, not llvm-nm; Homebrew's llvm only as a last resort on Darwin. Without any of
+# these the error says how to fix it instead of dying on "command not found".
+resolve_llvm_nm() {
+  local c
+  if [ -n "${LLVM_NM:-}" ]; then
+    if command -v "$LLVM_NM" >/dev/null 2>&1; then command -v "$LLVM_NM"; return 0; fi
+    if [ -x "$LLVM_NM" ]; then printf '%s\n' "$LLVM_NM"; return 0; fi
+  fi
+  if [ -n "${LLVM_BIN:-}" ] && [ -x "$LLVM_BIN/llvm-nm" ]; then printf '%s\n' "$LLVM_BIN/llvm-nm"; return 0; fi
+  for c in llvm-nm llvm-nm-23 llvm-nm-22 llvm-nm-21 llvm-nm-20 llvm-nm-19 llvm-nm-18; do
+    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  done
+  if [ "$(uname -s)" = Darwin ]; then
+    for c in /opt/homebrew/opt/llvm/bin/llvm-nm /usr/local/opt/llvm/bin/llvm-nm; do
+      if [ -x "$c" ]; then printf '%s\n' "$c"; return 0; fi
+    done
+  fi
+  return 1
+}
+NM=$(resolve_llvm_nm) || {
+  {
+    echo "Error: llvm-nm not found (the KC symbol dump needs it)."
+    echo "  Set LLVM_NM (a command or path) or LLVM_BIN (a directory), or install LLVM:"
+    echo "  Debian/Ubuntu: apt-get install llvm   macOS: brew install llvm."
+  } >&2
+  exit 1
+}
 cd "$T"
 # The kernel was linked at the segment addresses of k27/segaddrs.sh; the KC layout must agree (else relink after --write).
 layout=$(python3 k27/kc27-layout.py "$KC_BASE" "$KERNEL") || exit 1

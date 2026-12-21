@@ -3,8 +3,9 @@
 """Regression gates for a clean Linux clone build: the flags, exec bits and paths a fresh
 checkout needs before the kext builds and host tests can run (link wrappers, submodule
 recursion, the Linux CommonCrypto shim, exec bits on the run suites the kext builds invoke,
-the retired package/ layout, the verified-block-only globals, and the C host tests'
-portability).
+the retired package/ layout, the verified-block-only globals, the C host tests' portability,
+the build scripts' Linux toolchain resolution and Metal bundle paths, and the CI gates that
+keep all of it honest).
 
 Run: python3 -m unittest discover -s tools/tests -v
 """
@@ -189,6 +190,103 @@ class TestHostCTestPortability(unittest.TestCase):
             self.assertLess(text.index("_POSIX_C_SOURCE"), text.index("#include <math.h>"), rel)
         bringup = (REPO / "drivers" / "PianoSensors" / "tests" / "bringup.c").read_text()
         self.assertRegex(bringup, r"if \(length\)\s*(?:/\*[^*]*\*/\s*)?memcpy\(copy, blob, length\)")
+
+
+class TestLinuxPortabilityOfBuildScripts(unittest.TestCase):
+    """The kext/image build scripts must run on a clean Linux clone: no unguarded xcrun, no
+    BSD-only cp -c without a fallback, no unguarded Homebrew paths, no stale kernel tag, and
+    the F1 Metal V2 bundle path next to the legacy Turnip one (the real-user Linux build
+    breakpoints), plus the CI gates that keep all of it honest."""
+
+    VIDEO = REPO / "tooling" / "k27" / "build-native-piano-video.sh"
+    A830 = REPO / "tooling" / "k27" / "build-native-piano-a830.sh"
+    XHCI = REPO / "tooling" / "k27" / "build-native-piano-xhcihost.sh"
+    IMAGE = REPO / "tooling" / "k27" / "build-native-image.sh"
+    KC = REPO / "tooling" / "kc" / "build-kc-k27.sh"
+    PREPARE = REPO / "tooling" / "k273" / "prepare-k27-tree.sh"
+
+    def _assert_every_xcrun_is_guarded(self, path):
+        """Every xcrun mention (prose included) must sit near a platform guard: a Darwin test,
+        a `command -v xcrun` probe, or macOS-specific wording (the actionable error messages
+        that tell macOS users the SDK is found automatically)."""
+        lines = path.read_text().splitlines()
+        guards = ("Darwin", "command -v xcrun", "macOS", "Xcode")
+        for i, line in enumerate(lines):
+            if "xcrun" in line and not line.lstrip().startswith("#"):
+                window = "\n".join(lines[max(0, i - 12):i + 1])
+                self.assertTrue(any(g in window for g in guards),
+                                f"{path.name}:{i + 1} uses xcrun outside a guarded context")
+
+    def test_video_serializer_tests_resolve_host_cxx(self):
+        text = self.VIDEO.read_text()
+        self.assertIn("HOST_CXX", text)
+        self.assertIn('elif [ "$(uname)" = Darwin ]; then', text)
+        self.assertIn('"${HOST_CXX[@]}" -std=c++20 -O2', text)
+        self._assert_every_xcrun_is_guarded(self.VIDEO)
+
+    def test_a830_sdk_resolution_is_actionable_on_linux(self):
+        text = self.A830.read_text()
+        self.assertIn("PIANO_MACOS_SDK", text)
+        self.assertIn("/opt/macos-sdk", text)
+        self.assertIn("command -v xcrun", text)
+        self.assertIn("Error: MACOS_SDK is unset", text)
+        self._assert_every_xcrun_is_guarded(self.A830)
+
+    def test_xhci_thunks_compiler_chain(self):
+        text = self.XHCI.read_text()
+        self.assertIn("DARWIN_CC", text)
+        self.assertIn("metal-v2/bin/darwin-a830-cc", text)
+        self.assertIn("command -v xcrun", text)
+        # xcrun needs the tool name before its options: the bare-Darwin fallback must be
+        # `xcrun clang -arch arm64e`, never `xcrun -arch ...` (which xcrun rejects).
+        self.assertIn("THUNK_FLAGS=(clang -arch arm64e)", text)
+        self._assert_every_xcrun_is_guarded(self.XHCI)
+
+    def test_kc_script_resolves_llvm_nm_without_homebrew_assumption(self):
+        text = self.KC.read_text()
+        self.assertIn("LLVM_NM", text)
+        self.assertIn("LLVM_BIN", text)
+        for name in ("llvm-nm-23", "llvm-nm-22", "llvm-nm-21", "llvm-nm-20", "llvm-nm-19", "llvm-nm-18"):
+            self.assertIn(name, text, name)
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            if "/opt/homebrew" in line or "/usr/local/opt/llvm" in line:
+                window = "\n".join(lines[max(0, i - 12):i + 1])
+                self.assertIn("Darwin", window,
+                              f"{self.KC.name}:{i + 1} Homebrew path outside a Darwin guard")
+
+    def test_tree_prepare_falls_back_off_apfs_clone(self):
+        text = self.PREPARE.read_text()
+        self.assertIn("cp -a --reflink=auto", text)   # GNU cp on Linux
+        self.assertRegex(text, r'cp -c -R .*2>\s*/dev/null \|\| \{ rm -rf .*; cp -a ')
+
+    def test_image_script_has_no_stale_kernel_tag_and_offers_both_bundle_paths(self):
+        text = self.IMAGE.read_text()
+        self.assertNotIn("kernel-k27-0059", text)
+        self.assertIn("K27_TREE_TOP:-0066", text)
+        self.assertIn("PIANO_METAL_V2_BUNDLE", text)
+        self.assertIn("build-bundle-f1-a830-debian.sh", text)
+        self.assertIn(".cache/mesa-work", text)   # the legacy Turnip tree guard
+        self.assertIn("PIANO_PROFILE", text)
+        # an explicitly set PIANO_PROFILE passes through to the image builder; unset keeps
+        # the bare call (the builder's own defaults stay authoritative).
+        self.assertIn('COMMON+=(--profile "$PIANO_PROFILE")', text)
+
+    def test_ci_carries_the_new_linux_gates(self):
+        text = (REPO / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("run_pm4_a830_flex_tests", text)
+        self.assertIn("gop_host.cpp", text)
+        self.assertIn("bash -n", text)
+        self.assertIn("clean-ubuntu-e2e-synthesis", text)
+        self.assertIn("fetch-pins.py --only UniXNU,UniXNU-sm8750-common", text)
+        self.assertIn("gate6a_adt_boot_properties", text)
+        self.assertIn("load_profile", text)
+        self.assertIn("sync-runtime.sh --root", text)
+        # Gate 6A runs on the packing-synthesized ADT: the profile's movable tail goes
+        # through boot_args.fit + with_set (/chosen/piano-boot-args-ram) before the check,
+        # exactly like build-ram-images.py does during image packing.
+        self.assertIn("boot_args.fit(args, \"ram\", reserve=len(\" sheng-smp=1\"))", text)
+        self.assertIn('boot_args.with_set(adt, "ram", tail)', text)
 
 
 class TestRunnerPlatformGuards(unittest.TestCase):

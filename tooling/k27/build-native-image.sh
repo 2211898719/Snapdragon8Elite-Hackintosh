@@ -36,6 +36,12 @@ case ${PIANO_KEXT_PROFILE:-} in
   usbhost-a2) PIANO_USBHOST_A2=1; PIANO_USBHOST_STACK_DROP=; echo "PIANO_KEXT_PROFILE=usbhost-a2: the A2 USB host stack on the whole list" >&2 ;;
   *) echo "PIANO_KEXT_PROFILE=$PIANO_KEXT_PROFILE: unknown (usbhost-a2, or unset)" >&2; exit 1 ;;
 esac
+# PIANO_PROFILE: the public boot profile TOML (build-ram-images.py --profile, read from the
+# environment). Validate it here so a bad path fails before the kext chain, not inside the
+# image build.
+if [ -n "${PIANO_PROFILE:-}" ]; then
+  [ -f "$PIANO_PROFILE" ] || { echo "Error: PIANO_PROFILE=$PIANO_PROFILE is not a file (e.g. configs/profiles/piano-120hz-v2.toml)" >&2; exit 1; }
+fi
 # PIANO_KC_ONLY=1: stop after the collection and its checks (out/k27/kc-k27-native.bin, build-kc.log); no seed staging, no image. For
 # host checks of a kext list (e.g. a profile) without a boot image.
 KC_ONLY=${PIANO_KC_ONLY:-0}
@@ -139,9 +145,12 @@ if [ "$SOFT_METAL" = 1 ]; then
   PIANO_TRUST=${PIANO_TRUST:-out/soft-metal/kernel.macho.trustcache}
 fi
 # The A830 GPU path (docs/drivers/gpu-userspace.md): when PianoA830 is linked (the list or PIANO_EXTRA_KEXTS; PIANO_A830_METAL=0
-# leaves this out, =1 forces it), the VM's NativeAdrenoMetal.bundle with Turnip rebuilt on Adreno830's ABI v2
-# (tooling/metal/build-turnip-a830.sh) is staged into a copy of the Data seed and the trust cache (out/turnip-a830/stage), which the
-# image then takes unless PIANO_SEED / PIANO_TRUST name others; redone only when its inputs change (out/turnip-a830/stage/stamp).
+# leaves this out, =1 forces it), a Metal plugin bundle is staged into a copy of the Data seed and the trust cache
+# (out/turnip-a830/stage), which the image then takes unless PIANO_SEED / PIANO_TRUST name others; redone only when its inputs
+# change (out/turnip-a830/stage/stamp). The bundle is either PIANO_METAL_V2_BUNDLE — the F1 NativeAdrenoMetalV2.bundle from
+# metal-v2/build-bundle-f1-a830-debian.sh, the cross-built path that needs no VM-era tree — or, for backward compatibility,
+# the VM's NativeAdrenoMetal.bundle with Turnip rebuilt on Adreno830's ABI v2 (tooling/metal/build-turnip-a830.sh, whose
+# Mesa work tree $TURNIP_TREE/.cache/mesa-work must be present).
 # PIANO_A830_TU_DEBUG (default sysmem: no GMEM for the first bring-up) is staged as /private/var/ngpu/debug/tu-debug, Turnip's
 # TU_DEBUG in every Metal process without one; PIANO_A830_TU_DEBUG= stages none. NativeSoftGpu and PianoA830 are exclusive: Metal
 # takes the first accelerator it finds, and SkyLight the first device's port.
@@ -153,14 +162,42 @@ if [ "$A830_METAL" = 1 ]; then
   case "$SOFT_METAL $LIST ${PIANO_EXTRA_KEXTS:-} " in 1*|*NativeSoftGpu*)
     echo "NativeSoftGpu (or PIANO_SOFT_METAL=1) and PianoA830 together: Metal takes the first accelerator; leave NativeSoftGpu out" >&2
     exit 1 ;; esac
-  tooling/metal/build-turnip-a830.sh > out/k27/build-turnip-a830.log 2>&1 \
-    || { grep -E "error|FAILED|^no |not ABI" out/k27/build-turnip-a830.log | head; exit 1; }
+  # Bundle selection: PIANO_METAL_V2_BUNDLE (F1, cross-built) stages directly; otherwise the
+  # legacy Turnip tree is rebuilt. Neither present -> one actionable error naming both options
+  # instead of a cryptic miss deep inside the Turnip build.
+  if [ -n "${PIANO_METAL_V2_BUNDLE:-}" ]; then
+    A830_BUNDLE=$PIANO_METAL_V2_BUNDLE
+    [ -d "$A830_BUNDLE" ] || {
+      echo "Error: PIANO_METAL_V2_BUNDLE=$A830_BUNDLE is not a directory." >&2
+      echo "  Build it with metal-v2/build-bundle-f1-a830-debian.sh (output:" >&2
+      echo "  metal-v2/build-bundle/NativeAdrenoMetalV2.bundle) and point there." >&2
+      exit 1
+    }
+  else
+    TURNIP_TREE=${TURNIP_TREE:-$(dirname "$K")/UniXNU-turnip}   # the same default the Turnip script resolves
+    [ -f "$TURNIP_TREE/.cache/mesa-work/meson.build" ] || {
+      {
+        echo "Error: the A830 Metal path needs a plugin bundle and neither input is present:"
+        echo "  - F1 Native Metal V2 (preferred on Linux): build with"
+        echo "    metal-v2/build-bundle-f1-a830-debian.sh, then"
+        echo "    PIANO_METAL_V2_BUNDLE=$D/metal-v2/build-bundle/NativeAdrenoMetalV2.bundle $0"
+        echo "  - or the VM-era Turnip tree at $TURNIP_TREE (set TURNIP_TREE) with"
+        echo "    .cache/mesa-work present."
+      } >&2
+      exit 1
+    }
+    tooling/metal/build-turnip-a830.sh > out/k27/build-turnip-a830.log 2>&1 \
+      || { grep -E "error|FAILED|^no |not ABI" out/k27/build-turnip-a830.log | head; exit 1; }
+    A830_BUNDLE=out/turnip-a830/NativeAdrenoMetal.bundle
+  fi
+  mkdir -p out/turnip-a830
   A830_TU_DEBUG=${PIANO_A830_TU_DEBUG-sysmem}
   # PIANO_A830_LOG=PREDICATE: the seed's boot job also prints the os_log errors and faults of the processes PREDICATE names
   # (stage-soft-metal.py --log-errors, as PIANO_SOFT_METAL_LOG): a WindowServer, Dock or Finder that aborts after the login says why
   # there (SkyLight, Core Animation, Metal), not on stderr. Off by default; a changed predicate is a new seed.
   STAMP=$( { shasum -a 256 "$BASE_SEED" "$BASE_TRUST" tooling/k27/stage-soft-metal.py
-             find out/turnip-a830/NativeAdrenoMetal.bundle -type f | sort | xargs shasum -a 256; echo "tu-debug $A830_TU_DEBUG"
+             echo "bundle $A830_BUNDLE"
+             find "$A830_BUNDLE" -type f | sort | xargs shasum -a 256; echo "tu-debug $A830_TU_DEBUG"
              if [ -n "${PIANO_A830_LOG:-}" ]; then echo "log $PIANO_A830_LOG"; fi; } | shasum -a 256 | cut -c1-16)
   if [ "$(cat out/turnip-a830/stage/stamp 2>/dev/null)" != "$STAMP" ] || [ ! -f out/turnip-a830/stage/scratch-data.img ]; then
     FILES=()
@@ -169,7 +206,7 @@ if [ "$A830_METAL" = 1 ]; then
       FILES=(--file out/turnip-a830/tu-debug:private/var/ngpu/debug/tu-debug)
     fi
     python3 tooling/k27/stage-soft-metal.py --seed "$BASE_SEED" --trust "$BASE_TRUST" --out out/turnip-a830/stage ${PIANO_A830_LOG:+--log-errors "$PIANO_A830_LOG"} \
-      ${FILES[@]+"${FILES[@]}"} out/turnip-a830/NativeAdrenoMetal.bundle \
+      ${FILES[@]+"${FILES[@]}"} "$A830_BUNDLE" \
       > out/k27/stage-turnip-a830.log 2>&1 || { tail -5 out/k27/stage-turnip-a830.log; exit 1; }
     echo "$STAMP" > out/turnip-a830/stage/stamp
   fi
@@ -198,7 +235,7 @@ if p.is_file():
     p.write_text(json.dumps(d, indent=2) + '\n')
 PY
 fi
-NATIVE='' tooling/kc/build-kc-k27.sh "${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}" out/k27/kc-k27-native.bin \
+NATIVE='' tooling/kc/build-kc-k27.sh "${K27_KERNEL:-$K/out/k27/kernel-k27-${K27_TREE_TOP:-0066}-native.macho}" out/k27/kc-k27-native.bin \
   ${DESCRIPTORS[@]+"${DESCRIPTORS[@]}"} ${EXTRA_NATIVE[@]+"${EXTRA_NATIVE[@]}"} > out/k27/build-kc.log 2>&1 || { tail -5 out/k27/build-kc.log; exit 1; }
 # The Bluetooth daemon requires the real consumer UC, while its hardware dependencies
 # must stay inert on this board. Check the linked metadata, not just the descriptor.
@@ -216,6 +253,13 @@ if [ "$KC_ONLY" = 1 ]; then echo "PIANO_KC_ONLY=1: out/k27/kc-k27-native.bin ($(
 # PIANO_DATA_STORE_REPLACE=1|<8 hex> and PIANO_DATA_STORE_FLATTEN=1 add data-store-replace / data-store-flatten=1.
 COMMON=(--fd out/fd/piano-uefi-A-bundled.fd --fd-name A-bundled --kc out/k27/kc-k27-native.bin --trust "${PIANO_TRUST:-$BASE_TRUST}"
         --seed "${PIANO_SEED:-$BASE_SEED}" --adt "${PIANO_ADT:-$ADT_OUT}" --utc "$(date +%s)")
+# An explicitly set PIANO_PROFILE passes through as --profile (build-ram-images.py also reads
+# the environment itself; explicit keeps this call self-describing whichever default that side
+# carries). Unset leaves the bare call exactly as it was — the image builder's own defaults
+# (and its PIANO_DATA_PERSIST handling) stay authoritative.
+if [ -n "${PIANO_PROFILE:-}" ]; then
+  COMMON+=(--profile "$PIANO_PROFILE")
+fi
 # The dump image only lets our UEFI read the previous run's log; its XNU never touches the Data store (data-persist=0), so a dump
 # image with another seed cannot reset the store of the installed system (docs/persistent-boot.md).
 PIANO_RESET_AFTER=1 PIANO_DATA_PERSIST=0 python3 tooling/bootimg/build-ram-images.py "${COMMON[@]}" --out out/ram-dump > out/k27/build-ram-dump.log 2>&1 &

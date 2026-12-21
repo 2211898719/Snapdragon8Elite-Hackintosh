@@ -1,6 +1,8 @@
 #!/bin/bash
 # Build drivers/PianoVideo (SM8750 Iris VPU 3.5: 4K/8K H.264/HEVC/VP9/AV1 decode + H.264/HEVC encode + zero-copy IOSurface SMMU).
-#   environment: PIANO_K27_TREE, K27_OBJ (default k27-native-obj), CXX/CC (default c++/cc), K27_KERNEL, PIANO_VIDEO_FW
+#   environment: PIANO_K27_TREE, K27_OBJ (default k27-native-obj), CXX/CC (default c++/cc),
+#                HOST_CXX (the Darwin ObjC++ serializer tests; default: xcrun clang++ on
+#                Darwin, clang++ elsewhere), K27_KERNEL, PIANO_VIDEO_FW
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
@@ -54,12 +56,25 @@ done
   -lpthread ${CC_HOST_LIBS[@]+"${CC_HOST_LIBS[@]}"} -o "$O/host-tests/vt_enc_host_session"
 "$O/host-tests/vt_enc_host_session"
 
+# Host C++ compiler for the Objective-C++ serializer tests below: HOST_CXX (or CXX) wins; the
+# default is platform-aware — xcrun clang++ on Darwin, clang++ elsewhere — so a clean Linux
+# clone never invokes xcrun. The framework-linked tests stay Darwin-gated either way.
+if [ -n "${HOST_CXX:-}" ]; then
+  read -r -a HOST_CXX <<< "$HOST_CXX"
+elif [ -n "${CXX:-}" ]; then
+  read -r -a HOST_CXX <<< "$CXX"
+elif [ "$(uname)" = Darwin ]; then
+  HOST_CXX=(xcrun clang++)
+else
+  HOST_CXX=(clang++)
+fi
+
 if [ "$(uname)" = Darwin ]; then
-  xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+  "${HOST_CXX[@]}" -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "$P/tests/vt_serializer_host.mm" -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
     -o "$O/host-tests/vt_serializer_host"
   "$O/host-tests/vt_serializer_host"
-  xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+  "${HOST_CXX[@]}" -std=c++20 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "$P/tests/vt_enc_serializer_host.mm" -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
     -o "$O/host-tests/vt_enc_serializer_host"
   "$O/host-tests/vt_enc_serializer_host"
