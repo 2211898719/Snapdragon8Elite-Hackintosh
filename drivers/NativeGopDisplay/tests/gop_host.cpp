@@ -2503,11 +2503,14 @@ static void testSwapSyncTable()
   CHECK(!c.needsFence(j, true));                  // older: already covered
   j.fence = 51;
   CHECK(c.needsFence(j, true));                   // newer: wait
-  c.noteWaited(0, 0xfffffffeu);
+  HoldFenceCover wrap;
+  wrap.noteWaited(0, 0xfffffffeu);
   j.fence = 0xffffffffu;
-  CHECK(c.needsFence(j, true));                   // newer across the 32-bit wrap
+  CHECK(wrap.needsFence(j, true));                // newer across the 32-bit wrap
+  j.fence = 0u;
+  CHECK(wrap.needsFence(j, true));                // wrapped past 0xffffffff
   j.fence = 0xfffffffeu;
-  CHECK(!c.needsFence(j, true));
+  CHECK(!wrap.needsFence(j, true));
   // Monotonic ring-0 tracking + syncJobFence preservation across merged jobs and non-ring-0 holds:
   HoldFenceCover m;
   m.noteWaited(0, 500);

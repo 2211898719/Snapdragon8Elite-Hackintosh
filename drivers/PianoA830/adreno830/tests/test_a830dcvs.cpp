@@ -754,7 +754,11 @@ static void testVotesAndSleep()
     steps(10,500);
     steps(30,0,false);   /* 250 ms quiet: slumber */
     CHECK(gPower.phase()==A830PowerSlumber && gPower.targetLevel()==1);
+#ifndef ADRENO830_MACOS
     CHECK(gDcvs.serviceTick(gEnv.now)<=gEnv.now+WindowNs);   /* asleep, the touch counter is still read every window */
+#else
+    CHECK(gDcvs.serviceTick(gEnv.now)>gEnv.now+WindowNs);    /* macOS uses event-driven input pre-wake without 16 ms slumber polling */
+#endif
     gOps.calls.clear();
     pagani_input_touch_events=pagani_input_touch_events+1;   /* pre-wake at the touch level (g6, bus 4) */
     gEnv.now+=1000000;

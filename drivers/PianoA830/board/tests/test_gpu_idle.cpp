@@ -40,7 +40,7 @@ int main()
   CHECK(d.waitMs(t, false) == 1);
   CHECK(d.request(t, true) && d.trusted());
   CHECK(d.waitMs(t, false) == kTrustedMs && d.waitMs(t + 10 * kMailboxActiveUs, false) == kTrustedMs);
-  CHECK(d.waitMs(t, true) == kMailboxDarkMsDefault);
+  CHECK(d.waitMs(t, true) == kTrustedMs && d.waitMs(t + 10 * kMailboxActiveUs, true) == kTrustedMs);
   // An occasional race (a request found just before its ring): still trusted while at most one in 64.
   for (unsigned i = 0; i < 64 * 2; ++i, t += 1000) d.request(t, true);
   CHECK(!d.request(t, false) && d.trusted());

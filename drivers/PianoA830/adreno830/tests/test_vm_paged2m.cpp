@@ -61,11 +61,11 @@ static IOReturn attachPaged(Paged &p)
 {
     model.boot(77);
     NativeAdrenoVmPagedConfig pc;
-    pc.input_bits=36;pc.output_bits=40;pc.aperture=Aperture;
+    pc.input_bits=36;pc.output_bits=36;pc.aperture=Aperture;
     uint64_t root=0;
     IOReturn status=p.vm.preparePaged(pc,&root);
     if(status)return status;
-    status=p.ctx.preparePaged(root,Aperture,size_t(Aperture/4096),0,1,4000,40,36);
+    status=p.ctx.preparePaged(root,Aperture,size_t(Aperture/4096),0,1,4000,36,36);
     if(status)return status;
     const ArmSmmu4KStream stream{0,0};
     const NativeAdrenoSmmuProgrammer prog=programmer();

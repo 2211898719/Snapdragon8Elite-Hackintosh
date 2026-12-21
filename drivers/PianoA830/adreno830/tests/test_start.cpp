@@ -1007,7 +1007,8 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit 
 {
     /* The input size follows the aperture the context built: 34 bits for the 16 GiB one, else 32 (UniXNU-piano: 36 for 64 GiB). */
     CHECK(vm && submit && ring && clock && clock->now_us && timer && info &&
-          input_bits==(info->va_start+info->va_size>0x1000000000ull?38u:info->va_start+info->va_size>0x400000000ull?36u:
+          input_bits==(info->va_start+info->va_size>0x4000000000ull?39u:
+                       info->va_start+info->va_size>0x1000000000ull?38u:info->va_start+info->va_size>0x400000000ull?36u:
                        info->va_start+info->va_size>0x100000000ull?34u:32u));
     publishedInfo=*info;publishedOutputBits=output_bits;publishedInputBits=input_bits;
     return hit("native_adreno_publish");
