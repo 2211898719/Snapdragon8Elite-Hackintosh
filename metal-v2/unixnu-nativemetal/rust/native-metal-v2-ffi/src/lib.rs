@@ -430,6 +430,8 @@ pub const NM_V2_DESTROY_PENDING: u32 = 1;
 pub const NM_V2_DESTROY_FAILED: u32 = 2;
 
 const VIEW_TOKEN_TAG: u64 = 1u64 << 62;
+const VIRTUAL_MEMLESS_TOKEN_TAG: u64 = 1u64 << 61;
+const ATT_TOKEN_FLAG_MEMORYLESS: u16 = 0x8000;
 
 type ExRootKey = (u64, u32, u16, u16);
 
@@ -842,6 +844,11 @@ impl DeviceInner {
         (id & VIEW_TOKEN_TAG) != 0 || self.view_to_root.contains_key(&id)
     }
 
+    #[inline(always)]
+    fn is_virtual_memoryless_token(id: u64) -> bool {
+        (id & VIRTUAL_MEMLESS_TOKEN_TAG) != 0
+    }
+
     fn queue_failed_bo_free(&mut self, tok: NmResourceToken) {
         if !self.pending_bo_free_retries.contains(&tok) {
             self.pending_bo_free_retries.push(tok);
@@ -929,7 +936,7 @@ impl DeviceInner {
         self.drain_pending_lrz_bo_frees();
         self.drain_pending_vsc_bo_frees();
         for tok in retired_tokens {
-            if self.is_view_token(tok.id) {
+            if self.is_view_token(tok.id) || Self::is_virtual_memoryless_token(tok.id) {
                 self.view_to_root.remove(&tok.id);
                 self.tiled_sample_counts.remove(&tok.id);
                 self.cache.remove(tok);
@@ -1311,7 +1318,7 @@ fn token_from_raw(id: u64, generation: u32, kind: u16, flags: u16) -> NmResource
         id,
         generation,
         kind,
-        flags,
+        flags: flags & !ATT_TOKEN_FLAG_MEMORYLESS,
     }
 }
 
@@ -2486,6 +2493,105 @@ pub extern "C" fn nm_v2_resource_alloc_storage(
     })
 }
 
+/// G-P1-2: Registers a zero-physical-page virtual `MTLStorageModeMemoryless` texture token
+/// (`gpu_va == 0`, zero kernel `BO_ALLOC`/`BO_MAP`, zero resident VRAM quota charge) stamped
+/// with `ATT_TOKEN_FLAG_MEMORYLESS` (`0x8000`) for GMEM tile-only attachments and 6-condition
+/// unused-MRT pruning.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn nm_v2_resource_alloc_memoryless(
+    dev: *mut NmV2Device,
+    kind: u16,
+    size_bytes: u64,
+    align_bytes: u32,
+    pixel_format: u16,
+    layout: u16,
+    width: u32,
+    height: u32,
+    stride_bytes: u32,
+    sample_count: u32,
+    out_res: *mut NmV2ResourceInfo,
+) -> i32 {
+    guard_ffi(|| {
+        if dev.is_null() || out_res.is_null() || size_bytes == 0 || width == 0 || height == 0 {
+            return NM_V2_ERR_INVALID_ARG;
+        }
+        unsafe {
+            *out_res = NmV2ResourceInfo::default();
+        }
+        if layout != ImageLayout::Linear as u16 && layout != ImageLayout::Tiled6_3 as u16 {
+            return NM_V2_ERR_UNSUPPORTED;
+        }
+        let samples = if sample_count == 0 { 1 } else { sample_count };
+        if !matches!(samples, 1 | 2 | 4) || (stride_bytes & 63) != 0 {
+            return NM_V2_ERR_INVALID_ARG;
+        }
+        let d = unsafe { &*dev };
+        let Ok(mut g) = d.inner.lock() else {
+            return NM_V2_ERR_FAULT;
+        };
+        d.drain_pending_heap_ops(&mut g);
+        let seq = d.next_view_seq.fetch_add(1, Ordering::Relaxed);
+        let eff_align = align_bytes.max(4096);
+        if !eff_align.is_power_of_two() {
+            return NM_V2_ERR_INVALID_ARG;
+        }
+        let tok = NmResourceToken {
+            id: VIRTUAL_MEMLESS_TOKEN_TAG | seq,
+            generation: 1,
+            kind: if kind == 0 {
+                ResourceKind::Texture2D as u16
+            } else {
+                kind
+            },
+            flags: 0,
+        };
+        let desc = NmResourceDescriptor {
+            token: tok,
+            gpu_addr: NmGpuAddress {
+                va: 0,
+                address_space_generation: g.backend.address_space_generation(),
+                size_bytes,
+                align_bytes: eff_align,
+                flags: 0,
+            },
+            visibility: NmVisibilityContract {
+                coherency_mode: CoherencyMode::OwnedCoherent as u32,
+                cpu_access_mask: 0,
+                gpu_access_mask: 3,
+                capability_flags: native_metal_schema::visibility_flags::GMEM_APPROVED_BY_BACKEND
+                    | native_metal_schema::visibility_flags::NO_CPU_MAP
+                    | native_metal_schema::visibility_flags::EXTERNAL_SHARED,
+            },
+            layout,
+            pixel_format,
+            width,
+            height,
+            stride_bytes,
+        };
+        if g.registry.register_resource(desc, None, None).is_err() {
+            return NM_V2_ERR_PLAN;
+        }
+        if samples > 1 {
+            g.tiled_sample_counts.insert(tok.id, samples);
+        }
+        unsafe {
+            *out_res = NmV2ResourceInfo {
+                token_id: tok.id,
+                token_generation: tok.generation,
+                token_kind: tok.kind,
+                token_flags: ATT_TOKEN_FLAG_MEMORYLESS,
+                gpu_va: 0,
+                size_bytes,
+                cpu_ptr: core::ptr::null_mut(),
+                coherency_mode: desc.visibility.coherency_mode,
+                stride_bytes,
+            };
+        }
+        NM_V2_OK
+    })
+}
+
 fn resource_create_view_impl(
     dev: *mut NmV2Device,
     parent_id: u64,
@@ -2679,33 +2785,41 @@ fn resource_create_view_impl(
         );
         return NM_V2_ERR_INVALID_ARG;
     }
-    let Some(view_va) = parent_desc.gpu_addr.va.checked_add(byte_offset) else {
-        return NM_V2_ERR_INVALID_ARG;
-    };
     let root_tok = g.root_bo_token(parent_tok);
-    let Some(root_desc) = g.backend.bo_descriptor(root_tok) else {
-        g.last_error = format!("view root BO unavailable (root_id={})", root_tok.id);
-        return NM_V2_ERR_PLAN;
+    let is_virtual_memless = DeviceInner::is_virtual_memoryless_token(root_tok.id)
+        || parent_desc.gpu_addr.va == 0;
+    let (view_va, root_cpu_ptr, view_align) = if is_virtual_memless {
+        (0u64, core::ptr::null_mut(), 4096u32)
+    } else {
+        let Some(v_va) = parent_desc.gpu_addr.va.checked_add(byte_offset) else {
+            return NM_V2_ERR_INVALID_ARG;
+        };
+        let Some(root_desc) = g.backend.bo_descriptor(root_tok) else {
+            g.last_error = format!("view root BO unavailable (root_id={})", root_tok.id);
+            return NM_V2_ERR_PLAN;
+        };
+        let root_va = root_desc.gpu_addr.va;
+        let Some(total_off_u64) = v_va.checked_sub(root_va) else {
+            g.last_error = format!("view VA below root VA (view_va={} root_va={})", v_va, root_va);
+            return NM_V2_ERR_PLAN;
+        };
+        let cpu_ptr = g
+            .backend
+            .bo_cpu_ptr(root_tok)
+            .map(|(p, sz)| {
+                let total_off = total_off_u64 as usize;
+                if (total_off as u64) == total_off_u64
+                    && total_off.saturating_add(view_size_bytes as usize) <= sz
+                {
+                    unsafe { p.add(total_off).cast::<c_void>() }
+                } else {
+                    core::ptr::null_mut()
+                }
+            })
+            .unwrap_or(core::ptr::null_mut());
+        let align = 1u32 << v_va.trailing_zeros().min(12);
+        (v_va, cpu_ptr, align)
     };
-    let root_va = root_desc.gpu_addr.va;
-    let Some(total_off_u64) = view_va.checked_sub(root_va) else {
-        g.last_error = format!("view VA below root VA (view_va={} root_va={})", view_va, root_va);
-        return NM_V2_ERR_PLAN;
-    };
-    let root_cpu_ptr = g
-        .backend
-        .bo_cpu_ptr(root_tok)
-        .map(|(p, sz)| {
-            let total_off = total_off_u64 as usize;
-            if (total_off as u64) == total_off_u64
-                && total_off.saturating_add(view_size_bytes as usize) <= sz
-            {
-                unsafe { p.add(total_off).cast::<c_void>() }
-            } else {
-                core::ptr::null_mut()
-            }
-        })
-        .unwrap_or(core::ptr::null_mut());
 
     let seq = d.next_view_seq.fetch_add(1, Ordering::Relaxed);
     let view_tok = NmResourceToken {
@@ -2718,7 +2832,6 @@ fn resource_create_view_impl(
         },
         flags: 0,
     };
-    let view_align = 1u32 << view_va.trailing_zeros().min(12);
     let view_desc = NmResourceDescriptor {
         token: view_tok,
         gpu_addr: NmGpuAddress {
@@ -2765,7 +2878,11 @@ fn resource_create_view_impl(
             token_id: view_tok.id,
             token_generation: view_tok.generation,
             token_kind: view_tok.kind,
-            token_flags: view_tok.flags,
+            token_flags: if is_virtual_memless {
+                ATT_TOKEN_FLAG_MEMORYLESS
+            } else {
+                view_tok.flags
+            },
             gpu_va: view_desc.gpu_addr.va,
             size_bytes: view_desc.gpu_addr.size_bytes,
             cpu_ptr: root_cpu_ptr,
@@ -3396,11 +3513,12 @@ fn resource_destroy_locked(
         return (NM_V2_OK, NM_V2_DESTROY_FREED);
     }
 
+    let is_virtual_memless = DeviceInner::is_virtual_memoryless_token(token_id);
     match g.registry.request_destroy(tok) {
         Ok(true) => {
             // Zero active GPU leases -> immediately safe to retire!
-            // Views never free the parent's kernel BO.
-            if is_view {
+            // Views and zero-DDR virtual Memoryless tokens never free a kernel BO.
+            if is_view || is_virtual_memless {
                 if track_ex_status {
                     g.pending_ex_roots.remove(&key);
                     g.retired_freed_ex_roots.remove(&key);
@@ -3611,7 +3729,7 @@ pub extern "C" fn nm_v2_resource_try_retire_for_reuse(
         };
         d.drain_pending_destroys(&mut g);
         g.poll_status_page_retire();
-        if g.is_view_token(token_id) {
+        if g.is_view_token(token_id) || DeviceInner::is_virtual_memoryless_token(token_id) {
             return NM_V2_OK;
         }
         let tok = token_from_raw(token_id, token_gen, token_kind, token_flags);
@@ -4493,6 +4611,22 @@ pub struct NmV2RenderAttachmentDesc {
     pub clear_value: [u32; 4],
 }
 
+pub const NM_V2_STENCIL_LOAD_SHIFT: u32 = 0;
+pub const NM_V2_STENCIL_LOAD_MASK: u32 = 0x3;
+pub const NM_V2_STENCIL_STORE_SHIFT: u32 = 2;
+pub const NM_V2_STENCIL_STORE_MASK: u32 = 0x3;
+pub const NM_V2_STENCIL_FLAG_HAS_ACTIONS: u32 = 1 << 4;
+pub const NM_V2_STENCIL_FLAG_SEPARATE_STENCIL: u32 = 1 << 6;
+
+const _: () = {
+    assert!(NM_V2_STENCIL_LOAD_SHIFT == native_metal_schema::attachment_flags::STENCIL_LOAD_SHIFT);
+    assert!(NM_V2_STENCIL_LOAD_MASK == native_metal_schema::attachment_flags::STENCIL_LOAD_MASK);
+    assert!(NM_V2_STENCIL_STORE_SHIFT == native_metal_schema::attachment_flags::STENCIL_STORE_SHIFT);
+    assert!(NM_V2_STENCIL_STORE_MASK == native_metal_schema::attachment_flags::STENCIL_STORE_MASK);
+    assert!(NM_V2_STENCIL_FLAG_HAS_ACTIONS == native_metal_schema::attachment_flags::HAS_STENCIL_ACTIONS);
+    assert!(NM_V2_STENCIL_FLAG_SEPARATE_STENCIL == native_metal_schema::attachment_flags::HAS_SEPARATE_STENCIL);
+};
+
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NmV2RenderPassDesc {
@@ -4893,7 +5027,6 @@ pub extern "C" fn nm_v2_batch_begin_render_pass_mrt_full(
             store_action: StoreAction::DontCare,
             clear_value: [0; 4],
         };
-        const ATT_TOKEN_FLAG_MEMORYLESS: u16 = 0x8000;
         let mut memless_mask: u16 = 0;
         let mut colors = [empty; 8];
         let mut active_colors = 0u32;
@@ -9784,6 +9917,9 @@ fn batch_commit_impl(
         }
         let mut clean_err: Option<(NmResourceToken, _)> = None;
         for &(root_tok, managed_info) in &clean_roots {
+            if DeviceInner::is_virtual_memoryless_token(root_tok.id) {
+                continue;
+            }
             let (clean_res, cleaned_bytes) = if let Some((_, sz_bytes)) = managed_info {
                 match g.root_dirty_byte_range.get(&root_tok.id).copied() {
                     Some(Some((s, e))) if e > s => (
@@ -9885,6 +10021,9 @@ fn batch_commit_impl(
         if prepared_submit.leases().len() <= 16 {
             for (tok, access) in prepared_submit.leases().iter() {
                 let root_tok = g.root_bo_token(tok);
+                if DeviceInner::is_virtual_memoryless_token(root_tok.id) {
+                    continue;
+                }
                 let is_write = (access & metal_plan::ACCESS_WRITE) != 0;
                 if let Some(existing) = scoped_imports.iter_mut().find(|e| e.token.id == root_tok.id)
                 {
@@ -9903,6 +10042,9 @@ fn batch_commit_impl(
             idx_by_id.clear();
             for (tok, access) in prepared_submit.leases().iter() {
                 let root_tok = g.root_bo_token(tok);
+                if DeviceInner::is_virtual_memoryless_token(root_tok.id) {
+                    continue;
+                }
                 let is_write = (access & metal_plan::ACCESS_WRITE) != 0;
                 if let Some(&idx) = idx_by_id.get(&root_tok.id) {
                     scoped_imports[idx].is_write |= is_write;
@@ -19270,6 +19412,180 @@ mod tests {
         nm_v2_resource_destroy(dev, rt.token_id, rt.token_generation, rt.token_kind, rt.token_flags);
         nm_v2_resource_destroy(dev, vs.token_id, vs.token_generation, vs.token_kind, vs.token_flags);
         nm_v2_resource_destroy(dev, fs.token_id, fs.token_generation, fs.token_kind, fs.token_flags);
+        nm_v2_device_destroy(dev);
+    }
+
+    #[test]
+    fn wave4_memoryless_virtual_token_zero_bo_and_d32s8_view() {
+        let mut dev: *mut NmV2Device = core::ptr::null_mut();
+        assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
+        let mut stats0 = NmV2MemoryStats::default();
+        assert_eq!(nm_v2_device_memory_stats(dev, &mut stats0), NM_V2_OK);
+
+        // 4x MSAA BGRA8 color Memoryless + 4x MSAA D32S8 Memoryless + real 1x resolve target.
+        let mut msaa_c = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_memoryless(
+                dev,
+                ResourceKind::Texture2D as u16,
+                256 * 256 * 16,
+                4096,
+                PixelFormat::Bgra8Unorm as u16,
+                ImageLayout::Linear as u16,
+                256,
+                256,
+                4096,
+                4,
+                &mut msaa_c,
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(msaa_c.gpu_va, 0);
+        assert!(msaa_c.cpu_ptr.is_null());
+        assert_eq!(msaa_c.token_flags, ATT_TOKEN_FLAG_MEMORYLESS);
+
+        let d32_t = metal_plan::compute_tiled63_layout(256, 256, PixelFormat::Depth32Float as u16, 4, 1).unwrap();
+        let s8_t = metal_plan::compute_tiled63_layout(256, 256, PixelFormat::Stencil8 as u16, 4, 1).unwrap();
+        let ds_total = d32_t.total_bo_bytes + s8_t.total_bo_bytes;
+        let mut msaa_ds = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc_memoryless(
+                dev,
+                ResourceKind::Texture2D as u16,
+                ds_total,
+                4096,
+                PixelFormat::Depth32FloatStencil8 as u16,
+                ImageLayout::Tiled6_3 as u16,
+                256,
+                256,
+                d32_t.pixel_pitch,
+                4,
+                &mut msaa_ds,
+            ),
+            NM_V2_OK
+        );
+        let mut st_view = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_create_view_with_layout(
+                dev,
+                msaa_ds.token_id,
+                msaa_ds.token_generation,
+                msaa_ds.token_kind,
+                msaa_ds.token_flags,
+                ResourceKind::TextureView as u16,
+                ImageLayout::Tiled6_3 as u16,
+                d32_t.total_bo_bytes,
+                s8_t.total_bo_bytes,
+                PixelFormat::Stencil8 as u16,
+                256,
+                256,
+                s8_t.pixel_pitch,
+                &mut st_view,
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(st_view.gpu_va, 0);
+        assert_eq!(st_view.token_flags, ATT_TOKEN_FLAG_MEMORYLESS);
+
+        let mut stats1 = NmV2MemoryStats::default();
+        assert_eq!(nm_v2_device_memory_stats(dev, &mut stats1), NM_V2_OK);
+        assert_eq!(stats1.allocated_bytes, stats0.allocated_bytes);
+        assert_eq!(stats1.resident_bytes, stats0.resident_bytes);
+
+        let mut reusable = 99u32;
+        assert_eq!(
+            nm_v2_resource_try_retire_for_reuse(
+                dev, msaa_c.token_id, msaa_c.token_generation, msaa_c.token_kind, msaa_c.token_flags, &mut reusable
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(reusable, 0);
+
+        let mut resolve_rt = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(
+                dev, ResourceKind::Texture2D as u16, 256 * 1024, 4096,
+                PixelFormat::Bgra8Unorm as u16, 256, 256, 1024, 0, &mut resolve_rt
+            ),
+            NM_V2_OK
+        );
+        let mut rp = NmV2RenderPassDesc::default();
+        rp.color_count = 1;
+        rp.render_width = 256;
+        rp.render_height = 256;
+        rp.sample_count = 4;
+        rp.render_mode = RenderMode::Gmem as u32;
+        rp.colors[0] = NmV2RenderAttachmentDesc {
+            token_id: msaa_c.token_id,
+            token_generation: msaa_c.token_generation,
+            token_kind: msaa_c.token_kind,
+            token_flags: msaa_c.token_flags,
+            load_action: LoadAction::Clear as u32,
+            store_action: StoreAction::MultisampleResolve as u32,
+            clear_value: [0; 4],
+        };
+        rp.has_depth_stencil = 1;
+        rp.depth_stencil = NmV2RenderAttachmentDesc {
+            token_id: msaa_ds.token_id,
+            token_generation: msaa_ds.token_generation,
+            token_kind: msaa_ds.token_kind,
+            token_flags: msaa_ds.token_flags,
+            load_action: LoadAction::Clear as u32,
+            store_action: StoreAction::DontCare as u32,
+            clear_value: [0x3f80_0000, 0, 0, 0],
+        };
+        rp.stencil_flags = NM_V2_STENCIL_FLAG_HAS_ACTIONS
+            | ((LoadAction::Clear as u32) << NM_V2_STENCIL_LOAD_SHIFT)
+            | ((StoreAction::DontCare as u32) << NM_V2_STENCIL_STORE_SHIFT)
+            | NM_V2_STENCIL_FLAG_SEPARATE_STENCIL;
+        let sep_st = NmV2RenderAttachmentDesc {
+            token_id: st_view.token_id,
+            token_generation: st_view.token_generation,
+            token_kind: st_view.token_kind,
+            token_flags: st_view.token_flags,
+            load_action: LoadAction::Clear as u32,
+            store_action: StoreAction::DontCare as u32,
+            clear_value: [0; 4],
+        };
+        let mut resolves = [NmV2RenderAttachmentDesc::default(); 8];
+        resolves[0] = NmV2RenderAttachmentDesc {
+            token_id: resolve_rt.token_id,
+            token_generation: resolve_rt.token_generation,
+            token_kind: resolve_rt.token_kind,
+            token_flags: resolve_rt.token_flags,
+            load_action: LoadAction::DontCare as u32,
+            store_action: StoreAction::Store as u32,
+            clear_value: [0; 4],
+        };
+        let mut batch: *mut NmV2CommandBatch = core::ptr::null_mut();
+        assert_eq!(nm_v2_batch_create(dev, &mut batch), NM_V2_OK);
+        assert_eq!(
+            nm_v2_batch_begin_render_pass_mrt_full(
+                batch, &rp, resolves.as_ptr(), 1u32, &sep_st, 0, core::ptr::null()
+            ),
+            NM_V2_OK
+        );
+        assert_eq!(nm_v2_batch_end_render_pass(batch), NM_V2_OK);
+        let mut fence = 0u64;
+        assert_eq!(nm_v2_batch_commit(dev, batch, &mut fence), NM_V2_OK);
+        nm_v2_batch_destroy(batch);
+
+        assert_eq!(
+            nm_v2_resource_destroy(dev, st_view.token_id, st_view.token_generation, st_view.token_kind, st_view.token_flags),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_destroy(dev, msaa_ds.token_id, msaa_ds.token_generation, msaa_ds.token_kind, msaa_ds.token_flags),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_destroy(dev, msaa_c.token_id, msaa_c.token_generation, msaa_c.token_kind, msaa_c.token_flags),
+            NM_V2_OK
+        );
+        assert_eq!(
+            nm_v2_resource_destroy(dev, resolve_rt.token_id, resolve_rt.token_generation, resolve_rt.token_kind, resolve_rt.token_flags),
+            NM_V2_OK
+        );
         nm_v2_device_destroy(dev);
     }
 }

@@ -1317,8 +1317,9 @@ impl ResourceRegistry {
             ..MemoryAccounting::default()
         };
         for res in self.resources.values() {
-            // Avoid double-counting sub-allocated heap resources in resident bytes.
-            let owns_backing = res.heap_range.is_none() && res.parent_token.is_none();
+            // Avoid double-counting sub-allocated heap resources or zero-DDR memoryless virtual tokens (va == 0).
+            let owns_backing =
+                res.heap_range.is_none() && res.parent_token.is_none() && res.descriptor.gpu_addr.va != 0;
             let sz = res.descriptor.gpu_addr.size_bytes;
             if owns_backing {
                 acc.allocated_bytes += sz;

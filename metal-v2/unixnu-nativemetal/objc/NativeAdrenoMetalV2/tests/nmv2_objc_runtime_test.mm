@@ -6891,9 +6891,220 @@ static void test_w3c_gpu_private_pool_mps_userdict_and_bga(id<MTLDevice> dev) {
     printf("PASS: test_w3c_gpu_private_pool_mps_userdict_and_bga\n");
 }
 
+extern "C" BOOL nm_v2_host_test_volatile_purge_default_enabled(void);
+extern "C" uint16_t nm_v2_host_test_texture_token_flags(id<MTLTexture> tex);
+extern "C" uint64_t nm_v2_host_test_gpu_private_pool_bytes(id<MTLDevice> device);
+extern "C" BOOL nm_v2_host_test_compute_pvtmem_for_chip(uint32_t chipId,
+                                                        uint32_t rawBytes,
+                                                        BOOL perWave,
+                                                        uint32_t *outPerItem,
+                                                        uint32_t *outPerSp,
+                                                        uint64_t *outTotalBo);
+extern "C" uint64_t nm_v2_host_test_heap_max_free_span(id<MTLHeap> heapObj);
+
+static void test_w4b_objc_core_fixes(id<MTLDevice> dev) {
+    SEL unloadSel = NSSelectorFromString(@"unloadShaderCaches");
+    auto purgePools = [&]() {
+        @autoreleasepool {
+            if ([dev respondsToSelector:unloadSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(dev, unloadSel);
+            }
+        }
+    };
+    purgePools();
+
+    // 1. G-P0-2: Volatile purge is default-ON (`NM_V2_VOLATILE_PURGE` unset -> YES, `=0` -> NO),
+    //    standalone 2D Private textures stay out of GpuPrivate by default (`NM_V2_GPU_PRIVATE_2D=1` opts in),
+    //    GpuPrivate pool cap is enforced, and NMV2Heap uses Best-Fit + exact `r.second - r.first` maxFree.
+    unsetenv("NM_V2_VOLATILE_PURGE");
+    unsetenv("NATIVE_METAL_ENABLE_VOLATILE_PURGE");
+    assert(nm_v2_host_test_volatile_purge_default_enabled() == YES);
+    setenv("NM_V2_VOLATILE_PURGE", "0", 1);
+    assert(nm_v2_host_test_volatile_purge_default_enabled() == NO);
+    unsetenv("NM_V2_VOLATILE_PURGE");
+    assert(nm_v2_host_test_volatile_purge_default_enabled() == YES);
+
+    nm_v2_host_test_set_force_null_private_cpu_ptr(NO);
+    unsetenv("NM_V2_GPU_PRIVATE_2D");
+    {
+        const uint64_t zBefore = nm_v2_host_test_zero_cpu_mask_alloc_count();
+        MTLTextureDescriptor *td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:256 height:256 mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> tDefault = [dev newTextureWithDescriptor:td];
+        assert(tDefault != nil && nm_v2_host_test_resource_has_cpu_ptr(tDefault));
+        assert(nm_v2_host_test_zero_cpu_mask_alloc_count() == zBefore);
+
+        setenv("NM_V2_GPU_PRIVATE_2D", "1", 1);
+        id<MTLTexture> tOptIn = [dev newTextureWithDescriptor:td];
+        assert(tOptIn != nil);
+        assert(nm_v2_host_test_zero_cpu_mask_alloc_count() == zBefore + 1ULL);
+        unsetenv("NM_V2_GPU_PRIVATE_2D");
+    }
+
+    // GpuPrivate pool cap enforcement (`NM_V2_GPU_PRIVATE_POOL_MAX_MIB=16` evicts older 16 MiB entry).
+    setenv("NM_V2_GPU_PRIVATE_POOL_MAX_MIB", "16", 1);
+    nm_v2_host_test_set_force_null_private_cpu_ptr(YES);
+    @autoreleasepool {
+        id<MTLBuffer> b1 = [dev newBufferWithLength:(16u * 1024u * 1024u) options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> b2 = [dev newBufferWithLength:(16u * 1024u * 1024u) options:MTLResourceStorageModePrivate];
+        assert(b1 != nil && b2 != nil);
+    }
+    assert(nm_v2_host_test_gpu_private_pool_bytes(dev) <= 16ULL * 1024ULL * 1024ULL);
+    nm_v2_host_test_set_force_null_private_cpu_ptr(NO);
+    unsetenv("NM_V2_GPU_PRIVATE_POOL_MAX_MIB");
+    purgePools();
+
+    // NMV2Heap Best-Fit + maxFree span (`r.second - r.first`, never `r.second` end offset!).
+    {
+        MTLHeapDescriptor *hd = [[MTLHeapDescriptor alloc] init];
+        hd.size = 1024 * 1024; // 1 MiB
+        hd.storageMode = MTLStorageModePrivate;
+        id<MTLHeap> heap = [dev newHeapWithDescriptor:hd];
+        assert(heap != nil);
+        // Layout: [holeA: 256K][pin1: 64K][holeB: 64K][pin2: 640K] -> Best-Fit for 64K MUST pick holeB (offset 320K)!
+        id<MTLBuffer> holeA = [heap newBufferWithLength:(256 * 1024) options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> pin1  = [heap newBufferWithLength:(64 * 1024)  options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> holeB = [heap newBufferWithLength:(64 * 1024)  options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> pin2  = [heap newBufferWithLength:(640 * 1024) options:MTLResourceStorageModePrivate];
+        assert(holeA && pin1 && holeB && pin2);
+        [holeA makeAliasable];
+        [holeB makeAliasable];
+        assert(nm_v2_host_test_heap_max_free_span(heap) == 256ULL * 1024ULL);
+        id<MTLBuffer> fit64 = [heap newBufferWithLength:(64 * 1024) options:MTLResourceStorageModePrivate];
+        assert(fit64 != nil && fit64.heapOffset == 320u * 1024u);
+    }
+
+    // 2. G-P1-2: Zero-DDR virtual `MTLStorageModeMemoryless` color & D32S8 textures (`allocatedSize == 0`,
+    //    `gpuAddress == 0`, `token_flags & 0x8000`) + render pass execution.
+    {
+        SEL gaSel = sel_registerName("gpuAddress");
+        MTLTextureDescriptor *mc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:256 height:256 mipmapped:NO];
+        mc.storageMode = MTLStorageModeMemoryless;
+        mc.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> memColor = [dev newTextureWithDescriptor:mc];
+        assert(memColor != nil && memColor.allocatedSize == 0u);
+        assert([memColor respondsToSelector:gaSel] &&
+               ((uint64_t (*)(id, SEL))objc_msgSend)(memColor, gaSel) == 0ULL);
+        assert((nm_v2_host_test_texture_token_flags(memColor) & 0x8000u) != 0u);
+
+        MTLTextureDescriptor *mds =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                               width:256 height:256 mipmapped:NO];
+        mds.storageMode = MTLStorageModeMemoryless;
+        mds.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> memDs = [dev newTextureWithDescriptor:mds];
+        assert(memDs != nil && memDs.allocatedSize == 0u);
+        assert([memDs respondsToSelector:gaSel] &&
+               ((uint64_t (*)(id, SEL))objc_msgSend)(memDs, gaSel) == 0ULL);
+        assert((nm_v2_host_test_texture_token_flags(memDs) & 0x8000u) != 0u);
+
+        MTLTextureDescriptor *rtD =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:256 height:256 mipmapped:NO];
+        rtD.storageMode = MTLStorageModePrivate;
+        rtD.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> realRt = [dev newTextureWithDescriptor:rtD];
+        assert(realRt != nil);
+
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = realRt;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rpd.colorAttachments[1].texture = memColor;
+        rpd.colorAttachments[1].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[1].storeAction = MTLStoreActionDontCare;
+        rpd.depthAttachment.texture = memDs;
+        rpd.depthAttachment.loadAction = MTLLoadActionClear;
+        rpd.depthAttachment.storeAction = MTLStoreActionDontCare;
+        rpd.stencilAttachment.texture = memDs;
+        rpd.stencilAttachment.loadAction = MTLLoadActionClear;
+        rpd.stencilAttachment.storeAction = MTLStoreActionDontCare;
+        id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rpd];
+        assert(re != nil);
+        [re endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+    }
+
+    // 3. G-P0-6: `QCTDD10982019` Adreno 830 (`0x44050001`) `2x pvtmem` (`8192` slots/SP, `8` SPs, `512 MiB` budget).
+    {
+        uint32_t perItem = 0u, perSp = 0u;
+        uint64_t totalBo = 0ULL;
+        unsetenv("NM_A830_PVTMEM_2X");
+        assert(nm_v2_host_test_compute_pvtmem_for_chip(0x44050001u, 1024u, YES, &perItem, &perSp, &totalBo));
+        assert(perItem == 1024u);
+        assert(perSp == 1024u * 8192u);
+        assert(totalBo == 8ULL * (uint64_t)perSp);
+        // 8192 B/fiber -> 64 MiB/SP * 8 SPs = 512 MiB fits A830 ceiling; > 16 KiB/fiber rejected.
+        assert(nm_v2_host_test_compute_pvtmem_for_chip(0x44050001u, 8192u, YES, &perItem, &perSp, &totalBo));
+        assert(totalBo == 512ULL * 1024ULL * 1024ULL);
+        assert(!nm_v2_host_test_compute_pvtmem_for_chip(0x44050001u, 20480u, YES, &perItem, &perSp, &totalBo));
+        setenv("NM_A830_PVTMEM_2X", "0", 1);
+        assert(nm_v2_host_test_compute_pvtmem_for_chip(0x44050001u, 1024u, YES, &perItem, &perSp, &totalBo));
+        assert(perSp == 1024u * 4096u);
+        unsetenv("NM_A830_PVTMEM_2X");
+    }
+
+    // 4. G-P0-7 & G-P2-1: Concurrent `renderCommandEncoderWithDescriptor:` vs `commit` stress (zero `rc=-3`)
+    //    + `encodeSignalEvent:` auto-ends open render encoder cleanly.
+    {
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        MTLTextureDescriptor *rtD =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                               width:64 height:64 mipmapped:NO];
+        rtD.storageMode = MTLStorageModePrivate;
+        rtD.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> rt = [dev newTextureWithDescriptor:rtD];
+        MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = rt;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+        id<MTLSharedEvent> sev = [dev newSharedEvent];
+        assert(sev != nil);
+        id<MTLCommandBuffer> cbEv = [q commandBuffer];
+        id<MTLRenderCommandEncoder> openEnc = [cbEv renderCommandEncoderWithDescriptor:rpd];
+        assert(openEnc != nil);
+        // Calling encodeSignalEvent WITHOUT manual `[openEnc endEncoding]` must auto-end cleanly!
+        [cbEv encodeSignalEvent:sev value:7ULL];
+        [cbEv commit];
+        [cbEv waitUntilCompleted];
+        assert(cbEv.status == MTLCommandBufferStatusCompleted && cbEv.error == nil);
+        assert(sev.signaledValue >= 7ULL);
+
+        for (int iter = 0; iter < 32; ++iter) {
+            id<MTLCommandBuffer> raceCb = [q commandBuffer];
+            std::atomic<bool> go{false};
+            std::atomic<bool> *goPtr = &go;
+            dispatch_group_t grp = dispatch_group_create();
+            dispatch_group_async(grp, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+                while (!goPtr->load(std::memory_order_acquire)) { sched_yield(); }
+                id<MTLRenderCommandEncoder> re = [raceCb renderCommandEncoderWithDescriptor:rpd];
+                if (re) {
+                    [re endEncoding];
+                }
+            });
+            go.store(true, std::memory_order_release);
+            [raceCb commit];
+            [raceCb waitUntilCompleted];
+            dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+            assert(raceCb.status == MTLCommandBufferStatusCompleted && raceCb.error == nil);
+        }
+    }
+
+    printf("PASS: test_w4b_objc_core_fixes\n");
+}
+
 int main() {
-    // Enable opt-in volatile backing purge for host purgeable-state tests unless caller overrides.
-    setenv("NATIVE_METAL_ENABLE_VOLATILE_PURGE", "1", 0);
+    // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
     // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
     setvbuf(stdout, nullptr, _IOLBF, 0);
     @autoreleasepool {
@@ -6966,6 +7177,7 @@ int main() {
         NMV2_RUN_TEST(test_bo_pool_bucket_reuse, dev);
         NMV2_RUN_TEST(test_tiled63_depth_stencil_mips, dev);
         NMV2_RUN_TEST(test_w3c_gpu_private_pool_mps_userdict_and_bga, dev);
+        NMV2_RUN_TEST(test_w4b_objc_core_fixes, dev);
         NMV2_RUN_TEST(bench_realtime_waiter_under_cpu_contention, dev);
     }
     printf("ALL NMV2 OBJC++ HOST RUNTIME TESTS PASSED\n");

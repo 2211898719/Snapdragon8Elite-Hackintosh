@@ -2194,7 +2194,7 @@
     {
       "path": "tools/check-oss-buildability.py",
       "old_sha256": "f871e9499b635b1f04b8fcd210cb91c54571e39f0a3606c9c1e721d9615ae9d2",
-      "new_sha256": "cbaa1872bb6d5e2617398e7786f31100327bc7bf9a569cbe14909561250215b2",
+      "new_sha256": "51c7b3df05c985be9fe387a275bbbebbf332fdb1d07feb7db12aa138defd0b33",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2458,7 +2458,7 @@
     {
       "path": "tools/check-oss-parity.py",
       "old_sha256": null,
-      "new_sha256": "d802eec6bef97d01a85523ad87ac9dd33a49877e2d9c62946108f9d9aa7c6c8d",
+      "new_sha256": "1ff4e7bde74d669432df17cb0c524d71eff5846f0f1d26a4ac7bbbca4c9e5241",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
