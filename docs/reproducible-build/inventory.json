@@ -1578,7 +1578,7 @@
     {
       "path": "docs/BUILD-GUIDE.md",
       "old_sha256": "c982acd6a404bf6234c070dd458e452a667a4106d89c76e46d41f2acc9e0adbf",
-      "new_sha256": "fa39b0a12ee25088a96d72b233cf04e6d038960d5876e7ed26a937ac961493cb",
+      "new_sha256": "b14e6fd190bba587c4093f6607db8265adbb1f235f71437723ac40109007eac6",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1722,7 +1722,7 @@
     {
       "path": "tooling/bootimg/build-ram-images.py",
       "old_sha256": "aa9c35999b11ea3537180bc281d591515a16ebc0aeba8ee5f863a88639c29630",
-      "new_sha256": "5ea73759451b798d904b233c79032731c91c8ad1490b64c35894b7893610ba45",
+      "new_sha256": "577a7ac05f05bf178f7c728c201975564edcf56f5d50ee3e30859edba8fbc031",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2178,7 +2178,7 @@
     {
       "path": "tooling/userland/make-k273-data-seed-linux.sh",
       "old_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
-      "new_sha256": "7e866e4cf09e9f670959b5b9c912f318328c530ffbf1671d17a3e6877b1e2e94",
+      "new_sha256": "5bed67d653f1871ca0a12f6574ffc310b711d0cc6fc17190503cd72ef7984e01",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2274,7 +2274,7 @@
     {
       "path": "tooling/adt/make-piano-adt.py",
       "old_sha256": "2edd224a27631d1e8f99ee28fbbf107a9dfab6a43591783d88dd034c14571276",
-      "new_sha256": "a527dcb0200b487c88c2e79e00c7e7f7ed9df802f77b32f9265ca173f4e3871f",
+      "new_sha256": "95fdb50ba5313c696e9e3350a01499bccc2d18039ee95154f3937c337950b2a1",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2346,7 +2346,7 @@
     {
       "path": "tooling/adt/profile_args.py",
       "old_sha256": null,
-      "new_sha256": "d4d9b369eb24e53c7aeefc79dc8aec2d5ddd73375f4d5595dd7a8e5fe1e80330",
+      "new_sha256": "da05bb241e3c6b278aa83683324fb8829848ef8b06a166665d222bba9f77338b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,7 +2370,7 @@
     {
       "path": "tooling/userland/sync-runtime.sh",
       "old_sha256": null,
-      "new_sha256": "3b9f501fdf1592d16d5efd8b55a22ce9b141ba3456d521a1f04c698d68583e62",
+      "new_sha256": "41634a8a0d4058db9159222157faf83cc0c579c183bdbc76d03a3e3f6c361359",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2523,6 +2523,14 @@
       "path": "tools/tests/test_adt_boot_gate.py",
       "old_sha256": null,
       "new_sha256": "03faa15328f5200713caacf7d01c78a634c7523c475cc4f0f4ad3aa6bd8cc91b",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_oss_ecosystem_defaults.py",
+      "old_sha256": null,
+      "new_sha256": "b2c6c75d1152815cf7c60ec2010a4bac6dcd24742f7117c2620ef1b6ef8fc2c2",
       "source": "public-main",
       "class": "A",
       "status": "committed"

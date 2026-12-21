@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The piano ADT for the k27 kernel collection, made by UniXNU's own generator (scripts/unixnu/devicetree.py generate):
-hardware from dts/piano.dts (+ UniXNU-sm8750-common's sm8750.dtsi), identity from configs/k27-adt.toml instead of the
-macos-27.3 profile, the rest of board.toml as it is.
+hardware from dts/piano.dts (+ UniXNU-sm8750-common's sm8750.dtsi), identity from configs/k273-adt.toml (the 27.3
+native line; --identity or PIANO_ADT_IDENTITY still selects another table), the rest of board.toml as it is.
 
   make-piano-adt.py OUTPUT.adt --unique-chip-id HEX [--data] [--trust] [--addon] [--dtb-out FILE] [--psci-method smc|hvc] [--no-gop-display]
                     [--bt-address-file FILE | --no-bt-address] [--machine-env FILE] [--soc-name NAME]
+                    [--require-identity]
 
 --data / --trust: the payload carries a Data seed / trust cache (their /chosen/memory-map slots).
 --addon: the payload carries Payloads/kernel.macho.gpuaddon (the /chosen/memory-map GpuAddon slot DarwinBoot fills): a RAM test image
@@ -285,9 +286,12 @@ def main():
                    help='add the 384-byte /chosen/piano-extra-ram placeholder for DarwinBoot GPU and region0 pools')
     p.add_argument('--bt-address-file', type=Path, help='the unit Bluetooth address (default: private/bluetooth-address if present)')
     p.add_argument('--no-bt-address', action='store_true', help='no /arm-io/piano-bt node')
-    # The OS line's identity table (default configs/k27-adt.toml, or PIANO_ADT_IDENTITY): configs/k273-adt.toml is the 27.3 line's
-    # (Mac17,11). Its root and SystemOS volume UUIDs can be given here for a root image other than the table's.
-    p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k27-adt.toml')))
+    # The OS line's identity table: configs/k273-adt.toml is the 27.3 native line's (Mac17,11 -- the default;
+    # --identity or PIANO_ADT_IDENTITY still selects another, e.g. configs/k27-adt.toml for the 27.0.1 line). Its root
+    # and SystemOS volume UUIDs can be given here for a root image other than the table's.
+    p.add_argument('--identity', type=Path, default=Path(os.environ.get('PIANO_ADT_IDENTITY', DEVICE / 'configs/k273-adt.toml')))
+    p.add_argument('--require-identity', action='store_true',
+                   help='fail closed when the per-unit identity (PIANO_SERIAL / PIANO_MLB / PIANO_ROM) is incomplete')
     p.add_argument('--root-volume-uuid', default=None)
     p.add_argument('--systemos-uuid', default=os.environ.get('PIANO_SYSTEMOS_UUID'))
     # The per-unit identity (tools/gen-identity.py writes config/machine.env; the PIANO_* environment overrides the file):
@@ -321,6 +325,16 @@ def main():
         config['payload']['adt']['owned_memory_size'] = hex(a.ram_window)
     # The per-unit identity overrides (None keeps the toml's truthful defaults: DVMPIANO001, Snapdragon 8 Elite, Mac17,11).
     serial, mlb, rom, soc, _prefix = identity_values(a)
+    # iCloud / Apple ID need the whole per-unit identity; without it the ADT silently carries the
+    # toml's defaults and the ecosystem stays broken -- say so (or fail closed with --require-identity).
+    missing = [name for name, value in (('PIANO_SERIAL', serial), ('PIANO_MLB', mlb), ('PIANO_ROM', rom))
+               if value is None]
+    if missing:
+        if a.require_identity:
+            raise SystemExit(f'--require-identity: missing {", ".join(missing)}: run python3 tools/gen-identity.py '
+                             f'(writes config/machine.env) or export the PIANO_* environment')
+        print(f'warning: incomplete per-unit identity ({", ".join(missing)}): run python3 tools/gen-identity.py '
+              f'(or export the PIANO_* environment) -- iCloud / Apple ID stay unavailable without it', file=sys.stderr)
     apply_identity(config, serial=serial, mlb=mlb, rom=rom, soc=soc)
     # The 21 GiB tier: generate() caps the request at min(0x540000000, the dtb's /memory size == payload dram_size), and
     # dts/piano.dts + configs/board.toml carry the 13 GiB range. Grow the temporary dtb's /memory node and the config's

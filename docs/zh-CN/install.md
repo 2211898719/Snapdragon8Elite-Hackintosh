@@ -75,16 +75,24 @@ python3 tools/gen-identity.py
 ```
 
 该方法改编自 `sqlsec/Snapdragon-Hackintosh` 的
-`gen-identity.py`（MIT 授权，见 `NOTICE`）：
+`gen-identity.py`（MIT 授权，见 `NOTICE`）。它生成五个字段，写入未入库的
+`config/machine.env`（权限 0600），构建时由 `tooling/adt/make-piano-adt.py`
+自动读取并注入：
 
-| 输入 | 写入位置 |
+| 字段 | 注入位置 |
 | --- | --- |
-| 序列号 | ADT 的 `serial-number` |
-| MAC 前缀 | `/chosen/mac-address-wifi0` |
-| 平台 UUID | 每台设备独立生成 |
+| `PIANO_SERIAL`（10 位 Apple 随机化序列号） | ADT 根 `serial-number` |
+| `PIANO_MLB`（17 位 Crockford 主板序列号） | ADT 根 `mlb-serial-number` + NVV3 bank |
+| `PIANO_ROM`（6 字节本地管理单播 Wi-Fi MAC） | `/chosen/mac-address-wifi0` + NVV3 bank |
+| `PIANO_MAC_PREFIX`（4 字节 MAC 前缀） | `PIANO_ROM` 的一致性校验基准 |
+| `PIANO_PLATFORM_UUID`（UUIDv4） | 每台设备独立生成 |
 
-piano 没有 MLB / ECID 的注入点，因此不生成这两项。结果写入
-未入库的 `config/machine.env`（权限 0600），构建时自动读取。
+`make-piano-adt.py` 同时注入 64 KiB 的 `NVV3` `/chosen/nvram-proxy-data`
+（CRC32 校验，在 XNU 的 `4D1EDE05-…` GUID 下携带 `{MLB,ROM}`，配对
+`/chosen/nvram-raw = 0`）——这就是 iCloud / Apple ID 依赖的 MLB/ROM 注入点
+（早期文档的「无注入点」说法已失效；`--unique-chip-id` 仍按设备单独提供，
+不由 `gen-identity.py` 生成）。身份不完整时构建会输出
+醒目的 stderr 警告（`--require-identity` 则直接失败）。
 
 ## 4. 步骤三：按内存自动适配并构建
 

@@ -72,6 +72,12 @@ if ! printf '%s\n' "$boot" > "$receipt" || ! /bin/mv -f "$receipt" "$marker"; th
   exit 1
 fi
 say "PianoWifiAirportdKickV1 complete mode=$mode pid=$pid"
+# The join helper ships with the Wi-Fi join-profile layer and may simply not be installed;
+# when its plist is absent there is nothing to kick and nothing to wait for -- a clean no-op.
+if [ ! -f /Library/LaunchDaemons/com.unixnu.piano-wifi-join.plist ]; then
+  say "PianoWifiAirportdKickV1 helper=absent"
+  exit 0
+fi
 # On first provisioning, the staged job may still be getting registered.
 # kickstart without -k will never interrupt an already running fallback.
 i=0

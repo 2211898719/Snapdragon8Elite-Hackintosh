@@ -18,12 +18,27 @@ APFS_VOLUMES=${APFS_VOLUMES:-$R/k27-tree/scripts/apfs-volumes.py}
 [ -f "$PACKER" ] || { echo "missing packed_ramdisk.py: $PACKER" >&2; exit 1; }
 [ -f "$APFS_VOLUMES" ] || { echo "missing apfs-volumes.py: $APFS_VOLUMES" >&2; exit 1; }
 
+# Optional per-unit inputs: canonicalise the paths that exist BEFORE the sudo re-exec (sudo's
+# env_reset would otherwise drop them) and carry them across explicitly.
+SEED_PASSTHROUGH=(PIANO_REPO_ROOT PIANO_WIFI_CONTROLS_BIN PIANO_WIFI_SUPPLICANT_BIN
+                  PIANO_THERMALD_BIN PIANO_WIFI_JOIN_BIN)
+for _var in "${SEED_PASSTHROUGH[@]}"; do
+  _val="${!_var:-}"
+  if [[ -n $_val && -d $_val ]]; then
+    _canon=$(cd "$_val" && pwd -P)
+    export "$_var=$_canon"
+  elif [[ -n $_val && -e $_val ]]; then
+    _canon="$(cd "$(dirname "$_val")" && pwd -P)/$(basename "$_val")"
+    export "$_var=$_canon"
+  fi
+done
+
 if [ "$(id -u)" -ne 0 ]; then
-  exec sudo \
-    VOLUME_UUID="$VOLUME_UUID" \
-    PACKER="$PACKER" \
-    APFS_VOLUMES="$APFS_VOLUMES" \
-    "$0" "$OS_DMG" "$OUT_SEED" "$SIZE_MIB"
+  SUDO_ENV=(VOLUME_UUID="$VOLUME_UUID" PACKER="$PACKER" APFS_VOLUMES="$APFS_VOLUMES")
+  for _var in "${SEED_PASSTHROUGH[@]}"; do
+    if [[ -n ${!_var:-} ]]; then SUDO_ENV+=("$_var=${!_var}"); fi
+  done
+  exec sudo "${SUDO_ENV[@]}" "$0" "$OS_DMG" "$OUT_SEED" "$SIZE_MIB"
 fi
 
 if ! grep -q '^apfs ' /proc/modules; then
@@ -220,7 +235,10 @@ write_root('Library/Preferences/com.apple.keyboardtype.plist', {
     }
 }, 0o644)
 
-# 5. Disable crash-looping/spinning Class A daemons on first boot (docs/policy.md §4.1)
+# 5. Disable crash-looping/spinning Class A daemons on first boot (docs/policy.md §4.1).
+# The ecosystem daemons stay enabled on purpose and are never listed here or in disabled.501:
+# com.apple.fairplayd (DRM), com.apple.identityservicesd (iCloud / Apple ID), com.apple.bluetoothd
+# (Bluetooth + AirDrop) and com.apple.sharingd (AirDrop / Handoff).
 write_root('private/var/db/com.apple.xpc.launchd/disabled.plist', {
     'com.apple.watchdogd': True,
     'com.apple.mobileactivationd': True,
@@ -265,7 +283,26 @@ files_to_install = [
     ('out/v9-tools/pianousb-shell', 'usr/local/libexec/pianousb-shell', 0o755),
     ('tooling/native/pianousb-shell/com.unixnu.pianousb-shell.plist', 'Library/LaunchDaemons/com.unixnu.pianousb-shell.plist', 0o644),
     ('out/v9-tools/gpu-qualification-pixels', 'usr/local/bin/gpu-qualification-pixels', 0o755),
+    # The AirDrop / Wi-Fi ecosystem line (same dests as configs/userland.toml's ESP path): the
+    # airportd adoption kick and the runtime sync/repair tool, both pure repo scripts.
+    ('tooling/userland/piano-airportd-kick/piano-airportd-kick.sh', 'usr/local/libexec/piano-airportd-kick', 0o755),
+    ('tooling/userland/piano-airportd-kick/com.unixnu.piano-airportd-kick.plist', 'Library/LaunchDaemons/com.unixnu.piano-airportd-kick.plist', 0o644),
+    ('tooling/userland/sync-runtime.sh', 'usr/local/bin/piano-sync-runtime', 0o755),
 ]
+# The compiled Wi-Fi units (piano-wifi-controls / piano-wifi-supplicant: arm64 Mach-O from the
+# repo's C sources) deploy only when the build supplies them, exactly like piano-thermald above.
+for wifi_env, wifi_name in (('PIANO_WIFI_CONTROLS_BIN', 'piano-wifi-controls'),
+                            ('PIANO_WIFI_SUPPLICANT_BIN', 'piano-wifi-supplicant'),
+                            ('PIANO_WIFI_JOIN_BIN', 'piano-wifi-join')):
+    wifi_bin = os.environ.get(wifi_env)
+    if wifi_bin:
+        wifi_bin = str(Path(wifi_bin).resolve())
+        assert Path(wifi_bin).is_file(), f'{wifi_env} must name the locally built {wifi_name} executable'
+        files_to_install.extend([
+            (wifi_bin, f'usr/local/libexec/{wifi_name}', 0o755),
+            (f'tooling/native/{wifi_name}/com.unixnu.{wifi_name}.plist',
+             f'Library/LaunchDaemons/com.unixnu.{wifi_name}.plist', 0o644),
+        ])
 thermald_bin = os.environ.get('PIANO_THERMALD_BIN')
 if thermald_bin:
     thermald_source = repo_root / 'drivers/PianoThermal/thermald/piano-thermald.c'

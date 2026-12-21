@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 set -euo pipefail
 ROOT=/; APPLY=0; FIX_APPLE=0; CLEAN_GPU_FLOOR=0; FIX_WIFI_EN0=0
-GPU_BUNDLE=; THERMALD_BIN=; BT_RUNTIME_DIR=; HAL_BUNDLE=
+# PIANO_BT_RUNTIME_DIR is the environment form of --bt-runtime-dir (the Bluetooth Path 1 tree to
+# publish under /private/var/piano/bluetooth-path1); an explicit flag still wins.
+GPU_BUNDLE=; THERMALD_BIN=; BT_RUNTIME_DIR=${PIANO_BT_RUNTIME_DIR:-}; HAL_BUNDLE=
 usage() { echo 'sync-runtime.sh [--root DIR] [--apply] [--gpu-bundle PATH] [--fix-apple-dir] [--clean-legacy-gpu-floor] [--fix-wifi-en0] [--thermald-bin PATH] [--bt-runtime-dir PATH] [--hal-bundle PATH]'; }
 while (($#)); do
   case $1 in
@@ -72,13 +74,23 @@ install_tree() {
   if [[ $ROOT == / && "$(uname)" == Darwin ]]; then chown -R "root:$OWNER_GROUP" "$dst"; chflags -R restricted "$dst" 2>/dev/null || true; fi
   printf '%s\t%s\t%s\n' "$STAMP" "$label" "$(find "$dst" -type f -exec "${HASH_CMD[@]}" {} \; | "${HASH_CMD[@]}" | awk '{print $1}')" >> "$RECEIPT"
 }
-install_file "$SCRIPT_DIR/tooling/native/piano-persist/piano-persist.sh" "$(target /usr/local/libexec/piano-persist)" 755 piano-persist
-install_file "$SCRIPT_DIR/tooling/native/piano-persist/org.piano.persist.plist" "$(target /Library/LaunchDaemons/org.piano.persist.plist)" 644 piano-persist-plist
-install_file "$SCRIPT_DIR/tooling/native/piano-policy-agent/piano-policy-agent.sh" "$(target /usr/local/libexec/piano-policy-agent)" 755 piano-policy-agent
-install_file "$SCRIPT_DIR/tooling/native/piano-policy-agent/com.unixnu.piano-policy-agent.plist" "$(target /Library/LaunchDaemons/com.unixnu.piano-policy-agent.plist)" 644 policy-agent-plist
+# Repo-checkout invocation: install the four base files from the tree beside the script.
+# Standalone (/usr/local/bin/piano-sync-runtime on the device) has no repo tree -- skip the
+# repo-relative copies and go straight to the runtime repairs (--fix-wifi-en0 and friends).
+if [[ -f "$SCRIPT_DIR/tooling/native/piano-persist/piano-persist.sh" ]]; then
+  install_file "$SCRIPT_DIR/tooling/native/piano-persist/piano-persist.sh" "$(target /usr/local/libexec/piano-persist)" 755 piano-persist
+  install_file "$SCRIPT_DIR/tooling/native/piano-persist/org.piano.persist.plist" "$(target /Library/LaunchDaemons/org.piano.persist.plist)" 644 piano-persist-plist
+  install_file "$SCRIPT_DIR/tooling/native/piano-policy-agent/piano-policy-agent.sh" "$(target /usr/local/libexec/piano-policy-agent)" 755 piano-policy-agent
+  install_file "$SCRIPT_DIR/tooling/native/piano-policy-agent/com.unixnu.piano-policy-agent.plist" "$(target /Library/LaunchDaemons/com.unixnu.piano-policy-agent.plist)" 644 policy-agent-plist
+fi
 if [[ -n $THERMALD_BIN ]]; then
   install_file "$THERMALD_BIN" "$(target /usr/local/libexec/piano-thermald)" 755 piano-thermald
-  install_file "$SCRIPT_DIR/drivers/PianoThermal/thermald/org.piano.thermald.plist" "$(target /Library/LaunchDaemons/org.piano.thermald.plist)" 644 thermald-plist
+  thermald_plist="$SCRIPT_DIR/drivers/PianoThermal/thermald/org.piano.thermald.plist"
+  if [[ -f $thermald_plist ]]; then
+    install_file "$thermald_plist" "$(target /Library/LaunchDaemons/org.piano.thermald.plist)" 644 thermald-plist
+  elif [[ -f "$(target /Library/LaunchDaemons/org.piano.thermald.plist)" ]]; then
+    echo 'unchanged thermald-plist (already installed; standalone run without the repo tree)'
+  fi
 fi
 if [[ -n $BT_RUNTIME_DIR ]]; then install_tree "$BT_RUNTIME_DIR" "$(target /private/var/piano/bluetooth-path1)" bluetooth-runtime; fi
 if [[ -n $HAL_BUNDLE ]]; then install_tree "$HAL_BUNDLE" "$(target /Library/Audio/Plug-Ins/HAL/PianoMicNS.driver)" PianoMicNS-HAL; fi

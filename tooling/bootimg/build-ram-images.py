@@ -93,10 +93,13 @@ EPOCH = 1262304000  # UniXNU payload timestamps (2010-01-01)
 # ca-free-wakeup: the VM-era Metal plugin's). The droidvm-* names are legacy names the k27 kernel and the OS image read.
 K27_ARGS = ['-v', 'debug=0x14e', 'kt_fixed_zones=120', '-no_slto_panic', 'tlto_us=0',
             '-apfs_shared_datavolume', 'offline-apfs-load=1', 'owner-staged-apps=1',
-            # droidvm-disable-jobs: the jobs without hardware here, but inert natively (its reader was the iPadOS line's kernel
-            # launch policy; k27 has none, and the listed jobs run: docs/boot-time.md). PIANO_FAST_BOOT drops it. The clock
-            # and time zone (droidvm-utc, droidvm-tz below) are the OS image's settime.sh boot job's.
-            'droidvm-disable-jobs=com.apple.watchdogd,com.apple.identityservicesd,com.apple.locationd,com.apple.CommCenter,com.apple.bluetoothd',
+            # droidvm-disable-jobs: the crash-looping or hardware-less jobs (its reader was the iPadOS line's kernel launch
+            # policy; k27 has none, and the listed jobs run: docs/boot-time.md -- kept for the OS image's legacy readers).
+            # com.apple.identityservicesd (iCloud / Apple ID) and com.apple.bluetoothd (Bluetooth + AirDrop) are deliberately
+            # NOT disabled here: even this bring-up line must never silently kill the ecosystem daemons. PIANO_FAST_BOOT
+            # drops the whole key. The clock and time zone (droidvm-utc, droidvm-tz below) are the OS image's settime.sh
+            # boot job's.
+            'droidvm-disable-jobs=com.apple.watchdogd,com.apple.locationd,com.apple.CommCenter',
             # arm64_maxoffset: the 47-bit user map end of k27 0075 (piano-uva47, docs: 128 TiB user VA); a 39-bit kernel (0074 and older, or
             # piano-uva47=0) refuses the value (above its MAX) and keeps its compiled 0x7FFE000000, so the line is safe on both.
             'mac-amfi-launch-permissive=1', 'union-hide-lower=1', 'malloc-ranges-off=1', 'arm64_maxoffset=0x7FFFFE000000',
@@ -271,6 +274,23 @@ def boot_entry_args(ba, base, *, force=False):
         if size > limit:
             raise SystemExit(f'kernel command line is {size} bytes; the builder allows {limit} (DarwinBoot allows 1023)')
     return one, smp, tail
+
+
+def _seed_can_persist(seed, kc):
+    """The image's seed can open the tablet's persistent Data store (docs/data-store.md):
+    the installed one, or the installed seed is unknown and the KC has the store guard.
+    Anything else (another seed's image) runs Data volatile -- the seed-driven line."""
+    try:
+        common = persist_common()
+        info = common.seed_info(seed)
+        installed, _source = common.installed_seed()
+    except Exception:
+        return False
+    if not info:
+        return False
+    if installed is None:
+        return bool(common.kc_has_store_guard(kc))
+    return bool(common.same_seed(info['identity_sha256'], installed))
 
 
 def data_store_args(seed, kc, extra=(), *, exact_mode=None):
@@ -471,7 +491,10 @@ def macos_payload(work, kc, trust, seed, adt, utc, extra_ram=False, profile=None
         profile_module = importlib.util.spec_from_file_location('profile_args', DEVICE / 'tooling/adt/profile_args.py')
         profile_args = importlib.util.module_from_spec(profile_module)
         profile_module.loader.exec_module(profile_args)
-        profile_extra = profile_args.load_profile(profile, os.environ)
+        try:
+            profile_extra = profile_args.load_profile(profile, os.environ)
+        except ValueError as exc:
+            raise SystemExit(f'--profile {profile}: {exc}') from exc
     store = {'data-persist', 'data-store-lba', 'data-store-replace', 'data-store-flatten'} & {x.split('=', 1)[0] for x in extra}
     if store:
         raise SystemExit(f'PIANO_EXTRA_ARGS: {", ".join(sorted(store))}: use managed data-store options, not extra arguments')
@@ -605,6 +628,8 @@ def main():
     p.add_argument('--extra-ram', action='store_true', help='add the shared extra-RAM reservation placeholder to the payload ADT')
     p.add_argument('--profile', type=Path, default=Path(os.environ['PIANO_PROFILE']) if os.environ.get('PIANO_PROFILE') else None,
                    help='public boot profile TOML (also PIANO_PROFILE)')
+    p.add_argument('--legacy-k27-args', action='store_true',
+                   help='use the bring-up K27_ARGS set instead of a profile (diagnostics: -v, debug=, reset timers)')
     p.add_argument('--utc', type=int, default=int(time.time()))
     a = p.parse_args()
     macos_inputs = (a.kc, a.trust, a.seed, a.adt)
@@ -612,6 +637,34 @@ def main():
         p.error('--kc, --trust, --seed and --adt must be supplied together')
     if a.extra_ram and not all(macos_inputs):
         p.error('--extra-ram requires --kc, --trust, --seed and --adt')
+    # The daily-driver default: a bare build (no --profile, no PIANO_PROFILE, no --legacy-k27-args)
+    # gets the public 120 Hz profile -- the line with AWDL / en0 / Bluetooth / iCloud intact. The
+    # seed-driven and test lines keep their exact previous behaviour: the bring-up signals
+    # (PIANO_FAST_BOOT, PIANO_RESET_AFTER, PIANO_EXACT_ARGS), a volatile PIANO_DATA_PERSIST=0, a
+    # PIANO_SOFT_METAL run, and a seed that is not the installed one (Data runs volatile for it)
+    # all stay on the K27_ARGS set, so the first-party builders never change behaviour.
+    if a.profile is None and not a.legacy_k27_args:
+        persist_env = os.environ.get('PIANO_DATA_PERSIST', '').strip()
+        soft_metal = os.environ.get('PIANO_SOFT_METAL', '').strip()
+        if os.environ.get('PIANO_FAST_BOOT', '0') not in ('', '0') or os.environ.get('PIANO_RESET_AFTER') \
+                or os.environ.get('PIANO_EXACT_ARGS'):
+            print('note: bring-up environment (PIANO_FAST_BOOT / PIANO_RESET_AFTER / PIANO_EXACT_ARGS); using the '
+                  'diagnostic K27_ARGS set; --profile configs/profiles/piano-120hz-v2.toml for the daily driver',
+                  file=sys.stderr)
+        elif persist_env == '0':
+            print('note: PIANO_DATA_PERSIST=0 (a volatile RAM test); using the seed-driven K27_ARGS set; '
+                  '--profile configs/profiles/piano-120hz-v2.toml for the daily driver', file=sys.stderr)
+        elif soft_metal and soft_metal != '0':
+            print('note: PIANO_SOFT_METAL (the software Metal translation line); using the seed-driven K27_ARGS set; '
+                  '--profile configs/profiles/piano-120hz-v2.toml for the daily driver', file=sys.stderr)
+        elif a.kc and a.seed and not _seed_can_persist(a.seed, a.kc):
+            print('note: the seed is not the installed one (Data runs volatile for it); using the seed-driven '
+                  'K27_ARGS set; --profile configs/profiles/piano-120hz-v2.toml with PIANO_DATA_STORE_LBA for the '
+                  'daily driver', file=sys.stderr)
+        else:
+            a.profile = DEVICE / 'configs' / 'profiles' / 'piano-120hz-v2.toml'
+            print('note: no --profile; defaulting to the daily-driver profile configs/profiles/piano-120hz-v2.toml '
+                  '(PIANO_DATA_STORE_LBA required; --legacy-k27-args for the diagnostic K27_ARGS set)', file=sys.stderr)
     if sha(MKBOOTIMG) != MKBOOTIMG_SHA256:
         raise SystemExit(f'{MKBOOTIMG} is not the Ubuntu RAM set\'s mkbootimg.py')
     a.out.mkdir(parents=True, exist_ok=True)

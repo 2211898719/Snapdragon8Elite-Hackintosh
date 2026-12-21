@@ -30,7 +30,16 @@ def load_profile(path, environ=None):
         args.append("data-persist=2")
     if any(x.startswith("data-store-lba=") for x in args):
         raise ValueError(f"{path}: data-store-lba must come from the build environment")
-    if any(x.startswith("native-ufs-root-part=macos") for x in args):
+    # The LBA is the persistent Data store's window: required only when the image actually
+    # opens one -- a macos root (the profile's own, not overridden by PIANO_EXTRA_ARGS) with a
+    # persistent data-persist. PIANO_DATA_PERSIST=0 is a volatile RAM test that opens no store,
+    # so it neither demands the LBA nor gets a data-store-lba= token (docs/data-store.md).
+    has_macos_root = any(x.startswith("native-ufs-root-part=macos") for x in args)
+    for token in (environ.get("PIANO_EXTRA_ARGS") or "").split():
+        if token.startswith("native-ufs-root-part="):
+            has_macos_root = token.split("=", 1)[1] == "macos"
+    volatile = (environ.get("PIANO_DATA_PERSIST") or "").strip() == "0"
+    if has_macos_root and not volatile:
         lba = environ.get("PIANO_DATA_STORE_LBA", "").strip()
         if not lba.isdigit() or int(lba) <= 0:
             raise ValueError("PIANO_DATA_STORE_LBA must supply this device and seed’s Data store window start LBA "

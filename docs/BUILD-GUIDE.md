@@ -96,7 +96,13 @@ of `FW bad` boots — see
    and build/stage an independent Data seed via `tooling/userland/make-k273-data-seed-linux.sh`.
    The F1 builder emits a bundle and CDHash. The legacy image entry point still
    builds the translation bundle by default. An F1 integration must explicitly
-   supply and verify its staged Data seed and matching trustcache.
+   supply and verify its staged Data seed and matching trustcache. The Data seed
+   installs the AirDrop / Wi-Fi ecosystem line (`piano-airportd-kick` +
+   `piano-sync-runtime`; the compiled `piano-wifi-controls` /
+   `piano-wifi-supplicant` units deploy when `PIANO_WIFI_CONTROLS_BIN` /
+   `PIANO_WIFI_SUPPLICANT_BIN` name locally built executables, like
+   `PIANO_THERMALD_BIN`), and its first-boot `disabled.plist` deliberately keeps
+   `fairplayd`, `identityservicesd`, `bluetoothd` and `sharingd` enabled.
 7. **KC link** — `tooling/kc/build-kc-k27.sh`, linking strictly in
    `configs/k27-native-kexts.txt` order (`NativeUfs` before `NativeRamBlock`).
 8. **120 Hz RAM image + gates** — pack via `tooling/bootimg/build-ram-images.py`
@@ -111,6 +117,43 @@ python3 tools/repro-check.py --inventory "$RELEASE_INPUT_INVENTORY" --skip-debia
 ```
 
 The structural and privacy checks do not certify the build. Complete the artifact gates and verify the manifest before a device test.
+
+#### AirDrop / iCloud end-to-end chain (the daily-driver line)
+
+```bash
+# 1. per-unit identity (writes config/machine.env, 0600, never committed)
+python3 tools/gen-identity.py
+# 2. the ADT for the 27.3 native line (identity injected: serial / MLB / ROM + the 64 KiB NVV3 bank)
+python3 tooling/adt/make-piano-adt.py out/adt/piano.adt --unique-chip-id "$UNIQUE_CHIP_ID" \
+  --identity configs/k273-adt.toml --machine-env config/machine.env --data --trust
+# 3. the RAM image on the public 120 Hz profile (AWDL / en0 / Bluetooth / iCloud keys intact)
+python3 tooling/bootimg/build-ram-images.py --fd "$FD" --dtb "$DTB" --fd-name A-bundled \
+  --kc "$KC" --trust "$TRUST" --seed "$SEED" --adt out/adt/piano.adt --utc "$(date +%s)" \
+  --profile configs/profiles/piano-120hz-v2.toml --out out/ram
+# 4. all six gates on the packed image (--ram-img doubles as the KC source; Gate 1 checks
+#    AppleKeyStore, Gate 6A the NVV3 bank + the 27.3 required boot properties)
+python3 tools/check-kc-gates.py --ram-img "$RAM_IMAGE" --firmware-dir "$GPU_FW_DIR" \
+  --expect-bundle-cdhash "$BUNDLE_CDHASH" --kc-log "$KC_LOG" --check-git-clean "$PWD"
+```
+
+First-boot acceptance checklist (on the device):
+
+- Wi-Fi lands on `en0` (`piano-wifi-en0=1`, `piano-wifi-en0-name=0`); `piano-airportd-kick`
+  logs the airportd adoption (`logger -t piano-airportd-kick`); AWDL stays on
+  (`piano-wifi-awdl=1`).
+- AirDrop: `sharingd` and `bluetoothd` are never in the seed's `disabled.plist`
+  (`piano-bt=5`); Bluetooth pairs from Settings.
+- iCloud / Apple ID: the identity is injected (serial / MLB / ROM + CRC32-verified
+  `NVV3` bank); sign in from Settings once the identity chain above is in place.
+- Upgrading an older Data volume: run `piano-sync-runtime --apply --fix-wifi-en0`
+  (installed by the seed as `/usr/local/bin/piano-sync-runtime`) so the built-in
+  Wi-Fi keeps `en0` after the remap.
+
+Boundaries, stated honestly: packing, gating and the Data seed run on Linux; the
+userland Mach-O units are cross-built on Debian (`darwin-a830-*`); the trust cache
+CDHash comes from the F1 bundle builder. Identity injection is the prerequisite for
+Apple cloud services — full service parity (iCloud sync, iMessage, FaceTime, App
+Store) is not certified by this document; verify per unit on the device.
 
 ## 5. AI Agent Pitfalls & Quick Checklist
 
