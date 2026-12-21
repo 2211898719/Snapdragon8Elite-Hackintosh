@@ -287,6 +287,22 @@ class TestLinuxPortabilityOfBuildScripts(unittest.TestCase):
         # exactly like build-ram-images.py does during image packing.
         self.assertIn("boot_args.fit(args, \"ram\", reserve=len(\" sheng-smp=1\"))", text)
         self.assertIn('boot_args.with_set(adt, "ram", tail)', text)
+        # GitHub Actions does not expose the `runner` context inside workflow- or job-level
+        # `env:` blocks; referencing `${{ runner.* }}` there fails workflow parsing before any
+        # job starts. Keep UNIXNU_RESEARCH exported from a step via $GITHUB_ENV instead.
+        self.assertIn('UNIXNU_RESEARCH=$RUNNER_TEMP/unixnu-research', text)
+        in_job_env = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if stripped == "env:" and indent <= 4:
+                in_job_env = True
+                continue
+            if in_job_env and stripped and not stripped.startswith("#") and indent <= 4:
+                in_job_env = False
+            if in_job_env:
+                self.assertNotIn("runner.", line,
+                                 f".github/workflows/ci.yml:{lineno} uses runner context inside job-level env:")
 
 
 class TestRunnerPlatformGuards(unittest.TestCase):
