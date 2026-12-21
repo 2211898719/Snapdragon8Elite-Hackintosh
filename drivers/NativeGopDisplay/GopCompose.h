@@ -729,7 +729,7 @@ inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor,
       plan.tryHwCursor = hwCursorOk && !cursor.empty();
     }
     plan.cursorForced = job.flip && !cursor.empty() && !hwCursorOk;
-    if (damageOk && fullJob && !job.frameAll && panel.current && !panel.flipped && !plan.tryFlip) {
+    if (damageOk && fullJob && !job.frameAll && panel.current && !panel.flipped && !plan.tryHwCursor) {
       plan.damage = true;
       plan.frameRect = intersect(job.refresh ? panel.sinceFull : job.frameDamage, whole);
       addRect(plan, plan.frameRect);
