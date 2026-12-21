@@ -2457,6 +2457,78 @@
       "status": "committed"
     },
     {
+      "path": "k27/patches/k273/0008-bsd-vm-code-signing-text-fixups-from-chosen.patch",
+      "old_sha256": null,
+      "new_sha256": "bc09801c371145bb15d9f76d860e07c1368319bb464fc3663bbb11cee9a69fad",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0009-bsd-sandbox-sysctlbyname-vmm-rebind-and-pagesize-read.patch",
+      "old_sha256": null,
+      "new_sha256": "8ab518ecacff15376fbe7b2d8146c35535eccd70f935bc488ec62102da578279",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0010-arm64-oryon-ssbs-isar0-ccidx-inner-shareable-pipt-wc-and-idle-pop.patch",
+      "old_sha256": null,
+      "new_sha256": "79f40c09888341f81948c7dd1e48d4544149d147e1995000fb1883aa702d5f90",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0011-sched-amp-fast-spill-ecore-stickiness-and-ui-critical-tg.patch",
+      "old_sha256": null,
+      "new_sha256": "c03a3bcd40e43e9e9e1a9b162661456cb07aac6c9a2b68f5ed5cc32719b14a84",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0012-arm64-piano-cpuidle-quick-return-wfi-and-residency-gate.patch",
+      "old_sha256": null,
+      "new_sha256": "e807588e389ad6f035442224c15b0a33c3b1aa5a5ce3ebcd7f242173a4910dad",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0013-config-strip-dev-assertions-and-ubsan-codegen-keep-abi.patch",
+      "old_sha256": null,
+      "new_sha256": "0072f44b639a061df2c7ca9ada7418f958270b815c7cecc3e0244062ee4ce720",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0014-arm64-sched-ecore-affinity-ssbs-toggle-and-el0-timebase-fast-trap.patch",
+      "old_sha256": null,
+      "new_sha256": "54fc5aa507aae42236e8f5a2bd8d77a14f63e5c89fa33ebe4170e6dd1fc299af",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273-kc/0001-kc-the-27.3-mac17j-collection-as-the-base.patch",
+      "old_sha256": "e93b43c33e8a8000ed23d2b2aaa6c9840d0527d628a0d0a53288d53d64710378",
+      "new_sha256": "c93568ae0d7765af55422aa68dc6c3df27d7e3dfab1f94d5a3de7e863b8cae0d",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/README.md",
+      "old_sha256": "de0adc977750d51124095e1f4ad038f7ff26bbb7869f58af2e56c9d69fbd7b30",
+      "new_sha256": "fb7252e224b289d6b6fea8c1e63d9ea7e9e7633ceaaabdc6bf563aa4e7c06a78",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
       "path": "tools/check-oss-parity.py",
       "old_sha256": null,
       "new_sha256": "d802eec6bef97d01a85523ad87ac9dd33a49877e2d9c62946108f9d9aa7c6c8d",
