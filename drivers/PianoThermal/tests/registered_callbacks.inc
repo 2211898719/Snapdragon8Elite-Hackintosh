@@ -115,7 +115,8 @@ struct Sm8750Thermal : IOService {
         schedState.domainMask[0] = 1;
         schedState.curKhz[0] = kPerfOpps[0];
         schedState.maxKhz[0] = kPerfOpps[15];
-        schedState.sched[0].rateLimitAbs = schedutil::rateLimitUs(domain);
+        schedState.sched[0].upRateLimitAbs = schedutil::rateLimitUs(domain);
+        schedState.sched[0].downRateLimitAbs = schedutil::rateLimitUs(domain);
         schedState.sched[0].maxLevel = 15;
         tracker.halfLife = 32000;
         tracker.base = mach_absolute_time();

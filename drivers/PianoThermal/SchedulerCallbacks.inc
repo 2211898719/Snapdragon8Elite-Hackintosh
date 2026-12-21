@@ -17,6 +17,8 @@ struct SchedState {
     uint32_t fastSwitchReady = 0;
     uint32_t fastSwitchSuspended = 0;
     uint32_t schedutilEnabled = 1;
+    uint64_t inputBoostDurationAbs = 0;
+    uint32_t inputBoostFloorKhz[2]{schedutil::kInputBoostFloorPerfKhz, schedutil::kInputBoostFloorPrimeKhz};
 } schedState;
 // Admission and counting share one atomic operation so stop cannot see zero
 // between an entrant observing the open gate and acquiring its reference.
@@ -60,12 +62,13 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
         !__atomic_load_n(&schedState.schedutilEnabled, __ATOMIC_ACQUIRE)) return;
     auto &ds = schedState.sched[d];
     const uint64_t absNow = mach_absolute_time();
-    if (!ds.shouldUpdate(absNow)) return;
+    if (!ds.shouldUpdate(absNow, true)) return;
     const uint32_t capIdx = __atomic_load_n(&ds.maxLevel, __ATOMIC_ACQUIRE);
     const uint32_t thermalCapKhz =
         capIdx < schedState.domains[d].count ? schedState.domains[d].levels[capIdx].khz : maxKhz;
     const uint32_t iFloorCap = __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE);
-    const uint32_t reqKhz = tracker.domainDemandKhz(schedState.domainMask[d], timestamp, curKhz, maxKhz, thermalCapKhz, iFloorCap);
+    const uint32_t inFloor = __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED);
+    const uint32_t reqKhz = tracker.domainDemandKhz(schedState.domainMask[d], timestamp, curKhz, maxKhz, thermalCapKhz, iFloorCap, inFloor);
     unsigned target = scmi::slowestAtLeast(schedState.domains[d], reqKhz);
     if (d == 0 && !quantum) {
         const uint32_t mtFloor = __atomic_load_n(&ds.mtFloorLevel, __ATOMIC_ACQUIRE);
@@ -87,7 +90,8 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
         }
     }
     target = ds.clampLevel(target);
-    if (target == curTarget || (quantum && target < curTarget)) return;
+    const bool rising = target > curTarget;
+    if (target == curTarget || (quantum && !rising) || !ds.shouldUpdate(absNow, rising)) return;
     auto commit = [&] {
         if (!(__atomic_load_n(&schedState.callbackState, __ATOMIC_RELAXED) & kOpen) ||
             !__atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) ||
@@ -147,4 +151,37 @@ void unregisterPerfcontrol() {
     cpu_broadcast_xcall_simple(FALSE, [](void *) {}, nullptr);
     while (__atomic_load_n(&schedState.callbackState, __ATOMIC_ACQUIRE) != 0)
         IOSleep(1);
+}
+
+// Immediate sub-millisecond fastchannel ramp on HID events: stamp the input-boost window and
+// push every domain straight to its OPP-13 floor (clamped by the thermal ceiling), RiseOnly so
+// the 500 us up-rate limit still serialises the doorbell writes.
+void boostInputNow() {
+    const uint64_t dur = __atomic_load_n(&schedState.inputBoostDurationAbs, __ATOMIC_ACQUIRE);
+    if (!dur || !__atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&schedState.fastSwitchSuspended, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&schedState.schedutilEnabled, __ATOMIC_ACQUIRE)) return;
+    const uint64_t now = mach_absolute_time();
+    tracker.noteInputBoost(now + dur);
+    for (unsigned d = 0; d < 2; ++d) {
+        const auto &dom = schedState.domains[d];
+        const uint32_t floorKhz = __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED);
+        if (!floorKhz || !dom.count || !schedState.fcSet[d].ready() || !schedState.fcLock[d]) continue;
+        auto &ds = schedState.sched[d];
+        const unsigned target = ds.clampLevel(scmi::slowestAtLeast(dom, floorKhz));
+        if (target <= __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED)) continue;
+        if (!ds.shouldUpdate(now, true)) continue;
+        FcGuard guard(schedState.fcLock[d]);
+        if (!(__atomic_load_n(&schedState.callbackState, __ATOMIC_RELAXED) & kOpen) ||
+            !__atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&schedState.fastSwitchSuspended, __ATOMIC_ACQUIRE) ||
+            !__atomic_load_n(&schedState.schedutilEnabled, __ATOMIC_ACQUIRE) ||
+            !schedState.fcSet[d].ready()) continue;
+        const int applied = ds.commitFast(schedState.fcSet[d], dom, target, mach_absolute_time,
+                                          schedutil::FastRequest::RiseOnly);
+        if (applied >= 0) {
+            __atomic_store_n(&schedState.curKhz[d], dom.levels[applied].khz, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&schedState.levelChanges[d], 1u, __ATOMIC_RELAXED);
+        }
+    }
 }

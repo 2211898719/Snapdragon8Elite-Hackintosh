@@ -228,8 +228,8 @@ void readArgs()
   gArgs.launchMhz[0] = clampU(bootArg("piano-cpufreq-launch0", 2745), 0, 5000);
   gArgs.launchMhz[1] = clampU(bootArg("piano-cpufreq-launch1", 4089), 0, 5000);
   gArgs.launchMs = clampU(bootArg("piano-cpufreq-launch-ms", 1500), 0, 5000);
-  gArgs.inputMhz[0] = clampU(bootArg("piano-cpufreq-input0", 1152), 0, 5000);
-  gArgs.inputMhz[1] = clampU(bootArg("piano-cpufreq-input1", 1958), 0, 5000);
+  gArgs.inputMhz[0] = clampU(bootArg("piano-cpufreq-input0", 3072), 0, 5000);
+  gArgs.inputMhz[1] = clampU(bootArg("piano-cpufreq-input1", 3801), 0, 5000);
   gArgs.inputMs = clampU(bootArg("piano-cpufreq-input-ms", 200), 0, 5000);
   gArgs.gpuLaunchMhz = clampU(bootArg("piano-cpufreq-gpu-launch-mhz", 443), 0, 1100);
   // gpu/fullopp1: Android's launch hint also caps the GPU (max_pwrlevel 2 = 967 MHz for the launch); 0 = no cap (as before)
@@ -640,6 +640,7 @@ PerfDomain gPd[kDomains];
 // the boosts' shared state (written by the launch listener, the input platform function and the thread; section below)
 uint32_t gBoost = 1;
 uint64_t gLaunchNs, gInputNs;
+volatile uint32_t gInputFastAllowed = 1;   // scaleCpu() keeps it in step with boostsAllowed; boostInputNow() honours it
 uint32_t gLaunches, gInputs, gInputBy[5], gLaunchIgnored;
 char gLastApp[40];
 uint64_t gBoostMs[3];               // ms the CPU spent boosted, by perf::BoostKind
@@ -854,6 +855,7 @@ int sysctlBoost(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
   if (status || !req->newptr) return status;
   if (value != 0 && value != 1) return EINVAL;
   __atomic_store_n(&gBoost, uint32_t(value), __ATOMIC_RELEASE);
+  if (value == 0) tracker.clearInputBoost();
   return 0;
 }
 
@@ -863,6 +865,8 @@ void perfInputEvent(uint32_t source)
   const uint64_t before = __atomic_exchange_n(&gInputNs, now, __ATOMIC_ACQ_REL);
   __atomic_fetch_add(&gInputs, 1u, __ATOMIC_RELAXED);
   __atomic_fetch_add(&gInputBy[source < 5 ? source : 0], 1u, __ATOMIC_RELAXED);
+  if (__atomic_load_n(&gBoost, __ATOMIC_ACQUIRE) && __atomic_load_n(&gInputFastAllowed, __ATOMIC_ACQUIRE))
+    boostInputNow();
   if ((!before || now - before > uint64_t(gArgs.inputMs) * 1000000ull) && gKick) gKick();
 }
 
@@ -1483,7 +1487,7 @@ void PianoThermal::stop(IOService *provider)
     if (boot_[d] >= 0 && domainOk_[d] && domain_[d].canSet) {
       if (schedState.fcSet[d].ready()) {
         auto &ds = schedState.sched[d];
-        if (ds.lastUpdate) clock_delay_until(ds.lastUpdate + ds.rateLimitAbs);
+        if (ds.lastUpdate) clock_delay_until(ds.lastUpdate + ds.upRateLimitAbs);
         if (scmi::fastLevelSet(schedState.fcSet[d], domain_[d], unsigned(boot_[d])))
           __atomic_store_n(&ds.lastUpdate, mach_absolute_time(), __ATOMIC_RELEASE);
       } else if (!channel_.lastError) {
@@ -1961,6 +1965,9 @@ void PianoThermal::cpuStart()
   }
   note("cpufreq: SCMI performance protocol %u.%u, %u domains", protocol_.version >> 16, protocol_.version & 0xffff, protocol_.domains);
   const CpuMode mode = CpuMode(gArgs.cpufreq);
+  uint64_t inDurAbs = 0;
+  if (gArgs.boosts && gArgs.inputMs) nanoseconds_to_absolutetime(uint64_t(gArgs.inputMs) * NSEC_PER_MSEC, &inDurAbs);
+  __atomic_store_n(&schedState.inputBoostDurationAbs, inDurAbs, __ATOMIC_RELEASE);
   for (unsigned d = 0; d < kDomains && d < protocol_.domains; ++d) {
     scmi::Domain &dom = domain_[d];
     r = scmi::describeDomain(channel_, protocol_.version, d, dom);
@@ -2056,7 +2063,14 @@ void PianoThermal::cpuStart()
     __atomic_store_n(&schedState.sched[d].maxLevel, uint32_t(dom.count - 1), __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[d].minLevel, 0u, __ATOMIC_RELEASE);
     const uint32_t rlUs = schedutil::rateLimitUs(dom, schedState.fcSet[d].rateLimitUs);
-    nanoseconds_to_absolutetime(uint64_t(rlUs) * 1000ULL, &schedState.sched[d].rateLimitAbs);
+    const uint32_t upRlUs = schedutil::upRateLimitUs(dom, schedState.fcSet[d].rateLimitUs);
+    const uint32_t downRlUs = schedutil::downRateLimitUs(dom, schedState.fcSet[d].rateLimitUs);
+    nanoseconds_to_absolutetime(uint64_t(upRlUs) * 1000ULL, &schedState.sched[d].upRateLimitAbs);
+    nanoseconds_to_absolutetime(uint64_t(downRlUs) * 1000ULL, &schedState.sched[d].downRateLimitAbs);
+    // 3801 MHz on the Prime cluster resolves to exact OPP 13 (3801600 kHz); 3802 would overshoot.
+    const uint32_t rawInKhz = (d == 1 && gArgs.inputMhz[1] == 3801) ? schedutil::kInputBoostFloorPrimeKhz
+                                                                    : gArgs.inputMhz[d] * 1000u;
+    __atomic_store_n(&schedState.inputBoostFloorKhz[d], rawInKhz, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[d].interactiveFloorKhz, 0u, __ATOMIC_RELEASE);
     if (d == 1) {
       nanoseconds_to_absolutetime(20ULL * NSEC_PER_MSEC, &schedState.sched[d].downHoldAbs);
@@ -2092,6 +2106,10 @@ void PianoThermal::cpuStart()
       setProperty(prop, fcGet_[d].ready());
       snprintf(prop, sizeof prop, "cpu%u-rate-limit-us", d);
       setProperty(prop, rlUs, 32);
+      snprintf(prop, sizeof prop, "cpu%u-up-rate-limit-us", d);
+      setProperty(prop, upRlUs, 32);
+      snprintf(prop, sizeof prop, "cpu%u-down-rate-limit-us", d);
+      setProperty(prop, downRlUs, 32);
     }
     if (mode >= CpuMode::fixed) {
       if (!dom.canSet) note("cpufreq: domain %u: the firmware does not allow LEVEL_SET; reporting only", d);
@@ -2492,6 +2510,8 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
   const uint64_t launchNs = __atomic_load_n(&gLaunchNs, __ATOMIC_ACQUIRE), inputNs = __atomic_load_n(&gInputNs, __ATOMIC_ACQUIRE);
   const bool boostsAllowed = perfMode && __atomic_load_n(&gBoost, __ATOMIC_ACQUIRE) && power == PowerSource::external &&
       skin_.valid && skin_.milliC < boostLimitMilli;
+  __atomic_store_n(&gInputFastAllowed, boostsAllowed ? 1u : 0u, __ATOMIC_RELEASE);
+  if (!boostsAllowed) tracker.clearInputBoost();
   const perf::BoostKind bk = boostsAllowed ? perf::boostAt(now, launchNs, gArgs.launchMs, inputNs, gArgs.inputMs) : perf::BoostKind::none;
   androidActive_ = selection.enabled;
   for (unsigned d = 0; d < kDomains; ++d) {
@@ -2730,7 +2750,8 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
           : (pinSweepMhz ? domain_[d].levels[effCeiling].khz
                          : tracker.domainDemandKhz(schedState.domainMask[d], absNow, curKhz, schedState.maxKhz[d],
                                                    domain_[d].levels[effCeiling].khz,
-                                                   __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE)));
+                                                   __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE),
+                                                   __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED)));
       // r8: context-switch PELT alone left NCC1 at 1017.6 MHz with a core 100 % busy; the measured busy share is a floor
       if (!critStop && !pinSweepMhz && loadTick && busy[d] >= 0) {
         const uint32_t bk = schedutil::busyFloorKhz(domain_[d], set_[d], busy[d]);

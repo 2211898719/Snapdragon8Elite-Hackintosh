@@ -447,7 +447,7 @@ void testUninterruptedQuantumRise()
     schedutil::Tracker tracker;
     tracker.halfLife = 32000;
     schedutil::SchedutilDomain policy;
-    policy.rateLimitAbs = schedutil::rateLimitUs(domain);
+    policy.upRateLimitAbs = schedutil::rateLimitUs(domain);
     policy.maxLevel = domain.count - 1;
     uint32_t reg = domain.levels[0].key;
     scmi::FastChannel channel{&reg};
@@ -473,13 +473,13 @@ void testUninterruptedQuantumRise()
     CHECK(requested == 1u);
     CHECK(rise(requested) == 1 && reg == domain.levels[1].key);
     CHECK(tracker.coreInteractiveFloorKhz(0, quantum) == 0u);
-    now += policy.rateLimitAbs - 1;
+    now += policy.upRateLimitAbs - 1;
     CHECK(rise(2) < 0);
 
     // The preceding candidate is stale by the time this writer owns the shared domain.
     ++now;
     CHECK(policy.commitFast(channel, domain, 3, clock) == 3);
-    now += policy.rateLimitAbs;
+    now += policy.upRateLimitAbs;
     CHECK(rise(requested) < 0);
     policy.maxLevel = 2;
     CHECK(rise(4) < 0);
@@ -490,7 +490,8 @@ void testDelayedSecondDomainWrite()
     const auto dom = makeDomain(kPrimeOpps);
     schedutil::SchedutilDomain policy[2]{};
     for (auto &ds : policy) {
-        ds.rateLimitAbs = 100;
+        ds.upRateLimitAbs = 100;
+        ds.downRateLimitAbs = 100;
         ds.maxLevel = dom.count - 1;
     }
     uint32_t reg[2]{};
@@ -600,6 +601,63 @@ int main()
     testDelayedSecondDomainWrite();
     testIdleReleaseAndPeriodicDaemonWakeDropsToMinOpp();
 
+    // Asymmetric schedutil rate limits: a rise waits on the up limit, the fall on the wider down
+    // limit, and FastRequest::Clamp bypasses both (thermal/cap drops land immediately).
+    {
+        const auto domain = makeDomain(kPerfOpps);
+        schedutil::SchedutilDomain sd{};
+        sd.upRateLimitAbs = 100;
+        sd.downRateLimitAbs = 5000;
+        sd.maxLevel = domain.count - 1;
+        uint32_t reg = domain.levels[0].key;
+        scmi::FastChannel ch{&reg};
+        uint64_t now = 1000;
+        const auto clk = [&] { return now; };
+        CHECK(sd.commitFast(ch, domain, 10, clk) == 10);
+        now += 4999;
+        CHECK(sd.commitFast(ch, domain, 4, clk) < 0 && reg == domain.levels[10].key);
+        now += 1;
+        CHECK(sd.commitFast(ch, domain, 4, clk) == 4);
+        now += 99;
+        CHECK(sd.commitFast(ch, domain, 9, clk) < 0);
+        sd.maxLevel = 8;
+        CHECK(sd.commitFast(ch, domain, 9, clk, schedutil::FastRequest::Clamp) == 8);
+    }
+
+    // The immediate fastchannel input boost: OPP 13 (3072 MHz Perf / 3801.6 MHz Prime) through the
+    // registered-callback rig, with the thermal maxLevel clamp winning over the input floor.
+    {
+        registered_callbacks::TestDomain hw;
+        auto &ds0 = registered_callbacks::schedState.sched[0];
+        auto &dom0 = registered_callbacks::schedState.domains[0];
+        registered_callbacks::schedState.inputBoostDurationAbs = 200000;
+        registered_callbacks::clockNow = 1000;
+        registered_callbacks::boostInputNow();
+        CHECK(hw.mmio == dom0.levels[13].key && registered_callbacks::schedState.curKhz[0] == 3072000u);
+        CHECK(registered_callbacks::schedState.levelChanges[0] == 1);
+        CHECK(registered_callbacks::tracker.inputBoostActive(1000));
+        // Domain 1 (Prime): the rig prepares domain 0 only, so set the second channel up like the driver does.
+        registered_callbacks::schedState.domains[1] = makeDomain(kPrimeOpps);
+        registered_callbacks::schedState.sched[1].maxLevel = 15;
+        registered_callbacks::IOSimpleLock lock1;
+        uint32_t mmio1 = 0;
+        registered_callbacks::schedState.fcLock[1] = &lock1;
+        registered_callbacks::schedState.fcSet[1].chan = &mmio1;
+        registered_callbacks::clockNow = 2000;
+        registered_callbacks::boostInputNow();
+        CHECK(mmio1 == registered_callbacks::schedState.domains[1].levels[13].key &&
+              registered_callbacks::schedState.curKhz[1] == 3801600u);
+        CHECK(registered_callbacks::schedState.levelChanges[1] == 1);
+        // The thermal ceiling wins over the input floor.
+        ds0.maxLevel = 10;
+        ds0.nextLevel = 0;
+        ds0.lastUpdate = 0;
+        hw.mmio = dom0.levels[0].key;
+        registered_callbacks::clockNow = 3000;
+        registered_callbacks::boostInputNow();
+        CHECK(hw.mmio == dom0.levels[10].key && registered_callbacks::schedState.curKhz[0] == 2400000u);
+    }
+
     // Verify boostFloor minLevel support & strict subordination to thermal/policy maxLevel
     {
         schedutil::SchedutilDomain sd{};
@@ -617,7 +675,8 @@ int main()
     {
         const auto domain = makeDomain(kPerfOpps);
         schedutil::SchedutilDomain sd{};
-        sd.rateLimitAbs = 10;
+        sd.upRateLimitAbs = 10;
+        sd.downRateLimitAbs = 10;
         sd.maxLevel = domain.count - 1;
         sd.downHoldAbs = 20000;
         sd.highFloorLevel = domain.count - 2;  // e.g. 4089 / 4320 MHz band
@@ -652,7 +711,8 @@ int main()
         auto &ds = registered_callbacks::schedState.sched[0];
         auto &tr = registered_callbacks::tracker;
         registered_callbacks::schedState.domainMask[0] = 0x3FULL;
-        ds.rateLimitAbs = 100;
+        ds.upRateLimitAbs = 100;
+        ds.downRateLimitAbs = 100;
         ds.maxLevel = 15;
         ds.downHoldAbs = 16000;
         ds.highFloorLevel = 14;   // 3321 MHz
