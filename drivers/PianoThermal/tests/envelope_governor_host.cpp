@@ -780,20 +780,22 @@ int main()
         CHECK(tr.domainActiveCount(0x3FULL) == 0u);
         CHECK(ds.nextLevel == 0u && hw.mmio == domain.levels[0].key);
 
-        // Wave 4 K-P0-2: fiEst decays across >= 1 PELT half-life sleep, and BACKGROUND/UTILITY threads do not trigger burst/max OPP.
+        // Foreground threads retain Linux UTIL_EST (fiEst) across sleep for <= 1.5 ms post-idle burst response
+        // while fiUtil decays; BACKGROUND/UTILITY threads decay fiEst across sleep and never trigger burst/max OPP.
         schedutil::ThreadLoad sleptLoad{registered_callbacks::clockNow, schedutil::kUtilOne, schedutil::kUtilOne, schedutil::kUtilOne, 0};
         registered_callbacks::perfcontrol_thread_data fgSlept{registered_callbacks::PERFCONTROL_CLASS_NONUI, &sleptLoad};
         registered_callbacks::clockNow += tr.halfLife * 4;
         registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &idle, &fgSlept, nullptr, nullptr);
-        CHECK(sleptLoad.fiEst < schedutil::kUtilOne / 4);
+        CHECK(sleptLoad.fiUtil < schedutil::kUtilOne / 8 && sleptLoad.fiEst == schedutil::kUtilOne);
         registered_callbacks::clockNow += 600;
         registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &fgSlept, &idle, nullptr, nullptr);
 
         schedutil::ThreadLoad bgLoad{registered_callbacks::clockNow, schedutil::kUtilOne, schedutil::kUtilOne, schedutil::kUtilOne, 0};
         registered_callbacks::perfcontrol_thread_data bgThread{registered_callbacks::PERFCONTROL_CLASS_BACKGROUND, &bgLoad};
-        registered_callbacks::clockNow += 600;
+        registered_callbacks::clockNow += tr.halfLife * 4;
         registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &idle, &bgThread, nullptr, nullptr);
         CHECK((bgLoad.flags & schedutil::kThreadFlagBackground) != 0u);
+        CHECK(bgLoad.fiEst < schedutil::kUtilOne / 4);
         CHECK(tr.coreInteractiveFloorKhz(0, registered_callbacks::clockNow) == 0u);
         CHECK(ds.nextLevel < 15u);
     }

@@ -238,7 +238,7 @@ class Tracker {
         const uint64_t f = remains(sleepDelta, halfLife);
         on->util = fade(on->util, f);
         on->fiUtil = fade(on->fiUtil, f);
-        if (halfLife && sleepDelta >= halfLife && on->fiEst) {
+        if (onBg && halfLife && sleepDelta >= halfLife && on->fiEst) {
           on->fiEst = fade(on->fiEst, f);
         }
       }
