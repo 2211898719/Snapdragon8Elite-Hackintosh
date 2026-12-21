@@ -655,7 +655,7 @@ struct DeviceInner {
     batch_pools: Arc<FastMutex<BatchPools>>,
     /// Cached immutable heap metadata mirrored from `NmV2Device::heap_meta_mirror` (same `Arc`),
     /// cleared wholesale on an address-space generation change.
-    heap_meta_mirror: Arc<std::sync::RwLock<metal_plan::FxHashMap<u64, HeapMetaSnapshot>>,
+    heap_meta_mirror: Arc<std::sync::RwLock<metal_plan::FxHashMap<u64, HeapMetaSnapshot>>>,
     /// Shared highest retired fence atomic (same `Arc` as `NmV2Device::retired_fence`) updated on
     /// every `retire_completed_fences_up_to` so `nm_v2_wait_fence` hits its 0-lock fast path.
     retired_fence: Arc<AtomicU64>,
@@ -2966,7 +2966,7 @@ pub extern "C" fn nm_v2_resource_alloc_in_heap(
                 let sub_cpu_ptr: *mut c_void = if snap.cpu_ptr != 0
                     && (byte_offset as usize).saturating_add(size_bytes as usize) <= snap.cpu_size
                 {
-                    (snap.cpu_ptr as *mut u8).add(byte_offset as usize) as *mut c_void
+                    unsafe { (snap.cpu_ptr as *mut u8).add(byte_offset as usize) as *mut c_void }
                 } else {
                     core::ptr::null_mut()
                 };

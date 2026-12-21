@@ -51,7 +51,8 @@ pub fn take_last_reject_detail() -> Option<String> {
 
 use native_metal_schema::{
     batch_flags, begin_pass_flags, command_flags, serialize_command_batch,
-    serialize_command_batch_inprocess_into, stage_mask, BackendKind, CommandOpcode, EmitStatus,
+    serialize_command_batch_inprocess_into, stage_mask, BackendKind, CommandOpcode, CullMode,
+    EmitStatus,
     ImageLayout, IndexType, LoadAction, NmBufferTextureCopyPayload, NmCommandRecord,
     NmFenceDependency, NmFenceToken, NmFsPrefetchPayload, NmMipmapGenPayload, NmRelocEntry,
     NmRenderPassAttachmentDesc, NmRenderPassBeginPayload, NmRenderPipelineExt2Payload,
