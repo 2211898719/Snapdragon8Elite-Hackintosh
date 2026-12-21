@@ -45,8 +45,15 @@ struct FcGuard {
 // The scheduler keeps 64 bytes per thread for the controller (osfmk/arm/thread.h perfcontrol_state).
 static_assert(sizeof(schedutil::ThreadLoad) <= 64, "perfcontrol state");
 schedutil::ThreadLoad *threadLoad(struct perfcontrol_thread_data *thread) {
-    return thread && thread->perfctl_class != PERFCONTROL_CLASS_IDLE ?
-        static_cast<schedutil::ThreadLoad *>(thread->perfctl_state) : nullptr;
+    if (!thread || thread->perfctl_class == PERFCONTROL_CLASS_IDLE || !thread->perfctl_state) return nullptr;
+    auto *slot = static_cast<schedutil::ThreadLoad *>(thread->perfctl_state);
+    if (thread->perfctl_class == PERFCONTROL_CLASS_UTILITY ||
+        thread->perfctl_class == PERFCONTROL_CLASS_BACKGROUND) {
+        slot->flags |= schedutil::kThreadFlagBackground;
+    } else {
+        slot->flags &= ~schedutil::kThreadFlagBackground;
+    }
+    return slot;
 }
 void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
                      schedutil::ThreadLoad *off, schedutil::ThreadLoad *on) {
@@ -63,17 +70,21 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     auto &ds = schedState.sched[d];
     const uint64_t absNow = mach_absolute_time();
     if (!ds.shouldUpdate(absNow, true)) return;
+    const unsigned activeCores = !quantum ? tracker.domainActiveCount(schedState.domainMask[d]) : 1u;
+    const bool domainIdle = !quantum && on == nullptr && activeCores == 0u;
     const uint32_t capIdx = __atomic_load_n(&ds.maxLevel, __ATOMIC_ACQUIRE);
     const uint32_t thermalCapKhz =
         capIdx < schedState.domains[d].count ? schedState.domains[d].levels[capIdx].khz : maxKhz;
     const uint32_t iFloorCap = __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE);
     const uint32_t inFloor = __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED);
-    const uint32_t reqKhz = tracker.domainDemandKhz(schedState.domainMask[d], timestamp, curKhz, maxKhz, thermalCapKhz, iFloorCap, inFloor);
-    unsigned target = scmi::slowestAtLeast(schedState.domains[d], reqKhz);
+    const uint32_t reqKhz = domainIdle
+        ? 0u
+        : tracker.domainDemandKhz(schedState.domainMask[d], timestamp, curKhz, maxKhz, thermalCapKhz, iFloorCap, inFloor);
+    unsigned target = reqKhz ? scmi::slowestAtLeast(schedState.domains[d], reqKhz) : 0u;
     if (d == 0 && !quantum) {
         const uint32_t mtFloor = __atomic_load_n(&ds.mtFloorLevel, __ATOMIC_ACQUIRE);
         if (mtFloor && __atomic_load_n(&ds.mtFloorThermalOk, __ATOMIC_ACQUIRE) &&
-            tracker.domainActiveCount(schedState.domainMask[0]) >= 3u && target < mtFloor) {
+            activeCores >= 3u && target < mtFloor) {
             target = mtFloor;
         }
     }
@@ -81,7 +92,11 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     if (!quantum) {
         const uint32_t idleNow = tracker.idleCount(cpu);
         if (target < curTarget) {
-            if (ds.shouldHoldDown(curTarget, absNow) || ds.holdFreq(cpu, idleNow)) target = curTarget;
+            if (domainIdle) {
+                __atomic_store_n(&ds.savedIdle[cpu], idleNow, __ATOMIC_RELAXED);
+            } else if (ds.shouldHoldDown(curTarget, absNow) || ds.holdFreq(cpu, idleNow)) {
+                target = curTarget;
+            }
         } else {
             __atomic_store_n(&ds.savedIdle[cpu], idleNow, __ATOMIC_RELAXED);
             const uint32_t hFloor = __atomic_load_n(&ds.highFloorLevel, __ATOMIC_ACQUIRE);
@@ -91,14 +106,15 @@ void updateFrequency(perfcontrol_event event, uint32_t cpu, uint64_t timestamp,
     }
     target = ds.clampLevel(target);
     const bool rising = target > curTarget;
-    if (target == curTarget || (quantum && !rising) || !ds.shouldUpdate(absNow, rising)) return;
+    if (target == curTarget || (quantum && !rising) || !ds.shouldUpdate(absNow, rising || domainIdle)) return;
     auto commit = [&] {
         if (!(__atomic_load_n(&schedState.callbackState, __ATOMIC_RELAXED) & kOpen) ||
             !__atomic_load_n(&schedState.fastSwitchReady, __ATOMIC_ACQUIRE) ||
             __atomic_load_n(&schedState.fastSwitchSuspended, __ATOMIC_ACQUIRE) ||
             !__atomic_load_n(&schedState.schedutilEnabled, __ATOMIC_ACQUIRE) ||
             !schedState.fcSet[d].ready()) return;
-        const auto request = quantum ? schedutil::FastRequest::RiseOnly : schedutil::FastRequest::Demand;
+        const auto request = quantum ? schedutil::FastRequest::RiseOnly
+                           : (domainIdle ? schedutil::FastRequest::IdleDrop : schedutil::FastRequest::Demand);
         const int appliedTarget = ds.commitFast(schedState.fcSet[d], schedState.domains[d], target,
                                                 mach_absolute_time, request);
         if (appliedTarget >= 0) {

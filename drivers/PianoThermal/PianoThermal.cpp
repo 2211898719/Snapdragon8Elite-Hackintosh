@@ -126,8 +126,8 @@ constexpr uint32_t kA830Valid = 1u << 0, kA830Limiting = 1u << 1, kA830Emergency
 constexpr int kRbHalt = 0x08;                                                                   // bsd/sys/reboot.h RB_HALT
 
 struct Args {
-  uint32_t level, cpufreq, shutdown, pollMs, logS, clock, srot, warmC, marginC, delay, sleepMask, boostS, boostCap, boostStepC,
-      boostEndC;
+  uint32_t level, cpufreq, shutdown, pollMs, logS, clock, srot, warmC, warmHoldMs, marginC, delay, sleepMask, boostS, boostCap,
+      boostStepC, boostEndC;
   uint32_t cap[2], bat[2], ac[2], minMhz[2], hispeed[2], tickMs, fastMs, warmMs, warmPollC, fastMhz, fastTempC, clockMs, gpuMhz,
       gpuSoftMhz, hotC, releaseC, cutC;
   bool capGiven[2];
@@ -181,6 +181,7 @@ void readArgs()
   gArgs.clock = bootArg("piano-thermal-clock", 1);
   gArgs.srot = bootArg("piano-thermal-srot", 1);
   gArgs.warmC = clampU(bootArg("piano-thermal-warm", 85), 50, 104);
+  gArgs.warmHoldMs = clampU(bootArg("piano-thermal-warm-hold-ms", 500), 0, 10000);
   gArgs.marginC = clampU(bootArg("piano-thermal-margin", 10), 5, 30);
   gArgs.delay = clampU(bootArg("piano-thermal-delay", 0), 0, 600);
   gArgs.sleepMask = bootArg("piano-thermal-sleep-mask", 0);   // a system sleep also masks the threshold interrupts (the hooks)
@@ -1183,6 +1184,7 @@ class PianoThermal : public IOService {
   int hottestCpuDeciC_[kDomains] = {-2049, -2049};
   unsigned xoStage_ = 0;
   uint32_t envGpuKhz_ = 0, policyGpuKhz_ = 0, appliedGpuKhz_ = 0;
+  uint64_t warmStateLogNs_ = 0;
   int32_t publishedThermalState_ = -1;
   uint32_t publishedWarningLevel_ = 9999u, publishedSpeedLimitPct_ = 9999u;
   const OSSymbol *symThermalWarning_ = nullptr, *symCpuPowerLimits_ = nullptr;
@@ -1408,6 +1410,7 @@ bool PianoThermal::start(IOService *provider)
        gArgs.cpufreq ? "; piano-cpufreq: SCMI messages to the CPUCP (shared memory + doorbell)" : "");
   PolicyConfig pc;
   pc.warmDeci = int32_t(gArgs.warmC) * 10;
+  pc.warmHoldMs = gArgs.warmHoldMs;
   pc.criticalMarginDeci = int32_t(gArgs.marginC) * 10;
   policy_ = Policy(pc);
   setProperty("piano-thermal", gArgs.level, 32);
@@ -1675,9 +1678,15 @@ void PianoThermal::protect(const PolicyEvent &e)
                              policy_.config().unknownMs / 1000);
     else note("[%us] readings are back", upS());
   }
-  if (e.before != e.after)
-    note("[%us] state %s -> %s: %s s%u %s %s C", upS(), stateName(e.before), stateName(e.after), kMap[e.controller].name, e.sensor,
-         sn.name, Deci(e.deci).s);
+  if (e.before != e.after) {
+    const uint64_t logNow = nowNs();
+    const bool warmOnly = e.before <= State::warm && e.after <= State::warm;
+    if (!warmOnly || !warmStateLogNs_ || logNow - warmStateLogNs_ >= 5000000000ull) {
+      if (warmOnly) warmStateLogNs_ = logNow;
+      note("[%us] state %s -> %s: %s s%u %s %s C", upS(), stateName(e.before), stateName(e.after), kMap[e.controller].name, e.sensor,
+           sn.name, Deci(e.deci).s);
+    }
+  }
   if (gArgs.level < 2) return;
   if (e.gpuParkRequired()) {
     policyGpuKhz_ = gArgs.gpuMhz * 1000u;
@@ -2073,7 +2082,7 @@ void PianoThermal::cpuStart()
     __atomic_store_n(&schedState.inputBoostFloorKhz[d], rawInKhz, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[d].interactiveFloorKhz, 0u, __ATOMIC_RELEASE);
     if (d == 1) {
-      nanoseconds_to_absolutetime(20ULL * NSEC_PER_MSEC, &schedState.sched[d].downHoldAbs);
+      __atomic_store_n(&schedState.sched[d].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].highFloorLevel, dom.sustained, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].mtFloorLevel, 0u, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].mtFloorThermalOk, 0u, __ATOMIC_RELEASE);
@@ -2477,20 +2486,25 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
   __atomic_store_n(&schedState.sched[0].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
   __atomic_store_n(&schedState.sched[1].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
   if (highNow) {
-    uint64_t c0Hold = 0;
+    uint64_t c0Hold = 0, c1Hold = 0;
     const uint32_t holdMs = __atomic_load_n(&gC0DownHoldMs, __ATOMIC_ACQUIRE);
     nanoseconds_to_absolutetime(uint64_t(holdMs) * NSEC_PER_MSEC, &c0Hold);
+    nanoseconds_to_absolutetime(20ULL * NSEC_PER_MSEC, &c1Hold);
     const uint32_t floorMhz = __atomic_load_n(&gC0HighFloorMhz, __ATOMIC_ACQUIRE);
     const uint32_t floorLvl = (floorMhz > 0 && domain_[0].count > 0) ? scmi::slowestAtLeast(domain_[0], floorMhz * 1000u) : 0u;
     __atomic_store_n(&schedState.sched[0].downHoldAbs, c0Hold, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].highFloorLevel, floorLvl, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].mtFloorLevel, floorLvl, __ATOMIC_RELEASE);
     if (!c0Hold || !floorLvl) __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].downHoldAbs, c1Hold, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].highFloorLevel, domain_[1].sustained, __ATOMIC_RELEASE);
   } else {
     __atomic_store_n(&schedState.sched[0].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].highFloorLevel, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].mtFloorLevel, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
   }
   const perf::SceneTable sceneNow = perf::sceneTable(perf::sceneFor(fullNow && highNow));
   const int32_t boostLimitMilli = fullNow ? sceneNow.boostLimitMilli : int32_t(gArgs.skinLimitC) * 1000;
@@ -2764,10 +2778,13 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
         const unsigned current = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
         unsigned desired = critStop ? 0u : (pinSweepMhz ? effCeiling : scmi::slowestAtLeast(domain_[d], reqKhz));
         desired = ds.clampLevel(desired);
-        auto req = schedutil::FastRequest::Demand;
+        const bool domainIdle = !critStop && !pinSweepMhz &&
+                                tracker.domainActiveCount(schedState.domainMask[d]) == 0u &&
+                                (!loadTick || busy[d] <= 0);
+        auto req = domainIdle ? schedutil::FastRequest::IdleDrop : schedutil::FastRequest::Demand;
         if (critStop || current > effCeiling || current < effFloor)
           req = schedutil::FastRequest::Clamp;
-        else if (desired < current && ds.shouldHoldDown(current, absNow))
+        else if (!domainIdle && desired < current && ds.shouldHoldDown(current, absNow))
           desired = current;
         const int committed = ds.commitFast(schedState.fcSet[d], domain_[d], desired, mach_absolute_time, req);
         if (committed >= 0) {
@@ -3035,6 +3052,7 @@ void PianoThermal::run()
     if (woke) {   // back from a system sleep: the power source read again at the next CPU tick, the zones now
       powerAtNs_ = 0;
       androidInputsAt_ = 0;
+      policy_.resetWarmStreak();
       policy_.resetCriticalStreak();
       policy_.resetGpuTracker();
       note("[%us] wake %u: polling again", upS(), sleep_.wakes());

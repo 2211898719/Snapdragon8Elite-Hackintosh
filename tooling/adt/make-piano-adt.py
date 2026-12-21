@@ -317,6 +317,41 @@ def apply_identity(config, serial=None, mlb=None, rom=None, soc=None):
         config['adt']['product'].setdefault('string', {})['product-soc-name'] = soc
 
 
+CPU_FREQ_E_HZ = 3532800000
+CPU_FREQ_P_HZ = 4320000000
+
+
+def inject_cpu_clock_frequencies(tree):
+    """Inject u64 little-endian clock-frequency on /cpus/cpu0..cpu7 (3.5328 GHz for E cluster cpu0..5,
+    4.32 GHz for P cluster cpu6..7) so XNU populates gPEClockFrequencyInfo and hw.cpufrequency*."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import boot_args
+    root = boot_args.load(tree)
+    for top in root[1]:
+        tname = next((p[2].rstrip(b'\0') for p in top[0] if p[0] == 'name'), b'')
+        if tname != b'cpus':
+            continue
+        for cpu in top[1]:
+            cname = next((p[2].rstrip(b'\0').decode('ascii', 'replace') for p in cpu[0] if p[0] == 'name'), '')
+            if not cname.startswith('cpu'):
+                continue
+            ctype = next((p[2].rstrip(b'\0') for p in cpu[0] if p[0] == 'cluster-type'), b'')
+            if ctype == b'P' or cname in ('cpu6', 'cpu7'):
+                hz = CPU_FREQ_P_HZ
+            else:
+                hz = CPU_FREQ_E_HZ
+            val = struct.pack('<Q', hz)
+            updated = False
+            for prop in cpu[0]:
+                if prop[0] == 'clock-frequency':
+                    prop[1], prop[2] = len(val), val
+                    updated = True
+                    break
+            if not updated:
+                cpu[0].append(['clock-frequency', len(val), val, None])
+    return boot_args.serialize(root)
+
+
 def inject_nvram(tree, mlb=None, rom=None):
     """Swap /chosen to the 64 KiB 'NVV3' proxy carrying this machine's MLB/ROM, paired with
     /chosen/nvram-raw = <u32 0> (without it IONVRAMV3Handler creation fails and XNU panics; see
@@ -441,6 +476,7 @@ def main():
                                               ('transport-speed', struct.pack('<I', 3200000))]))
     with arm_io_children(devicetree, extra):
         tree = generate(dtb, config, unique_chip_id=a.unique_chip_id, data=a.data, trust=a.trust, addon=a.addon)
+    tree = inject_cpu_clock_frequencies(tree)
     if mlb is not None or rom is not None:
         tree = inject_nvram(tree, mlb=mlb, rom=rom)
     if a.extra_ram:

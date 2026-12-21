@@ -484,3 +484,24 @@ monorepo 公开 main 基线上的交付同步进 `inventory.json` 的 `oss_audit
 Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 2026-12-20(k273 补丁系列与 OSS parity 门禁回迁):`patches/k27` 0080/0081、`patches/k273` 0002–0007、`tools/check-oss-parity.py` 与 `tools/tests/test_oss_parity.py` 共 10 个新增公开文件已录入 `oss_audit_source_changes`(旧 SHA-256 为 null,即新增);`AGENTS.md`、`tools/check-kc-gates.py`、`tools/tests/test_kc_gates.py` 三条既有跟踪条目已同步为当前内容哈希。`python3 -B tools/repro-check.py --public` 退出 0。
+
+### 2026-12-22 XNU `k273` Series (`0008`–`0014`) & `k273-kc/0001` Reproducible Sync
+- `k27/patches/k273/0008-bsd-vm-code-signing-text-fixups-from-chosen.patch`: `null` -> `bc09801c371145bb15d9f76d860e07c1368319bb464fc3663bbb11cee9a69fad` (Class A, `committed`)
+- `k27/patches/k273/0009-bsd-sandbox-sysctlbyname-vmm-rebind-and-pagesize-read.patch`: `null` -> `8ab518ecacff15376fbe7b2d8146c35535eccd70f935bc488ec62102da578279` (Class A, `committed`)
+- `k27/patches/k273/0010-arm64-oryon-ssbs-isar0-ccidx-inner-shareable-pipt-wc-and-idle-pop.patch`: `null` -> `79f40c09888341f81948c7dd1e48d4544149d147e1995000fb1883aa702d5f90` (Class A, `committed`)
+- `k27/patches/k273/0011-sched-amp-fast-spill-ecore-stickiness-and-ui-critical-tg.patch`: `null` -> `c03a3bcd40e43e9e9e1a9b162661456cb07aac6c9a2b68f5ed5cc32719b14a84` (Class A, `committed`)
+- `k27/patches/k273/0012-arm64-piano-cpuidle-quick-return-wfi-and-residency-gate.patch`: `null` -> `e807588e389ad6f035442224c15b0a33c3b1aa5a5ce3ebcd7f242173a4910dad` (Class A, `committed`)
+- `k27/patches/k273/0013-config-strip-dev-assertions-and-ubsan-codegen-keep-abi.patch`: `null` -> `0072f44b639a061df2c7ca9ada7418f958270b815c7cecc3e0244062ee4ce720` (Class A, `committed`)
+- `k27/patches/k273/0014-arm64-sched-ecore-affinity-ssbs-toggle-and-el0-timebase-fast-trap.patch`: `null` -> `54fc5aa507aae42236e8f5a2bd8d77a14f63e5c89fa33ebe4170e6dd1fc299af` (Class A, `committed`)
+- `k27/patches/k273-kc/0001-kc-the-27.3-mac17j-collection-as-the-base.patch`: `e93b43c33e8a8000ed23d2b2aaa6c9840d0527d628a0d0a53288d53d64710378` -> `c93568ae0d7765af55422aa68dc6c3df27d7e3dfab1f94d5a3de7e863b8cae0d` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `de0adc977750d51124095e1f4ad038f7ff26bbb7869f58af2e56c9d69fbd7b30` -> `fb7252e224b289d6b6fea8c1e63d9ea7e9e7633ceaaabdc6bf563aa4e7c06a78` (Class A, `committed`)
+
+### 2026-12-22 Thermal/Touch/A830 KMD & 120Hz Profile Reproducible Sync
+- `tooling/k27/build-native-piano-touch.sh`: `9e7ffb555e3acedc8bc18f6683f80ae455a440fb6ce20e22c2d5e791eba63837` -> `75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf` (Class A, `committed`)
+- `tools/check-kc-gates.py`: `8932e70dfd6163eb8d7a9f44b98fe5ad141826bd78a1aa6d436a635333708d9e` -> `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` (Class A, `committed`)
+- `tooling/adt/make-piano-adt.py`: `a99fef6cb718c19c9bf15a35be7daf2e515fe6e23039055ce0e2fbab300f53d9` -> `255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11` (Class A, `committed`)
+- `configs/profiles/piano-120hz-v2.toml`: `4f4c8bf76d3df048904eeffc226bec26a01e6fd5d9dfd915af6ddbcaaadd2868` -> `7fae46acc14bd48935e2283c6afcc828d3472ca93b62ad935113556eb062a2f1` (Class A, `committed`)
+- `header.kernel.NativeAdrenoMemory.h (drivers/PianoA830/adreno830/NativeAdrenoMemory.h)`: `763e6e2b3bef68a7cb193a77f73691cfd1a1dda752eed8d4772728f686d3ca23` -> `a135fa37eda86618afa98afa50e01d0f6b78e04f93627f7080f9ea866476e2f2` (Class A, `committed`)
+- `header.kernel.NativeAdrenoSubmit.h (drivers/PianoA830/adreno830/NativeAdrenoSubmit.h)`: `9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8` -> `02d743df4810c306366c4de0d9cbfd45f6c25708f75b0dd70ba7f29680233620` (Class A, `committed`)
+- `gate.check-kc-gates.py (tools/check-kc-gates.py)`: `d0c92b7da83c0224272928f8f1b3abb0c24f731aef9a96b3a3b770753cc5a6ce` -> `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` (Class A, `committed`)
+- `drivers/NativeGopDisplay/tests/gop_host.cpp`: `b60132035c3fe618a3d3343df212b9f6ec9bb05eb9ee2eb91161a1f981aae8f9` -> `7418f6f58f734ec08f4e83a934ff4c40b2aef9852d00c027f2a9f65802936e0b` (Class A, `committed`)

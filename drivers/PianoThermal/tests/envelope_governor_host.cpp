@@ -114,30 +114,30 @@ void testProportionalMonotonicityAndHysteresis()
         prevPrimeLevel = primeLevel;
     }
 
-    // Static cooling sweep: verify hysteresis bands at 115->110 C, 110->105 C, 105->100 C, and 98->94 C.
-    env.update(1105, staticCfg);
+    // Static cooling sweep: verify hysteresis bands at 102->99 C, 95->91.5 C, 88->85 C, and 80->77 C.
+    env.update(995, staticCfg);
     CHECK(env.stage == Stage::Critical && env.hardClamp && env.ceilingPermille == 0u);
-    env.update(1099, staticCfg);
+    env.update(989, staticCfg);
     CHECK(env.stage == Stage::Critical && !env.hardClamp && env.ceilingPermille > 0u);
 
-    env.update(1055, staticCfg);
+    env.update(920, staticCfg);
     CHECK(env.stage == Stage::Critical);
-    env.update(1049, staticCfg);
+    env.update(914, staticCfg);
     CHECK(env.stage == Stage::Serious);
 
-    env.update(1005, staticCfg);
+    env.update(855, staticCfg);
     CHECK(env.stage == Stage::Serious);
-    env.update(999, staticCfg);
+    env.update(849, staticCfg);
     CHECK(env.stage == Stage::Fair);
 
-    env.update(945, staticCfg);
+    env.update(775, staticCfg);
     CHECK(env.stage == Stage::Fair);
-    env.update(939, staticCfg);
+    env.update(769, staticCfg);
     CHECK(env.stage == Stage::Nominal && env.ceilingPermille == 1000u && env.ceilingLevel(prime) == 15u);
 
-    // Anti-chatter test: +/- 1.5 C (+/- 15 dC) ripple around EVERY center temperature 85.0..118.0 C
+    // Anti-chatter test: +/- 1.5 C (+/- 15 dC) ripple around EVERY center temperature 75.0..108.0 C
     // must settle in 1 cycle and produce ZERO stage or OPP oscillation over 40 cycles.
-    for (int center = 850; center <= 1180; center += 5) {
+    for (int center = 750; center <= 1080; center += 5) {
         for (int damped = 0; damped < 2; ++damped) {
             const EnvelopeConfig &cfg = damped ? EnvelopeConfig{} : staticCfg;
             DomainEnvelope rippleEnv;
@@ -171,10 +171,10 @@ void testDynamicSiliconHotspotDampingAndRecovery()
     // Calibrated from hardware telemetry on SM8750 Oryon under 8-thread compute load:
     //   100% OPP (4.32 GHz) -> ~103.5 C within one 100 ms tick;
     //   24-36% OPP (1.02-1.55 GHz) -> ~72.9 C within one 100 ms tick;
-    //   73% OPP (~3.07 GHz) -> ~91.0 C steady state.
+    //   83% OPP (~3.55 GHz) -> ~91.2 C steady state (< 95.0 C Critical).
     auto junctionTempDeciC = [&](uint32_t permille) -> int {
         const double eff = (permille == 0u) ? 0.236 : (static_cast<double>(permille) / 1000.0);
-        return 820 + static_cast<int>(std::lround(355.0 * std::pow(eff, 2.25)));
+        return 680 + static_cast<int>(std::lround(355.0 * std::pow(eff, 2.25)));
     };
 
     Stage prevStage = env.stage;
@@ -237,8 +237,8 @@ void testSystemStageAndIopmBridgeMappings()
 
     // Cross-cluster Stage 3 package coupling clamps peer cluster when either CPU cluster reaches Critical.
     DomainEnvelope c0, c1;
-    c0.update(1000);   // Stage 1 Fair (~971 permille)
-    c1.update(1110);   // Stage 3 Critical (< 650 permille)
+    c0.update(820);    // Stage 1 Fair (~972 permille)
+    c1.update(960);    // Stage 3 Critical (< 650 permille)
     CHECK(c0.stage == Stage::Fair && c1.stage == Stage::Critical);
     CHECK(packageCoupledPermille(c0, c1) == c1.ceilingPermille);
     CHECK(packageCoupledPermille(c1, c0) == c1.ceilingPermille);
@@ -285,10 +285,10 @@ void testGpuPowerBudget()
         CHECK(cluster.levels[ceilingLevelForPermille(cluster, coupled)].khz <=
               cluster.levels[cluster.count - 1].khz * 3u / 4u);
         CHECK(ceilingLevelForPermille(cluster, coupled, 2) == 0);
-        own.update(1100);
+        own.update(950);
         CHECK(gpu.cpuCeiling(packageCoupledPermille(own, peer)) == own.ceilingPermille);
         CHECK(gpu.cpuCeiling(packageCoupledPermille(peer, own)) == own.ceilingPermille);
-        own.update(1150);
+        own.update(1020);
         CHECK(gpu.cpuCeiling(packageCoupledPermille(peer, own)) == 0);
     }
 
@@ -769,6 +769,33 @@ int main()
         registered_callbacks::clockNow += 200;
         registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, nullptr, &wExtra[0], nullptr, nullptr);
         CHECK(ds.nextLevel == 5u && hw.mmio == domain.levels[5].key);
+
+        // Wave 4 K-P0-2: when ALL active cores in the cluster go idle (domainActiveCount == 0),
+        // Schedutil bypasses the 5 ms downRateLimitAbs + downHoldAbs and drops to minLevel after >= 500 us upRateLimitAbs!
+        ds.maxLevel = 15;
+        for (unsigned i = 0; i < 6; ++i) {
+            registered_callbacks::clockNow += 600;
+            registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, i, registered_callbacks::clockNow, 0, &wExtra[i], &idle, nullptr, nullptr);
+        }
+        CHECK(tr.domainActiveCount(0x3FULL) == 0u);
+        CHECK(ds.nextLevel == 0u && hw.mmio == domain.levels[0].key);
+
+        // Wave 4 K-P0-2: fiEst decays across >= 1 PELT half-life sleep, and BACKGROUND/UTILITY threads do not trigger burst/max OPP.
+        schedutil::ThreadLoad sleptLoad{registered_callbacks::clockNow, schedutil::kUtilOne, schedutil::kUtilOne, schedutil::kUtilOne, 0};
+        registered_callbacks::perfcontrol_thread_data fgSlept{registered_callbacks::PERFCONTROL_CLASS_NONUI, &sleptLoad};
+        registered_callbacks::clockNow += tr.halfLife * 4;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &idle, &fgSlept, nullptr, nullptr);
+        CHECK(sleptLoad.fiEst < schedutil::kUtilOne / 4);
+        registered_callbacks::clockNow += 600;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &fgSlept, &idle, nullptr, nullptr);
+
+        schedutil::ThreadLoad bgLoad{registered_callbacks::clockNow, schedutil::kUtilOne, schedutil::kUtilOne, schedutil::kUtilOne, 0};
+        registered_callbacks::perfcontrol_thread_data bgThread{registered_callbacks::PERFCONTROL_CLASS_BACKGROUND, &bgLoad};
+        registered_callbacks::clockNow += 600;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 0, registered_callbacks::clockNow, 0, &idle, &bgThread, nullptr, nullptr);
+        CHECK((bgLoad.flags & schedutil::kThreadFlagBackground) != 0u);
+        CHECK(tr.coreInteractiveFloorKhz(0, registered_callbacks::clockNow) == 0u);
+        CHECK(ds.nextLevel < 15u);
     }
     std::puts("envelope_governor_host: all passed");
     return 0;

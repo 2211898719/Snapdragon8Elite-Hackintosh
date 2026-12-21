@@ -18,9 +18,9 @@ enum : size_t {NativeAdrenoSubmitMaxBuffers=128};
 #ifdef ADRENO830_MACOS
 enum : uint32_t {
     NativeAdrenoSubmitRangeCount=64,       /* NativeAdrenoRangeMask (NativeAdrenoStatus.h) is 64 bits */
-    NativeAdrenoSubmitClientBurstJobs=12,  /* Stage B.2: disjoint client burst pool [76..87], never touching WS [64..75] */
+    NativeAdrenoSubmitClientBurstJobs=32,  /* Wave 4 G-P1-4: disjoint client burst pool [76..107], never touching WS [64..75] */
     NativeAdrenoSubmitClientMaxJobs=8,     /* Stage B.2: max concurrent jobs per non-WS client (1 reserved + up to 7 burst) */
-    NativeAdrenoSubmitHistoryCount=128     /* Stage B.2: >= NativeAdrenoSubmitJobs (88) so rangesInFlight never truncates */
+    NativeAdrenoSubmitHistoryCount=128     /* >= NativeAdrenoSubmitJobs (108) so rangesInFlight never truncates */
 };
 #else
 enum : uint32_t {

@@ -3084,6 +3084,10 @@ void qualificationThread(void *)
         if(gQualification.isFullopp() && (skinTicks++%10)==0) {
             skin={};skin.version=PIANO_SKIN_TEMPS_VERSION;skinOk=adreno830_qualification_skin(&skin);
         }
+        const bool relaxIdle=gQualification.r3b() && gQualification.isDaily() &&
+            (g830.power_state.phase()==A830PowerSlumber ||
+             (g830.dcvs.isIdle() && g830.power_state.votedLevel()<=3));
+        gQualification.setNextIdleRelax(relaxIdle);
         gQualification.thermal().skinTable=gQualification.isFullopp()?uint8_t(__atomic_load_n(&gSkinTable,__ATOMIC_ACQUIRE)==1):0;
         gQualification.tick(now,gpu,board,ok,injectTrip,gQualification.isFullopp() && skinOk?&skin:nullptr);
         static bool dailyOpenLogged;
@@ -3167,7 +3171,7 @@ void qualificationThread(void *)
             }
         logAt=now+1000000000ull;
         }
-        os().sleep_us(gQualification.r3b()?100000:1000000);
+        os().sleep_us((!gQualification.r3b() || relaxIdle)?1000000:100000);
     }
 }
 void qualificationService(void *,uint64_t now) {

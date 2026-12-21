@@ -36,6 +36,7 @@
 #include <vector>
 #include "../CopyRows.h"
 #include "GopCompose.h"
+#include "GopScale.h"
 #include "GopFrameInfo.h"
 #include "GopFence.h"
 #include "GopRefresh.h"
@@ -2540,8 +2541,145 @@ static void testSwapSyncTable()
   CHECK(pureHoldRing1.fenced && pureHoldRing1.fence == 77);
 }
 
+static void testHwCursorAndMultiSwapCoalesce()
+{
+  int a, b, k1, k2;
+  const void *A = &a, *B = &b, *K1 = &k1, *K2 = &k2;
+  const Rect whole = panelRect(3200, 2136), curA{120, 200, 64, 64}, curB{164, 212, 64, 64};
+
+  // 1. D-P0-1 + Guardrail B: hwCursorOk=true keeps zero-copy tryFlip active with a visible cursor
+  //    and routes cursor-only updates via onlyHwCursor (zero full-panel CPU composition), while
+  //    hwCursorOk=false (piano-dpu-hwcursor=0) preserves 100% legacy software cursor fallback.
+  PanelState p;
+  Job fj;
+  fj.kind = Job::kFull;
+  fj.base = A;
+  fj.overlay = K1;
+  fj.flip = true;
+
+  Plan legacyPlan = planJob(p, fj, curA, whole, false, /*hwCursorOk=*/false);
+  CHECK(!legacyPlan.tryFlip && legacyPlan.cursorForced && legacyPlan.full && legacyPlan.bootBack);
+
+  Plan hwPlan = planJob(p, fj, curA, whole, false, /*hwCursorOk=*/true);
+  CHECK(hwPlan.tryFlip && hwPlan.tryHwCursor && !hwPlan.cursorForced && hwPlan.full && hwPlan.bootBack);
+  commitJob(p, hwPlan, /*flipped=*/true, curA);
+  CHECK(p.flipped && !p.current && p.cursor.empty());
+
+  Job cj;
+  cj.kind = Job::kCursor;
+  cj.base = A;
+  cj.overlay = K1;
+  cj.flip = true;
+  Plan movePlan = planJob(p, cj, curB, whole, false, /*hwCursorOk=*/true);
+  CHECK(movePlan.onlyHwCursor && !movePlan.cursorForced && movePlan.bootBack && movePlan.full);
+  commitJob(p, movePlan, /*flipped=*/true, curB);
+  CHECK(p.flipped && !p.current && p.cursor.empty());
+
+  // Runtime refusal (e.g., 2-pipe 4K60 DP DMA4 yield or machdep.piano_dpu_hwcursor=0):
+  // runJob leaves flipped=false and composes movePlan.rect[0]=whole + bootBack cleanly.
+  commitJob(p, movePlan, /*flipped=*/false, curB);
+  CHECK(!p.flipped && p.current && (p.cursor == curB));
+
+  // Scaled HiDPI (gopscale::plan) parity with hwCursorOk=true/false.
+  PanelState sp;
+  const gopcompose::BaseGeometry scaledGeo{makeRect(0, 0, 3840, 2564), whole};
+  Plan scaledLegacy = gopscale::plan(sp, fj, scaledGeo, curA, whole, true, true, false, false, false);
+  CHECK(!scaledLegacy.tryFlip && scaledLegacy.cursorForced);
+  Plan scaledHw = gopscale::plan(sp, fj, scaledGeo, curA, whole, true, true, false, false, true);
+  CHECK(scaledHw.tryFlip && scaledHw.tryHwCursor && !scaledHw.cursorForced);
+  commitJob(sp, scaledHw, true, curA);
+  Plan scaledMove = gopscale::plan(sp, cj, scaledGeo, curB, whole, true, true, false, false, true);
+  CHECK(scaledMove.onlyHwCursor && !scaledMove.cursorForced);
+
+  // 2. D-P0-2: Non-blocking cursor swap completion + intra-VSync multi-swap atomic coalescing.
+  Slot slot;
+  Busy busy;
+  busy.serial = 10;
+  busy.base = A;
+  Pipeline pipe;
+  pipe.damage = true;
+
+  // Five 120Hz+ cursor moves arriving while copyLoop is busy on frame A complete immediately (waitSerial == 0)
+  // and coalesce into one single Job in slot carrying the latest coordinates.
+  for (int step = 0; step < 5; ++step) {
+    SwapLayers sl;
+    sl.mask = 2u;
+    sl.surface[1] = K1;
+    sl.x1 = 300 + step * 7;
+    sl.y1 = 400 + step * 3;
+    LayerChange ch;
+    Job j = pipe.swapJob(sl, false, 0, true, &ch);
+    Admission ad = admitSwap(slot, busy, j, ch, kDeferAlways, /*coalesceSuperseded=*/false, /*asyncHwCursor=*/true);
+    CHECK(ad.hadJob && ad.waitSerial == 0 && !slot.coalescing);
+    if (step == 0) CHECK(ad.offer == Offer::Taken);
+    else CHECK(ad.offer == Offer::Merged);
+  }
+  CHECK(slot.busy && slot.job.kind == Job::kCursor && slot.job.x1 == 328 && slot.job.y1 == 412);
+
+  // Superseded main-frame burst: Main B1 (dirty [0,0,100,100]) -> Cursor move -> Main B2 (dirty [100,0,100,100]).
+  // Main B1 and Cursor see coalesceSuperseded=true, hold slot.coalescing=true (blocking takeJob from racing!),
+  // and complete immediately in monotonic order; Main B2 clears slot.coalescing=false and unites dirty rects + cursor.
+  Busy idleBusy;
+  Slot burstSlot;
+  Job taken;
+  {
+    const uint32_t d1Words[4] = {0, 0, 100, 100};
+    SwapLayers sMain1;
+    sMain1.mask = 1u;
+    sMain1.surface[0] = A;
+    sMain1.dirty = dirtyRegion(true, d1Words, 3200, 2136);
+    LayerChange ch1;
+    Job j1 = pipe.swapJob(sMain1, true, 41, true, &ch1);
+    Admission ad1 = admitSwap(burstSlot, idleBusy, j1, ch1, kDeferAlways, /*coalesceSuperseded=*/true, true);
+    CHECK(ad1.coalesced && ad1.waitSerial == 0 && burstSlot.coalescing);
+    CHECK(!takeJob(burstSlot, idleBusy, &taken));   // blocked while coalescing hold is active!
+
+    SwapLayers sCur;
+    sCur.mask = 2u;
+    sCur.surface[1] = K2;
+    sCur.x1 = 900;
+    sCur.y1 = 600;
+    LayerChange chCur;
+    Job jCur = pipe.swapJob(sCur, false, 0, true, &chCur);
+    Admission adCur = admitSwap(burstSlot, idleBusy, jCur, chCur, kDeferAlways, /*coalesceSuperseded=*/true, true);
+    CHECK(adCur.coalesced && adCur.waitSerial == 0 && burstSlot.coalescing);
+    CHECK(!takeJob(burstSlot, idleBusy, &taken));
+
+    const uint32_t d2Words[4] = {100, 0, 100, 100};
+    SwapLayers sMain2;
+    sMain2.mask = 1u;
+    sMain2.surface[0] = B;
+    sMain2.dirty = dirtyRegion(true, d2Words, 3200, 2136);
+    LayerChange ch2;
+    Job j2 = pipe.swapJob(sMain2, true, 42, true, &ch2);
+    Admission ad2 = admitSwap(burstSlot, idleBusy, j2, ch2, kDeferAlways, /*coalesceSuperseded=*/false, true);
+    CHECK(!ad2.coalesced && ad2.waitSerial == j2.serial && !burstSlot.coalescing);
+    CHECK(takeJob(burstSlot, idleBusy, &taken));
+    CHECK(taken.kind == Job::kFull && taken.base == B && taken.overlay == K2 && taken.x1 == 900 && taken.y1 == 600);
+    CHECK(!taken.frameAll && (taken.frameDamage == makeRect(0, 0, 200, 100)) && taken.fence == 42);
+  }
+
+  // Surface-read hazard guard: if copyLoop is actively reading the released surface, admitSwap never completes early.
+  {
+    Busy readingA;
+    readingA.serial = 77;
+    readingA.base = A;
+    Slot hazardSlot;
+    LayerChange releasesA;
+    releasesA.base = true;
+    releasesA.released[0] = A;
+    Job jB;
+    jB.kind = Job::kFull;
+    jB.base = B;
+    jB.serial = 78;
+    Admission ad = admitSwap(hazardSlot, readingA, jB, releasesA, kDeferAlways, /*coalesceSuperseded=*/true, true);
+    CHECK(!ad.coalesced && ad.waitSerial >= 77 && !hazardSlot.coalescing);
+  }
+}
+
 int main()
 {
+    testHwCursorAndMultiSwapCoalesce();
     testM3ModeFallback();
     testSwapChainDeferredRelbuf();
     testVsyncPacing();
