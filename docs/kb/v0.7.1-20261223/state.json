@@ -12,7 +12,7 @@
   "macos": "27.3 (26C5035r userland on 27.3 kext base)",
   "cycle": {
     "in_progress": ["DISPLAY-003", "AUDIO-002", "VIDEO-001"],
-    "open": ["USERLAND-001", "GPU-004", "GPU-005", "BT-003"]
+    "open": ["USERLAND-001", "GPU-004", "GPU-005", "BT-003", "POWER-002"]
   },
   "carried_contracts": {
     "boot": "UniXNU RAM-only boot, 120 Hz single-mode profile, data-persist=2, piano-smc=2",

@@ -50,6 +50,7 @@ references only; everything compiled is first-party.
   - GPU-004 — A830 YCbCr/parallel shader/WS recovery port (open)
   - GPU-005 — Electron/ANGLE partial rendering in QQ (open)
   - BT-003 — cold-boot start window + NVM observability (open)
+  - POWER-002 — SC8541 busocp live-ibus floor guard (open)
 - Public-repo CI: GitHub Actions Linux clean-room kernel build and the
   macOS Metal V2 bundle job — tracked as BUILD-002
   (`v0.7.0-20261222/issues/build/BUILD-002-github-actions-linux-kernel-ci.md`);

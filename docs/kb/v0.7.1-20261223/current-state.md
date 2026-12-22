@@ -5,7 +5,7 @@ release, v0.7.0, is tagged and pushed (release commit `34c4f77`); this
 snapshot records the cycle's planned and in-flight work as subsystem-
 numbered issues. The live overview is `docs/kb/current-state.md`.
 
-## Cycle scope (7 registered issues)
+## Cycle scope (8 registered issues)
 
 In progress (from the v0.7.0 release candidate line):
 
@@ -27,6 +27,8 @@ Open (planned):
   and isolation planned).
 - BT-003 — cold-boot start window 4 s → 15 s; boardId/NVM logging for
   interference-vs-NVM diagnosis.
+- POWER-002 — SC8541 busocp live-ibus floor guard: the BUS_OCP window
+  lifts to the live reading on PPS steps or transient target dips.
 
 ## Continuity
 
