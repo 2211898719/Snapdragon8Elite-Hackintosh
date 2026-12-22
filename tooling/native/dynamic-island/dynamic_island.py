@@ -94,9 +94,13 @@ def validate_package(data: bytes, size: int | None = PACKAGE_SIZE,
             raise PinError("unexpected architecture or slice bounds")
         if struct.unpack_from("<4I", data, start) != (MH_MAGIC_64, cpu, subtype, 2):
             raise PinError("unexpected Mach-O slice")
-        if subtype in slices:
-            raise PinError(f"duplicate slice subtype {subtype}")
-        slices[subtype] = (start, start + nbytes)
+        # fat_arch subtypes carry the ABI high bit (0x80000002 arm64e,
+        # 0x8000000c arm64e.x1); index by the masked value while the Mach-O
+        # header itself is still checked against the raw subtype.
+        masked = subtype & 0xFFFFFF
+        if masked in slices:
+            raise PinError(f"duplicate slice subtype {masked}")
+        slices[masked] = (start, start + nbytes)
     if set(slices) != set(SLICE_SUBTYPES):
         raise PinError(f"expected slices {SLICE_SUBTYPES}, got {sorted(slices)}")
     return slices
@@ -176,6 +180,43 @@ def split_thin_slices(fat: bytes, slices: dict) -> dict:
     return {subtype: fat[start:end] for subtype, (start, end) in slices.items()}
 
 
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def assemble_fat(signed_slices: dict, slice_meta: dict) -> bytes:
+    """Rebuild a CAFEBABE two-slice fat from re-signed thin slices.
+
+    slice_meta maps masked subtype -> (raw_subtype, align_field, orig_offset).
+    Alignment follows the fat convention: align_pow = raw_align when it is
+    already an exponent (<= 16), else 14 (16 KiB); the first slice starts at
+    max(align_bytes, 0x4000) when align_pow >= 12 (else the original offset,
+    aligned), later slices at align_up(previous end, align_bytes). The raw
+    subtype bits (0x80000002 / 0x8000000c) are preserved verbatim.
+    """
+    metas = []
+    for subtype in SLICE_SUBTYPES:
+        raw_subtype, raw_align, orig_off = slice_meta[subtype]
+        align_pow = raw_align if raw_align <= 16 else 14
+        metas.append((raw_subtype, align_pow, orig_off))
+    sizes = {subtype: len(signed_slices[subtype]) for subtype in SLICE_SUBTYPES}
+    first, second = SLICE_SUBTYPES
+    pow0, align0 = metas[0][1], 1 << metas[0][1]
+    pow1, align1 = metas[1][1], 1 << metas[1][1]
+    off0 = max(align0, 0x4000) if pow0 >= 12 else _align_up(metas[0][2], align0)
+    off1 = _align_up(off0 + sizes[first], align1) if pow1 >= 12 else _align_up(metas[1][2], align1)
+    out = bytearray(struct.pack(">II", FAT_MAGIC, 2))
+    for idx, subtype in enumerate(SLICE_SUBTYPES):
+        raw_subtype, align_pow, _ = metas[idx]
+        off = off0 if idx == 0 else off1
+        out += struct.pack(">5I", FAT_CPU, raw_subtype, off, sizes[subtype], align_pow)
+    out += b"\0" * (off0 - len(out))
+    out += signed_slices[first]
+    out += b"\0" * (off1 - (off0 + sizes[first]))
+    out += signed_slices[second]
+    return bytes(out)
+
+
 def _default_signer(thin_path: Path, orig_thin_path: Path) -> str:
     proc = subprocess.run(
         [sys.executable, str(SIGN_MACHO_4K), str(thin_path),
@@ -194,35 +235,50 @@ def stage_and_sign(binary: Path, pins_path: str | None = None,
                    package_sha256: str | None = PACKAGE_SHA256):
     """Validate, re-pin both slices, re-sign each thin slice.
 
-    Returns (patched_fat_bytes, {subtype: cdhash_hex}). ``signer`` is an
-    injection seam for tests; the default shells out to sign_macho_4k.py.
+    Returns (patched_fat_bytes, {subtype: cdhash_hex}). With ``output_dir``
+    the signer rewrites each thin slice in place (the 4 KiB-page
+    LC_CODE_SIGNATURE legitimately grows it), the signed bytes are read
+    back and reassembled into a fresh CAFEBABE fat via ``assemble_fat``;
+    the package-size assertion is then skipped because the re-signed fat
+    is larger than the original. Without ``output_dir`` the signer gets
+    raw bytes and the original size check still applies. ``signer`` is an
+    injection seam for tests; the default shells out to sign_macho_4k.py
+    with ``--preserve-from <original thin slice> --cdhash``.
     ``package_size``/``package_sha256`` exist so synthetic fixtures can
     validate themselves; production callers keep the frozen constants.
     """
     signer = signer or _default_signer
-    data = bytearray(binary.read_bytes())
+    source = binary.read_bytes()
+    data = bytearray(source)
     slices = validate_package(bytes(data), size=package_size, sha256=package_sha256)
+    # raw subtype bits + fat alignment + original offsets, indexed by masked key
+    slice_meta = {}
+    for pos in (8, 28):
+        _cpu, subtype, start, _nbytes, align = struct.unpack_from(">5I", source, pos)
+        slice_meta[subtype & 0xFFFFFF] = (subtype, align, start)
     pins, methods = load_pin_table(pins_path)
     if not pins:
         raise PinError("no pins: run locate_26c5035r.py on a staged binary or pass --pins")
     apply_pins(data, slices, pins, methods)
     # --preserve-from keeps the original identifier/slots, so sign against
     # the untouched pre-patch thin slices re-derived from the source file.
-    source = binary.read_bytes()
     original_thin = split_thin_slices(source, slices)
     cdhashes = {}
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
-    for subtype in SLICE_SUBTYPES:
-        thin = bytes(data[slices[subtype][0]:slices[subtype][1]])
-        if output_dir is not None:
+        signed_slices = {}
+        for subtype in SLICE_SUBTYPES:
+            thin = bytes(data[slices[subtype][0]:slices[subtype][1]])
             thin_path = output_dir / f"MenuBarAgent.{SLICE_NAMES[subtype]}.macho"
             thin_path.write_bytes(thin)
             orig_path = output_dir / f"MenuBarAgent.{SLICE_NAMES[subtype]}.orig.macho"
             orig_path.write_bytes(original_thin[subtype])
             cdhashes[subtype] = signer(thin_path, orig_path)
-        else:
-            cdhashes[subtype] = signer(thin, original_thin[subtype])
+            signed_slices[subtype] = thin_path.read_bytes()
+        return assemble_fat(signed_slices, slice_meta), cdhashes
+    for subtype in SLICE_SUBTYPES:
+        thin = bytes(data[slices[subtype][0]:slices[subtype][1]])
+        cdhashes[subtype] = signer(thin, original_thin[subtype])
     if package_size is not None and len(data) != package_size:
         raise PinError(f"patched package size {len(data)} != {package_size}")
     return bytes(data), cdhashes
@@ -251,10 +307,12 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.check:
-            data = args.binary.read_bytes()
-            slices = validate_package(data)
+            data = bytearray(args.binary.read_bytes())
+            slices = validate_package(bytes(data))
             pins, methods = load_pin_table(str(args.pins) if args.pins else None)
-            print(f"package OK: {len(data)} bytes, slices {sorted(SLICE_NAMES[s] for s in slices)}, {len(pins)} pins")
+            apply_pins(data, slices, pins, methods)
+            print(f"package OK: {len(data)} bytes, slices {sorted(SLICE_NAMES[s] for s in slices)}, "
+                  f"{len(pins)} pins verified (orig words exact, 16B context unique in method ranges, dual-slice)")
             return 0
         patched, cdhashes = stage_and_sign(args.binary, str(args.pins) if args.pins else None, args.output_dir)
         for subtype in SLICE_SUBTYPES:
