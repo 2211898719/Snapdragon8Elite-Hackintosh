@@ -190,6 +190,13 @@ class TestContainerAndArtifactWorkflows(unittest.TestCase):
         self.assertNotIn("scratch-data.img", art.split("upload-artifact")[1])
         f1_script = (REPO / "metal-v2/build-bundle-f1-a830-debian.sh").read_text()
         self.assertIn("COPYFILE_DISABLE=1 tar ", f1_script)
+        self.assertIn("metal_v2_runner:", art)
+        self.assertIn("kernel-k27-linux-logs-", art)
+        boot_sh = (REPO / "tooling/linux/bootstrap-k27-linux.sh").read_text()
+        self.assertIn("bsd/DEVELOPMENT/bsd_init.o.json", boot_sh)
+        self.assertIn("kernel-pass1.log errors", boot_sh)
+        kext_py = (REPO / "tooling/k27/build-native-kext.py").read_text()
+        self.assertIn("needed_suffixes", kext_py)
         # Anti-script-injection gate: never interpolate inputs.* directly inside shell run: blocks.
         for wf in (self.BUILD_CONTAINER, self.BUILD_ARTIFACTS):
             in_run = False

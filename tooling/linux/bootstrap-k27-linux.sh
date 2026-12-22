@@ -410,8 +410,19 @@ stage_platform() {
   K27_VARIANT=native K27_EXTRA_LD='' JOBS="$JOBS" UNIXNU_TOOLCHAIN="$TOOLCHAIN" \
     bash "$M/build-k27-piano.sh" > "$WORK/kernel-pass1.log" 2>&1 || true
 
-  local recipes=$X/build/xnu/k27-native-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json
-  [ -f "$recipes" ] || { tail -30 "$WORK/kernel-pass1.log" >&2; echo "Error: missing kernel compile recipes after pass 1" >&2; return 1; }
+  local obj_dir=$X/build/xnu/k27-native-obj/DEVELOPMENT_ARM64_BCM2837
+  local cpp_recipe=$obj_dir/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json
+  local c_recipe=$obj_dir/bsd/DEVELOPMENT/bsd_init.o.json
+  if [ ! -f "$cpp_recipe" ] || [ ! -f "$c_recipe" ]; then
+    echo "Error: pass-1 XNU build stopped before producing full kernel compile recipes" >&2
+    echo "  cpp_recipe ($cpp_recipe): $([ -f "$cpp_recipe" ] && echo present || echo MISSING)" >&2
+    echo "  c_recipe   ($c_recipe): $([ -f "$c_recipe" ] && echo present || echo MISSING)" >&2
+    echo "--- kernel-pass1.log errors ---" >&2
+    grep -nE 'error:|fatal error:|Stop\.|Error [0-9]' "$WORK/kernel-pass1.log" | head -40 >&2 || true
+    echo "--- kernel-pass1.log tail ---" >&2
+    tail -40 "$WORK/kernel-pass1.log" >&2 || true
+    return 1
+  fi
 
   local name src
   for name in ArmDTPlatform ArmCpu; do
@@ -432,7 +443,7 @@ stage_kernel() {
   export_linux_toolchain_env
   K27_VARIANT=native JOBS="$JOBS" UNIXNU_TOOLCHAIN="$TOOLCHAIN" \
     bash "$M/build-k27-piano.sh" > "$WORK/kernel.log" 2>&1 \
-    || { grep -E 'error:|Undefined|ld:' "$WORK/kernel.log" | head -30 >&2; return 1; }
+    || { grep -nE 'error:|fatal error:|Undefined|ld:|Error [0-9]' "$WORK/kernel.log" | head -40 >&2 || true; tail -40 "$WORK/kernel.log" >&2 || true; return 1; }
 
   local k=$X/build/xnu/k27-native-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped
   if [ ! -f "$k" ]; then

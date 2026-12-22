@@ -538,8 +538,9 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/userland/make-k273-data-seed-linux.sh`: `bb7e824ff1235372680d5fd7839a8c5ebf8e9cb4e8d4a95801fae7f4ac5c7585` -> `506e02529492dd13296dcf08fed2503f0f2afdd7615246f87e11aaf8f8f33893` (Class A, `committed`)
 - `k27/patches/k27-tree/0003-build-k27-piano-linux-toolchain-and-optional-kdk.patch`: `null` -> `9a9cbac2cf9ca3d5fc4be730c80de48311380c793a5e7c220c19d70ffefbe591` (Class A, `committed`)
 - `tooling/lib/portable.sh`: `null` -> `0c927f14e52c545608b241a9d95e66b7e38b990d20a2c38bdc43575f1f44f1d8` (Class A, `committed`)
-- `tooling/linux/bootstrap-k27-linux.sh`: `null` -> `15a42d146c89297ffaee7bb4d550b6693707bce0b2ef488b97ce2e7e9ed680a4` (Class A, `committed`)
+- `tooling/linux/bootstrap-k27-linux.sh`: `null` -> `b00c5e6fa1db0693e86e6e5b360fe33987e4dde915be191088c254208ec11934` (Class A, `committed`)
 - `container/Containerfile`: `null` -> `1fcc03fc94c46c48dedf4fb47a3eda8cd4c76ee1ebca29afde395a14f202d80c` (Class A, `committed`)
 - `.github/workflows/build-container.yml`: `null` -> `2ba237de218a06066c1b6f1fb1290488fb5195ccc5606fb6b193bf9924bbdbc4` (Class A, `committed`)
-- `.github/workflows/build-artifacts.yml`: `null` -> `529e7cb84259cce0e2b83fc8bb423b3194c9a6a5f4821183e58e17e98a77149d` (Class A, `committed`)
-- `tools/tests/test_linux_bootstrap_and_ci.py`: `null` -> `d3f4105386e609484fbc3a76f4cd332c5c6d67bca9f3cd0d6ab916d9e5a631ea` (Class A, `committed`)
+- `.github/workflows/build-artifacts.yml`: `null` -> `12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7` (Class A, `committed`)
+- `tools/tests/test_linux_bootstrap_and_ci.py`: `null` -> `402fee868faf406dd188b143869c553d55e56447d50e8f0f46e750533e0ec21b` (Class A, `committed`)
+| `tooling/k27/build-native-kext.py` | `3ed3231a067d` | `39b66c3e224e` | `feat/linux-build-and-ci` | A | committed |

@@ -17,6 +17,14 @@ on:
         description: Build NativeAdrenoMetalV2.bundle (arm64e, 4K signed)
         type: boolean
         default: true
+      metal_v2_runner:
+        description: macOS runner label for NativeAdrenoMetalV2.bundle (macos-15 avoids macos-26 queue congestion)
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-intel
       build_kernel_linux:
         description: Build k27 native XNU kernel on Linux (requires GHCR builder image)
         type: boolean
@@ -40,7 +48,7 @@ concurrency:
 jobs:
   metal-v2-bundle:
     if: ${{ github.event_name == 'push' || inputs.build_metal_v2 }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.metal_v2_runner || 'macos-15' }}
     timeout-minutes: 90
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -176,3 +184,14 @@ jobs:
           path: ${{ runner.temp }}/kernel-out
           retention-days: 30
           if-no-files-found: error
+
+      - name: Upload Linux kernel build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-k27-linux-logs-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/linux-k27/*.log
+            ${{ runner.temp }}/unixnu-research/k27-tree/out/x12377/installhdrs.log
+          retention-days: 7
+          if-no-files-found: ignore
