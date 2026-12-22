@@ -63,11 +63,15 @@ def write_table(methods: dict, pins: list) -> str:
     return tmp.name
 
 
-def make_trustcache(segments):
-    """segments: list of lists of 20-byte CDHashes -> synthetic trustcache."""
+def make_trustcache(segments, version: int = 2):
+    """segments: list of lists of 20-byte CDHashes -> synthetic v2 trustcache."""
     count = len(segments)
     header_size = 4 + 4 * count
-    bodies = [b"".join(ta.build_record(h) for h in recs) for recs in segments]
+    bodies = []
+    for idx, recs in enumerate(segments):
+        uuid_bytes = bytes([(idx + 1) & 0xFF] * 16)
+        hdr = struct.pack("<I16sI", version, uuid_bytes, len(recs))
+        bodies.append(hdr + b"".join(ta.build_record(h) for h in recs))
     offsets, cursor = [], header_size
     for body in bodies:
         offsets.append(cursor)
@@ -78,8 +82,8 @@ def make_trustcache(segments):
 def segment_records(data: bytes, index: int):
     _count, _offsets, segments = ta.parse_table(data)
     start, end = segments[index]
-    body = data[start:end]
-    return [body[i:i + ta.RECORD_SIZE] for i in range(0, len(body), ta.RECORD_SIZE)]
+    _ver, _uuid, records = ta.parse_module(data[start:end], index=index)
+    return records
 
 
 class TestSliceValidation(unittest.TestCase):
@@ -289,6 +293,37 @@ class TestTrustcacheAppend(unittest.TestCase):
         broken = data[:end - 1] + data[end:]           # break the 24B stride
         with self.assertRaises(ta.TrustError):
             ta.append_records(broken, [bytes([2] * 20).hex()], segment=0)
+
+    def test_header_preserved_and_num_entries_updated_even_for_zero_cdhash(self):
+        # A CDHash starting with 0x00 (< version 2 header 0x02000000) must never
+        # displace the 24-byte module header, and num_entries must track count.
+        orig = bytes([0xBC] * 20)
+        low = bytes([0x00] * 20)
+        data = make_trustcache([[orig]])
+        patched = ta.append_records(data, [low.hex()], segment=0)
+        start, end = ta.parse_table(patched)[2][0]
+        body = patched[start:end]
+        ver, uuid_bytes, nent = struct.unpack_from("<I16sI", body, 0)
+        self.assertEqual(ver, 2)
+        self.assertEqual(uuid_bytes, bytes([1] * 16))
+        self.assertEqual(nent, 2)
+        self.assertEqual(len(body), 24 + 2 * 24)
+        self.assertEqual([r[:20] for r in segment_records(patched, 0)], [low, orig])
+        self.assertEqual(
+            ta.self_check(patched, expected_present=[low.hex(), orig.hex()], min_entries=2),
+            2,
+        )
+
+    def test_header_num_entries_mismatch_rejected(self):
+        data = make_trustcache([[bytes([1] * 20)]])
+        start, end = ta.parse_table(data)[2][0]
+        # Corrupt num_entries in the 24-byte module header (claim 2 when only 1 exists)
+        bad = bytearray(data)
+        struct.pack_into("<I", bad, start + 20, 2)
+        with self.assertRaises(ta.TrustError):
+            ta.self_check(bytes(bad), min_entries=1)
+        with self.assertRaises(ta.TrustError):
+            ta.append_records(bytes(bad), [bytes([2] * 20).hex()], segment=0)
 
 
 if __name__ == "__main__":
