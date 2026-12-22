@@ -1811,6 +1811,12 @@ int main(int argc, char **argv)
       }
       CHECK(sawParkFlush);
     }
+    // Repeated cursor calls while hwCursor=false must stay clean (kPianoDpuCursorOff, no extra flush).
+    r.dpu.writes.clear();
+    CHECK(r.f.cursorRequest(cr) == kPianoDpuCursorOff && !r.f.hwCursorActive());
+    CHECK(r.f.state == State::ready);
+    CHECK(r.dpu.writes.empty());
+
     r.f.cfg.hwCursor = true;
     CHECK(r.f.cursorRequest(cr) == kPianoDpuCursorShown && r.f.hwCursorActive());
     CHECK(r.f.state == State::ready);

@@ -1602,8 +1602,8 @@
     },
     {
       "path": "drivers/NativeGopDisplay/tests/gop_host.cpp",
-      "old_sha256": "45a08e3e23d9e86dec3cde72506026aea8a493333996c63bac1005bb7de89995",
-      "new_sha256": "b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7",
+      "old_sha256": "b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7",
+      "new_sha256": "cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1922,8 +1922,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-touch.sh",
-      "old_sha256": "9e7ffb555e3acedc8bc18f6683f80ae455a440fb6ce20e22c2d5e791eba63837",
-      "new_sha256": "75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf",
+      "old_sha256": "75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf",
+      "new_sha256": "b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2290,8 +2290,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "2db17fe45a2fdda83781d2c5d7f69e9269cd4507fe73f02b5bc6d1e6a1f786ad",
-      "new_sha256": "4bc8490bda465aa132905b61eb26c3492a0fc684b2db16d342a045e9f2719fe0",
+      "old_sha256": "4bc8490bda465aa132905b61eb26c3492a0fc684b2db16d342a045e9f2719fe0",
+      "new_sha256": "6337f41a7ff0057c1dcf6939fe6fe2fca0d66b9ea0a5da5481f887d9968c07a5",
       "source": "public-main",
       "class": "A",
       "status": "committed"

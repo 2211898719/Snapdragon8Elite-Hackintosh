@@ -103,7 +103,6 @@ args = [
   "piano-touch-flip=2" ,
   "piano-touch-irq=1" ,
   "piano-touch-native=1" ,
-  "piano-touch-threshold=350" ,
   "piano-touch-idle=50" ,
   "piano-wifi=8" ,
   "piano-wifi-iova=1" ,

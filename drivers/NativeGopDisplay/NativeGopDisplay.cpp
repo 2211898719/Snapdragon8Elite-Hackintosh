@@ -710,7 +710,9 @@ private:
     const OSSymbol *fDpuFlipSymbol;
     const OSSymbol *fDpuCursorSymbol = nullptr;
     bool fHwCursor = true;            // piano-dpu-hwcursor=1/0 (default 1)
-    bool fHwCursorActive = false;     // copy thread: DMA4 currently holds an active cursor overlay
+    volatile bool fHwCursorActive = false;     // copy thread: DMA4 currently holds an active cursor overlay
+    volatile uint32_t fHwCursorRuntimeOff = 0; // copy thread: 1 while PianoDpu reports kPianoDpuCursorOff
+    uint32_t fHwCursorProbeCountdown = 0;      // copy thread: re-probe PianoDpu on kFull to detect 0->1 restore
     bool fSlotCoalescingHeld = false; // work loop: holding fSlot.coalescing across a ready multi-swap drain
     IOSurface *fHwCursorSurface = nullptr; // copy thread: opaque identity key of last uploaded cursor glyph
     Rect fHwCursorGlyph{};
@@ -876,6 +878,9 @@ bool gOidFlipLosslessRegistered;
 volatile uint32_t gGopCoalesce;
 struct sysctl_oid gOidGopCoalesce;
 bool gOidGopCoalesceRegistered;
+volatile uint32_t gGopAsyncCursor = 1u;
+struct sysctl_oid gOidGopAsyncCursor;
+bool gOidGopAsyncCursorRegistered;
 
 int sysctlFlipLossless(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
@@ -896,6 +901,17 @@ int sysctlGopCoalesce(struct sysctl_oid *oidp, void *, int, struct sysctl_req *r
         return err;
     __atomic_store_n(&gGopCoalesce, v ? 1u : 0u, __ATOMIC_RELEASE);
     IOLog("NativeGopDisplay: superseded-swap coalescing %s (machdep.piano_gop_coalesce=%d)\n", v ? "on" : "off", v ? 1 : 0);
+    return 0;
+}
+
+int sysctlGopAsyncCursor(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    int v = int(__atomic_load_n(&gGopAsyncCursor, __ATOMIC_ACQUIRE));
+    const int err = sysctl_handle_int(oidp, &v, 0, req);
+    if (err || !req->newptr)
+        return err;
+    __atomic_store_n(&gGopAsyncCursor, v ? 1u : 0u, __ATOMIC_RELEASE);
+    IOLog("NativeGopDisplay: async hwcursor fast-complete %s (machdep.piano_gop_async_cursor=%d)\n", v ? "on" : "off", v ? 1 : 0);
     return 0;
 }
 }  // namespace
@@ -937,6 +953,26 @@ static void registerGopCoalesceSysctl()
     o.oid_handler = sysctlGopCoalesce;
     o.oid_fmt = "I";
     o.oid_descr = "NativeGopDisplay: superseded main-frame swap coalescing (0=off, 1=scanout-guarded)";
+    o.oid_version = SYSCTL_OID_VERSION;
+    o.oid_refcnt = 0;
+    sysctl_register_oid(&o);
+}
+
+static void registerGopAsyncCursorSysctl()
+{
+    if (gOidGopAsyncCursorRegistered)
+        return;
+    gOidGopAsyncCursorRegistered = true;
+    struct sysctl_oid &o = gOidGopAsyncCursor;
+    o.oid_parent = &sysctl__machdep_children;
+    o.oid_number = OID_AUTO;
+    o.oid_kind = static_cast<int>(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    o.oid_arg1 = nullptr;
+    o.oid_arg2 = 0;
+    o.oid_name = "piano_gop_async_cursor";
+    o.oid_handler = sysctlGopAsyncCursor;
+    o.oid_fmt = "I";
+    o.oid_descr = "NativeGopDisplay: idle DMA4 hwcursor async completion (0=off, 1=guarded)";
     o.oid_version = SYSCTL_OID_VERSION;
     o.oid_refcnt = 0;
     sysctl_register_oid(&o);
@@ -1395,6 +1431,12 @@ bool NativeGopDisplay::start(IOService *provider)
             registerGopCoalesceSysctl();
             GOPLOG("flip mode: machdep.piano_gop_coalesce=%u (default 0 off; 1 enables scanout-guarded coalescing)\n",
                    coalesceArg ? 1u : 0u);
+            unsigned asyncCurArg = 1;
+            PE_parse_boot_argn("native-gop-display-async-cursor", &asyncCurArg, sizeof(asyncCurArg));
+            __atomic_store_n(&gGopAsyncCursor, asyncCurArg ? 1u : 0u, __ATOMIC_RELEASE);
+            registerGopAsyncCursorSysctl();
+            GOPLOG("flip mode: machdep.piano_gop_async_cursor=%u (default 1 guarded; 0 forces serialized cursor swaps)\n",
+                   asyncCurArg ? 1u : 0u);
         }
     }
     static const char *const deferNames[3] = {"at once (native-gop-display-defer=0)",
@@ -3164,8 +3206,14 @@ void NativeGopDisplay::program_hardware_gated()
     // The job and the completion rule in one step under the lock: the copy thread cannot take a job that reads a surface this swap
     // releases between the check and the offer (the offer merges such a job into this one, which reads only what stays on screen).
     const bool coalesceSuperseded =
-        (__atomic_load_n(&gGopCoalesce, __ATOMIC_ACQUIRE) != 0u) && hasReadyReplacingMainSwap_gated();
-    const bool asyncHwCursor = fFlipMode && fHwCursor && job.kind == Job::kCursor;
+        (__atomic_load_n(&gGopCoalesce, __ATOMIC_ACQUIRE) != 0u) &&
+        job.kind == Job::kFull && change.base && hasReadyReplacingMainSwap_gated();
+    const bool asyncHwCursor =
+        fFlipMode && fHwCursor &&
+        (__atomic_load_n(&gGopAsyncCursor, __ATOMIC_ACQUIRE) != 0u) &&
+        (__atomic_load_n(&fHwCursorRuntimeOff, __ATOMIC_ACQUIRE) == 0u) &&
+        __atomic_load_n(&fHwCursorActive, __ATOMIC_ACQUIRE) &&
+        job.kind == Job::kCursor;
     retainJob(job);
     IOLockLock(fCopyLock);
     const void *const liveFlipped = __atomic_load_n(&fFlippedSurface, __ATOMIC_ACQUIRE);
@@ -3314,15 +3362,21 @@ bool NativeGopDisplay::dpuCursor(IOSurface *cursor, const gopcompose::Overlay &o
         req.panelX = int32_t(int64_t(o.x) + o.glyph.x);
         req.panelY = int32_t(int64_t(o.y) + o.glyph.y);
     }
-    if (dpu->callPlatformFunction(fDpuCursorSymbol, false, &req, nullptr, nullptr, nullptr) != kIOReturnSuccess ||
-        req.result != kPianoDpuCursorShown) {
-        fHwCursorActive = false;
+    const IOReturn callRc = dpu->callPlatformFunction(fDpuCursorSymbol, false, &req, nullptr, nullptr, nullptr);
+    if (callRc != kIOReturnSuccess || req.result != kPianoDpuCursorShown) {
+        __atomic_store_n(&fHwCursorActive, false, __ATOMIC_RELEASE);
+        if (callRc == kIOReturnSuccess && req.result == kPianoDpuCursorOff) {
+            __atomic_store_n(&fHwCursorRuntimeOff, 1u, __ATOMIC_RELEASE);
+            fHwCursorProbeCountdown = 0u;
+        }
         fHwCursorKey = 0;
         fHwCursorSurface = nullptr;
         fHwCursorHash = 0;
         fHwCursorRefusals++;
         return false;
     }
+    __atomic_store_n(&fHwCursorRuntimeOff, 0u, __ATOMIC_RELEASE);
+    fHwCursorProbeCountdown = 0u;
     if (visible) {
         if (req.imageChanged) {
             fHwCursorSurface = cursor;
@@ -3332,9 +3386,9 @@ bool NativeGopDisplay::dpuCursor(IOSurface *cursor, const gopcompose::Overlay &o
             fHwCursorUploads++;
         }
         fHwCursorUpdates++;
-        fHwCursorActive = true;
+        __atomic_store_n(&fHwCursorActive, true, __ATOMIC_RELEASE);
     } else {
-        fHwCursorActive = false;
+        __atomic_store_n(&fHwCursorActive, false, __ATOMIC_RELEASE);
     }
     return true;
 }
@@ -3673,7 +3727,7 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
                         *latchAbsOut = backAbs;
                 }
                 setFlippedSurface(nullptr, {});
-                fHwCursorActive = false;
+                __atomic_store_n(&fHwCursorActive, false, __ATOMIC_RELEASE);
                 fPanel.flipped = false;
                 fPanel.cursor = Rect();
                 GOPLOG("flip mode: the boot framebuffer (%s) is back until the GPU finishes the frame\n",
@@ -3723,7 +3777,18 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
                               (o.glyph.w > 0 && o.glyph.h > 0 &&
                                uint32_t(o.glyph.w) <= kPianoDpuCursorMaxDim &&
                                uint32_t(o.glyph.h) <= kPianoDpuCursorMaxDim);
-    const bool hwCursorOk = fFlipMode && fHwCursor && fDpuCursorSymbol != nullptr && cursorFitsHw;
+    const bool runtimeOff = (__atomic_load_n(&fHwCursorRuntimeOff, __ATOMIC_ACQUIRE) != 0u);
+    bool allowHwCursor = !runtimeOff;
+    if (runtimeOff && job.kind == Job::kFull && !job.refresh && cursorFitsHw &&
+        fFlipMode && fHwCursor && fDpuCursorSymbol != nullptr) {
+        // Re-probe PianoDpu once every 30 main frames so a runtime machdep.piano_dpu_hwcursor 0->1
+        // restore re-enables DMA4 hardware cursor without thrashing cursor-only moves while off.
+        if (++fHwCursorProbeCountdown >= 30u) {
+            fHwCursorProbeCountdown = 0u;
+            allowHwCursor = true;
+        }
+    }
+    const bool hwCursorOk = fFlipMode && fHwCursor && fDpuCursorSymbol != nullptr && cursorFitsHw && allowHwCursor;
     gopcompose::Plan plan = gopscale::plan(fPanel, job, geometry, onPanel, whole, scaled, fFlipMode,
                                            __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE),
                                            gopcompose::damageAllowed(fDamageMode && !fDamageAuditOff, frameCovered, fullDue),
@@ -3739,7 +3804,7 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
     } else if (plan.tryFlip) {
         bool allowFlip = true;
         bool stagedCursor = false;
-        if (plan.tryHwCursor || fHwCursorActive) {
+        if (plan.tryHwCursor || __atomic_load_n(&fHwCursorActive, __ATOMIC_ACQUIRE)) {
             stagedCursor = dpuCursor(cursor, o, onPanel, job.overlayChanged, true);
             if (plan.tryHwCursor && !stagedCursor) {
                 allowFlip = false;
@@ -3806,7 +3871,7 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
                     *latchAbsOut = backAbs;
             }
             if (!bootOk) return;
-            fHwCursorActive = false;
+            __atomic_store_n(&fHwCursorActive, false, __ATOMIC_RELEASE);
             setFlippedSurface(nullptr, {});
         }
         if (job.flip && (plan.full || plan.damage) && !job.refresh) {
