@@ -1774,6 +1774,53 @@ mod tests {
         // More than one draw, more than one colour attachment, or a depth attachment that
         // is used: GMEM (UBWC color target).
         assert_eq!(run(744, load_store(), None, 2, &mut cache), (1, 0));
+        assert_eq!(
+            run(
+                745,
+                vec![
+                    mk_att(rt0, LoadAction::Load, StoreAction::Store),
+                    mk_att(rt1, LoadAction::Load, StoreAction::Store),
+                ],
+                None,
+                1,
+                &mut cache
+            ),
+            (1, 0)
+        );
+        assert_eq!(
+            run(
+                746,
+                load_store(),
+                Some(mk_att(ds_ok, LoadAction::Clear, StoreAction::DontCare)),
+                1,
+                &mut cache
+            ),
+            (1, 0)
+        );
+        assert_eq!(
+            run(
+                747,
+                load_store(),
+                Some(mk_att(ds_memless, LoadAction::DontCare, StoreAction::DontCare)),
+                1,
+                &mut cache
+            ),
+            (1, 0)
+        );
+
+        // The draw count is taken after pass fusion: two consecutive single-draw Load+Store
+        // passes on the same attachment fuse into one two-draw GMEM pass.
+        let mut p_fuse = CommandPlan::new(748, BackendKind::XnuAdreno, 0, flags_gmem);
+        for _ in 0..2 {
+            p_fuse.begin_render_pass_with_desc(pass_desc(load_store(), None), true).unwrap();
+            p_fuse.draw_primitives(PrimitiveType::TriangleList, 0, 3, 1, 0).unwrap();
+            p_fuse.end_render_pass().unwrap();
+        }
+        let tf = p_fuse.freeze_to_batch(&reg, &mut cache, 1).unwrap().telemetry;
+        assert_eq!(
+            (tf.gmem_pass_count, tf.sysmem_pass_count, tf.gmem_fused_pass_count),
+            (1, 0, 1)
+        );
 
         // Large multi-tile Linear 5-draw Load+Store UI composite (e.g. 3200x2136 scanout
         // without HW VSC/UBWC) routes to SYSMEM to avoid 20-bin Load+Store replay overhead.
@@ -1831,53 +1878,6 @@ mod tests {
         p_lin.end_render_pass().unwrap();
         let t_lin = p_lin.freeze_to_batch(&reg, &mut cache, 1).unwrap().telemetry;
         assert_eq!((t_lin.gmem_pass_count, t_lin.sysmem_pass_count), (0, 1));
-        assert_eq!(
-            run(
-                745,
-                vec![
-                    mk_att(rt0, LoadAction::Load, StoreAction::Store),
-                    mk_att(rt1, LoadAction::Load, StoreAction::Store),
-                ],
-                None,
-                1,
-                &mut cache
-            ),
-            (1, 0)
-        );
-        assert_eq!(
-            run(
-                746,
-                load_store(),
-                Some(mk_att(ds_ok, LoadAction::Clear, StoreAction::DontCare)),
-                1,
-                &mut cache
-            ),
-            (1, 0)
-        );
-        assert_eq!(
-            run(
-                747,
-                load_store(),
-                Some(mk_att(ds_memless, LoadAction::DontCare, StoreAction::DontCare)),
-                1,
-                &mut cache
-            ),
-            (1, 0)
-        );
-
-        // The draw count is taken after pass fusion: two consecutive single-draw Load+Store
-        // passes on the same attachment fuse into one two-draw GMEM pass.
-        let mut p_fuse = CommandPlan::new(748, BackendKind::XnuAdreno, 0, flags_gmem);
-        for _ in 0..2 {
-            p_fuse.begin_render_pass_with_desc(pass_desc(load_store(), None), true).unwrap();
-            p_fuse.draw_primitives(PrimitiveType::TriangleList, 0, 3, 1, 0).unwrap();
-            p_fuse.end_render_pass().unwrap();
-        }
-        let tf = p_fuse.freeze_to_batch(&reg, &mut cache, 1).unwrap().telemetry;
-        assert_eq!(
-            (tf.gmem_pass_count, tf.sysmem_pass_count, tf.gmem_fused_pass_count),
-            (1, 0, 1)
-        );
     }
 
     #[test]

@@ -930,6 +930,7 @@ static int run_case_maps_mt_b5_multitile_clip_isolation() {
     const uint32_t stride = 3200u * 4u;
     const uint64_t size = static_cast<uint64_t>(stride) * 2136u;
     bb.add_resource(0x10000000ULL, size, NM_FMT_BGRA8_UNORM, 3200u, 2136u, stride);
+    bb.resources.back().layout = NM_LAYOUT_TILED_6_3;
     NmRenderPassBeginPayload rp{};
     rp.color_count = 1u;
     rp.render_width = 3200u;
@@ -942,7 +943,7 @@ static int run_case_maps_mt_b5_multitile_clip_isolation() {
     rp.colors[0].height = 2136u;
     rp.colors[0].stride_bytes = stride;
     rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
-    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.colors[0].layout = NM_LAYOUT_TILED_6_3;
     rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
     rp.colors[0].store_action = NM_STORE_ACTION_STORE;
     rp.colors[0].sample_count = 1u;
