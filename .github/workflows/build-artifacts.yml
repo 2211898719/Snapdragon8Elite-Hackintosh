@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Build and upload strictly open-source, redistribution-safe build artifacts:
+#   1. NativeAdrenoMetalV2.bundle (arm64e, 4 KiB ad-hoc signed + CDHash)
+#   2. k27 / k273 native XNU kernels + piano-recipes.tar.gz (zero Apple binaries)
+#
+# Apple IPSWs, kernelcaches, Data seeds, KDKs, Qualcomm/Xiaomi firmware blobs, and
+# per-device identities are NEVER cached or uploaded.
+name: Build Artifacts
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      build_metal_v2:
+        description: Build NativeAdrenoMetalV2.bundle (arm64e, 4K signed)
+        type: boolean
+        default: true
+      build_kernel_linux:
+        description: Build k27 native XNU kernel on Linux (requires GHCR builder image)
+        type: boolean
+        default: true
+      relink_k273_kernel:
+        description: Also relink kernel-k273-native.macho using transient 27.3 KC layout (KC deleted on exit)
+        type: boolean
+        default: true
+      builder_image:
+        description: Override Linux builder container image (empty = repo GHCR :latest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-artifacts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metal-v2-bundle:
+    if: ${{ github.event_name == 'push' || inputs.build_metal_v2 }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies (Meson, Ninja, Bison, Flex, LLVM, LLD, Rust nightly)
+        run: |
+          brew install meson ninja bison flex llvm lld rustup
+          python3 -m pip install --user --break-system-packages mako pyyaml
+          MESON_PY="$(head -n 1 "$(command -v meson)" | sed 's/^#![[:space:]]*//')"
+          if [ -n "$MESON_PY" ] && [ -x "$MESON_PY" ] && [ "$MESON_PY" != "$(command -v python3)" ]; then
+            "$MESON_PY" -m pip install --break-system-packages mako pyyaml
+          fi
+          python3 -c 'import mako, yaml'
+          export PATH="$(brew --prefix rustup)/bin:$HOME/.cargo/bin:$PATH"
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup default nightly
+          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+
+      - name: Build and 4K-sign NativeAdrenoMetalV2.bundle (F1 Stage A)
+        run: |
+          export MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          export LLVM_BIN="$(brew --prefix llvm)/bin"
+          export DARWIN_LLD="$(brew --prefix lld)/bin/ld64.lld"
+          export ALLOW_HIGH_JOBS=1
+          export JOBS=4
+          export AUTO_FETCH_MESA=1
+          bash metal-v2/build-bundle-f1-a830-debian.sh
+
+      - name: Stage and verify redistribution-safe Metal V2 artifact
+        run: |
+          mkdir -p "$RUNNER_TEMP/metal-v2-out"
+          cp metal-v2/build-bundle/f1-stageA-nmv2.tar.gz \
+             metal-v2/build-bundle/NativeAdrenoMetalV2.cdhash \
+             metal-v2/build-bundle/f1-stageA-nmv2.manifest.txt \
+             "$RUNNER_TEMP/metal-v2-out/"
+          cat "$RUNNER_TEMP/metal-v2-out/f1-stageA-nmv2.manifest.txt"
+
+      - name: Upload NativeAdrenoMetalV2 bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NativeAdrenoMetalV2-bundle-${{ github.sha }}
+          path: ${{ runner.temp }}/metal-v2-out
+          retention-days: 30
+          if-no-files-found: error
+
+  resolve-builder:
+    if: ${{ github.event_name == 'push' || inputs.build_kernel_linux }}
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.img.outputs.image }}
+    steps:
+      - id: img
+        env:
+          BUILDER_IMAGE: ${{ inputs.builder_image }}
+        run: |
+          if [ -n "$BUILDER_IMAGE" ]; then
+            if ! printf '%s' "$BUILDER_IMAGE" | grep -Eq '^[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$'; then
+              echo "ERROR: invalid builder_image reference" >&2
+              exit 1
+            fi
+            echo "image=${BUILDER_IMAGE}" >> "$GITHUB_OUTPUT"
+          else
+            OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+            echo "image=ghcr.io/${OWNER}/snapdragon8elite-hackintosh-builder:latest" >> "$GITHUB_OUTPUT"
+          fi
+
+  kernel-k27-linux:
+    needs: resolve-builder
+    if: ${{ github.event_name == 'push' || inputs.build_kernel_linux }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.resolve-builder.outputs.image }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build k27 native XNU kernel on Linux (zero Xcode, zero KDK)
+        run: |
+          export UNIXNU_RESEARCH="$RUNNER_TEMP/unixnu-research"
+          export WORK="$RUNNER_TEMP/linux-k27"
+          export OUT="$RUNNER_TEMP/kernel-out"
+          export JOBS="$(nproc)"
+          mkdir -p "$OUT"
+          bash tooling/linux/bootstrap-k27-linux.sh
+
+      - name: Relink k273 native kernel using transient 27.3 KC layout (KC deleted on exit)
+        if: ${{ github.event_name == 'push' || inputs.relink_k273_kernel }}
+        run: |
+          export UNIXNU_RESEARCH="$RUNNER_TEMP/unixnu-research"
+          export K27_DIR="$UNIXNU_RESEARCH/k27-tree"
+          export OUT="$RUNNER_TEMP/kernel-out"
+          export JOBS="$(nproc)"
+          bash tooling/ci/with-kernelcache.sh bash -c '
+            set -euo pipefail
+            T="$RUNNER_TEMP/k273-tree"
+            K=$(K273_TREE="$T" PIANO_K27_TREE="$K27_DIR" K273_INPUTS="$K273_INPUTS" \
+                bash tooling/k273/prepare-k27-tree.sh "${K27_TREE_TOP:-0066}" | tail -1)
+            [ -f "$K" ] || { echo "prepare-k27-tree.sh produced no kernel" >&2; exit 1; }
+            cp "$K" "$OUT/kernel-k273-native.macho"
+          '
+
+      - name: Package recipes, checksums, and verify zero proprietary leakage
+        run: |
+          OUT="$RUNNER_TEMP/kernel-out"
+          git archive --format=tar.gz -o "$OUT/piano-recipes.tar.gz" HEAD -- \
+            k27/patches configs tooling/ci tooling/linux tooling/lib tooling/k27/fetch-k27-tree.sh \
+            tooling/k27/k27-tree.sh tooling/k27/build-native-image.sh tooling/k27/kext tooling/k273 tooling/kc \
+            scripts/fetch-pins.py scripts/repo_manifest.py
+          rm -f "$OUT/kernel-k27-native.macho.sha256"
+          # Compliance guard: refuse any Apple KC, IPSW, seed, or firmware blob in output dir
+          if [ -n "$(find "$OUT" -type f \( -name '*.ipsw' -o -name '*.img' -o -name '*.mbn' -o -name '*.fw' -o -name '*kc273*' \) -print -quit)" ]; then
+            echo "ERROR: proprietary file detected in $OUT" >&2
+            exit 1
+          fi
+          ( cd "$OUT" && sha256sum * > SHA256SUMS && cat SHA256SUMS )
+
+      - name: Upload open-source kernel and recipes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-k27-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/kernel-out
+          retention-days: 30
+          if-no-files-found: error
