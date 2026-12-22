@@ -551,3 +551,11 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 - `.github/workflows/build-artifacts.yml`: `a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6` -> `ce23dc40d4079fc8e0a354d42e16a9404f43bec91d0c749d6c232fa9cc9974c8` (Class A, `committed`) — prebuilt/bottle/cached Metal V2 macOS deps with arm64e lld smoke check
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6` -> `cac7c4c301d34bb5992a39084eed74e80f4c4be5747ea3f94db81c54cfd8cd4c` (Class A, `committed`) — prebuilt/bottle/cached Metal V2 macOS deps with arm64e lld smoke check
+
+
+### 2026-12-23 Linux Build & Install Guide + Build-Time 3-Code CLI Sync
+- `tools/gen-identity.py`: `34972c5ac14c3788d975700a2589e3c1854028aca755e4123635f266b46af63f` -> `2b14a158c8c9134bc95d1a029a8b4b897e117c348aea1b481d868e0e845b29d4` (Class A, `committed`)
+- `tools/tests/test_identity_and_en0.py`: `d85adb721ae35db39fe41ac4326eae8eac9cd35758bafed52747e56912b9b90a` -> `a8c102a44b8ea834a64c158ade076e7e53f8d76fd192fc9e052e13ee8c6e65b3` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `None` -> `7efb0e1d4b217550826c546036144173b70812e60b238844aaa51d62b2ecdff3` (Class A, `committed`)
+- `docs/BUILD-GUIDE.md`: `d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6` -> `e8537e825f72e85dc7ed6cae22e0b16fe61a90716764d349ef517a5e303dcd80` (Class A, `committed`)
+- `README.md`: `9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5` -> `35c15b6d5da744b2051059ff19cf319bd61380ac74de7b12628a0e469cfcaa69` (Class A, `committed`)

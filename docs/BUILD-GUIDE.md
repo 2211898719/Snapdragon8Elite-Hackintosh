@@ -4,6 +4,9 @@ Chinese primary, English technical headers. For developers and AI
 coding agents. This is the single end-to-end build reference:
 environment, exact upstream pins, user-supplied proprietary inputs,
 the 8-step pipeline, and the pitfalls that stop builds.
+For the Chinese step-by-step build & install walkthrough with 3-code
+(Serial / MLB / ROM) injection, see
+[`docs/zh-CN/build-and-install.md`](zh-CN/build-and-install.md).
 
 > [!IMPORTANT]
 > The cross-build components run 100% on glibc Linux (x86_64 or aarch64) with
