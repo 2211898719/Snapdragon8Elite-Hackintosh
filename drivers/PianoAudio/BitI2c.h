@@ -8,6 +8,7 @@
 #ifndef PIANO_AUDIO_BIT_I2C_H
 #define PIANO_AUDIO_BIT_I2C_H
 #include <stdint.h>
+#include "Fs19xx.h" // the FS19xx register names for the soft-reset frame skip below
 
 namespace pianoaudio {
 
@@ -33,20 +34,36 @@ inline const char *i2cName(I2c r)
   return "?";
 }
 
+// The FS19xx soft-reset write (PWRCTRL 0x10, I2CR = bit 1 of the 16-bit value, carried in the low
+// byte) is intentionally not acknowledged (Fs19xx.h; Fs19xx.c fs19xx_start): busTransfer must skip
+// its retry so one NACK by design never stalls bring-up with recovery pauses between attempts. Pure
+// check over the 3-byte write frame fs19xx_write builds {reg, value >> 8, value}; host-tested in
+// tests/audio_host.cpp.
+inline bool isFs19xxSoftResetWrite(const uint8_t *out, uint32_t outLen, uint32_t inLen)
+{
+  return !inLen && out && outLen == 3 && out[0] == static_cast<uint8_t>(FS19XX_REG_PWRCTRL)
+         && (out[2] & static_cast<uint8_t>(FS19XX_PWRCTRL_I2CR));
+}
+
 class BitI2c {
  public:
   void configure(const LineIo &io, unsigned halfUs, unsigned stretchUs)
   {
     io_ = io;
-    half_ = halfUs;
+    half_ = halfUs ? halfUs : 1u;
     stretch_ = stretchUs;
   }
+  void setHalfUs(unsigned halfUs) { half_ = halfUs ? halfUs : 1u; }
+  unsigned halfUs() const { return half_; }
   unsigned failedByte = 0;   // the byte index of the last NACK
 
-  // Frees a bus a device holds (SDA low): up to nine clocks until SDA is released, then a STOP.
+  // Frees a bus a device holds (SDA low) using strictly open-drain transitions; exits fast if SCL stays stretched low.
   bool recover()
   {
     io_.sda(io_.ctx, true);
+    io_.scl(io_.ctx, true);
+    wait();
+    if (!sclHigh()) return false;
     for (unsigned i = 0; i < 9 && !io_.readSda(io_.ctx); ++i) {
       io_.scl(io_.ctx, false);
       wait();
