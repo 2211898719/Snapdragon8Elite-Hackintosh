@@ -244,6 +244,19 @@ if not (Path(sys.argv[4]) / "API.h").is_file():
 print(f"  restored {restored} omitted public XNU headers (DriverKit + TrustCache)")
 PY
   fi
+  # When building without a macOS KDK, restore the compile-only CoreEntitlements V2 stand-in headers
+  # deleted by k27-tree patch 0003 (0003 switched to KDK headers; the stand-in lives in $T's own pre-0003 commit).
+  if [ ! -d "${KDKROOT:-$M/out/k27/kdk-notb}" ] && [ ! -f "$T/EXTERNAL_HEADERS/CoreEntitlements/V2/API.h" ]; then
+    local ce_del
+    ce_del=$(git -C "$T" log --format=%H --diff-filter=D -n 1 -- EXTERNAL_HEADERS/CoreEntitlements/V2/API.h || true)
+    if [ -n "$ce_del" ]; then
+      git -C "$T" checkout "${ce_del}^" -- EXTERNAL_HEADERS/CoreEntitlements/V2/API.h EXTERNAL_HEADERS/CoreEntitlements/V2/Kernel.h
+      echo "  restored zero-KDK CoreEntitlements/V2 headers from ${ce_del:0:12}^"
+    else
+      echo "Error: CoreEntitlements/V2/API.h missing and no pre-0003 commit found in $T" >&2
+      return 1
+    fi
+  fi
   # Apply the 3 Linux XNU source compatibility rewrites (matching UniXNU scripts/linux/prepare-xnu.py):
   #   1. mawk rejects `\(sy_call_t *\)` in bsd/kern/makesyscalls.sh
   #   2. arm64_isa_compatibility.h expects __apple_build_version__ for standard v0.4s syntax

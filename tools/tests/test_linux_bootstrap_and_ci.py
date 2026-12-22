@@ -198,6 +198,7 @@ class TestContainerAndArtifactWorkflows(unittest.TestCase):
         self.assertIn("XNU_DRIVERKIT_COMMIT", boot_sh)
         self.assertIn("XNU_TRUSTCACHE_COMMIT", boot_sh)
         self.assertIn("EXTERNAL_HEADERS/TrustCache/API.h", boot_sh)
+        self.assertIn("EXTERNAL_HEADERS/CoreEntitlements/V2/API.h", boot_sh)
         kext_py = (REPO / "tooling/k27/build-native-kext.py").read_text()
         self.assertIn("needed_suffixes", kext_py)
         # Anti-script-injection gate: never interpolate inputs.* directly inside shell run: blocks.

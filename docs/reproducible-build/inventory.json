@@ -2638,7 +2638,7 @@
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
       "old_sha256": null,
-      "new_sha256": "19b04c5477df079f119f108c6f8d5c2d00024d20a6ab0a063ea43e2e90f89951"
+      "new_sha256": "0dd8a82e1b6a0808a037a24ed1642fdf9666445ac5ff7994a7a0b7925d9b6dc4"
     },
     {
       "path": "container/Containerfile",
@@ -2670,7 +2670,7 @@
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
       "old_sha256": null,
-      "new_sha256": "5b0443d38fb31fd75696dd031a67810d892db8d4558fd96b7d7737ec8a433701"
+      "new_sha256": "83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6"
     },
     {
       "path": "tooling/k27/build-native-kext.py",
