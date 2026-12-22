@@ -105,6 +105,8 @@ static void testSuccess(bool dfs)
   b.steps.clear();
   CHECK(bringUp(gB, hw, o, fw, gNvm, sizeof gNvm) == kBtOk && gB.up && b.chip.received[Sim::kPatch].size() == kStockRampatchBytes);
   CHECK(b.unclocked == 0 && b.chip.junk == 0);
+  safeOff(gB, hw, o);
+  checkSafe(b);
 }
 
 static void testLevels()
@@ -116,6 +118,7 @@ static void testLevels()
     CHECK(b.gcc.find(kGccQup2Vote) == b.gcc.end() && b.se.empty() && b.tlmm.empty());
     safeOff(gB, hw, options(2));
     checkSafe(b);
+    CHECK(b.unclocked == 0);
   }
   {   // level 3 alone: the UART up, not a byte to the controller
     Board b;

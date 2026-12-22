@@ -34,4 +34,13 @@ static inline void bt_tty_fifo_get(const uint8_t *fifo, uint32_t *head, uint32_t
     *len -= n;
 }
 
+/* Kick the UART worker after a read only when RX previously backpressured, avoiding
+ * spurious kernel-thread wakeups on every normal HCI event read. */
+static inline bool sm8750_bt_tty_read_should_kick(bool taken, bool *rx_backpressured)
+{
+    if (!taken || !rx_backpressured || !*rx_backpressured) return false;
+    *rx_backpressured = false;
+    return true;
+}
+
 #endif

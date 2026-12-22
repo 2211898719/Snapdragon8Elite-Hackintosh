@@ -438,6 +438,7 @@ struct UartOptions {
   bool hwFlow = true;        // CTS honoured, RFR driven by the engine (both sides of the link use RTS/CTS)
   bool loopback = false;     // TX to RX and RTS to CTS inside the engine: the level 3 self test before BT_EN rises
   bool interrupts = false;   // SE_IRQ_EN's GENI M/S outputs (polled: off; the status registers still latch)
+  uint32_t rxWatermark = 0;  // RX FIFO watermark in 32-bit words (0: engine default 2; clamped to rxFifoDepth-2)
 };
 struct UartPlan {
   bool ok = false;
@@ -481,7 +482,9 @@ inline UartPlan planUart(const UartOptions &o, uint32_t qupVersion, uint32_t rxF
   add(kForceDefault, 1, "force the IO defaults");
   add(kSeIrqEn, o.interrupts ? kSeIrqGeni : 0u, o.interrupts ? "GENI M/S interrupt outputs on" : "interrupt outputs off (polled)");
   add(kDmaModeEn, 0, "FIFO mode");
-  add(kRxWatermark, 2, "RX watermark");
+  const uint32_t maxRxWm = rxFifoDepth - 2u;
+  const uint32_t rxWm = o.rxWatermark == 0 ? 2u : (o.rxWatermark > maxRxWm ? maxRxWm : o.rxWatermark);
+  add(kRxWatermark, rxWm, "RX watermark");
   add(kRxRfrWatermark, rxFifoDepth - 2, "RFR deasserted two words before the RX FIFO is full");
   add(kMIrqEn, kMCommonIrqs | kMCmdDone, "main sequencer status bits (latched, polled)");
   add(kSIrqEn, kSCommonIrqs | kSRxFifoWatermark | kSRxFifoLast, "secondary sequencer status bits (latched, polled)");
