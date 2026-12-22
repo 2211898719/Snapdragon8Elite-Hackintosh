@@ -229,6 +229,56 @@ struct RowSource {
   uint32_t width = 0, height = 0, format = 0;
 };
 
+// IOMFB layer capability policy for Pipe 0 (composed desktop) and Pipe 1 (hardware cursor).
+// Publishing MaxNumLayers=2 ONLY when the DMA4 hardware cursor plane is enabled AND capping Pipe 1
+// to cursorMaxDim x cursorMaxDim (256x256) allows SkyLight to detach the cursor onto Layer 1 while
+// strictly blocking CoreAnimation from detaching fullscreen video or window layers onto Pipe 1.
+// When hwCursor is disabled (e.g. piano-dpu-hwcursor=0 or external display), every field matches
+// the legacy single-plane contract bit-for-bit.
+struct LayerCaps {
+  bool hwCursorPlane = false;
+  uint32_t maxNumLayers = 1u;
+  uint32_t pipeWidth[kLayers] = {};
+  uint32_t pipeHeight[kLayers] = {};
+  uint64_t maxSrcTotal = 0u;
+};
+
+inline LayerCaps layerCaps(bool external, bool flipMode, bool hwCursor, bool cursorEnabled,
+                           uint32_t maxSrcW, uint32_t maxSrcH, uint32_t cursorMaxDim)
+{
+  LayerCaps c{};
+  c.hwCursorPlane = !external && flipMode && hwCursor && cursorEnabled && cursorMaxDim > 0u;
+  c.maxNumLayers = c.hwCursorPlane ? 2u : 1u;
+  c.pipeWidth[0] = maxSrcW;
+  c.pipeHeight[0] = maxSrcH;
+  c.pipeWidth[1] = c.hwCursorPlane ? cursorMaxDim : 0u;
+  c.pipeHeight[1] = c.hwCursorPlane ? cursorMaxDim : maxSrcH;
+  for (unsigned i = 2; i < kLayers; ++i) {
+    c.pipeWidth[i] = 0u;
+    c.pipeHeight[i] = c.hwCursorPlane ? 0u : maxSrcH;
+  }
+  c.maxSrcTotal = external
+      ? 0ull
+      : uint64_t(maxSrcW) * maxSrcH + (c.hwCursorPlane ? uint64_t(cursorMaxDim) * cursorMaxDim : 0ull);
+  return c;
+}
+
+// Runtime defense-in-depth for Layer 1: accept cursor-sized 'BGRA' overlays (including accessibility
+// cursors up to 2x cursorMaxDim for safe software fallback), and reject oversized non-cursor layers
+// when the hardware cursor plane is active so a rogue fullscreen video/window can never hijack Layer 1.
+inline bool allowLayer1Overlay(uint64_t width, uint64_t height, uint32_t format,
+                               bool hwCursorPlane, uint32_t cursorMaxDim)
+{
+  if (!width || !height || width > 16384u || height > 16384u || format != kFormatBGRA)
+    return false;
+  if (hwCursorPlane && cursorMaxDim > 0u) {
+    const uint64_t maxAcceptDim = uint64_t(cursorMaxDim) * 2u;
+    if (width > maxAcceptDim || height > maxAcceptDim)
+      return false;
+  }
+  return true;
+}
+
 // The overlay: layer 1, WindowServer's cursor.
 struct Overlay {
   bool visible = false;        // layer 1 has a surface

@@ -3045,6 +3045,18 @@ void NativeGopDisplay::program_hardware_gated()
     if (!fCursorMode) {   // native-gop-display-cursor=0: layer 1 is neither drawn nor held
         layers.mask &= ~2u;
         layers.surface[1] = nullptr;
+    } else if ((layers.mask & 2u) && layers.surface[1] && fFlipMode && fHwCursor) {
+        IOSurface *l1 = static_cast<IOSurface *>(const_cast<void *>(layers.surface[1]));
+        const uint64_t l1w = ioSurfaceWidth(l1), l1h = ioSurfaceHeight(l1);
+        const uint32_t l1fmt = ioSurfacePixelFormat(l1);
+        if (!gopcompose::allowLayer1Overlay(l1w, l1h, l1fmt, true, kPianoDpuCursorMaxDim)) {
+            static unsigned rejectedL1 = 0;
+            if (++rejectedL1 <= 4 || (rejectedL1 % 100) == 0)
+                GOPLOG("layer 1 rejected (swap %u): %llux%llu fmt=%#x exceeds cursor plane guard (%u total)\n",
+                       swapID, l1w, l1h, l1fmt, rejectedL1);
+            layers.mask &= ~2u;
+            layers.surface[1] = nullptr;
+        }
     }
     /* The submit-time snapshot (swap_submit recorded it under the swap-wait lock): the copy waits against
      * the work actually outstanding when this swap was admitted. On a miss (an old/foreign swap, or a
@@ -5121,9 +5133,10 @@ bool NativeGopDisplay::createDisplayAttributes()
         if (!(appendString(transport, "Upstream", "Other") && appendString(transport, "Downstream", "Other")))
             break;
         constexpr uint32_t kMaxSrcW = 3840u, kMaxSrcH = 2688u;
-        const uint64_t maxSrcTotal = fExternal ? 0 : uint64_t(kMaxSrcW) * kMaxSrcH;
+        const gopcompose::LayerCaps caps = gopcompose::layerCaps(
+            fExternal, fFlipMode, fHwCursor, fCursorMode != 0, kMaxSrcW, kMaxSrcH, kPianoDpuCursorMaxDim);
         if (!(appendNumber(sourceLimits, "MaxSrcBufferWidth", 16384) && appendNumber(sourceLimits, "MaxSrcBufferHeight", 16384) &&
-              appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", maxSrcTotal) &&
+              appendNumber(sourceLimits, "MaxSrcRectWidth", 8192) && appendNumber(sourceLimits, "MaxSrcRectTotal", caps.maxSrcTotal) &&
               appendNumber(sourceLimits, "IOMFBMaxCompressedSizeInBytes", 0)))
             break;
         if (!fExternal) {
@@ -5134,8 +5147,8 @@ bool NativeGopDisplay::createDisplayAttributes()
                 break;
             }
             for (unsigned i = 0; i < 4; ++i) {
-                OSNumber *w = OSNumber::withNumber(i ? 0u : kMaxSrcW, 32);
-                OSNumber *h = OSNumber::withNumber(kMaxSrcH, 32);
+                OSNumber *w = OSNumber::withNumber(caps.pipeWidth[i], 32);
+                OSNumber *h = OSNumber::withNumber(caps.pipeHeight[i], 32);
                 if (w) pipeWidths->setObject(w);
                 if (h) pipeHeights->setObject(h);
                 OSSafeReleaseNULL(w);
@@ -5156,10 +5169,10 @@ bool NativeGopDisplay::createDisplayAttributes()
         if (!fExternal)
             GOPLOG("IOMFBScalingLimits mode=%u (native-gop-hw-scale/display-hwscale: 0=omit, 1=4x, 2=1x-gpu-scale)\n",
                    static_cast<unsigned>(fHwScaleMode));
-        // The CPU compositor consumes one composed desktop plane. Without this root property, CA may detach a fullscreen
-        // desktop/video onto slots reserved here for the cursor or ignored. start_hardware runs before the family registers us;
-        // failing this contract must fail start, never expose the permissive default. Cursor capability inputs stay unchanged.
-        if (!appendNumber(numLayers, "MaxNumLayers", 1, 32) || !setProperty("IOMFBNumLayers", numLayers))
+        // Expose 1 composed desktop plane by default, or 2 planes when DMA4 hardware cursor is active
+        // with Pipe 1 strictly bounded to kPianoDpuCursorMaxDim x kPianoDpuCursorMaxDim (256x256) so
+        // CoreAnimation cannot detach fullscreen video/window layers onto Pipe 1.
+        if (!appendNumber(numLayers, "MaxNumLayers", caps.maxNumLayers, 32) || !setProperty("IOMFBNumLayers", numLayers))
             break;
         setProperty("IOMFBUUID", fExternal ? pianodp::kFakeUuid : "4E474F50-4449-5350-0000-000000008750");
         // External, display index 0: the attributes macOS 27's WindowServer accepted on the VM-era display (UPSTREAM). D6's display:
@@ -5192,8 +5205,12 @@ bool NativeGopDisplay::createDisplayAttributes()
     {
         uint32_t hwScaleMode = 1u;
         PE_parse_boot_argn("native-gop-hw-scale", &hwScaleMode, sizeof(hwScaleMode));
-        GOPLOG("layer policy: IOMFBNumLayers MaxNumLayers=1 (32-bit); native-gop-hw-scale=%u (RGBLayer min=%u max=%u); single composed plane; gpuoom-plane1\n",
-               hwScaleMode, (hwScaleMode == 2u) ? 1u : 4u, (hwScaleMode == 2u) ? 1u : 4u);
+        const gopcompose::LayerCaps logCaps = gopcompose::layerCaps(
+            fExternal, fFlipMode, fHwCursor, fCursorMode != 0, 3840u, 2688u, kPianoDpuCursorMaxDim);
+        GOPLOG("layer policy: IOMFBNumLayers MaxNumLayers=%u (32-bit); pipe1=%ux%u; native-gop-hw-scale=%u (RGBLayer min=%u max=%u); %s; gpuoom-plane1\n",
+               logCaps.maxNumLayers, logCaps.pipeWidth[1], logCaps.pipeHeight[1],
+               hwScaleMode, (hwScaleMode == 2u) ? 1u : 4u, (hwScaleMode == 2u) ? 1u : 4u,
+               logCaps.hwCursorPlane ? "composed plane + DMA4 cursor plane" : "single composed plane");
     }
     if (fBuiltin && fFlipMode && !setProperty("hardware-scale-api", uint64_t(kPianoDpuFlipVersion), 32))
         return false;

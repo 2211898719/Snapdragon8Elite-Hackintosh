@@ -1602,8 +1602,8 @@
     },
     {
       "path": "drivers/NativeGopDisplay/tests/gop_host.cpp",
-      "old_sha256": "b60132035c3fe618a3d3343df212b9f6ec9bb05eb9ee2eb91161a1f981aae8f9",
-      "new_sha256": "7418f6f58f734ec08f4e83a934ff4c40b2aef9852d00c027f2a9f65802936e0b",
+      "old_sha256": "7418f6f58f734ec08f4e83a934ff4c40b2aef9852d00c027f2a9f65802936e0b",
+      "new_sha256": "45a08e3e23d9e86dec3cde72506026aea8a493333996c63bac1005bb7de89995",
       "source": "public-main",
       "class": "A",
       "status": "committed"
