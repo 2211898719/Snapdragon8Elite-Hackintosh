@@ -14363,7 +14363,7 @@ static void nm_v2_trace_replace_region(NMV2Texture *tex, MTLRegion region,
     IOSurfaceRef _surface;    // CFRetain'd source surface; released in dealloc
     id<MTLTexture> _planeY;    // plane 0 single-plane view (R8/R16Unorm)
     id<MTLTexture> _planeCbCr; // plane 1 single-plane view (RG8/RG16Unorm)
-    id<MTLTexture> _rgbTarget; // converted RGB output (RGBA8/RGB10A2Unorm)
+    __weak id<MTLTexture> _rgbTarget; // weak back-reference breaks rgbTarget <-> _ycbcrConv retain cycle
     __weak id<MTLDevice> _device;
     NMV2YCbCr2PParams _params; // pre-collapsed matrix + scales + flags
     uint32_t _lastSeed;
@@ -15481,7 +15481,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
     std::vector<NMV2PhysRange> repRanges;
     if (hasPr) repRanges.push_back(pr);
     if (hasP1Pr) repRanges.push_back(p1Pr);
-    // H1: trace to the root texture so cache-scope leases and CPU-write marks
+    // Trace to the root texture so cache-scope leases and CPU-write marks
     // cover the owned resource, not just a view's alias.
     NMV2Texture *base = self;
     while (base->_parentTexture) base = base->_parentTexture;
@@ -35383,8 +35383,9 @@ static BOOL nm_v2_ycbcr_ensure_pso(NMV2DeviceState *st, id<MTLDevice> device,
 
 - (BOOL)_runConversion {
     id<MTLDevice> device = _device;
+    id<MTLTexture> rgbTarget = _rgbTarget;
     NMV2DeviceState *st = nm_v2_state(device);
-    if (!st || !_planeY || !_planeCbCr || !_rgbTarget) return NO;
+    if (!st || !_planeY || !_planeCbCr || !rgbTarget) return NO;
     id<MTLRenderPipelineState> pso = nil;
     NSError *psoErr = nil;
     if (!nm_v2_ycbcr_ensure_pso(st, device, _is10Bit, &pso, &psoErr)) {
@@ -35399,7 +35400,7 @@ static BOOL nm_v2_ycbcr_ensure_pso(NMV2DeviceState *st, id<MTLDevice> device,
     if (!cb) return NO;
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     if (!rpd) return NO;
-    rpd.colorAttachments[0].texture = _rgbTarget;
+    rpd.colorAttachments[0].texture = rgbTarget;
     rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
@@ -35417,8 +35418,11 @@ static BOOL nm_v2_ycbcr_ensure_pso(NMV2DeviceState *st, id<MTLDevice> device,
     [enc setFragmentBuffer:params offset:0 atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
-    [cb commit];
-    (void)[(NMV2CommandBuffer *)cb commitAndWaitUntilSubmitted];
+    if ([cb respondsToSelector:@selector(commitAndWaitUntilSubmitted)]) {
+        (void)[(NMV2CommandBuffer *)cb commitAndWaitUntilSubmitted];
+    } else {
+        [cb commit];
+    }
     return YES;
 }
 

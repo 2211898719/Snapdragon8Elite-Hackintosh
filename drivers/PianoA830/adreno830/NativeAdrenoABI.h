@@ -184,7 +184,7 @@ struct NativeAdrenoAbiFencePage {
 #ifndef NATIVE_ADRENO_STATUS_PAGE_ABI
 #define NATIVE_ADRENO_STATUS_PAGE_ABI 1
 enum {
-    NativeAdrenoStatusPageType = 32u,  /* 'STAT' clientMemoryForType selector */
+    NativeAdrenoStatusPageType = 0x53544154u,  /* 'STAT' clientMemoryForType selector */
     NativeAdrenoStatusPageMagic = 0x41445253u,  /* 'ADRS' */
     NativeAdrenoStatusPageVersion = 1u,
     NativeAdrenoStatusIrqRetire = 1u << 0,   /* the IRQ retire path is alive: not poisoned, interrupts seen */

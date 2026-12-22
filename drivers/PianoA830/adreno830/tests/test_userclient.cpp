@@ -964,8 +964,8 @@ int main()
         CHECK(native_adreno_method_stats[17][0]==calls17+1 && native_adreno_method_stats[20][0]==calls20+1 &&
               native_adreno_method_stats[17][2]==(uint32_t)kIOReturnUnsupported &&
               native_adreno_method_stats[20][2]==(uint32_t)kIOReturnUnsupported);
-        /* The 'STAT' page contract: selector 32u alongside 'FN', read-only mapping, 'ADRS' magic, version 1, 64 B. */
-        CHECK(NativeAdrenoStatusPageType==32u && NativeAdrenoStatusPageType!=NativeAdrenoFencePageType &&
+        /* The 'STAT' page contract: selector 'STAT' alongside 'FN', read-only mapping, 'ADRS' magic, version 1, 64 B. */
+        CHECK(NativeAdrenoStatusPageType==0x53544154u && NativeAdrenoStatusPageType!=NativeAdrenoFencePageType &&
               NativeAdrenoStatusPageType!=NativeAdrenoScanoutType && NativeAdrenoStatusPageMagic==0x41445253u &&
               NativeAdrenoStatusPageVersion==1u && sizeof(NativeAdrenoSharedStatus)==64u);
         NativeAdrenoAbiBoAlloc alloc{8192,12,1};
