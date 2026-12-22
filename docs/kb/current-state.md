@@ -37,6 +37,13 @@ references only; everything compiled is first-party.
   every push passes the zero-leak scan, `repro-check.py --public`, and
   `check-oss-parity.py`.
 
+## In progress
+
+- Public-repo CI: GitHub Actions Linux clean-room kernel build and the
+  macOS Metal V2 bundle job — tracked as BUILD-002
+  (`v0.7.0-20261222/issues/build/BUILD-002-github-actions-linux-kernel-ci.md`);
+  proceeding on a dedicated CI branch, not blocking mainline releases.
+
 ## Issue knowledge base
 
 Recorded issues live in per-version snapshot directories with a

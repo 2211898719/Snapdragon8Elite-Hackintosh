@@ -154,6 +154,14 @@
       "status": "resolved",
       "snapshot": "v0.7.0-20261222",
       "path": "docs/kb/v0.7.0-20261222/issues/usb/USB-001-10gbps-uasp-drd-and-5s-wake-readiness.md"
+    },
+    {
+      "id": "BUILD-002",
+      "domain": "build",
+      "title": "GitHub Actions Linux clean-room kernel build & macOS Metal V2 CI workflow",
+      "status": "in_progress",
+      "snapshot": "v0.7.0-20261222",
+      "path": "docs/kb/v0.7.0-20261222/issues/build/BUILD-002-github-actions-linux-kernel-ci.md"
     }
   ]
 }
