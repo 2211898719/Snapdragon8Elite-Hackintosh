@@ -301,7 +301,7 @@ struct Region {
   uintptr_t va;
 };
 Region gCore, gCnfg, gObsv;
-unsigned gSpmiReads;
+[[maybe_unused]] unsigned gSpmiReads;   // set-only diagnostic counter
 
 bool mapRegion(Region &r, uint64_t pa, uint64_t bytes)
 {
