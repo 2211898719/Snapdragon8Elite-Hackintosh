@@ -71,13 +71,18 @@ constexpr uint32_t kDctlRunStop = 1u << 31, kDctlCsftrst = 1u << 30, kDctlUlstCh
 constexpr uint32_t kDstsDevCtrlHlt = 1u << 22;
 constexpr uint32_t kGevntSizIntMask = 1u << 31;
 constexpr uint32_t kGuctlHstInAutoRetry = 1u << 14;
-constexpr uint32_t kDwc31Version190a = 0x3139302a;
+// GUCTL1.RESUME_OPMODE_HS_HOST (bit 10): the host keeps high-speed terminations through a resume, or the first packets after
+// it can be sent with a bad CRC (LNX dwc3 core.c, snps,resume-hs-terminations, which sm8750.dtsi sets). Host role only.
+constexpr uint32_t kGuctl1 = 0xc11c, kGuctl1ResumeOpmodeHsHost = 1u << 10, kGuctl1ParkmodeDisableSs = 1u << 17;
+// GCTL.DSBLCLKGTNG (kGctlDsblClkGtng) while in host mode on DWC_usb31 2.00a, this SoC's core (Synopsys STAR 4846132).
+constexpr uint32_t kDwc31Version190a = 0x3139302a, kDwc31Version200a = 0x3230302a;
 constexpr uint32_t kIpDwc3 = 0x5533, kIpDwc31 = 0x3331, kIpDwc32 = 0x3332;   // GSNPSID[31:16]
 
 // ------------------------------------------------------------------------------------- host mode: xHCI side (XHCI 1.2, LNX)
 // Operational registers beyond the survey's (from CAPLENGTH): the command ring control, the device context base array, CONFIG.
 constexpr uint32_t kOpDnCtrl = 0x14, kOpCrcr = 0x18, kOpDcbaap = 0x30;
 constexpr uint32_t kUsbCmdHcrst = 1u << 1, kUsbCmdInte = 1u << 2, kUsbCmdHsee = 1u << 3;
+constexpr uint32_t kRtMfindex = 0x00;   // runtime +0: the microframe index (14 bits, a wrap every 2.048 s)
 constexpr uint32_t kUsbStsHse = 1u << 2, kUsbStsEint = 1u << 3, kUsbStsPcd = 1u << 4;
 constexpr uint32_t kCrcrRcs = 1u << 0, kCrcrCrr = 1u << 3;
 // PORTSC beyond the survey's: the change bits are write-1-to-clear, PED is write-1-to-clear (a 1 disables the port), PR and WPR start
@@ -92,6 +97,9 @@ constexpr uint32_t kPortNeutral = kPortCcs | kPortOca | kPortPlsMask | kPortPp |
                                   kPortWoe | kPortDr;
 // Runtime registers (from RTSOFF): interrupter 0 at +0x20.
 constexpr uint32_t kRtIr0 = 0x20, kIrIman = 0x00, kIrImod = 0x04, kIrErstsz = 0x08, kIrErstba = 0x10, kIrErdp = 0x18;
+// USB 2 link power management (L1): HLC (b19) / BLC (b20) in supported protocol dword 2; PORTPMSC +0x04, PORTHLPMC +0x0c.
+constexpr uint32_t kProtoHlc = 1u << 19, kProtoBlc = 1u << 20;
+constexpr uint32_t kPortPmsc = 0x04, kPortHlpmc = 0x0c, kPmscL1sMask = 7u, kPmscHle = 1u << 16;
 constexpr uint32_t kImanIp = 1u << 0, kImanIe = 1u << 1, kErdpEhb = 1u << 3;
 // HCSPARAMS2: the scratchpad buffers the controller asks for (Hi 25:21, Lo 31:27), ERST Max 7:4 (2^n entries).
 constexpr uint32_t hcsScratchpads(uint32_t hcs2) { return ((hcs2 >> 27) & 0x1fu) | (((hcs2 >> 21) & 0x1fu) << 5); }
@@ -117,6 +125,9 @@ constexpr uint32_t kDpComPhyMode = 0x00, kDpComSwReset = 0x04, kDpComPowerDown =
 constexpr uint32_t kPhyModeUsb3 = 1u << 0, kPhyModeDp = 1u << 1;            // 1 USB3 only, 2 DP only (4 lanes), 3 USB3 + DP 2 lanes
 constexpr uint32_t kTypecPortSelectVal = 1u << 0, kTypecPortSelectMux = 1u << 1, kTypecInvertCc = 1u << 2;   // VAL 1 = reverse
 constexpr uint32_t kPcs = 0x1e00, kPcsSwReset = 0x00, kPcsStatus1 = 0x14, kPcsPowerDown = 0x40, kPcsStart = 0x44;
+constexpr uint32_t kQmpUsb3Serdes = 0x1000, kQmpTxA = 0x1400, kQmpRxA = 0x1600, kQmpTxB = 0x1800, kQmpRxB = 0x1a00,
+                   kQmpPcsUsb = 0x2100;
+constexpr uint32_t kGccUsb3PhyPrimBcr = 0x50000, kGccUsb3DpPhyPrimBcr = 0x50008;
 constexpr uint32_t kPcsPhyStatus = 1u << 6;                                 // PCS_STATUS1 bit 6: the PHY is not (yet) ready
 constexpr uint32_t kDpPhy = 0x3c00, kDpPhyPdCtl = 0x18, kDpPhyMode = 0x1c;   // DP_PHY_MODE 0x5c normal, 0x4c reverse (LNX)
 
