@@ -2608,7 +2608,7 @@ static void testLiveDmaFence()
   for (bool stuck : {false, true}) {
     L3Rig r;
     r.b.wmStopStuck = stuck;
-    r.b.sensorMute = true;   // no BUF_DONE: damage must still be detected
+    // The 100 us live poll checks SMMU fault only; the guard is scanned at BUF_DONE before the CPU takes the frame.
     bool injected = false;
     r.ops.invalidateHook = [&](const void *p, uint64_t) {
       if (!injected) {
@@ -2618,7 +2618,7 @@ static void testLiveDmaFence()
     };
     const auto result = r.run(Sensor::front, opt);
     CHECK(injected && result.failure == StreamFailure::guard && !result.ok && !result.cleanOff);
-    CHECK(!result.bufferFreed && result.bufDone == 0 && result.stats.guardFirstBad == 0);
+    CHECK(!result.bufferFreed && result.bufDone == 1 && r.ops.liveFrames == 0 && result.stats.guardFirstBad == 0);
     CHECK(result.wmStopped == !stuck && r.b.frees == 0 && r.b.liveAllocatedBytes > 0);
     CHECK(r.b.v(kSmmu + iova::s2crOffset(r.plan.slot)) == kS2crFault);
     CHECK(r.b.titan() && r.b.mm1On && r.b.cameraNocUp() && r.b.violations.empty());
@@ -2659,8 +2659,8 @@ static void testLiveDmaFence()
   {
     L3Rig r;
     bool injected = false;
-    r.ops.invalidateHook = [&](const void *, uint64_t) {
-      if (injected) return;
+    r.ops.stepHook = [&](int step) {
+      if (step != kStepL3Stream || injected) return;
       injected = true;
       const unsigned pages = 1u << (((r.b.v(kSmmu + iova::kIdr1) >> 28) & 7u) + 1);
       for (unsigned i = 0; i < 128; ++i)
@@ -2672,7 +2672,7 @@ static void testLiveDmaFence()
         }
     };
     const auto result = r.run(Sensor::front, opt);
-    CHECK(result.failure == StreamFailure::smmu && result.fault.fsr == 2);
+    CHECK(injected && result.failure == StreamFailure::smmu && result.fault.fsr == 2);
     CHECK(result.fault.farLo == kIovaWindowBase + (8u << 20) && !result.bufferFreed && r.b.frees == 0);
     CHECK(result.fault.fsynr0 == 0x10);
     CHECK(r.ops.logIndex("dma fault sensor=2 fsr=00000002 far=0000000020800000 fsynr=00000010") >= 0);
