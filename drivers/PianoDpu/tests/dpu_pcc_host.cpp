@@ -535,8 +535,10 @@ static void testNightShiftQuadLm()
   PanelPcc base;
   CHECK(capturePanelPcc(io, path, base) && base.dspps == 0xf);
   NightShift state;
+  const uint64_t unity[9] = {s3132(1), 0, 0, 0, s3132(1), 0, 0, 0, s3132(1)};
   const uint64_t warm[9] = {s3132(1), s3132(0.125), 0, s3132(-0.25), s3132(0.75), 0, 0, 0, s3132(0.5)};
-  CHECK(state.setMatrix(warm) == NightShift::Input::accepted);
+  CHECK(state.setMatrix(unity) == NightShift::Input::accepted && state.neutral());
+  CHECK(state.setMatrix(warm) == NightShift::Input::accepted && !state.neutral());
   PanelPcc last = base;
   PanelPcc wanted = nightShiftPrograms(base, state);
   CHECK(wanted.dspps == 0xf);
