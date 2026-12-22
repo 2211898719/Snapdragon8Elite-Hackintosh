@@ -675,10 +675,8 @@ int main()
      * bypasses the cap while non-compositor ranges (>= 1) receive NativeAdrenoSubmitRetry with the
      * oldest active non-compositor fence until a slot retires. */
     {
-        FakeCp cp;uint32_t fencemem[2]={0,0};
-        auto complete=[&](uint32_t fence,uint32_t wptr) {cp.regs[0x0806]=wptr;fencemem[1]=fence;};
-        Peer p(cp,fencemem);
-        CHECK(p.setup());
+        Path p;
+        CHECK(exposed(p)==kIOReturnSuccess);
         p.submit.setAppInflightCap(2);
         CHECK(p.submit.appInflightCap()==2);
         NativeAdrenoSubmitBuffer buffer{p.handle,0x800000,256};

@@ -2390,7 +2390,7 @@ int sysctlGpuAppInflight(struct sysctl_oid *oidp, void *, int, struct sysctl_req
   const int err = sysctl_handle_int(oidp, &v, 0, req);
   if (err || !req->newptr) return err;
   if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
-  if (v < 0 || v > int(NativeAdrenoSubmitJobs)) return EINVAL;
+  if (v < 0 || v > int(NativeAdrenoMaxClients)) return EINVAL;
   native_adreno_set_app_inflight_cap(uint32_t(v));
   piano_a830_note("app inflight cap: machdep.piano_gpu_app_inflight=%d (%s)",
                   v, v ? "compositor priority active" : "disabled");
