@@ -1324,7 +1324,7 @@
     {
       "id": "package.one-package",
       "category": "package",
-      "path": "docs/testkit/ONE-PACKAGE.md",
+      "path": "docs/archive/testkit/ONE-PACKAGE.md",
       "sha256": "3fdf7999eff1094ba07aead1e11100f15d765bb2d7b70dd74f1ae5c479a4dc85",
       "origin": "Decision: shape (ii) pre-built 12/16/24 GB variants (~655 MiB total) + install-volatile.py auto-select; repack tool rejected for now; boot-time detection is long-term only",
       "class": "A",
@@ -1547,7 +1547,7 @@
     {
       "path": "AGENTS.md",
       "old_sha256": "e413b908f3e41983254e8817c244c14a661e8e3752d502a51b5e3e85de99eef0",
-      "new_sha256": "09745c2b5574e3e05e5f88f1fb968f98766e167791de495bb253276129900339",
+      "new_sha256": "2b97b16c6d83ba8732a1d95c734f182a1c111ce4d8dea563f1acf37174f585d9",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1555,7 +1555,7 @@
     {
       "path": "ARCHITECTURE.md",
       "old_sha256": "ad4d38084990bed9f4b9e388d6242ab40de7aaeb928f0d8f7caf058cf6aba2fd",
-      "new_sha256": "e08ed6b756bb8979e44bc97d957c25c8fcfb35e58e72851a9aa4a55ad4b5e415",
+      "new_sha256": "ec25cb521022cfcd6b0090af93b4e1b35671d58338c6f9e39513e3151214a1a9",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1585,7 +1585,7 @@
       "status": "committed"
     },
     {
-      "path": "docs/legacy/README-workspace.md",
+      "path": "docs/archive/legacy/README-workspace.md",
       "old_sha256": "fc724671c1f34abbf8b071e8297f0839704374109fa804708b65bf90ecf72a7b",
       "new_sha256": "b846eba3e1a54687ae2e7ffe1845829a7bf24d18c644994c1a53e0bc96f4323c",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
@@ -1593,7 +1593,7 @@
       "status": "committed"
     },
     {
-      "path": "docs/usb-host-hdmi/SAFETY-ROLLBACK-PROTOCOL.md",
+      "path": "docs/archive/usb-host-hdmi/SAFETY-ROLLBACK-PROTOCOL.md",
       "old_sha256": "402af94a587be95fe9ba00786ef7cf57be8d40e5d0aa2f2509e42bdf27231e88",
       "new_sha256": "df67d6f106c17341681e79a4efe94efbd1e1b114f91dad5aeee2cf9df147d10b",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
@@ -2297,7 +2297,7 @@
       "status": "committed"
     },
     {
-      "path": "docs/firmware/cover-keyboard-backlight.md",
+      "path": "docs/archive/firmware/cover-keyboard-backlight.md",
       "old_sha256": null,
       "new_sha256": "a0f3917f1156e0cc849df1e3e9fc51b2d7f2310d872ccdc41958712c64264d43",
       "source": "public-main",
@@ -2571,7 +2571,7 @@
     {
       "path": "tools/tests/test_identity_and_en0.py",
       "old_sha256": null,
-      "new_sha256": "711960d6770886c0cd592f01b2d962e31e0aaeb4a14a62319d78033a26168ea8",
+      "new_sha256": "d85adb721ae35db39fe41ac4326eae8eac9cd35758bafed52747e56912b9b90a",
       "source": "public-main",
       "class": "A",
       "status": "committed"

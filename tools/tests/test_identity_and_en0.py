@@ -160,7 +160,7 @@ class Nvv3Tests(unittest.TestCase):
             self.nvv3.parse(bytes(bank))
 
     def test_reference_packer_byte_parity(self):
-        reference = ROOT / 'docs/apple-ecosystem/platform-identity/piano_identity_gen.py'
+        reference = ROOT / 'docs/archive/apple-ecosystem/platform-identity/piano_identity_gen.py'
         if not reference.exists():
             self.skipTest('the reference packer is not in this tree')
         pig = load_module('piano_identity_gen_parity_test', reference)

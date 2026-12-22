@@ -260,7 +260,7 @@ the frozen `5ba8df86` encoding lacks `ONCE_LINUX` / `ONCE_FASTBOOT`.
 `docs/handoff/menu-keyboard-v6.2/`.
 
 
-**Auto-adaptation (see `docs/testkit/PERSISTENT-DISK.md` §1):** XNU
+**Auto-adaptation (see `docs/archive/testkit/PERSISTENT-DISK.md` §1):** XNU
 window is fixed per build (`make-piano-adt.py --ram-window`,
 `DARWIN_WINDOW_MAX` 13 GiB / `OLD_MAX` 8 GiB in
 `tooling/adt/check-ram-window.py`); volatile disk is a fixed
@@ -289,7 +289,7 @@ lookup in NativeUfs later.
    kernel build recipe, and package list are unrecorded.
 5. **OS4.0.5 layout unverified (MEDIUM).** Partition numbers/LBAs
    are pinned to OS3.0.303.0; an OS4.0.5 unit may differ (see
-   `docs/testkit/FEASIBILITY.md`).
+   `docs/archive/testkit/FEASIBILITY.md`).
 6. **Menu-keyboard v7/v8 state (LOW).** v7/v8 handoff dirs exist with
    reports/scripts but no final FD hash recorded; v6.2 is the last
    fully verified FD.
@@ -474,7 +474,7 @@ monorepo 公开 main 基线上的交付同步进 `inventory.json` 的 `oss_audit
   `drivers/PianoThermal/thermald/org.piano.thermald.plist`、
   `firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch`、
   `firmware/patches/optional/mu-silicium-v6.2/0010-pianoPkg-coverkbd-backlight-v6.2.patch`、
-  `docs/firmware/cover-keyboard-backlight.md`、`tools/tests/test_profile_and_userland.py`。
+  `docs/archive/firmware/cover-keyboard-backlight.md`、`tools/tests/test_profile_and_userland.py`。
 
 内存窗口现为可选 9/13/21 GiB 档（默认仍 13 GiB），`check-ram-window.py` 与
 `build-fd.sh` 的 DarwinBoot 上界检查同步到 0x540000000；`make-piano-adt.py` 在请求超过
