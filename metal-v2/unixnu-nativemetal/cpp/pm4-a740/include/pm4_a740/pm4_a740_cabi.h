@@ -196,6 +196,9 @@ typedef struct NmPm4FlexStats {
     uint64_t by_max_bins;
     uint64_t by_replay_cap;
     uint64_t by_ds_persist;
+    uint64_t by_plan_sysmem;
+    uint64_t by_ib_cap;
+    uint64_t by_plan_gmem;
 } NmPm4FlexStats;
 
 void nm_pm4_a740_get_pass_emit_stats(NmPm4PassEmitStats *out_stats);
