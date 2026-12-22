@@ -2370,8 +2370,8 @@
     },
     {
       "path": "tooling/userland/sync-runtime.sh",
-      "old_sha256": null,
-      "new_sha256": "41634a8a0d4058db9159222157faf83cc0c579c183bdbc76d03a3e3f6c361359",
+      "old_sha256": "41634a8a0d4058db9159222157faf83cc0c579c183bdbc76d03a3e3f6c361359",
+      "new_sha256": "6eb1e1a6dbbef1a14f2ccdb0f9d1d05086b297e8f7076bb0a7bce4808c7f1b9c",
       "source": "public-main",
       "class": "A",
       "status": "committed"

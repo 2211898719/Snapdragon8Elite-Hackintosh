@@ -724,7 +724,6 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
   uo.hwFlow = true;
   uo.loopback = o.loopback;
   uo.interrupts = false;
-  uo.rxWatermark = u.rx.depth / 2u;   // coalesce BLE advertising reports into one RX burst
   const UartPlan plan = planUart(uo, u.qupVersion, u.rx.depth, p.levels, p.levelCount);
   if (!plan.ok) return failed(kStepSeInit, kBtClock);
   for (unsigned i = 0; i < plan.count; ++i) {
