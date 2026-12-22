@@ -545,6 +545,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/bootstrap-k27-linux.sh`: `null` -> `0dd8a82e1b6a0808a037a24ed1642fdf9666445ac5ff7994a7a0b7925d9b6dc4` (Class A, `committed`)
 - `container/Containerfile`: `null` -> `1fcc03fc94c46c48dedf4fb47a3eda8cd4c76ee1ebca29afde395a14f202d80c` (Class A, `committed`)
 - `.github/workflows/build-container.yml`: `null` -> `2ba237de218a06066c1b6f1fb1290488fb5195ccc5606fb6b193bf9924bbdbc4` (Class A, `committed`)
-- `.github/workflows/build-artifacts.yml`: `null` -> `12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7` (Class A, `committed`)
+- `.github/workflows/build-artifacts.yml`: `null` -> `a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6` (Class A, `committed`)
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `null` -> `83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6` (Class A, `committed`)
 | `tooling/k27/build-native-kext.py` | `3ed3231a067d` | `39b66c3e224e` | `feat/linux-build-and-ci` | A | committed |
