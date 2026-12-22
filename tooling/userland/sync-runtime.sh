@@ -102,7 +102,9 @@ if [[ -n $PIANO_STATUS ]]; then
   install_file "$SCRIPT_DIR/tooling/native/piano-status/com.unixnu.piano-status.plist" "$(target /Library/LaunchAgents/com.unixnu.piano-status.plist)" 644 piano-status-plist
 fi
 if [[ -n $DYNAMIC_ISLAND ]]; then
-  install_file "$DYNAMIC_ISLAND/piano-di-mount" "$(target /usr/local/libexec/piano-di-mount)" 755 piano-di-mount
+  di_bin=$DYNAMIC_ISLAND/piano-di-mount
+  [[ -f $di_bin ]] || di_bin=$DYNAMIC_ISLAND/helpers/piano-di-mount
+  install_file "$di_bin" "$(target /usr/local/libexec/piano-di-mount)" 755 piano-di-mount
   install_file "$SCRIPT_DIR/tooling/native/piano-bluetooth/com.unixnu.piano-dynamic-island.plist" "$(target /Library/LaunchDaemons/com.unixnu.piano-dynamic-island.plist)" 644 piano-dynamic-island-plist
   # The staged MenuBarAgent must pass the same checks piano-di-mount makes at boot (root:wheel,
   # no group/other write, hash matching its manifest) or the section fails closed.

@@ -84,6 +84,8 @@ STAGING=$(mktemp -d "${TMPDIR:-/tmp}/piano-di.XXXXXX")
 trap 'rm -rf "$STAGING"' EXIT
 python3 "$D/tooling/native/dynamic-island/dynamic_island.py" --binary "$BINARY" --pins "$PINS" --output-dir "$STAGING"
 mkdir -p "$SRC"
+chown 0:0 "$BASE" "$STAGE" "$SRC"
+chmod 0755 "$BASE" "$STAGE" "$SRC"
 cp "$STAGING/MenuBarAgent.patched" "$BIN"
 chmod 0755 "$BIN"
 chown 0:0 "$BIN"
