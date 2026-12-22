@@ -123,7 +123,7 @@
       "category": "kernel",
       "path": "out/native-kexts/PianoA830/NativeAdrenoSubmit.o (fix14 build, 2026-12-18)",
       "sha256": "b5448d34e35b31cc0a30345d1f1d1b154ee9a0f95de",
-      "origin": "compiled from 02f05be9… cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
+      "origin": "compiled from 02f05be9\u2026 cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
       "class": "A",
       "status": "backup-only",
       "note": "fix14 .o not retained separately; today's rebuild has different hashes (see today.NativeAdrenoSubmit.o)",
@@ -461,7 +461,7 @@
       "category": "bundle.F1",
       "path": "native-metal-v2/f1-stage-c-work/.fix14-artifacts-keep/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2",
       "sha256": "b580e735ecee488ded2de383b3da1c3aa3510f2eafe9aa9be6f49fd3f488147e",
-      "origin": "fix14 bundle; CDHash ae520765…",
+      "origin": "fix14 bundle; CDHash ae520765\u2026",
       "class": "A",
       "status": "generated",
       "check": "manual"
@@ -526,7 +526,7 @@
       "category": "today",
       "path": "bo-lifetime-validation/candidate-r2/kernel.macho.trustcache (Debian)",
       "sha256": "f42a11ee4533cedc233cb0b99df3f6289e50f1b577bdeb45d47d2b23b8693fd3",
-      "origin": "base c5b6ebad… + new bundle CDHash f92c9d32… (18,895 total)",
+      "origin": "base c5b6ebad\u2026 + new bundle CDHash f92c9d32\u2026 (18,895 total)",
       "class": "A",
       "status": "generated",
       "check": "debian",
@@ -568,7 +568,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_sqe.fw",
       "sha256": "9c8f009bea112d7c06dd2ccb67e889999459e53b92f0f4859f5ea0db067ad6b5",
-      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301…, 111,476 B vs actual 111,892 B)",
+      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301\u2026, 111,476 B vs actual 111,892 B)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -590,7 +590,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_aqe.fw",
       "sha256": "f04cb97e1e629b9003a26c5670b8f7e5b7bfeca95d35b2abd581fd8672efed20",
-      "origin": "Qualcomm firmware; pin 67562ad5… in piano-gpu-firmware.json (re-verify in phase 1)",
+      "origin": "Qualcomm firmware; pin 67562ad5\u2026 in piano-gpu-firmware.json (re-verify in phase 1)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -1009,18 +1009,18 @@
     {
       "id": "switch.layout.initial-2026-11-11",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §1 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
+      "path": "docs/persistent-boot.md \u00a71 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md §1) — NOT the user device",
+      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md \u00a71) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
     {
       "id": "switch.layout.current-13.8",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §13.8 / docs/data-store.md §1",
+      "path": "docs/persistent-boot.md \u00a713.8 / docs/data-store.md \u00a71",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md §13.8) — NOT the user device",
+      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md \u00a713.8) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
@@ -1056,7 +1056,7 @@
       "category": "switch.debian",
       "path": "out/inputs/piano-boot.dtb",
       "sha256": null,
-      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36… vendor_boot_a)",
+      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36\u2026 vendor_boot_a)",
       "class": "B",
       "status": "untracked"
     },
@@ -1065,7 +1065,7 @@
       "category": "switch.bootflag",
       "path": "firmware/selector/bootflag.h + selector.c (tooling/firmware/selector/)",
       "sha256": null,
-      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 — see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
+      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 \u2014 see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
       "class": "A",
       "status": "committed"
     },
@@ -1391,13 +1391,13 @@
     "PIANO_DATA_PERSIST": "2",
     "PIANO_INSTALLED_SEED": "8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967",
     "PIANO_SEED": "out/base/8ce07faaa6b6f7c5/scratch-data.img (pinned base)",
-    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418…); candidate-r2: f42a11ee…",
+    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418\u2026); candidate-r2: f42a11ee\u2026",
     "PIANO_DATA_STORE_RELAYOUT": "not used by fix14-21g; candidate-r2 set it but macos branch ignores it",
     "PIANO_FW_ADDON": "1",
-    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219…)",
+    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219\u2026)",
     "PIANO_K27_TREE": "out/k273/k27-tree (Debian)",
     "UNIXNU_RESEARCH": "unixnu-research",
-    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d…)"
+    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d\u2026)"
   },
   "check_roots": {
     "local_default": ".",
@@ -1570,16 +1570,16 @@
     },
     {
       "path": "configs/unixnu.lock",
-      "old_sha256": "064dd3653e6166d0eeca86f919b75cf08d3d627d64d5356feca6a56c688063f2",
-      "new_sha256": "3aaf953eb27a76a7c7e5432cab6219f52266ce68bc7720e712acfb8dc8ef7888",
+      "old_sha256": "3aaf953eb27a76a7c7e5432cab6219f52266ce68bc7720e712acfb8dc8ef7888",
+      "new_sha256": "14092589576238da471a684da59f16f02bfa78beaed9a173533f956578d07eec",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "docs/BUILD-GUIDE.md",
-      "old_sha256": "c982acd6a404bf6234c070dd458e452a667a4106d89c76e46d41f2acc9e0adbf",
-      "new_sha256": "b14e6fd190bba587c4093f6607db8265adbb1f235f71437723ac40109007eac6",
+      "old_sha256": "b14e6fd190bba587c4093f6607db8265adbb1f235f71437723ac40109007eac6",
+      "new_sha256": "d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1658,16 +1658,16 @@
     },
     {
       "path": "metal-v2/bin/darwin-a830-cc",
-      "old_sha256": "650ce24504de9f4f05868ee763afaef982cabbb2993c947bb85b04e7d10f8fe8",
-      "new_sha256": "5e73a26f4f345d57146757c35ec4d9cc189cea2b299e13e3418ddb9e59dbf9cc",
+      "old_sha256": "5e73a26f4f345d57146757c35ec4d9cc189cea2b299e13e3418ddb9e59dbf9cc",
+      "new_sha256": "5953a92c35d498de4d66f7331947327ab87e6428e427516829d8da86580d7272",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "metal-v2/bin/darwin-a830-cxx",
-      "old_sha256": "fb52f8eea984f9dfc15746f2e53a9bee4b83b55f233b226609333a827c21e08b",
-      "new_sha256": "a9f0dbb83fdf42beefaea87c96e83ac16e04c711647fce1a313330fac835b196",
+      "old_sha256": "a9f0dbb83fdf42beefaea87c96e83ac16e04c711647fce1a313330fac835b196",
+      "new_sha256": "1ec777c5c2d406fb457dec141b93d3bd9bb1a6e246283fa5c61e00f11d887897",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1675,15 +1675,15 @@
     {
       "path": "metal-v2/bin/darwin-a830-ld",
       "old_sha256": "39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196",
-      "new_sha256": "39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196",
+      "new_sha256": "333cddab1f5a508a7821fb611989abb8980725bf01a15383a9bbecd54584d133",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "metal-v2/build-bundle-f1-a830-debian.sh",
-      "old_sha256": "19b93f570af76600c6d1b376607c69c3dd9a3c30ca1034c660eaaacc38542c1a",
-      "new_sha256": "4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64",
+      "old_sha256": "4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64",
+      "new_sha256": "48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1738,8 +1738,8 @@
     },
     {
       "path": "tooling/ci/k27-kernel.sh",
-      "old_sha256": "ba359ccce97d8ce8bd3263c014c07b4d903e9ba8d7459933ccbb8fbcb8a0eeac",
-      "new_sha256": "5c5c5523855a09745c93769839ac5afef49801f209bcaa04fa966cf9fd40309f",
+      "old_sha256": "5c5c5523855a09745c93769839ac5afef49801f209bcaa04fa966cf9fd40309f",
+      "new_sha256": "94dee3ec9a90123e909d6a704ad809becc3d2540566e5df3443dc7806e3d7084",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1754,8 +1754,8 @@
     },
     {
       "path": "tooling/firmware/build-fd.sh",
-      "old_sha256": "d0091c2147fb577c2b2644b6d0027c71fb84fb9832c0bd82d64a56ad6b327155",
-      "new_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
+      "old_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
+      "new_sha256": "362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1770,16 +1770,16 @@
     },
     {
       "path": "tooling/k27/build-native-gop-display.sh",
-      "old_sha256": "2211ce1d56d4b1e14d35a4bbbe428fb783f9a4679200fcce2f99dd9c1f98ddad",
-      "new_sha256": "0465d552120a530b4b76128f142abf8d197b2892aae47c6534ca8e3a62e95019",
+      "old_sha256": "0465d552120a530b4b76128f142abf8d197b2892aae47c6534ca8e3a62e95019",
+      "new_sha256": "4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/k27/build-native-image.sh",
-      "old_sha256": "116c479c2a11cf546f06ffb8c356ebe6b5ffff68bfa5f126de3bbf16ef37c0dc",
-      "new_sha256": "de53387b5e1fe4f53aa6806403de7135c174ca670b80a9ca4d10506846401156",
+      "old_sha256": "de53387b5e1fe4f53aa6806403de7135c174ca670b80a9ca4d10506846401156",
+      "new_sha256": "b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -1794,8 +1794,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-a830.sh",
-      "old_sha256": "befa1566ef376ef6240dca8d7406e18e3835bdb965af58a5fc858bce289e45a7",
-      "new_sha256": "f7a6ac3f07a5019e43ee0b44137c3b4deaedd472eb8dfab390c5bf016e1e43f9",
+      "old_sha256": "f7a6ac3f07a5019e43ee0b44137c3b4deaedd472eb8dfab390c5bf016e1e43f9",
+      "new_sha256": "b3806278248ed374fdb681234645c87a00fa188a7cec75185209c2412ab041fe",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -1875,7 +1875,7 @@
     {
       "path": "tooling/k27/build-native-piano-keyboard.sh",
       "old_sha256": "4f6cc9a35921e89c34f932dace76095eb354b1767463593394dca8410d39f460",
-      "new_sha256": "4f6cc9a35921e89c34f932dace76095eb354b1767463593394dca8410d39f460",
+      "new_sha256": "0ed6424985a8bbbe6dbfeb6c7d95531039b880ca5db744151293b9f08b7dfad0",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1922,8 +1922,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-touch.sh",
-      "old_sha256": "75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf",
-      "new_sha256": "b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c",
+      "old_sha256": "b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c",
+      "new_sha256": "187f67385271f0c251dd4a6ffdc8a807785f7978aac401e4b967f21ecba70cec",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2090,8 +2090,8 @@
     },
     {
       "path": "tooling/kc/build-kc-k27.sh",
-      "old_sha256": "0ab4ebc3b03216f4d2d8533fe98cae5bc9b2acad560cdb7e1d3c30db9c752c61",
-      "new_sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
+      "old_sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
+      "new_sha256": "e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2178,8 +2178,8 @@
     },
     {
       "path": "tooling/userland/make-k273-data-seed-linux.sh",
-      "old_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
-      "new_sha256": "bb7e824ff1235372680d5fd7839a8c5ebf8e9cb4e8d4a95801fae7f4ac5c7585",
+      "old_sha256": "bb7e824ff1235372680d5fd7839a8c5ebf8e9cb4e8d4a95801fae7f4ac5c7585",
+      "new_sha256": "506e02529492dd13296dcf08fed2503f0f2afdd7615246f87e11aaf8f8f33893",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2613,6 +2613,70 @@
       "old_sha256": null,
       "new_sha256": "a3470be774ef20ccc3f0f6cb3c2b5a1a9b6af958c78931908b511f095bddece7",
       "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k27-tree/0003-build-k27-piano-linux-toolchain-and-optional-kdk.patch",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "9a9cbac2cf9ca3d5fc4be730c80de48311380c793a5e7c220c19d70ffefbe591"
+    },
+    {
+      "path": "tooling/lib/portable.sh",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "0c927f14e52c545608b241a9d95e66b7e38b990d20a2c38bdc43575f1f44f1d8"
+    },
+    {
+      "path": "tooling/linux/bootstrap-k27-linux.sh",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "19b04c5477df079f119f108c6f8d5c2d00024d20a6ab0a063ea43e2e90f89951"
+    },
+    {
+      "path": "container/Containerfile",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "1fcc03fc94c46c48dedf4fb47a3eda8cd4c76ee1ebca29afde395a14f202d80c"
+    },
+    {
+      "path": ".github/workflows/build-container.yml",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "2ba237de218a06066c1b6f1fb1290488fb5195ccc5606fb6b193bf9924bbdbc4"
+    },
+    {
+      "path": ".github/workflows/build-artifacts.yml",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7"
+    },
+    {
+      "path": "tools/tests/test_linux_bootstrap_and_ci.py",
+      "class": "A",
+      "status": "committed",
+      "source": "first-party Linux bootstrap & CI artifact pipeline",
+      "old_sha256": null,
+      "new_sha256": "5b0443d38fb31fd75696dd031a67810d892db8d4558fd96b7d7737ec8a433701"
+    },
+    {
+      "path": "tooling/k27/build-native-kext.py",
+      "old_sha256": "3ed3231a067d673f7f4ab3cdcecc244b13f32d233b0f7639348b1aebe843a4f2",
+      "new_sha256": "39b66c3e224e404ba68324088ba17bb8a61791933d04e93492f96bb0c1b3be16",
+      "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
     }

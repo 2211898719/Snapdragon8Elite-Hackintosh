@@ -523,3 +523,28 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `oss_audit_source_changes[tooling/native/piano-policy-agent/piano-policy-agent.sh]` (`tooling/native/piano-policy-agent/piano-policy-agent.sh`): `501bee49bbd56e58570b0aca4a7223e94c0dba21e1be0a90406522d7895ef71b` -> `7ac65e652533450e550c11344890942e78a6ffe0c714c408ef5281e058ae3daf` (Class A, `committed`)
 - `oss_audit_source_changes[configs/userland.toml]` (`configs/userland.toml`): `43cd6f3ff7873f04aeb4f9c0e05e3875bb870fca8b9b06c83d6508af41d32b7a` -> `e642f23710b1b47173b337dbbb1689101f7ab8dacd2a47d20587c88fcf8d9300` (Class A, `committed`)
 - `oss_audit_source_changes[tooling/userland/sync-runtime.sh]` (`tooling/userland/sync-runtime.sh`): `41634a8a0d4058db9159222157faf83cc0c579c183bdbc76d03a3e3f6c361359` -> `6eb1e1a6dbbef1a14f2ccdb0f9d1d05086b297e8f7076bb0a7bce4808c7f1b9c` (Class A, `committed`) — install Bluetooth path1 launcher & LaunchDaemon plist alongside runtime sync
+
+### 2026-12-22 Linux Zero-KDK k27 Bootstrap, Portable Toolchain & CI Artifacts Sync
+- `configs/unixnu.lock`: `3aaf953eb27a76a7c7e5432cab6219f52266ce68bc7720e712acfb8dc8ef7888` -> `14092589576238da471a684da59f16f02bfa78beaed9a173533f956578d07eec` (Class A, `committed`)
+- `docs/BUILD-GUIDE.md`: `b14e6fd190bba587c4093f6607db8265adbb1f235f71437723ac40109007eac6` -> `d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6` (Class A, `committed`)
+- `metal-v2/bin/darwin-a830-cc`: `5e73a26f4f345d57146757c35ec4d9cc189cea2b299e13e3418ddb9e59dbf9cc` -> `5953a92c35d498de4d66f7331947327ab87e6428e427516829d8da86580d7272` (Class A, `committed`)
+- `metal-v2/bin/darwin-a830-cxx`: `a9f0dbb83fdf42beefaea87c96e83ac16e04c711647fce1a313330fac835b196` -> `1ec777c5c2d406fb457dec141b93d3bd9bb1a6e246283fa5c61e00f11d887897` (Class A, `committed`)
+- `metal-v2/bin/darwin-a830-ld`: `39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196` -> `333cddab1f5a508a7821fb611989abb8980725bf01a15383a9bbecd54584d133` (Class A, `committed`)
+- `metal-v2/build-bundle-f1-a830-debian.sh`: `4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64` -> `48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363` (Class A, `committed`)
+- `tooling/ci/k27-kernel.sh`: `5c5c5523855a09745c93769839ac5afef49801f209bcaa04fa966cf9fd40309f` -> `94dee3ec9a90123e909d6a704ad809becc3d2540566e5df3443dc7806e3d7084` (Class A, `committed`)
+- `tooling/firmware/build-fd.sh`: `70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690` -> `362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba` (Class A, `committed`)
+- `tooling/k27/build-native-gop-display.sh`: `0465d552120a530b4b76128f142abf8d197b2892aae47c6534ca8e3a62e95019` -> `4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8` (Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `de53387b5e1fe4f53aa6806403de7135c174ca670b80a9ca4d10506846401156` -> `b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f` (Class A, `committed`)
+- `tooling/k27/build-native-piano-a830.sh`: `f7a6ac3f07a5019e43ee0b44137c3b4deaedd472eb8dfab390c5bf016e1e43f9` -> `b3806278248ed374fdb681234645c87a00fa188a7cec75185209c2412ab041fe` (Class A, `committed`)
+- `tooling/k27/build-native-piano-keyboard.sh`: `4f6cc9a35921e89c34f932dace76095eb354b1767463593394dca8410d39f460` -> `0ed6424985a8bbbe6dbfeb6c7d95531039b880ca5db744151293b9f08b7dfad0` (Class A, `committed`)
+- `tooling/k27/build-native-piano-touch.sh`: `b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c` -> `187f67385271f0c251dd4a6ffdc8a807785f7978aac401e4b967f21ecba70cec` (Class A, `committed`)
+- `tooling/kc/build-kc-k27.sh`: `5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874` -> `e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a` (Class A, `committed`)
+- `tooling/userland/make-k273-data-seed-linux.sh`: `bb7e824ff1235372680d5fd7839a8c5ebf8e9cb4e8d4a95801fae7f4ac5c7585` -> `506e02529492dd13296dcf08fed2503f0f2afdd7615246f87e11aaf8f8f33893` (Class A, `committed`)
+- `k27/patches/k27-tree/0003-build-k27-piano-linux-toolchain-and-optional-kdk.patch`: `null` -> `9a9cbac2cf9ca3d5fc4be730c80de48311380c793a5e7c220c19d70ffefbe591` (Class A, `committed`)
+- `tooling/lib/portable.sh`: `null` -> `0c927f14e52c545608b241a9d95e66b7e38b990d20a2c38bdc43575f1f44f1d8` (Class A, `committed`)
+- `tooling/linux/bootstrap-k27-linux.sh`: `null` -> `19b04c5477df079f119f108c6f8d5c2d00024d20a6ab0a063ea43e2e90f89951` (Class A, `committed`)
+- `container/Containerfile`: `null` -> `1fcc03fc94c46c48dedf4fb47a3eda8cd4c76ee1ebca29afde395a14f202d80c` (Class A, `committed`)
+- `.github/workflows/build-container.yml`: `null` -> `2ba237de218a06066c1b6f1fb1290488fb5195ccc5606fb6b193bf9924bbdbc4` (Class A, `committed`)
+- `.github/workflows/build-artifacts.yml`: `null` -> `12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7` (Class A, `committed`)
+- `tools/tests/test_linux_bootstrap_and_ci.py`: `null` -> `5b0443d38fb31fd75696dd031a67810d892db8d4558fd96b7d7737ec8a433701` (Class A, `committed`)
+| `tooling/k27/build-native-kext.py` | `3ed3231a067d` | `39b66c3e224e` | `feat/linux-build-and-ci` | A | committed |
