@@ -2282,16 +2282,16 @@
     },
     {
       "path": "tooling/native/piano-policy-agent/piano-policy-agent.sh",
-      "old_sha256": "eff283212766104723bb0739b32a95b7acf474c75554716671acb26eb2077217",
-      "new_sha256": "501bee49bbd56e58570b0aca4a7223e94c0dba21e1be0a90406522d7895ef71b",
+      "old_sha256": "501bee49bbd56e58570b0aca4a7223e94c0dba21e1be0a90406522d7895ef71b",
+      "new_sha256": "7ac65e652533450e550c11344890942e78a6ffe0c714c408ef5281e058ae3daf",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "4bc8490bda465aa132905b61eb26c3492a0fc684b2db16d342a045e9f2719fe0",
-      "new_sha256": "740c4ce6fd15c93fd5464fe058f5725272584ecdd8de231edcfc7a994b5caf97",
+      "old_sha256": "740c4ce6fd15c93fd5464fe058f5725272584ecdd8de231edcfc7a994b5caf97",
+      "new_sha256": "9a6d884a6b35f88324ac670f5e49629c35e1c20e413fce10de77c696b4d88864",
       "source": "public-main",
       "class": "A",
       "status": "committed"
