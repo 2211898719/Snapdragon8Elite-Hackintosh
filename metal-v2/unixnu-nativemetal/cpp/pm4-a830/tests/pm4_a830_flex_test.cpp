@@ -2131,11 +2131,17 @@ int main() {
         {"flex_load_fbfetch_1draw_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, true, false, true, ExpectMode::Gmem},
         {"flex_load_5blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Sysmem},
+         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Gmem},
         {"flex_load_8blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 8, true, true, false, ExpectMode::Gmem},
         {"flex_load_1blend_liquidglass_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Sysmem},
+        {"flex_clear_1blend_800x534_bgra8", 800, 534, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_CLEAR, false, 1, true, true, false, ExpectMode::Gmem},
+        {"flex_clear_2draws_800x534_bgra8", 800, 534, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_CLEAR, false, 2, true, false, false, ExpectMode::Gmem},
+        {"flex_clear_0draws_800x534_bgra8", 800, 534, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_CLEAR, false, 0, true, false, false, ExpectMode::Sysmem},
         {"flex_dontcare_1quad_blur_800x534_rgba16f", 800, 534, NM_FMT_RGBA16_FLOAT, 8, 1,
          NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Sysmem},
         {"flex_dontcare_4quad_blur_800x534_rgba16f", 800, 534, NM_FMT_RGBA16_FLOAT, 8, 1,
@@ -2175,7 +2181,8 @@ int main() {
         nm_pm4_a830_get_flex_stats(&flZero);
         if (flZero.gmem != 0 || flZero.sysmem != 0 || flZero.by_zero_draw != 0 ||
             flZero.by_16x4 != 0 || flZero.by_small_rt != 0 || flZero.by_load_low_draw != 0 ||
-            flZero.by_max_bins != 0 || flZero.by_replay_cap != 0 || flZero.by_ds_persist != 0) {
+            flZero.by_max_bins != 0 || flZero.by_replay_cap != 0 || flZero.by_ds_persist != 0 ||
+            flZero.by_plan_sysmem != 0 || flZero.by_ib_cap != 0 || flZero.by_plan_gmem != 0) {
             std::printf("FAIL flex_stats_reset_zero\n");
             ++failures;
         }
@@ -2208,10 +2215,19 @@ int main() {
                         (unsigned long long)flA830.by_load_low_draw);
             ++failures;
         }
+        const uint64_t loadSum = flA830.by_zero_draw + flA830.by_16x4 + flA830.by_small_rt +
+            flA830.by_load_low_draw + flA830.by_max_bins + flA830.by_replay_cap +
+            flA830.by_ds_persist + flA830.by_plan_sysmem + flA830.by_ib_cap + flA830.by_plan_gmem;
+        if (loadSum != flA830.sysmem) {
+            std::printf("FAIL flex_stats_accounting_sum sum=%llu sysmem=%llu\n",
+                        (unsigned long long)loadSum, (unsigned long long)flA830.sysmem);
+            ++failures;
+        }
         nm_pm4_a830_reset_pass_emit_stats();
         nm_pm4_a830_get_flex_stats(&flZero);
         if (flZero.sysmem != 0 || flZero.by_small_rt != 0 || flZero.by_load_low_draw != 0 ||
-            flZero.by_ds_persist != 0) {
+            flZero.by_ds_persist != 0 || flZero.by_plan_sysmem != 0 ||
+            flZero.by_ib_cap != 0 || flZero.by_plan_gmem != 0) {
             std::printf("FAIL flex_stats_post_reset_nonzero\n");
             ++failures;
         }

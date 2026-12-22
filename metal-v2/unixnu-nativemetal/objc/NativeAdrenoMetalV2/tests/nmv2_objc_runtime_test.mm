@@ -7315,6 +7315,16 @@ int main() {
         NMV2_RUN_TEST(test_w4b_objc_core_fixes, dev);
         NMV2_RUN_TEST(test_compiler_pool_prewarm_and_flatpack_paths, dev);
         NMV2_RUN_TEST(test_large_uma_pool_tiers_buckets_mip_reuse_and_flex_stats, dev);
+        {
+            unsetenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
+            assert(!nm_v2_direct_write_eager_civac_enabled());
+            setenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC", "0", 1);
+            assert(!nm_v2_direct_write_eager_civac_enabled());
+            setenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC", "1", 1);
+            assert(nm_v2_direct_write_eager_civac_enabled());
+            unsetenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
+            printf("[PASS] test_direct_write_eager_civac_toggle\n");
+        }
         NMV2_RUN_TEST(bench_realtime_waiter_under_cpu_contention, dev);
     }
     printf("ALL NMV2 OBJC++ HOST RUNTIME TESTS PASSED\n");

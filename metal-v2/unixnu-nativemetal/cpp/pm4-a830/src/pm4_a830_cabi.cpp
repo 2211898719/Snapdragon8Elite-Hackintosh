@@ -138,6 +138,9 @@ struct NmV2FlexStats {
     std::atomic<uint64_t> by_max_bins{0};
     std::atomic<uint64_t> by_replay_cap{0};
     std::atomic<uint64_t> by_ds_persist{0};
+    std::atomic<uint64_t> by_plan_sysmem{0};
+    std::atomic<uint64_t> by_ib_cap{0};
+    std::atomic<uint64_t> by_plan_gmem{0};
 };
 NmV2FlexStats gFlexStats;
 std::atomic<uint64_t> gFlexPassSeq{0};
@@ -4059,8 +4062,15 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                         }
                     }
                 }
+                if (rp_pl.render_mode != NM_RENDER_MODE_GMEM) {
+                    gFlexStats.by_plan_sysmem.fetch_add(1ULL, std::memory_order_relaxed);
+                }
+                static const bool sFlexLegacyLlcc = []() {
+                    const char *e = std::getenv("NMV2_FLEX_LEGACY_LLCC");
+                    return e && e[0] == '1';
+                }();
                 if (sFlexRender && rp.use_gmem != 0u && !pass_has_memoryless) {
-                    if (pass_draws == 0u && !any_clear && !has_msaa_resolve) {
+                    if (pass_draws == 0u && !has_msaa_resolve) {
                         rp.use_gmem = 0u;
                         gFlexStats.by_zero_draw.fetch_add(1ULL, std::memory_order_relaxed);
                     } else if (!(max_samples > 1u || has_depth_stencil)) {
@@ -4076,26 +4086,46 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                                 target_bytes += w * h * static_cast<uint64_t>(finfo.bpp);
                             }
                         }
-                        /* G-P0-3 (SnapMetal@53445e2f MIT LLCC-aware 1x GMEM admission):
-                         * - !any_load: sub-2.5 MiB targets stay hot in 3 MiB UCHE / LLCC unless
-                         *   draws >= 16; > 2.5 MiB targets enter GMEM when draws >= 4 or (Clear && draws >= 2).
-                         * - any_load: 3200x2136 1x GMEM spans 20 bins without dirty-rect clipping
-                         *   (54.7 MiB full-screen Load+Store); only enter GMEM when fb_fetch or
-                         *   (target_bytes >= 4 MiB && draws >= 8) or draws >= 24. */
-                        constexpr uint64_t kLlccHotBytes = 5ULL * 512ULL * 1024ULL; /* 2.5 MiB */
-                        if (!any_load) {
+                        if (sFlexLegacyLlcc) {
+                            constexpr uint64_t kLlccHotBytes = 5ULL * 512ULL * 1024ULL; /* 2.5 MiB */
+                            if (!any_load) {
+                                const bool keep_gmem = has_fb_fetch ||
+                                    ((target_bytes <= kLlccHotBytes)
+                                         ? (pass_draws >= 16u)
+                                         : (pass_draws >= 4u || (any_clear && pass_draws >= 2u)));
+                                if (!keep_gmem) {
+                                    rp.use_gmem = 0u;
+                                    gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
+                                }
+                            } else {
+                                const bool keep_gmem = has_fb_fetch ||
+                                    (target_bytes >= (4ULL << 20) && pass_draws >= 8u) ||
+                                    (pass_draws >= 24u);
+                                if (!keep_gmem) {
+                                    rp.use_gmem = 0u;
+                                    gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
+                                }
+                            }
+                        } else if (!any_load) {
+                            /* Bandwidth-amplifying 1x GMEM admission:
+                             * - Clear/DontCare with >= 2 draws or (Clear + blend + >= 1 draw)
+                             *   eliminates DDR read-modify-write traffic inside 12 MiB on-chip GMEM.
+                             * - Single-draw non-blended overwrites stay in SYSMEM (single linear write). */
                             const bool keep_gmem = has_fb_fetch ||
-                                ((target_bytes <= kLlccHotBytes)
-                                     ? (pass_draws >= 16u)
-                                     : (pass_draws >= 4u || (any_clear && pass_draws >= 2u)));
+                                (pass_draws >= 2u) ||
+                                (any_clear && pass_uses_blend && pass_draws >= 1u);
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
                             }
                         } else {
+                            /* Load+Store passes: enter GMEM on fb_fetch, multi-blend large RTs
+                             * (>= 4 MiB with >= 4 blended draws), >= 8 draws on >= 4 MiB RTs,
+                             * or >= 16 draws on smaller RTs; keep 1-draw overwrites in SYSMEM. */
                             const bool keep_gmem = has_fb_fetch ||
+                                (target_bytes >= (4ULL << 20) && pass_uses_blend && pass_draws >= 4u) ||
                                 (target_bytes >= (4ULL << 20) && pass_draws >= 8u) ||
-                                (pass_draws >= 24u);
+                                (pass_draws >= 16u);
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
@@ -4128,13 +4158,18 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                             use_gmem_pass_keep = false;
                         } else {
                             rp.use_gmem = 0u;
+                            gFlexStats.by_ib_cap.fetch_add(1ULL, std::memory_order_relaxed);
                         }
                     }
                 }
+                const bool gmem_requested_before_plan = (rp.use_gmem != 0u);
                 nmv2_gmem_plan_t gplan{};
                 nmv2_status_t pst = nmv2_pm4_plan_gmem_pass(&rp, &gplan);
                 if (pst != NMV2_OK) {
                     return fail_at(map_nmv2_status(pst), __FILE__, __LINE__, ci, cmd.opcode, "plan_gmem_pass");
+                }
+                if (gmem_requested_before_plan && !gplan.use_gmem) {
+                    gFlexStats.by_plan_gmem.fetch_add(1ULL, std::memory_order_relaxed);
                 }
                 rp.use_gmem = gplan.use_gmem ? 1u : 0u;
                 static const uint32_t sFlexMaxBins = []() -> uint32_t {
@@ -4212,7 +4247,7 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     }();
                     if (sLogFlex || (flex_pass_no % 512ULL) == 0ULL) {
                         std::fprintf(stderr,
-                                     "[nmv2-flex] passes=%llu gmem=%llu sysmem=%llu by_zero_draw=%llu by_16x4=%llu by_small_rt=%llu by_load_low_draw=%llu by_max_bins=%llu by_replay_cap=%llu by_ds_persist=%llu\n",
+                                     "[nmv2-flex] passes=%llu gmem=%llu sysmem=%llu by_zero_draw=%llu by_16x4=%llu by_small_rt=%llu by_load_low_draw=%llu by_max_bins=%llu by_replay_cap=%llu by_ds_persist=%llu by_plan_sysmem=%llu by_ib_cap=%llu by_plan_gmem=%llu\n",
                                      (unsigned long long)flex_pass_no,
                                      (unsigned long long)gFlexStats.gmem.load(std::memory_order_relaxed),
                                      (unsigned long long)gFlexStats.sysmem.load(std::memory_order_relaxed),
@@ -4222,7 +4257,10 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                                      (unsigned long long)gFlexStats.by_load_low_draw.load(std::memory_order_relaxed),
                                      (unsigned long long)gFlexStats.by_max_bins.load(std::memory_order_relaxed),
                                      (unsigned long long)gFlexStats.by_replay_cap.load(std::memory_order_relaxed),
-                                     (unsigned long long)gFlexStats.by_ds_persist.load(std::memory_order_relaxed));
+                                     (unsigned long long)gFlexStats.by_ds_persist.load(std::memory_order_relaxed),
+                                     (unsigned long long)gFlexStats.by_plan_sysmem.load(std::memory_order_relaxed),
+                                     (unsigned long long)gFlexStats.by_ib_cap.load(std::memory_order_relaxed),
+                                     (unsigned long long)gFlexStats.by_plan_gmem.load(std::memory_order_relaxed));
                     }
                 }
                 static const bool sDeferSysmemEndFlush = []() {
@@ -5619,6 +5657,9 @@ void nm_pm4_a830_get_flex_stats(NmPm4FlexStats *out_stats) {
     out_stats->by_max_bins = gFlexStats.by_max_bins.load(std::memory_order_relaxed);
     out_stats->by_replay_cap = gFlexStats.by_replay_cap.load(std::memory_order_relaxed);
     out_stats->by_ds_persist = gFlexStats.by_ds_persist.load(std::memory_order_relaxed);
+    out_stats->by_plan_sysmem = gFlexStats.by_plan_sysmem.load(std::memory_order_relaxed);
+    out_stats->by_ib_cap = gFlexStats.by_ib_cap.load(std::memory_order_relaxed);
+    out_stats->by_plan_gmem = gFlexStats.by_plan_gmem.load(std::memory_order_relaxed);
 }
 
 uint64_t nm_pm4_a830_get_msaa_gmem_emitted(void) {
@@ -5640,6 +5681,9 @@ void nm_pm4_a830_reset_pass_emit_stats(void) {
     gFlexStats.by_max_bins.store(0ULL, std::memory_order_relaxed);
     gFlexStats.by_replay_cap.store(0ULL, std::memory_order_relaxed);
     gFlexStats.by_ds_persist.store(0ULL, std::memory_order_relaxed);
+    gFlexStats.by_plan_sysmem.store(0ULL, std::memory_order_relaxed);
+    gFlexStats.by_ib_cap.store(0ULL, std::memory_order_relaxed);
+    gFlexStats.by_plan_gmem.store(0ULL, std::memory_order_relaxed);
     gFlexPassSeq.store(0ULL, std::memory_order_relaxed);
 }
 

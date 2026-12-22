@@ -3504,6 +3504,18 @@ static inline BOOL nm_v2_direct_write_sync_enabled(void) {
     return sOn;
 #endif
 }
+static inline BOOL nm_v2_direct_write_eager_civac_enabled(void) {
+    auto eval = []() -> BOOL {
+        const char *e = getenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
+        return (e && e[0] == '1' && e[1] == '\0') ? YES : NO;
+    };
+#if defined(NM_V2_HOST_TEST)
+    return eval();
+#else
+    static const BOOL sOn = eval();
+    return sOn;
+#endif
+}
 
 @implementation NMV2DeviceState
 - (instancetype)initWithAcceleratorPort:(io_service_t)port {
@@ -8289,7 +8301,7 @@ static inline BOOL nmv2_bp_allow(void) {
                    "nmv2-pass-emit submits=%u gmem=%llu sysmem=%llu a740_demote=%llu msaa_gmem=%llu "
                    "fb_gmem=%llu fb_sysmem=%llu pool_h=%llu pool_m=%llu stage_a=%llu "
                    "ios_h=%llu ios_ah=%llu ios_m=%llu ios_e=%llu ios_rej=%llu/%llu/%llu/%llu nc_h=%llu nc_m=%llu th=%llu tm=%llu sa=%llu "
-                   "flex=%llu/%llu flex_d=%llu/%llu/%llu/%llu/%llu/%llu/%llu",
+                   "flex=%llu/%llu flex_d=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu",
                    n,
                    (unsigned long long)ps.gmem_emitted,
                    (unsigned long long)ps.sysmem_emitted,
@@ -8321,7 +8333,10 @@ static inline BOOL nmv2_bp_allow(void) {
                    (unsigned long long)fl.by_load_low_draw,
                    (unsigned long long)fl.by_max_bins,
                    (unsigned long long)fl.by_replay_cap,
-                   (unsigned long long)fl.by_ds_persist);
+                   (unsigned long long)fl.by_ds_persist,
+                   (unsigned long long)fl.by_plan_sysmem,
+                   (unsigned long long)fl.by_ib_cap,
+                   (unsigned long long)fl.by_plan_gmem);
             if (nmv2_bp_allow()) {
                 // fix15d R18 §2 B-P2 + B-P5: scalar-only verdict line on the SAME sample cadence
                 // (n == 16 / 64 / every 256th submit), so a 64-slot freeze is convicted from one line:
@@ -8909,9 +8924,10 @@ static inline BOOL nmv2_bp_allow(void) {
         NMV2IoSurfaceShadowRoot *r = e ? e->_root : nil;
         if (!r) continue;
         if ((e->_accessFlags & kNMV2ShadowAccessDirectWrite) != 0u) {
-            // #510 F2: Route direct-write retirement `prepare_cpu_read` through the whole-root CPU
-            // cache scope so we NEVER clear `GpuDirty` while another plane of the same BO is writing!
-            if (_dev) {
+            // Defer CPU D-cache invalidation until an explicit CPU reader touches this surface;
+            // CacheOwnershipTracker retains GpuDirty until then. Set NM_V2_DIRECT_WRITE_EAGER_CIVAC=1
+            // to restore eager retirement invalidation through the whole-root CPU cache scope.
+            if (_dev && nm_v2_direct_write_eager_civac_enabled()) {
                 NMV2DirectRootCpuScope dwScope{};
                 const int32_t drc = [self _beginDirectCpuCacheScopeForRanges:{r->_physRange}
                                                                  extraTokens:e->_directTokens
@@ -9090,11 +9106,17 @@ static inline BOOL nmv2_bp_allow(void) {
             if (!seenId) uniqueIosIds.push_back(rec.range.iosurfaceId);
         }
     }
-    // 1. Invalidate stale CPU D-cache lines (`dc civac` on non-coherent WB IOSurface mappings;
-    //    0-cost no-op on WriteCombine mappings).
-    for (const NmV2ResourceInfo &tok : uniqueTokens) {
-        (void)nm_v2_resource_prepare_cpu_read(_dev, tok.token_id, tok.token_generation,
-                                              tok.token_kind, tok.token_flags);
+    // 1. Keep non-coherent direct GPU-written IOSurfaces marked GpuDirty in CacheOwnershipTracker
+    //    rather than sweeping multi-MiB CPU D-cache lines on every command-buffer completion when
+    //    no CPU reads the frame (GPU->DPU scanout / GPU->GPU compositing). Explicit CPU readbacks
+    //    (getBytes:, contents, synchronizeResource:, shadow writeback, dealloc) still invoke
+    //    nm_v2_resource_prepare_cpu_read() on demand; set NM_V2_DIRECT_WRITE_EAGER_CIVAC=1 to
+    //    restore eager retirement invalidation.
+    if (nm_v2_direct_write_eager_civac_enabled()) {
+        for (const NmV2ResourceInfo &tok : uniqueTokens) {
+            (void)nm_v2_resource_prepare_cpu_read(_dev, tok.token_id, tok.token_generation,
+                                                  tok.token_kind, tok.token_flags);
+        }
     }
     if (uniqueIosIds.empty() || !_ioSurfaceRootCond) return;
 
@@ -36240,7 +36262,12 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
         const uint32_t mipCpuMask = wantGpuPrivateMip ? 0u : 3u;
         const uint64_t mipPoolBytes = nm_v2_quantize_pool_bytes(
             (size_t)std::max<uint64_t>(mipLayout.total_bo_bytes, kNMV2OwnedPoolTexMinBytes));
+        static const BOOL sOwnedMipPool = []() -> BOOL {
+            const char *e = getenv("NM_V2_OWNED_MIP_POOL");
+            return !(e && e[0] == '0' && e[1] == '\0') ? YES : NO;
+        }();
         const BOOL mipPoolEligible =
+            sOwnedMipPool && !wantGpuPrivateMip &&
             (mipPoolBytes >= kNMV2OwnedPoolTexMinBytes &&
              mipPoolBytes <= nm_v2_owned_tex_pool_max_single_bytes());
         const uint64_t mipAllocRequest = mipPoolEligible ? mipPoolBytes : mipLayout.total_bo_bytes;

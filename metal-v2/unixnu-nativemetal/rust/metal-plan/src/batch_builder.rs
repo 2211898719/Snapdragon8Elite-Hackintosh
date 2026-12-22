@@ -7486,16 +7486,12 @@ fn single_draw_load_store_prefers_sysmem(
     samples: u32,
     draw_count: u32,
 ) -> bool {
-    use native_metal_schema::{attachment_flags, ImageLayout};
-    // Multi-tile Linear Load+Store single-RT passes (e.g. WindowServer's 3000x2120
-    // scanout composite with 2..16 quads) pay full-screen GMEM load + store DDR
-    // traffic plus VSC binning (~1.5ms + 51 MiB/frame) with no UBWC compression.
-    // Direct SYSMEM writes through UCHE/L2 without touching unmodified pixels.
-    let is_linear_multi_tile_ui = c0_layout == ImageLayout::Linear as u16
-        && tiles > 1
-        && draw_count >= 1
-        && draw_count <= 16;
-    if samples != 1 || (draw_count != 1 && !is_linear_multi_tile_ui) {
+    use native_metal_schema::attachment_flags;
+    let _ = (c0_layout, tiles);
+    // Only single-draw Load+Store passes unconditionally bypass GMEM in the planner;
+    // multi-draw Linear UI passes proceed to the backend flex heuristic, which has
+    // pipeline blend visibility and target-size accounting.
+    if samples != 1 || draw_count != 1 {
         return false;
     }
     let mut colors = rp.color_attachments.iter().filter(|a| a.texture.id != 0);
