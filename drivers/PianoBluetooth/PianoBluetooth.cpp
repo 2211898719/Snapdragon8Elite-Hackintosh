@@ -1491,6 +1491,11 @@ void PianoBluetooth::levels()
     stage(400, "level 4: the controller (HCI over the UART)");
     rc = controllerUp(gB, gHw, o, gFwIo, gNvm, sizeof gNvm);
     reportSetup(gB.setup, gB.port, haveAddress);
+    // The controller's identity rides the registry surface the level already publishes: the board
+    // id when it was actually read, the NVM file name (or "-" when the controller stayed empty).
+    const SetupResult &r = gB.setup;
+    if (r.boardIdRead) setProperty("piano-bt-board-id", static_cast<uint64_t>(r.boardId), 32);
+    setProperty("piano-bt-nvm", r.nvm[0] ? r.nvm : "-");
     writeSummary("level 4");
     fwDrop();
     piano_bt_firmware_close();
