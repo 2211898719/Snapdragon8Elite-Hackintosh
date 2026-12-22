@@ -7338,12 +7338,14 @@ int main() {
             assert(nm_v2_host_test_fast_state_cache_matches(dev));
             unsetenv("NM_V2_DISABLE_FAST_STATE_CACHE");
             nm_v2_host_test_reset_fast_state_cache_env();
+            SEL xr10Sel = sel_registerName("supportsExtendedXR10Formats");
+            BOOL (*getXr10)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
             unsetenv("NM_A830_XR10");
             assert(nm_v2_host_test_xr10_enabled() == YES);
-            assert([(id)dev supportsExtendedXR10Formats] == YES);
+            assert(getXr10(dev, xr10Sel) == YES);
             setenv("NM_A830_XR10", "0", 1);
             assert(nm_v2_host_test_xr10_enabled() == NO);
-            assert([(id)dev supportsExtendedXR10Formats] == NO);
+            assert(getXr10(dev, xr10Sel) == NO);
             unsetenv("NM_A830_XR10");
             printf("[PASS] test_fast_state_cache_and_xr10_toggle\n");
         }
