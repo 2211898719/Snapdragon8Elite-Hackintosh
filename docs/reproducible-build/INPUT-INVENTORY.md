@@ -519,3 +519,13 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `oss_audit_source_changes[tooling/k27/build-native-piano-touch.sh]` (`tooling/k27/build-native-piano-touch.sh`): `75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf` -> `b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c` (Class A, `committed`)
 - `oss_audit_source_changes[configs/profiles/piano-120hz-v2.toml]` (`configs/profiles/piano-120hz-v2.toml`): `4bc8490bda465aa132905b61eb26c3492a0fc684b2db16d342a045e9f2719fe0` -> `6337f41a7ff0057c1dcf6939fe6fe2fca0d66b9ea0a5da5481f887d9968c07a5` (Class A, `committed`)
 - `oss_audit_source_changes[configs/profiles/piano-120hz-v2.toml]` (`configs/profiles/piano-120hz-v2.toml`): `6337f41a7ff0057c1dcf6939fe6fe2fca0d66b9ea0a5da5481f887d9968c07a5` -> `740c4ce6fd15c93fd5464fe058f5725272584ecdd8de231edcfc7a994b5caf97` (Class A, `committed`)
+
+### Audio I2C, full-range brightness, AVC, display holds and thermal timing
+
+- `drivers/NativeGopDisplay/NativeGopDisplay.cpp` (upstream adaptation, Class A, `committed`) `e47095b25017751fdc91fdcc20d39058441a9a8f3c65685c9aac57c5b223088e` -> `b61597d31b8b1af6487413d711327610791f20281fdf1adc3e754d0fd10d2dd4`
+- `drivers/PianoAudio/AudioBoard.cpp` (stage2-src, Class A, `committed`) `300604325e063017d6069d07fda2fe5e823917e420a71af8572b613e3b2556a3` -> `2f34524b879c43d8942f4d702737fc52c6ff7e135a11042fe07f15f796c311a2`
+- `drivers/PianoAudio/BitI2c.h` (stage2-src, Class A, `committed`) `c6477d413dfb8e42741964e7091674f10fb3b0737bf745db7d6ab4bde3c4b6a9` -> `7244f9677ee7f2140782eed555ff6e0f30b53944e082d07e6c0c223c41b9d93c`
+- `drivers/PianoAuto/AndroidBrightness.h` (stage2-src, Class A, `committed`) `601729dffcbd70645bdade14165a1c6a2b92ffb17a48b6c8215b403a7564cc3a` -> `1f9b11f05a3deea474548778a6fe2d36292701a2483dadd826ede53758d130b1`
+- `drivers/PianoThermal/PianoThermal.cpp` (stage2-src, Class A, `committed`) `1a23b008d1bd56cfc7bddca35c67c65850db8d0042eb2822c45354806976f569` -> `7ec52a3e6a073883a679c79a60d0ba7ef1157ef11215bf0a046bfb9bffa313c8`
+- `drivers/PianoVideo/tests/vt_contract_host.cpp` (upstream adaptation, Class A, `committed`) `60ae6b0818e1da16bd387297858b0dca305f749d75c926b79e56198704ee0b4d` -> `59d100401794ecc97f59cf2fd3a6e81f7c8270d6683c107b2c0aac3a03bef1e4`
+- `drivers/PianoVideo/vt/PianoVideoAVC.h` (stage2-src, Class A, `committed`) `c6758bb087e42dec85b977d166d9153b656c91491e4684ae2f05edf328e64124` -> `40987e75d928fc9f9e0dd1afc386acbc7837b4aa4a773d505c7825cb75de41e5`

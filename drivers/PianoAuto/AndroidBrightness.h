@@ -6,7 +6,7 @@
 
 enum {
     PA_SDR_MIN_DBV = 8, PA_SDR_MAX_DBV = 2047,
-    PA_SDR_MIN_CODE = 178, PA_SDR_MAX_CODE = 1952,
+    PA_SDR_MIN_CODE = 178, PA_SDR_MAX_CODE = 1952, PA_HBM_MAX_CODE = 2047,
     PA_SDR_MAX_FIXED = 600 << 16,
 };
 /* CRC-32 of the observed (DBV, code) pairs serialized as little-endian uint16_t. */
@@ -193,6 +193,44 @@ static inline uint32_t pa_sdr_linear_fixed(uint16_t floor, uint16_t code)
     const uint32_t lo = pa_sdr_floor_fixed(floor), span = PA_SDR_MAX_CODE - floor;
     if (code <= floor) return lo;
     if (code >= PA_SDR_MAX_CODE) return PA_SDR_MAX_FIXED;
+    return lo + (uint32_t)(((uint64_t)(PA_SDR_MAX_FIXED - lo) * (code - floor) + span / 2) / span);
+}
+
+/* Full-range (178..2047) curve mapping 2..600 nits across the full KTZ8866 scale
+ * when piano-backlight-full-range=1 and no battery thermal cap is active. */
+static inline uint16_t pa_full_code(uint32_t nits_fixed)
+{
+    const uint16_t sdr = pa_sdr_code(nits_fixed);
+    if (sdr <= PA_SDR_MIN_CODE) return PA_SDR_MIN_CODE;
+    if (sdr >= PA_SDR_MAX_CODE) return PA_HBM_MAX_CODE;
+    const uint32_t sdr_span = PA_SDR_MAX_CODE - PA_SDR_MIN_CODE;
+    const uint32_t full_span = PA_HBM_MAX_CODE - PA_SDR_MIN_CODE;
+    return (uint16_t)(PA_SDR_MIN_CODE +
+                      ((uint64_t)(sdr - PA_SDR_MIN_CODE) * full_span + sdr_span / 2) / sdr_span);
+}
+
+static inline uint32_t pa_full_fixed_for_code(uint16_t code)
+{
+    if (code <= PA_SDR_MIN_CODE) return pa_sdr_fixed_for_code(PA_SDR_MIN_CODE);
+    if (code >= PA_HBM_MAX_CODE) return PA_SDR_MAX_FIXED;
+    const uint32_t sdr_span = PA_SDR_MAX_CODE - PA_SDR_MIN_CODE;
+    const uint32_t full_span = PA_HBM_MAX_CODE - PA_SDR_MIN_CODE;
+    const uint16_t sdr = (uint16_t)(PA_SDR_MIN_CODE +
+                                    ((uint64_t)(code - PA_SDR_MIN_CODE) * sdr_span + full_span / 2) / full_span);
+    return pa_sdr_fixed_for_code(sdr);
+}
+
+static inline uint32_t pa_full_floor_fixed(uint16_t floor)
+{
+    const uint64_t milli = ((uint64_t)pa_full_fixed_for_code(floor) * 1000 + 65535) >> 16;
+    return (uint32_t)((milli << 16) / 1000);
+}
+
+static inline uint32_t pa_full_linear_fixed(uint16_t floor, uint16_t code)
+{
+    const uint32_t lo = pa_full_floor_fixed(floor), span = PA_HBM_MAX_CODE - floor;
+    if (code <= floor) return lo;
+    if (code >= PA_HBM_MAX_CODE) return PA_SDR_MAX_FIXED;
     return lo + (uint32_t)(((uint64_t)(PA_SDR_MAX_FIXED - lo) * (code - floor) + span / 2) / span);
 }
 
