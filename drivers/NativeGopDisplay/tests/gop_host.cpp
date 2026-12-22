@@ -2591,16 +2591,14 @@ static void testHwCursorAndMultiSwapCoalesce()
   Plan scaledMove = gopscale::plan(sp, cj, scaledGeo, curB, whole, true, true, false, false, true);
   CHECK(scaledMove.onlyHwCursor && !scaledMove.cursorForced);
 
-  // 2. D-P0-2: Non-blocking cursor swap completion + intra-VSync multi-swap atomic coalescing.
+  // 2. Guarded non-blocking DMA4 cursor completion + main-frame-only multi-swap coalescing.
   Slot slot;
-  Busy busy;
-  busy.serial = 10;
-  busy.base = A;
+  Busy idleForCursor;
   Pipeline pipe;
   pipe.damage = true;
 
-  // Five 120Hz+ cursor moves arriving while copyLoop is busy on frame A complete immediately (waitSerial == 0)
-  // and coalesce into one single Job in slot carrying the latest coordinates.
+  // Five 120Hz+ cursor moves arriving while copyLoop is idle and no main swap is queued complete
+  // immediately (waitSerial == 0) and merge into one Job carrying the latest coordinates.
   for (int step = 0; step < 5; ++step) {
     SwapLayers sl;
     sl.mask = 2u;
@@ -2609,16 +2607,39 @@ static void testHwCursorAndMultiSwapCoalesce()
     sl.y1 = 400 + step * 3;
     LayerChange ch;
     Job j = pipe.swapJob(sl, false, 0, true, &ch);
-    Admission ad = admitSwap(slot, busy, j, ch, kDeferAlways, /*coalesceSuperseded=*/false, /*asyncHwCursor=*/true);
+    Admission ad = admitSwap(slot, idleForCursor, j, ch, kDeferAlways, /*coalesceSuperseded=*/false, /*asyncHwCursor=*/true);
     CHECK(ad.hadJob && ad.waitSerial == 0 && !slot.coalescing);
     if (step == 0) CHECK(ad.offer == Offer::Taken);
     else CHECK(ad.offer == Offer::Merged);
   }
   CHECK(slot.busy && slot.job.kind == Job::kCursor && slot.job.x1 == 328 && slot.job.y1 == 412);
 
-  // Superseded main-frame burst: Main B1 (dirty [0,0,100,100]) -> Cursor move -> Main B2 (dirty [100,0,100,100]).
-  // Main B1 and Cursor see coalesceSuperseded=true, hold slot.coalescing=true (blocking takeJob from racing!),
-  // and complete immediately in monotonic order; Main B2 clears slot.coalescing=false and unites dirty rects + cursor.
+  // When copyLoop is busy on an in-flight frame (e.g. waiting on a slow GPU fence) or when
+  // hwcursor is disabled at runtime (asyncHwCursor=false), cursor swaps must serialize cleanly
+  // instead of overtaking and advancing swap completion out of order.
+  {
+    Slot busyCursorSlot;
+    Busy busyMain;
+    busyMain.serial = 10;
+    busyMain.base = A;
+    SwapLayers sl;
+    sl.mask = 2u;
+    sl.surface[1] = K1;
+    sl.x1 = 350;
+    sl.y1 = 420;
+    LayerChange ch;
+    Job j = pipe.swapJob(sl, false, 0, true, &ch);
+    Admission adBusy = admitSwap(busyCursorSlot, busyMain, j, ch, kDeferAlways, false, /*asyncHwCursor=*/true);
+    CHECK(adBusy.hadJob && adBusy.waitSerial == j.serial && !busyCursorSlot.coalescing);
+
+    Slot offCursorSlot;
+    Admission adOff = admitSwap(offCursorSlot, idleForCursor, j, ch, kDeferAlways, false, /*asyncHwCursor=*/false);
+    CHECK(adOff.hadJob && adOff.waitSerial == j.serial && !offCursorSlot.coalescing);
+  }
+
+  // Superseded main-frame burst: Main B1 (dirty [0,0,100,100]) -> Main B2 (dirty [100,0,100,100]).
+  // Main B1 coalesces and holds slot.coalescing=true; a cursor-only swap must never coalesce or
+  // fast-complete ahead of a pending kFull job in slot; Main B2 clears coalescing and unites dirty rects.
   Busy idleBusy;
   Slot burstSlot;
   Job taken;
@@ -2642,8 +2663,7 @@ static void testHwCursorAndMultiSwapCoalesce()
     LayerChange chCur;
     Job jCur = pipe.swapJob(sCur, false, 0, true, &chCur);
     Admission adCur = admitSwap(burstSlot, idleBusy, jCur, chCur, kDeferAlways, /*coalesceSuperseded=*/true, true);
-    CHECK(adCur.coalesced && adCur.waitSerial == 0 && burstSlot.coalescing);
-    CHECK(!takeJob(burstSlot, idleBusy, &taken));
+    CHECK(!adCur.coalesced && adCur.waitSerial == jCur.serial && !burstSlot.coalescing);
 
     const uint32_t d2Words[4] = {100, 0, 100, 100};
     SwapLayers sMain2;

@@ -671,6 +671,7 @@ inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const L
                            bool coalesceSuperseded = false, bool asyncHwCursor = false,
                            const void *flippedSurface = nullptr)
 {
+  const bool hadPendingFull = slot.busy && slot.job.kind == Job::kFull;
   Admission a;
   if (job.kind != Job::kNone) {
     a.hadJob = true;
@@ -678,14 +679,16 @@ inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const L
   }
   const bool busyHazard = readsReleased(busy, change);
   const bool flippedHazard = flippedSurface != nullptr && change.released[0] == flippedSurface;
-  if (coalesceSuperseded && !busyHazard && !flippedHazard) {
+  const bool isMainSwap = job.kind == Job::kFull && change.base;
+  if (coalesceSuperseded && isMainSwap && !busyHazard && !flippedHazard) {
     slot.coalescing = slot.busy;
     a.coalesced = true;
     return a;
   }
   slot.coalescing = false;
   if (defer == kDeferNever) return a;
-  const bool cursorFast = asyncHwCursor && job.kind == Job::kCursor && !change.base && !change.baseOff;
+  const bool cursorFast = asyncHwCursor && job.kind == Job::kCursor && !change.base && !change.baseOff &&
+                          !busy.serial && !hadPendingFull;
   if (defer == kDeferAlways && a.hadJob && !cursorFast) a.waitSerial = job.serial;
   if (busyHazard && busy.serial > a.waitSerial) a.waitSerial = busy.serial;
   a.abortBusy = busy.refresh && a.waitSerial && a.waitSerial >= busy.serial;
