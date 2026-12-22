@@ -31,6 +31,7 @@
 #include "AudioSurvey.h"
 #include "AudioVa.h"
 #include "BitI2c.h"
+#include "Fs19xx.h"
 #include "SmmuStream.h"
 
 extern "C" {

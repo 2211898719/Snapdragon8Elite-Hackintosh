@@ -5,7 +5,7 @@
 //   - the facts tables: slots 0..3 in order, every amplifier's pins of the right role, the TDM bit clock;
 //   - the decoders: the TLMM decode, the reset line classes, the bus and TDM mux words, the verdicts;
 //   - the SMMU stream scan with masks, the overflow count and a bad geometry;
-//   - the FS19xx soft-reset frame skip (BitI2c.h) against the exact write frame fs19xx_write builds.
+//   - the FS19xx soft-reset frame skip (Fs19xx.h) against the exact write frame fs19xx_write builds.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. audio_host.cpp -o /tmp/audio_host && /tmp/audio_host
 #include "AudioSurvey.h"
 #include "AudioPins.h"
