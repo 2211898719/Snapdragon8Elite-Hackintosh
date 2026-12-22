@@ -63,6 +63,8 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # Pinned Apple OSS & LLVM sources (matching tooling/ci/k27-kernel.sh & UniXNU scripts/linux/prepare-xnu.py)
 XNU_URL=https://github.com/apple-oss-distributions/xnu.git
 XNU_COMMIT=ac9718fb1af618d5ce8678d0dc6e8a58f252216f            # xnu-12377.121.6
+XNU_DRIVERKIT_COMMIT=7efe23e208860586c24fc9ebdca643436d5c70bc  # xnu-10063.121.3 (omitted iokit/DriverKit/*.h)
+XNU_TRUSTCACHE_COMMIT=d7ba6a094659175bea45418224e85e9dd2c15f48 # xnu-8796.101.5  (omitted EXTERNAL_HEADERS/TrustCache/*.h)
 DISPATCH_URL=https://github.com/apple-oss-distributions/libdispatch.git
 DISPATCH_COMMIT=701f4d1a24ae9c6863901bbbb22624b7d1b87321       # libdispatch-1542.100.32
 PLATFORM_URL=https://github.com/apple-oss-distributions/libplatform.git
@@ -204,6 +206,39 @@ stage_xnu() {
       "${am[@]}" "$p"
     done
     echo "$TOP" > "$T/.piano-series"
+  fi
+  # Restore omitted public headers from earlier Apple OSS XNU tags (matching UniXNU scripts/prepare-xnu-source.py):
+  #   - iokit/DriverKit/*.h and iokit/DriverKit/crypto/*.h from xnu-10063.121.3
+  #   - EXTERNAL_HEADERS/TrustCache/*.h (incl. TrustCache/API.h) from xnu-8796.101.5
+  if [ ! -f "$T/EXTERNAL_HEADERS/TrustCache/API.h" ]; then
+    local dk_src=$WORK/src/xnu-driverkit-headers
+    local tc_src=$WORK/src/xnu-trustcache-headers
+    mkdir -p "$WORK/src"
+    fetch_sparse "$XNU_URL" "$XNU_DRIVERKIT_COMMIT" "$dk_src" iokit/DriverKit
+    fetch_sparse "$XNU_URL" "$XNU_TRUSTCACHE_COMMIT" "$tc_src" EXTERNAL_HEADERS/TrustCache
+    python3 - "$dk_src/iokit/DriverKit" "$T/iokit/DriverKit" "$tc_src/EXTERNAL_HEADERS/TrustCache" "$T/EXTERNAL_HEADERS/TrustCache" <<'PY'
+from pathlib import Path
+import shutil, sys
+
+pairs = [
+    (Path(sys.argv[1]), Path(sys.argv[2])),
+    (Path(sys.argv[3]), Path(sys.argv[4])),
+]
+restored = 0
+for src_root, dst_root in pairs:
+    if not src_root.is_dir():
+        raise SystemExit(f"Missing sparse header source: {src_root}")
+    for src in sorted(src_root.rglob("*.h")):
+        rel = src.relative_to(src_root)
+        dst = dst_root / rel
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            restored += 1
+if not (Path(sys.argv[4]) / "API.h").is_file():
+    raise SystemExit("Failed to restore EXTERNAL_HEADERS/TrustCache/API.h")
+print(f"  restored {restored} omitted public XNU headers (DriverKit + TrustCache)")
+PY
   fi
   # Apply the 3 Linux XNU source compatibility rewrites (matching UniXNU scripts/linux/prepare-xnu.py):
   #   1. mawk rejects `\(sy_call_t *\)` in bsd/kern/makesyscalls.sh

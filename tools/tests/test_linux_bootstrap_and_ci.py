@@ -195,6 +195,9 @@ class TestContainerAndArtifactWorkflows(unittest.TestCase):
         boot_sh = (REPO / "tooling/linux/bootstrap-k27-linux.sh").read_text()
         self.assertIn("bsd/DEVELOPMENT/bsd_init.o.json", boot_sh)
         self.assertIn("kernel-pass1.log errors", boot_sh)
+        self.assertIn("XNU_DRIVERKIT_COMMIT", boot_sh)
+        self.assertIn("XNU_TRUSTCACHE_COMMIT", boot_sh)
+        self.assertIn("EXTERNAL_HEADERS/TrustCache/API.h", boot_sh)
         kext_py = (REPO / "tooling/k27/build-native-kext.py").read_text()
         self.assertIn("needed_suffixes", kext_py)
         # Anti-script-injection gate: never interpolate inputs.* directly inside shell run: blocks.
