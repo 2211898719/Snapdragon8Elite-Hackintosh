@@ -6906,6 +6906,7 @@ extern "C" BOOL nm_v2_host_test_compute_pvtmem_for_chip(uint32_t chipId,
                                                         uint32_t *outPerSp,
                                                         uint64_t *outTotalBo);
 extern "C" uint64_t nm_v2_host_test_heap_max_free_span(id<MTLHeap> heapObj);
+extern "C" BOOL nm_v2_host_test_direct_write_eager_civac_enabled(void);
 
 static void test_w4b_objc_core_fixes(id<MTLDevice> dev) {
     SEL unloadSel = NSSelectorFromString(@"unloadShaderCaches");
@@ -7317,11 +7318,11 @@ int main() {
         NMV2_RUN_TEST(test_large_uma_pool_tiers_buckets_mip_reuse_and_flex_stats, dev);
         {
             unsetenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
-            assert(!nm_v2_direct_write_eager_civac_enabled());
+            assert(!nm_v2_host_test_direct_write_eager_civac_enabled());
             setenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC", "0", 1);
-            assert(!nm_v2_direct_write_eager_civac_enabled());
+            assert(!nm_v2_host_test_direct_write_eager_civac_enabled());
             setenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC", "1", 1);
-            assert(nm_v2_direct_write_eager_civac_enabled());
+            assert(nm_v2_host_test_direct_write_eager_civac_enabled());
             unsetenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
             printf("[PASS] test_direct_write_eager_civac_toggle\n");
         }

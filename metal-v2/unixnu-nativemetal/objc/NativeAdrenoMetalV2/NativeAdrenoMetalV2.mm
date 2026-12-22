@@ -3516,6 +3516,11 @@ static inline BOOL nm_v2_direct_write_eager_civac_enabled(void) {
     return sOn;
 #endif
 }
+#if defined(NM_V2_HOST_TEST)
+extern "C" BOOL nm_v2_host_test_direct_write_eager_civac_enabled(void) {
+    return nm_v2_direct_write_eager_civac_enabled();
+}
+#endif
 
 @implementation NMV2DeviceState
 - (instancetype)initWithAcceleratorPort:(io_service_t)port {
