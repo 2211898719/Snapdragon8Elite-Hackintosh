@@ -6907,6 +6907,9 @@ extern "C" BOOL nm_v2_host_test_compute_pvtmem_for_chip(uint32_t chipId,
                                                         uint64_t *outTotalBo);
 extern "C" uint64_t nm_v2_host_test_heap_max_free_span(id<MTLHeap> heapObj);
 extern "C" BOOL nm_v2_host_test_direct_write_eager_civac_enabled(void);
+extern "C" void nm_v2_host_test_reset_fast_state_cache_env(void);
+extern "C" BOOL nm_v2_host_test_fast_state_cache_matches(id<MTLDevice> device);
+extern "C" BOOL nm_v2_host_test_xr10_enabled(void);
 
 static void test_w4b_objc_core_fixes(id<MTLDevice> dev) {
     SEL unloadSel = NSSelectorFromString(@"unloadShaderCaches");
@@ -7325,6 +7328,24 @@ int main() {
             assert(nm_v2_host_test_direct_write_eager_civac_enabled());
             unsetenv("NM_V2_DIRECT_WRITE_EAGER_CIVAC");
             printf("[PASS] test_direct_write_eager_civac_toggle\n");
+        }
+        {
+            unsetenv("NM_V2_DISABLE_FAST_STATE_CACHE");
+            nm_v2_host_test_reset_fast_state_cache_env();
+            assert(nm_v2_host_test_fast_state_cache_matches(dev));
+            setenv("NM_V2_DISABLE_FAST_STATE_CACHE", "1", 1);
+            nm_v2_host_test_reset_fast_state_cache_env();
+            assert(nm_v2_host_test_fast_state_cache_matches(dev));
+            unsetenv("NM_V2_DISABLE_FAST_STATE_CACHE");
+            nm_v2_host_test_reset_fast_state_cache_env();
+            unsetenv("NM_A830_XR10");
+            assert(nm_v2_host_test_xr10_enabled() == YES);
+            assert([(id)dev supportsExtendedXR10Formats] == YES);
+            setenv("NM_A830_XR10", "0", 1);
+            assert(nm_v2_host_test_xr10_enabled() == NO);
+            assert([(id)dev supportsExtendedXR10Formats] == NO);
+            unsetenv("NM_A830_XR10");
+            printf("[PASS] test_fast_state_cache_and_xr10_toggle\n");
         }
         NMV2_RUN_TEST(bench_realtime_waiter_under_cpu_contention, dev);
     }

@@ -2110,6 +2110,80 @@ static int run_case_wave4_ib2_depth16_scissor_memoryless() {
     return failures;
 }
 
+static int run_case_large_linear_sysmem_fbf_drain() {
+    int failures = 0;
+    auto check = [&](const char *what, int64_t got, int64_t want) {
+        if (got != want) {
+            std::printf("FAIL [large_linear_sysmem_fbf_drain] %s: got=%lld want=%lld\n",
+                        what, (long long)got, (long long)want);
+            ++failures;
+        }
+    };
+    const uint32_t w = 3200u, h = 2136u;
+    const uint32_t stride = w * 4u;
+    const uint64_t sz = static_cast<uint64_t>(stride) * h;
+    BatchBuilder bb;
+    bb.add_resource(0x60000000ULL, sz, NM_FMT_BGRA8_UNORM, w, h, stride);
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 1u;
+    rp.render_width = w;
+    rp.render_height = h;
+    rp.sample_count = 1u;
+    rp.render_mode = NM_RENDER_MODE_GMEM;
+    rp.colors[0].va = 0x60000000ULL;
+    rp.colors[0].size_bytes = sz;
+    rp.colors[0].width = w;
+    rp.colors[0].height = h;
+    rp.colors[0].stride_bytes = stride;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.colors[0].load_action = NM_LOAD_ACTION_LOAD;
+    rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+    rp.colors[0].sample_count = 1u;
+    bb.add_cmd(NM_CMD_BEGIN_PASS, append_payload(bb.payload, rp), static_cast<uint32_t>(sizeof(rp)));
+
+    NmRenderPipelinePayload pl{};
+    pl.vs_va = 0x100000ULL;
+    pl.fs_va = 0x200000ULL;
+    pl.vs_instrlen = 1u;
+    pl.fs_instrlen = 1u;
+    pl.vs_full_regs = 16u;
+    pl.fs_full_regs = 16u;
+    pl.vs_out_count = 1u;
+    pl.color_write_mask = 0xFu;
+    pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+    pl.ps_output_regid = 0u;
+    pl.sample_count = 1u;
+    pl.fs_flags = (1u << 8u); /* fb_fetch_mask = bit 0 */
+    bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, append_payload(bb.payload, pl), static_cast<uint32_t>(sizeof(pl)));
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+    bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+
+    auto bytes = bb.finalize();
+    nm_pm4_a830_reset_pass_emit_stats();
+    NmPm4SegmentedResult res{};
+    const NmEmitStatus rc = nm_pm4_a830_emit_batch_inprocess(bytes.data(), bytes.size(), 0u, nullptr, &res);
+    NmPm4PassEmitStats stats{};
+    nm_pm4_a830_get_pass_emit_stats(&stats);
+    check("sysmem fbf rc", rc, NM_EMIT_OK);
+    check("sysmem fbf emits SYSMEM pass (not GMEM)",
+          (stats.sysmem_emitted == 1ULL && stats.gmem_emitted == 0ULL) ? 1 : 0, 1);
+    check("sysmem fbf packs 8x16-dword IB2 descriptor table",
+          res.ib2_word_count >= 128u ? 1 : 0, 1);
+    check("sysmem fbf emits intra-pass CCU_FLUSH_COLOR on draw #1",
+          find_event7(res.words, res.word_count, NMV2_EV_CCU_FLUSH_COLOR) ? 1 : 0, 1);
+    check("sysmem fbf emits intra-pass CACHE_CLEAN on draw #1",
+          find_event7(res.words, res.word_count, NMV2_EV_CACHE_CLEAN) ? 1 : 0, 1);
+    check("sysmem fbf emits intra-pass CACHE_INVALIDATE7 on draw #1",
+          find_event7(res.words, res.word_count, NMV2_EV_CACHE_INVALIDATE7) ? 1 : 0, 1);
+    nm_pm4_a830_result_free(&res);
+    if (failures == 0) {
+        std::printf("[PASS] large_linear_sysmem_fbf_drain: >=2MP Linear FBF uses SYSMEM + IB2 desc + CCU/UCHE drain\n");
+    }
+    return failures;
+}
+
 int main() {
     int astcFailures = 0;
     /* ASTC 4x4 @256x256: 64 blocks/row * 16B = 1024B pitch, 64 block rows -> exactly 64 KiB. */
@@ -2127,13 +2201,17 @@ int main() {
     }
     const PassCase cases[] = {
         {"flex_clear_2draws_3200x2136_bgra8", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_CLEAR, false, 2, false, false, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_CLEAR, false, 2, false, false, false, ExpectMode::Sysmem},
         {"flex_load_fbfetch_1draw_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_LOAD, false, 1, true, false, true, ExpectMode::Sysmem},
+        {"flex_load_fbfetch_1draw_800x534", 800, 534, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, true, false, true, ExpectMode::Gmem},
         {"flex_load_5blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_LOAD, false, 5, true, true, false, ExpectMode::Sysmem},
         {"flex_load_8blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
-         NM_LOAD_ACTION_LOAD, false, 8, true, true, false, ExpectMode::Gmem},
+         NM_LOAD_ACTION_LOAD, false, 8, true, true, false, ExpectMode::Sysmem},
+        {"flex_load_24blend_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
+         NM_LOAD_ACTION_LOAD, false, 24, true, true, false, ExpectMode::Gmem},
         {"flex_load_1blend_liquidglass_3200x2136", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
          NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Sysmem},
         {"flex_clear_1blend_800x534_bgra8", 800, 534, NM_FMT_BGRA8_UNORM, 4, 1,
@@ -2175,6 +2253,7 @@ int main() {
     failures += run_case_maps_mt_b6_indirect_sync();
     failures += run_case_wave3_blit_coherency_and_nil_mrt();
     failures += run_case_wave4_ib2_depth16_scissor_memoryless();
+    failures += run_case_large_linear_sysmem_fbf_drain();
     {
         nm_pm4_a830_reset_pass_emit_stats();
         NmPm4FlexStats flZero{};

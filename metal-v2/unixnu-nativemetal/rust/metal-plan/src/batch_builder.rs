@@ -7478,6 +7478,15 @@ pub struct BatchTelemetryStats {
     pub cache_invalidate_bytes: u64,
 }
 
+fn linear_multi_tile_ui_sysmem_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("NM_A830_LINEAR_MULTI_TILE_SYSMEM")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
+
 fn single_draw_load_store_prefers_sysmem(
     rp: &RenderPassDescriptor,
     ds_desc: &NmRenderPassAttachmentDesc,
@@ -7486,12 +7495,16 @@ fn single_draw_load_store_prefers_sysmem(
     samples: u32,
     draw_count: u32,
 ) -> bool {
-    use native_metal_schema::attachment_flags;
-    let _ = (c0_layout, tiles);
-    // Only single-draw Load+Store passes unconditionally bypass GMEM in the planner;
-    // multi-draw Linear UI passes proceed to the backend flex heuristic, which has
-    // pipeline blend visibility and target-size accounting.
-    if samples != 1 || draw_count != 1 {
+    use native_metal_schema::{attachment_flags, ImageLayout};
+    // Multi-tile Linear Load+Store single-RT passes (e.g. 3200x2136 compositor scanout
+    // with 2..16 quads) pay full-screen GMEM Load+Store DDR traffic plus 20x tile replay
+    // when HW VSC and UBWC4 are absent. Direct SYSMEM avoids full-screen load/store churn.
+    let is_linear_multi_tile_ui = linear_multi_tile_ui_sysmem_enabled()
+        && c0_layout == ImageLayout::Linear as u16
+        && tiles > 1
+        && draw_count >= 1
+        && draw_count <= 16;
+    if samples != 1 || (draw_count != 1 && !is_linear_multi_tile_ui) {
         return false;
     }
     let mut colors = rp.color_attachments.iter().filter(|a| a.texture.id != 0);
