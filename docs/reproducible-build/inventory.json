@@ -1779,7 +1779,7 @@
     {
       "path": "tooling/k27/build-native-image.sh",
       "old_sha256": "116c479c2a11cf546f06ffb8c356ebe6b5ffff68bfa5f126de3bbf16ef37c0dc",
-      "new_sha256": "73ac925186b50a40ce56d01f19b93dde2e3edb8f3072607f5b2998dbf410faab",
+      "new_sha256": "de53387b5e1fe4f53aa6806403de7135c174ca670b80a9ca4d10506846401156",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -1963,7 +1963,7 @@
     {
       "path": "tooling/k27/build-native-piano-xhcihost.sh",
       "old_sha256": "dbe79e46107731e42c65d1b16ba7478d9e92e604365c06869bc0f9c10300b3d8",
-      "new_sha256": "66e2e0ba729ab6cb6edb52999991bd6c26d3c23da3cb77842c3475d96634ca61",
+      "new_sha256": "f7d6c6b6119800be09c07d0b053bd1ca724e575225894b2b9fa3b982eba53091",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2075,7 +2075,7 @@
     {
       "path": "tooling/k273/build-k273-image.sh",
       "old_sha256": "568985025725f9ed63bfe4ed6ec8bdf3fcbfe4ace0ca8bd8b005c577234f50cb",
-      "new_sha256": "399d1262a28e3d72c98488513d7e3b4d32f6ee5ee46b7e925984b24979f3bc83",
+      "new_sha256": "4fdf905e4a063ff821e57e1c1b24d44e918fc03ab6a7dd75ff21fd870c1baddf",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2179,7 +2179,7 @@
     {
       "path": "tooling/userland/make-k273-data-seed-linux.sh",
       "old_sha256": "ccee70fe67218fc64a1e40461b2350d8ae6d34ee1a269bebb7ec22a73711b101",
-      "new_sha256": "5bed67d653f1871ca0a12f6574ffc310b711d0cc6fc17190503cd72ef7984e01",
+      "new_sha256": "bb7e824ff1235372680d5fd7839a8c5ebf8e9cb4e8d4a95801fae7f4ac5c7585",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2291,7 +2291,7 @@
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
       "old_sha256": "4f4c8bf76d3df048904eeffc226bec26a01e6fd5d9dfd915af6ddbcaaadd2868",
-      "new_sha256": "7fae46acc14bd48935e2283c6afcc828d3472ca93b62ad935113556eb062a2f1",
+      "new_sha256": "2db17fe45a2fdda83781d2c5d7f69e9269cd4507fe73f02b5bc6d1e6a1f786ad",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2603,7 +2603,7 @@
     {
       "path": "tools/tests/test_oss_ecosystem_defaults.py",
       "old_sha256": null,
-      "new_sha256": "054afc6b4a56cd2f3e57c20fdf9bc0d2de4fe79eba1e8adb597a3175955d28e2",
+      "new_sha256": "d39fc9a5ea759ea0d9fa25d3586ffc4ec687685aaa9851e07bb596c4d361afd3",
       "source": "public-main",
       "class": "A",
       "status": "committed"
