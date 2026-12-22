@@ -4,6 +4,62 @@
   "note": "Index of recorded engineering issues. Each path is relative to the repo root and must exist. New issues follow docs/kb/templates/issue.md and land in the current version snapshot directory.",
   "issues": [
     {
+      "id": "ADT-001",
+      "domain": "adt",
+      "title": "27.3 Mac17,11 ADT identity — NVV3 nvram bank and en0 default",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/adt/ADT-001-k273-nvv3-nvram-identity-and-en0-wifi-default.md"
+    },
+    {
+      "id": "AUDIO-001",
+      "domain": "audio",
+      "title": "fs19xx amp preset and VPU firmware — the addon contract",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/audio/AUDIO-001-fs19xx-amp-and-vpu-firmware-addon-contract.md"
+    },
+    {
+      "id": "GPU-002",
+      "domain": "gpu",
+      "title": "Metal V2 zero-translation architecture — PAC gates and firmware pins",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/gpu/GPU-002-metal-v2-zero-translation-pac-no-objc-try-and-ctr-el0.md"
+    },
+    {
+      "id": "GPU-003",
+      "domain": "gpu",
+      "title": "A830 VA layout, slumber guard, and PM4 fence hardening",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/gpu/GPU-003-a830-512g-va-slumber-guard-and-pm4-fence-hardening.md"
+    },
+    {
+      "id": "KC-003",
+      "domain": "kc",
+      "title": "AppleKeyStore personality stand-in and monorepo repro gates",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/kc/KC-003-applekeystore-personality-and-monorepo-repro-gates.md"
+    },
+    {
+      "id": "TOUCH-001",
+      "domain": "touch",
+      "title": "Real 492 KB touch firmware vs the 864-byte stub regression",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/touch/TOUCH-001-real-492kb-touch-firmware-vs-864b-stub-regression.md"
+    },
+    {
+      "id": "WIFI-001",
+      "domain": "wifi",
+      "title": "WCN7860 5 GHz, AWDL interop, and en0 adoption",
+      "status": "resolved",
+      "snapshot": "v0.6.0-20261221",
+      "path": "docs/kb/v0.6.0-20261221/issues/wifi/WIFI-001-wcn7860-5ghz-awdl-continuity-and-en0-adoption.md"
+    },
+    {
       "id": "BT-001",
       "domain": "bluetooth",
       "title": "sync-runtime.sh misses the piano-bluetooth-path1 LaunchDaemon plist",

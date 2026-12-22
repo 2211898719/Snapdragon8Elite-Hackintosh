@@ -12,8 +12,8 @@
     {
       "tag": "v0.6.0",
       "date": "2026-12-21",
-      "summary": "Kernel and driver wave integrated: camera SMMU hardening, DPU 120 Hz profile, USB host verification, trust tooling.",
-      "snapshot": null
+      "summary": "Kernel and driver baseline integrated: camera SMMU hardening, DPU 120 Hz profile, USB host verification, trust tooling, boot identity contract, and the GPU/Metal V2 stack.",
+      "snapshot": "v0.6.0-20261221"
     },
     {
       "tag": "v0.7.0-rc",
