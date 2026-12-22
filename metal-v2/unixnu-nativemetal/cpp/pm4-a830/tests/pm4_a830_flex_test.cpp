@@ -2169,6 +2169,53 @@ int main() {
     failures += run_case_maps_mt_b6_indirect_sync();
     failures += run_case_wave3_blit_coherency_and_nil_mrt();
     failures += run_case_wave4_ib2_depth16_scissor_memoryless();
+    {
+        nm_pm4_a830_reset_pass_emit_stats();
+        NmPm4FlexStats flZero{};
+        nm_pm4_a830_get_flex_stats(&flZero);
+        if (flZero.gmem != 0 || flZero.sysmem != 0 || flZero.by_zero_draw != 0 ||
+            flZero.by_16x4 != 0 || flZero.by_small_rt != 0 || flZero.by_load_low_draw != 0 ||
+            flZero.by_max_bins != 0 || flZero.by_replay_cap != 0 || flZero.by_ds_persist != 0) {
+            std::printf("FAIL flex_stats_reset_zero\n");
+            ++failures;
+        }
+        const PassCase smallProbe{"flex_stats_small_probe", 16, 16, NM_FMT_BGRA8_UNORM, 4, 1,
+                                  NM_LOAD_ACTION_DONT_CARE, false, 1, true, false, false, ExpectMode::Sysmem};
+        const PassCase loadProbe{"flex_stats_load_probe", 3200, 2136, NM_FMT_BGRA8_UNORM, 4, 1,
+                                 NM_LOAD_ACTION_LOAD, false, 1, true, true, false, ExpectMode::Sysmem};
+        NmPm4FlexStats flA830{}, flAlias{};
+        if (!run_case(smallProbe)) {
+            ++failures;
+        }
+        nm_pm4_a830_get_flex_stats(&flA830);
+        nm_pm4_a740_get_flex_stats(&flAlias);
+        if (flA830.sysmem != 1 || flA830.by_small_rt < 1 ||
+            std::memcmp(&flA830, &flAlias, sizeof(flA830)) != 0) {
+            std::printf("FAIL flex_stats_cabi_parity_small sysmem=%llu sm=%llu\n",
+                        (unsigned long long)flA830.sysmem,
+                        (unsigned long long)flA830.by_small_rt);
+            ++failures;
+        }
+        if (!run_case(loadProbe)) {
+            ++failures;
+        }
+        nm_pm4_a830_get_flex_stats(&flA830);
+        nm_pm4_a740_get_flex_stats(&flAlias);
+        if (flA830.sysmem != 1 || flA830.by_load_low_draw < 1 ||
+            std::memcmp(&flA830, &flAlias, sizeof(flA830)) != 0) {
+            std::printf("FAIL flex_stats_cabi_parity_load sysmem=%llu ld=%llu\n",
+                        (unsigned long long)flA830.sysmem,
+                        (unsigned long long)flA830.by_load_low_draw);
+            ++failures;
+        }
+        nm_pm4_a830_reset_pass_emit_stats();
+        nm_pm4_a830_get_flex_stats(&flZero);
+        if (flZero.sysmem != 0 || flZero.by_small_rt != 0 || flZero.by_load_low_draw != 0 ||
+            flZero.by_ds_persist != 0) {
+            std::printf("FAIL flex_stats_post_reset_nonzero\n");
+            ++failures;
+        }
+    }
     std::printf("pm4_a830_flex_test: failures=%d\n", failures);
     return failures == 0 ? 0 : 1;
 }

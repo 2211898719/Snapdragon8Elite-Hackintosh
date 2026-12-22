@@ -2579,7 +2579,7 @@
     {
       "path": "tools/tests/test_metal_v2_perf_invariants.py",
       "old_sha256": null,
-      "new_sha256": "4b365a203026e26d2a8e6d0482a3a2a1effe55981f20730a5486262e654d3926",
+      "new_sha256": "d494620eaffe860ea94ec8159ef921efaa1f2751a2d2720cfcc79d59859ebd9d",
       "source": "public-main",
       "class": "A",
       "status": "committed"

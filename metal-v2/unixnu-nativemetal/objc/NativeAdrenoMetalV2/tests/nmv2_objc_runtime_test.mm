@@ -7171,6 +7171,73 @@ static void test_compiler_pool_prewarm_and_flatpack_paths(id<MTLDevice> dev) {
     printf("PASS: test_compiler_pool_prewarm_and_flatpack_paths\n");
 }
 
+static void test_large_uma_pool_tiers_buckets_mip_reuse_and_flex_stats(id<MTLDevice> dev) {
+    // 1. Extended large-surface pool buckets (40/48/56/64 MiB): 3200x2136 FP16 (52.15 MiB) and
+    //    3424x2096 FP16 (54.7 MiB) quantize into the same 56 MiB bucket; 2880x1892 FP16 -> 48 MiB.
+    assert(nm_v2_quantize_pool_bytes(41ULL * 1024ULL * 1024ULL + 600ULL * 1024ULL) == (48ULL << 20));
+    assert(nm_v2_quantize_pool_bytes(52ULL * 1024ULL * 1024ULL + 150ULL * 1024ULL) == (56ULL << 20));
+    assert(nm_v2_quantize_pool_bytes(54ULL * 1024ULL * 1024ULL + 700ULL * 1024ULL) == (56ULL << 20));
+    assert(nm_v2_quantize_pool_bytes(60ULL * 1024ULL * 1024ULL) == (64ULL << 20));
+
+    // 2. Post-carveout RAM tier budgets & NM_V2_OWNED_*_POOL_MAX_MIB rollback overrides.
+    unsetenv("NM_V2_OWNED_TEX_POOL_MAX_MIB");
+    unsetenv("NM_V2_OWNED_POOL_MAX_MIB");
+    const uint64_t k8GiB = 8ULL * 1024ULL * 1024ULL * 1024ULL;
+    const uint64_t k14GiB = 14ULL * 1024ULL * 1024ULL * 1024ULL;
+    const uint64_t k22GiB = 22ULL * 1024ULL * 1024ULL * 1024ULL;
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k8GiB, NO) == (64ULL << 20));
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k8GiB, YES) == (128ULL << 20));
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k14GiB, NO) == (96ULL << 20));
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k14GiB, YES) == (128ULL << 20));
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k22GiB, NO) == (256ULL << 20));
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k22GiB, YES) == (320ULL << 20));
+    assert(nm_v2_owned_pool_max_bytes_for(k14GiB) == (128ULL << 20));
+    assert(nm_v2_owned_pool_max_bytes_for(k22GiB) == (192ULL << 20));
+    setenv("NM_V2_OWNED_TEX_POOL_MAX_MIB", "128", 1);
+    setenv("NM_V2_OWNED_POOL_MAX_MIB", "128", 1);
+    assert(nm_v2_owned_tex_pool_max_bytes_for(k22GiB, YES) == (128ULL << 20));
+    assert(nm_v2_owned_pool_max_bytes_for(k22GiB) == (128ULL << 20));
+    unsetenv("NM_V2_OWNED_TEX_POOL_MAX_MIB");
+    unsetenv("NM_V2_OWNED_POOL_MAX_MIB");
+
+    // 3. Multi-mip 2D linear color textures reuse pooled BOs across release/reallocate cycles.
+    NMV2DeviceState *st = nm_v2_state(dev);
+    assert(st != nil);
+    const uint64_t hitsBefore = st->_diagOwnedPoolHits.load(std::memory_order_relaxed);
+    @autoreleasepool {
+        MTLTextureDescriptor *md = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:256
+                                                                                     height:256
+                                                                                  mipmapped:YES];
+        md.storageMode = MTLStorageModeShared;
+        md.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> t1 = [dev newTextureWithDescriptor:md];
+        assert(t1 != nil);
+        t1 = nil;
+    }
+    @autoreleasepool {
+        MTLTextureDescriptor *md = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:256
+                                                                                     height:256
+                                                                                  mipmapped:YES];
+        md.storageMode = MTLStorageModeShared;
+        md.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> t2 = [dev newTextureWithDescriptor:md];
+        assert(t2 != nil);
+        t2 = nil;
+    }
+    const uint64_t hitsAfter = st->_diagOwnedPoolHits.load(std::memory_order_relaxed);
+    assert(hitsAfter > hitsBefore);
+
+    // 4. Flex stats C-ABI linkage smoke test.
+    NmPm4FlexStats fl{};
+    fl.sysmem = 99ULL;
+    nm_pm4_a740_get_flex_stats(&fl);
+    assert(fl.sysmem != 99ULL);
+
+    printf("PASS: test_large_uma_pool_tiers_buckets_mip_reuse_and_flex_stats\n");
+}
+
 int main() {
     // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
     // Keep PASS lines that precede a failing assert(): stdout is a pipe under run_objc_tests.py.
@@ -7247,6 +7314,7 @@ int main() {
         NMV2_RUN_TEST(test_w3c_gpu_private_pool_mps_userdict_and_bga, dev);
         NMV2_RUN_TEST(test_w4b_objc_core_fixes, dev);
         NMV2_RUN_TEST(test_compiler_pool_prewarm_and_flatpack_paths, dev);
+        NMV2_RUN_TEST(test_large_uma_pool_tiers_buckets_mip_reuse_and_flex_stats, dev);
         NMV2_RUN_TEST(bench_realtime_waiter_under_cpu_contention, dev);
     }
     printf("ALL NMV2 OBJC++ HOST RUNTIME TESTS PASSED\n");

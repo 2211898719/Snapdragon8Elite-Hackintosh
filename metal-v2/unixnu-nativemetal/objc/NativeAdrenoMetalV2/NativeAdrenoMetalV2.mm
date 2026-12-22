@@ -2344,6 +2344,7 @@ static inline uint64_t nm_v2_quantize_pool_bytes(size_t req) {
         128ULL << 10, 192ULL << 10, 256ULL << 10, 384ULL << 10, 512ULL << 10, 768ULL << 10,
         1ULL << 20, 1536ULL << 10, 2ULL << 20, 4ULL << 20, 6ULL << 20, 8ULL << 20,
         12ULL << 20, 16ULL << 20, 24ULL << 20, 32ULL << 20,
+        40ULL << 20, 48ULL << 20, 56ULL << 20, 64ULL << 20,
     };
     if (aligned < kBuckets[0]) return aligned;
     for (uint64_t b : kBuckets) {
@@ -2385,25 +2386,61 @@ static inline BOOL nm_v2_is_large_uma_macos(void) {
 static inline BOOL nm_v2_is_xlarge_uma_macos(void) {
     return nm_v2_physical_memory_bytes() >= (20ULL * 1024ULL * 1024ULL * 1024ULL);
 }
-static inline uint64_t nm_v2_owned_pool_max_bytes(void) {
-    return 128ULL * 1024ULL * 1024ULL;
+static inline uint64_t nm_v2_parse_pool_mib_env(const char *envName, uint64_t maxMib, uint64_t fallbackBytes) {
+    const char *e = getenv(envName);
+    if (e && e[0] != '\0') {
+        char *endp = nullptr;
+        const unsigned long long mib = strtoull(e, &endp, 10);
+        if (endp && endp != e && mib <= maxMib) {
+            return mib * 1024ULL * 1024ULL;
+        }
+    }
+    return fallbackBytes;
 }
-// Dedicated bounded owned TEXTURE_2D BO reuse pool: single-surface cap raised 32 -> 48 MiB for
-// general processes and 64 MiB for WindowServer so a 3200x2136 FP16 Liquid Glass / dynamic-
-// wallpaper surface (52.15 MiB) hits reuse instead of churning BO alloc/free + kernel wiring
-// every frame. The total budget follows post-carveout usable-RAM tiers (>= 20 GiB -> 128 MiB
-// pool with a 96 MiB large-single floor; 12-20 GiB -> 96 MiB; < 12 GiB -> 64 MiB) while
-// WindowServer keeps the verified 128 MiB / 8 s idle floor.
+static inline uint64_t nm_v2_owned_pool_max_bytes_for(uint64_t physMemBytes) {
+    const uint64_t defaultBytes = (physMemBytes >= (20ULL * 1024ULL * 1024ULL * 1024ULL))
+        ? (192ULL * 1024ULL * 1024ULL)
+        : (128ULL * 1024ULL * 1024ULL);
+    return nm_v2_parse_pool_mib_env("NM_V2_OWNED_POOL_MAX_MIB", 512ULL, defaultBytes);
+}
+static inline uint64_t nm_v2_owned_pool_max_bytes(void) {
+#if defined(NM_V2_HOST_TEST)
+    return nm_v2_owned_pool_max_bytes_for(nm_v2_physical_memory_bytes());
+#else
+    static const uint64_t sCap = nm_v2_owned_pool_max_bytes_for(nm_v2_physical_memory_bytes());
+    return sCap;
+#endif
+}
+// Dedicated bounded owned TEXTURE_2D BO reuse pool: single-surface cap 48 MiB (64 MiB for
+// WindowServer, 96 MiB floor on >= 20 GiB UMA) so 3200x2136 / 3424x2096 FP16 surfaces (52-55 MiB,
+// quantized into the 56 MiB bucket) reuse without churning kernel BO alloc/free + SMMU TLBIs.
+// Total budget follows post-carveout usable-RAM tiers with jetsam headroom:
+//   >= 20 GiB: 320 MiB for WindowServer (holds 5x 56 MiB FP16 surfaces + UI layers), 256 MiB general;
+//   12-20 GiB: 128 MiB for WindowServer, 96 MiB general;
+//    < 12 GiB: 128 MiB for WindowServer, 64 MiB general.
+// Override via NM_V2_OWNED_TEX_POOL_MAX_MIB (0..512) for rollback/tuning.
 static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytes = 48ULL * 1024ULL * 1024ULL;
 static constexpr uint64_t kNMV2OwnedTexPoolMaxSingleBytesWs = 64ULL * 1024ULL * 1024ULL;
 static constexpr uint64_t kNMV2OwnedTexPoolLargeSingleFloorBytes = 96ULL * 1024ULL * 1024ULL;
-static inline uint64_t nm_v2_owned_tex_pool_max_bytes(void) {
-    if (nm_v2_is_window_server_proc()) {
-        return 128ULL * 1024ULL * 1024ULL;
+static inline uint64_t nm_v2_owned_tex_pool_max_bytes_for(uint64_t physMemBytes, BOOL isWs) {
+    uint64_t defaultBytes = 64ULL * 1024ULL * 1024ULL;
+    if (physMemBytes >= (20ULL * 1024ULL * 1024ULL * 1024ULL)) {
+        defaultBytes = isWs ? (320ULL * 1024ULL * 1024ULL) : (256ULL * 1024ULL * 1024ULL);
+    } else if (isWs) {
+        defaultBytes = 128ULL * 1024ULL * 1024ULL;
+    } else if (physMemBytes >= (12ULL * 1024ULL * 1024ULL * 1024ULL)) {
+        defaultBytes = 96ULL * 1024ULL * 1024ULL;
     }
-    if (nm_v2_is_xlarge_uma_macos()) return 128ULL * 1024ULL * 1024ULL;
-    if (nm_v2_is_large_uma_macos()) return 96ULL * 1024ULL * 1024ULL;
-    return 64ULL * 1024ULL * 1024ULL;
+    return nm_v2_parse_pool_mib_env("NM_V2_OWNED_TEX_POOL_MAX_MIB", 512ULL, defaultBytes);
+}
+static inline uint64_t nm_v2_owned_tex_pool_max_bytes(void) {
+#if defined(NM_V2_HOST_TEST)
+    return nm_v2_owned_tex_pool_max_bytes_for(nm_v2_physical_memory_bytes(), nm_v2_is_window_server_proc());
+#else
+    static const uint64_t sCap =
+        nm_v2_owned_tex_pool_max_bytes_for(nm_v2_physical_memory_bytes(), nm_v2_is_window_server_proc());
+    return sCap;
+#endif
 }
 static inline uint64_t nm_v2_owned_tex_pool_max_single_bytes(void) {
     uint64_t single = nm_v2_is_window_server_proc()
@@ -2415,11 +2452,12 @@ static inline uint64_t nm_v2_owned_tex_pool_max_single_bytes(void) {
     const uint64_t maxPool = nm_v2_owned_tex_pool_max_bytes();
     return (single < maxPool) ? single : maxPool;
 }
-static constexpr size_t kNMV2OwnedTexPoolMaxCount = 256u;
+static constexpr size_t kNMV2OwnedTexPoolMaxCount = 512u;
 static constexpr uint64_t kNMV2OwnedTexPoolIdleTtlNsLegacy __attribute__((unused)) = 1500ULL * 1000ULL * 1000ULL;
 /* Snapdragon-Hackintosh (MIT): prevent 500ms FlattenNode volatile thrashing & churn in WindowServer */
 static inline uint64_t nm_v2_owned_tex_pool_idle_ttl_ns(void) {
-    return nm_v2_is_window_server_proc() ? (8000ULL * 1000ULL * 1000ULL) : (3000ULL * 1000ULL * 1000ULL);
+    if (nm_v2_is_window_server_proc()) return 8000ULL * 1000ULL * 1000ULL;
+    return nm_v2_is_xlarge_uma_macos() ? (6000ULL * 1000ULL * 1000ULL) : (3000ULL * 1000ULL * 1000ULL);
 }
 static inline uint64_t nm_v2_volatile_idle_ttl_ns(void) {
     return nm_v2_is_window_server_proc() ? (15000ULL * 1000ULL * 1000ULL) : (2000ULL * 1000ULL * 1000ULL);
@@ -5839,7 +5877,7 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
         for (const NMV2PooledOwnedBo &item : stillBusy) {
             const BOOL isTexItem = (item.kind == NM_RES_TEXTURE_2D);
             auto &pendVec = isTexItem ? _pendingOwnedTexBos : _pendingOwnedBos;
-            const size_t pendCap = isTexItem ? 64u : kNMV2OwnedPoolMaxPending;
+            const size_t pendCap = kNMV2OwnedPoolMaxPending;
             if (_ownedBoPoolClosing || item.epoch != _ownedBoPoolEpoch || pendVec.size() >= pendCap) {
                 toDestroy.push_back(item.res);
             } else {
@@ -6101,7 +6139,7 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
                 }
             } else {
                 auto &pendVec = isTex ? _pendingOwnedTexBos : _pendingOwnedBos;
-                const size_t pendCap = isTex ? 64u : kNMV2OwnedPoolMaxPending;
+                const size_t pendCap = kNMV2OwnedPoolMaxPending;
                 if (pendVec.size() < pendCap) {
                     pendVec.push_back(stamped);
                     _hasPendingOwnedBos.store(true, std::memory_order_release);
@@ -8221,8 +8259,10 @@ static inline BOOL nmv2_bp_allow(void) {
         if (n == 16u || n == 64u || (n & 255u) == 0u) {
             NmPm4PassEmitStats ps{};
             NmPm4FbGuardStats fb{};
+            NmPm4FlexStats fl{};
             nm_pm4_a740_get_pass_emit_stats(&ps);
             nm_pm4_a740_get_fb_guard_stats(&fb);
+            nm_pm4_a740_get_flex_stats(&fl);
             const uint64_t poolH = self->_diagOwnedPoolHits.load(std::memory_order_relaxed);
             const uint64_t poolM = self->_diagOwnedPoolMisses.load(std::memory_order_relaxed);
             const uint64_t stageA = self->_diagStagingBoAllocs.load(std::memory_order_relaxed);
@@ -8248,7 +8288,8 @@ static inline BOOL nmv2_bp_allow(void) {
             os_log(nm_v2_os_log(),
                    "nmv2-pass-emit submits=%u gmem=%llu sysmem=%llu a740_demote=%llu msaa_gmem=%llu "
                    "fb_gmem=%llu fb_sysmem=%llu pool_h=%llu pool_m=%llu stage_a=%llu "
-                   "ios_h=%llu ios_ah=%llu ios_m=%llu ios_e=%llu ios_rej=%llu/%llu/%llu/%llu nc_h=%llu nc_m=%llu th=%llu tm=%llu sa=%llu",
+                   "ios_h=%llu ios_ah=%llu ios_m=%llu ios_e=%llu ios_rej=%llu/%llu/%llu/%llu nc_h=%llu nc_m=%llu th=%llu tm=%llu sa=%llu "
+                   "flex=%llu/%llu flex_d=%llu/%llu/%llu/%llu/%llu/%llu/%llu",
                    n,
                    (unsigned long long)ps.gmem_emitted,
                    (unsigned long long)ps.sysmem_emitted,
@@ -8271,7 +8312,16 @@ static inline BOOL nmv2_bp_allow(void) {
                    (unsigned long long)ncM,
                    (unsigned long long)transH,
                    (unsigned long long)transM,
-                   (unsigned long long)slabA);
+                   (unsigned long long)slabA,
+                   (unsigned long long)fl.gmem,
+                   (unsigned long long)fl.sysmem,
+                   (unsigned long long)fl.by_zero_draw,
+                   (unsigned long long)fl.by_16x4,
+                   (unsigned long long)fl.by_small_rt,
+                   (unsigned long long)fl.by_load_low_draw,
+                   (unsigned long long)fl.by_max_bins,
+                   (unsigned long long)fl.by_replay_cap,
+                   (unsigned long long)fl.by_ds_persist);
             if (nmv2_bp_allow()) {
                 // fix15d R18 §2 B-P2 + B-P5: scalar-only verdict line on the SAME sample cadence
                 // (n == 16 / 64 / every 256th submit), so a 64-slot freeze is convicted from one line:
@@ -25244,16 +25294,11 @@ static void nm_v2_flush_external_iosurface_dcache(IOSurfaceRef surf, const void 
     if (!nm_v2_ext_ios_dcache_flush_enabled()) return;
     if (!base || bytes == 0) return;
 #if defined(__aarch64__)
-    // G-P0-8: `sys_dcache_flush` on Apple Silicon macOS userland is a coherent-fabric no-op stub!
-    // SM8750 Adreno 830 reads WB IOSurface DDR non-coherently, so clean every dirty CPU D-cache line
-    // explicitly via `CTR_EL0.DminLine` (64B on Oryon) `dc cvac` + `dsb ish`.
-    static const uintptr_t sLineBytes = []() -> uintptr_t {
-        uint64_t ctr = 0ULL;
-        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-        const uint32_t dminLog2Words = (uint32_t)((ctr >> 16u) & 0xFu);
-        const uintptr_t line = (uintptr_t)4u << (dminLog2Words <= 8u ? dminLog2Words : 4u);
-        return (line >= 16u && line <= 256u) ? line : (uintptr_t)64u;
-    }();
+    // `sys_dcache_flush` on Apple Silicon macOS userland is a coherent-fabric no-op stub, and
+    // XNU arm64e runs EL0 with SCTLR_EL1.UCT=0 (disallowing user-mode cache-type sysreg reads).
+    // Clean every dirty CPU D-cache line using the fixed 64B ARM64e/Oryon DminLine stride
+    // (matching backend-xnu-adreno's cache clean helper) followed by `dsb ish`.
+    constexpr uintptr_t sLineBytes = 64u;
     const uintptr_t start = (uintptr_t)base & ~(sLineBytes - 1u);
     const uintptr_t rawEnd = (uintptr_t)base + bytes;
     const uintptr_t end = (rawEnd >= (uintptr_t)base) ? rawEnd : UINTPTR_MAX;
@@ -36190,23 +36235,74 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
             nm_v2_log_nil_tex("newTextureWithDescriptor:", "linear_mip_layout_err", desc, fmt, mrc);
             return nil;
         }
-        const uint32_t mipCpuMask = nm_v2_tex_wants_gpu_private_bo(desc, NM_LAYOUT_LINEAR) ? 0u : 3u;
+        const uint8_t mipStorageMode = (uint8_t)desc.storageMode;
+        const BOOL wantGpuPrivateMip = nm_v2_tex_wants_gpu_private_bo(desc, NM_LAYOUT_LINEAR);
+        const uint32_t mipCpuMask = wantGpuPrivateMip ? 0u : 3u;
+        const uint64_t mipPoolBytes = nm_v2_quantize_pool_bytes(
+            (size_t)std::max<uint64_t>(mipLayout.total_bo_bytes, kNMV2OwnedPoolTexMinBytes));
+        const BOOL mipPoolEligible =
+            (mipPoolBytes >= kNMV2OwnedPoolTexMinBytes &&
+             mipPoolBytes <= nm_v2_owned_tex_pool_max_single_bytes());
+        const uint64_t mipAllocRequest = mipPoolEligible ? mipPoolBytes : mipLayout.total_bo_bytes;
         NmV2ResourceInfo info{};
-        int32_t arc = nm_v2_alloc_storage_maybe_private(
-            st->_dev, NM_RES_TEXTURE_2D, mipLayout.total_bo_bytes, 4096, fmt, NM_LAYOUT_LINEAR,
-            (uint32_t)desc.width, (uint32_t)desc.height, mipLayout.level_pitch[0],
-            0ULL, mipCpuMask, 3u, nullptr, &info);
-        if (arc != NM_V2_OK) {
-            [st _reclaimGpuMemoryForAllocFailure];
+        uint64_t poolEpoch = 0ULL;
+        BOOL gotBo = mipPoolEligible && [st _popOwnedBoForKind:NM_RES_TEXTURE_2D
+                                                   storageMode:mipStorageMode
+                                                    allocBytes:mipPoolBytes
+                                                        layout:NM_LAYOUT_LINEAR
+                                                   pixelFormat:fmt
+                                                         width:(uint32_t)desc.width
+                                                        height:(uint32_t)desc.height
+                                                   strideBytes:mipLayout.level_pitch[0]
+                                                   sampleCount:(uint32_t)sampleCount
+                                                       outInfo:&info
+                                                      outEpoch:&poolEpoch];
+        if (gotBo && !info.cpu_ptr && !wantGpuPrivateMip) {
+            nm_v2_resource_destroy(st->_dev, info.token_id, info.token_generation,
+                                   info.token_kind, info.token_flags);
             info = NmV2ResourceInfo{};
-            arc = nm_v2_alloc_storage_maybe_private(
-                st->_dev, NM_RES_TEXTURE_2D, mipLayout.total_bo_bytes, 4096, fmt, NM_LAYOUT_LINEAR,
+            poolEpoch = 0ULL;
+            gotBo = NO;
+        }
+        if (gotBo) {
+            const int32_t rrc = nm_v2_resource_reconfigure_texture(
+                st->_dev, info.token_id, info.token_generation, fmt, NM_LAYOUT_LINEAR,
+                (uint32_t)desc.width, (uint32_t)desc.height, mipLayout.level_pitch[0],
+                (uint32_t)sampleCount);
+            if (rrc != NM_V2_OK) {
+                nm_v2_resource_destroy(st->_dev, info.token_id, info.token_generation,
+                                       info.token_kind, info.token_flags);
+                info = NmV2ResourceInfo{};
+                poolEpoch = 0ULL;
+                gotBo = NO;
+            }
+        }
+        if (!gotBo) {
+            poolEpoch = mipPoolEligible ? [st _currentOwnedBoPoolEpoch] : 0ULL;
+            int32_t arc = nm_v2_alloc_storage_maybe_private(
+                st->_dev, NM_RES_TEXTURE_2D, mipAllocRequest, 4096, fmt, NM_LAYOUT_LINEAR,
                 (uint32_t)desc.width, (uint32_t)desc.height, mipLayout.level_pitch[0],
                 0ULL, mipCpuMask, 3u, nullptr, &info);
             if (arc != NM_V2_OK) {
-                nm_v2_log_nil_tex("newTextureWithDescriptor:", "linear_mip_alloc_err", desc, fmt, arc, st->_dev);
-                return nil;
+                [st _reclaimGpuMemoryForAllocFailure];
+                poolEpoch = mipPoolEligible ? [st _currentOwnedBoPoolEpoch] : 0ULL;
+                info = NmV2ResourceInfo{};
+                arc = nm_v2_alloc_storage_maybe_private(
+                    st->_dev, NM_RES_TEXTURE_2D, mipAllocRequest, 4096, fmt, NM_LAYOUT_LINEAR,
+                    (uint32_t)desc.width, (uint32_t)desc.height, mipLayout.level_pitch[0],
+                    0ULL, mipCpuMask, 3u, nullptr, &info);
+                if (arc != NM_V2_OK) {
+                    nm_v2_log_nil_tex("newTextureWithDescriptor:", "linear_mip_alloc_err", desc, fmt, arc, st->_dev);
+                    return nil;
+                }
             }
+        } else if (info.cpu_ptr) {
+            const uint64_t zeroBytes = (info.size_bytes != 0ULL && info.size_bytes < mipPoolBytes)
+                ? info.size_bytes
+                : mipPoolBytes;
+            memset(info.cpu_ptr, 0, (size_t)zeroBytes);
+            nm_v2_resource_mark_cpu_written(st->_dev, info.token_id, info.token_generation,
+                                            info.token_kind, info.token_flags);
         }
         NMV2Texture *tex = [[NMV2Texture alloc] init];
         tex->_device = (id<MTLDevice>)self;
@@ -36222,6 +36318,12 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
         tex->_nmPixelFormat = fmt;
         tex->_layout = NM_LAYOUT_LINEAR;
         tex->_hwSampleCount = (uint32_t)sampleCount;
+        const uint64_t mipActual = info.size_bytes ? info.size_bytes : mipAllocRequest;
+        tex->boActualAllocBytes = mipActual;
+        if (mipPoolEligible && poolEpoch != 0ULL) {
+            tex->_ownedPoolEpoch = poolEpoch;
+            tex->_ownedPoolAllocBytes = mipActual;
+        }
         nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);
         return tex;
     }

@@ -5607,6 +5607,20 @@ void nm_pm4_a830_get_pass_emit_stats(NmPm4PassEmitStats *out_stats) {
     out_stats->sysmem_emitted = g_sysmem_emitted.load(std::memory_order_relaxed);
 }
 
+void nm_pm4_a830_get_flex_stats(NmPm4FlexStats *out_stats) {
+    if (!out_stats) return;
+    std::memset(out_stats, 0, sizeof(*out_stats));
+    out_stats->gmem = gFlexStats.gmem.load(std::memory_order_relaxed);
+    out_stats->sysmem = gFlexStats.sysmem.load(std::memory_order_relaxed);
+    out_stats->by_zero_draw = gFlexStats.by_zero_draw.load(std::memory_order_relaxed);
+    out_stats->by_16x4 = gFlexStats.by_16x4.load(std::memory_order_relaxed);
+    out_stats->by_small_rt = gFlexStats.by_small_rt.load(std::memory_order_relaxed);
+    out_stats->by_load_low_draw = gFlexStats.by_load_low_draw.load(std::memory_order_relaxed);
+    out_stats->by_max_bins = gFlexStats.by_max_bins.load(std::memory_order_relaxed);
+    out_stats->by_replay_cap = gFlexStats.by_replay_cap.load(std::memory_order_relaxed);
+    out_stats->by_ds_persist = gFlexStats.by_ds_persist.load(std::memory_order_relaxed);
+}
+
 uint64_t nm_pm4_a830_get_msaa_gmem_emitted(void) {
     return g_msaa_gmem_emitted.load(std::memory_order_relaxed);
 }
@@ -5625,6 +5639,7 @@ void nm_pm4_a830_reset_pass_emit_stats(void) {
     gFlexStats.by_load_low_draw.store(0ULL, std::memory_order_relaxed);
     gFlexStats.by_max_bins.store(0ULL, std::memory_order_relaxed);
     gFlexStats.by_replay_cap.store(0ULL, std::memory_order_relaxed);
+    gFlexStats.by_ds_persist.store(0ULL, std::memory_order_relaxed);
     gFlexPassSeq.store(0ULL, std::memory_order_relaxed);
 }
 
@@ -5711,6 +5726,7 @@ NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning(
 }
 void nm_pm4_a740_get_fb_guard_stats(NmPm4FbGuardStats *out_stats) { nm_pm4_a830_get_fb_guard_stats(out_stats); }
 void nm_pm4_a740_get_pass_emit_stats(NmPm4PassEmitStats *out_stats) { nm_pm4_a830_get_pass_emit_stats(out_stats); }
+void nm_pm4_a740_get_flex_stats(NmPm4FlexStats *out_stats) { nm_pm4_a830_get_flex_stats(out_stats); }
 uint64_t nm_pm4_a740_get_msaa_gmem_emitted(void) { return nm_pm4_a830_get_msaa_gmem_emitted(); }
 void nm_pm4_a740_reset_pass_emit_stats(void) { nm_pm4_a830_reset_pass_emit_stats(); }
 void nm_pm4_a740_set_a740_gmem_clear_ubwc_override(int state) { (void)state; }
