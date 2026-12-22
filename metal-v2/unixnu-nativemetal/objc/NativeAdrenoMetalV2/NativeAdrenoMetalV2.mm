@@ -2380,7 +2380,7 @@ static inline uint64_t nm_v2_physical_memory_bytes(void) {
 // Post-carveout usable-RAM tiers: 12 GiB -> 16 GB class (e.g. OPD2404 at 13.82 GiB usable) and
 // 20 GiB -> 24+ GB class (e.g. a 24 GB tablet at 21.97 GiB usable, and macOS UMA desktops), so
 // the pool budgets below land every device in its intended tier instead of keying on raw RAM size.
-static inline BOOL nm_v2_is_large_uma_macos(void) {
+[[maybe_unused]] static inline BOOL nm_v2_is_large_uma_macos(void) {
     return nm_v2_physical_memory_bytes() >= (12ULL * 1024ULL * 1024ULL * 1024ULL);
 }
 static inline BOOL nm_v2_is_xlarge_uma_macos(void) {
