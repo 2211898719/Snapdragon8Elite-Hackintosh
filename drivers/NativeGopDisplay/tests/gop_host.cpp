@@ -2675,6 +2675,34 @@ static void testHwCursorAndMultiSwapCoalesce()
     Admission ad = admitSwap(hazardSlot, readingA, jB, releasesA, kDeferAlways, /*coalesceSuperseded=*/true, true);
     CHECK(!ad.coalesced && ad.waitSerial >= 77 && !hazardSlot.coalescing);
   }
+
+  // 3. Layer capability contract: DMA4 hardware cursor exposes MaxNumLayers=2 with Pipe 1 strictly
+  //    bounded to 256x256 (blocking fullscreen video/window detach), while rollback/external stays at 1.
+  {
+    const LayerCaps hw = layerCaps(/*external=*/false, /*flipMode=*/true, /*hwCursor=*/true,
+                                   /*cursorEnabled=*/true, 3840u, 2688u, 256u);
+    CHECK(hw.hwCursorPlane && hw.maxNumLayers == 2u);
+    CHECK(hw.pipeWidth[0] == 3840u && hw.pipeHeight[0] == 2688u);
+    CHECK(hw.pipeWidth[1] == 256u && hw.pipeHeight[1] == 256u);
+    CHECK(hw.pipeWidth[2] == 0u && hw.pipeHeight[2] == 0u && hw.pipeWidth[3] == 0u && hw.pipeHeight[3] == 0u);
+    CHECK(hw.maxSrcTotal == 3840ull * 2688ull + 256ull * 256ull);
+
+    const LayerCaps off = layerCaps(false, true, false, true, 3840u, 2688u, 256u);
+    CHECK(!off.hwCursorPlane && off.maxNumLayers == 1u);
+    CHECK(off.pipeWidth[0] == 3840u && off.pipeWidth[1] == 0u && off.pipeHeight[1] == 2688u);
+    CHECK(off.maxSrcTotal == 3840ull * 2688ull);
+
+    const LayerCaps ext = layerCaps(true, true, true, true, 3840u, 2688u, 256u);
+    CHECK(!ext.hwCursorPlane && ext.maxNumLayers == 1u && ext.maxSrcTotal == 0ull);
+
+    // Runtime Layer 1 defense-in-depth: cursors accepted, fullscreen video/non-BGRA rejected.
+    CHECK(allowLayer1Overlay(64u, 64u, kFormatBGRA, true, 256u));
+    CHECK(allowLayer1Overlay(256u, 256u, kFormatBGRA, true, 256u));
+    CHECK(allowLayer1Overlay(384u, 384u, kFormatBGRA, true, 256u));
+    CHECK(!allowLayer1Overlay(1920u, 1080u, kFormatBGRA, true, 256u));
+    CHECK(!allowLayer1Overlay(3200u, 2136u, kFormatBGRA, true, 256u));
+    CHECK(!allowLayer1Overlay(128u, 128u, kFormatRGhA, true, 256u));
+  }
 }
 
 int main()

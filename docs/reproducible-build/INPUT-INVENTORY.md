@@ -504,4 +504,4 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `header.kernel.NativeAdrenoMemory.h (drivers/PianoA830/adreno830/NativeAdrenoMemory.h)`: `763e6e2b3bef68a7cb193a77f73691cfd1a1dda752eed8d4772728f686d3ca23` -> `a135fa37eda86618afa98afa50e01d0f6b78e04f93627f7080f9ea866476e2f2` (Class A, `committed`)
 - `header.kernel.NativeAdrenoSubmit.h (drivers/PianoA830/adreno830/NativeAdrenoSubmit.h)`: `9bf9bd2e2bc2446ec7dbed090771294ed37c540164abf8a1fe3b9619d716c6b8` -> `02d743df4810c306366c4de0d9cbfd45f6c25708f75b0dd70ba7f29680233620` (Class A, `committed`)
 - `gate.check-kc-gates.py (tools/check-kc-gates.py)`: `d0c92b7da83c0224272928f8f1b3abb0c24f731aef9a96b3a3b770753cc5a6ce` -> `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` (Class A, `committed`)
-- `drivers/NativeGopDisplay/tests/gop_host.cpp`: `b60132035c3fe618a3d3343df212b9f6ec9bb05eb9ee2eb91161a1f981aae8f9` -> `7418f6f58f734ec08f4e83a934ff4c40b2aef9852d00c027f2a9f65802936e0b` (Class A, `committed`)
+- `drivers/NativeGopDisplay/tests/gop_host.cpp`: `7418f6f58f734ec08f4e83a934ff4c40b2aef9852d00c027f2a9f65802936e0b` -> `45a08e3e23d9e86dec3cde72506026aea8a493333996c63bac1005bb7de89995` (Class A, `committed`)
