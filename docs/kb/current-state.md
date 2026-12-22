@@ -39,6 +39,17 @@ references only; everything compiled is first-party.
 
 ## In progress
 
+- v0.7.0 is tagged and pushed (release commit `34c4f77`, snapshot
+  `v0.7.0-20261222`); the project is now in the v0.7.1 development
+  cycle (snapshot `v0.7.1-20261223`). Registered cycle tickets:
+  - DISPLAY-003 — empty `DisplayHold` fence + full-range backlight
+    (in_progress)
+  - AUDIO-002 — bit-bang I2C retry + PWRCTRL register fix (in_progress)
+  - VIDEO-001 — H.264 pocType 1/avcC + thermal tick floor (in_progress)
+  - USERLAND-001 — out-of-box PianoStatus + bindfs island overlay (open)
+  - GPU-004 — A830 YCbCr/parallel shader/WS recovery port (open)
+  - GPU-005 — Electron/ANGLE partial rendering in QQ (open)
+  - BT-003 — cold-boot start window + NVM observability (open)
 - Public-repo CI: GitHub Actions Linux clean-room kernel build and the
   macOS Metal V2 bundle job — tracked as BUILD-002
   (`v0.7.0-20261222/issues/build/BUILD-002-github-actions-linux-kernel-ci.md`);
@@ -47,8 +58,9 @@ references only; everything compiled is first-party.
 ## Issue knowledge base
 
 Recorded issues live in per-version snapshot directories with a
-subsystem-numbered scheme `<DOMAIN>-<NNN>-<slug>.md` (domains: boot,
-build, camera, display, gpu, kc, power, usb, bluetooth). The machine
+subsystem-numbered scheme `<DOMAIN>-<NNN>-<slug>.md` (domains: audio,
+bt, boot, build, camera, display, gpu, kc, power, usb, userland,
+video, wifi). The machine
 index is `issues.json`; the template is `templates/issue.md`. Runbooks
 for repeatable procedures are in `runbooks/`.
 
