@@ -576,15 +576,20 @@ class Flipper {
   uint32_t frames() { return hw.rd(kMdp + kIntfBase + kIntfStride + kIntfFrameCount); }
 
   // ------------------------------------------------------------------------------------------------- program and latch
-  uint32_t stageCursorRegisters(const CursorHwProg &next)
+  uint32_t stageCursorRegisters(const CursorHwProg &next, bool force = false)
   {
     if (path.ctl < 0 || path.cursorStage < 0) return 0;
-    if (next == cursorProgrammed) return 0;
+    if (!force && next == cursorProgrammed) return 0;
     const uint64_t dmaBase = kMdp + kPipes[kCursorPipeIndex].base;
     const uint32_t dmaActiveBit = 1u << kPipes[kCursorPipeIndex].activeBit;
     const uint32_t dmaFlushBit = 1u << kPipes[kCursorPipeIndex].flushBit;
-    uint32_t mask = dmaFlushBit;
-    if (next.active) {
+    const uint32_t targetLmMask = next.active ? (next.lmMask & path.lms) : 0u;
+    const uint32_t prevLmMask = cursorProgrammed.active ? (cursorProgrammed.lmMask & path.lms) : 0u;
+    // On DPU v12, CTL_FLUSH only clears an SSPP flush bit when that pipe remains active in
+    // CTL_PIPE_ACTIVE / CTL_FETCH_PIPE_ACTIVE. Detaching DMA4 (targetLmMask == 0) must flush
+    // the LM stages and CTL active mask without waiting on the deactivated DMA4 flush bit.
+    uint32_t mask = (targetLmMask != 0) ? dmaFlushBit : 0u;
+    if (targetLmMask != 0) {
       const uint32_t sizeWord = (uint32_t(next.height) << 16) | next.width;
       const uint32_t srcXyWord = (uint32_t(next.srcY) << 16) | next.srcX;
       const uint32_t dstXyWord = (uint32_t(next.dstY) << 16) | next.dstX;
@@ -601,9 +606,9 @@ class Flipper {
       hw.wr(dmaBase + kQosCtrl, path.baseQos);
       hw.wr(dmaBase + kMultirect, 0u);
     } else {
-      hw.wr(dmaBase + kSrcSize, path.dma4Saved.srcSize);
+      hw.wr(dmaBase + kSrcSize, 0u);
       hw.wr(dmaBase + kSrcXy, path.dma4Saved.srcXy);
-      hw.wr(dmaBase + kOutSize, path.dma4Saved.outSize);
+      hw.wr(dmaBase + kOutSize, 0u);
       hw.wr(dmaBase + kOutXy, path.dma4Saved.outXy);
       hw.wr(dmaBase + kSrc0Addr, path.dma4Saved.addr[0]);
       hw.wr(dmaBase + kYStride0, path.dma4Saved.ystride[0]);
@@ -612,22 +617,20 @@ class Flipper {
       hw.wr(dmaBase + kOpMode, path.dma4Saved.opMode);
       hw.wr(dmaBase + kMultirect, path.dma4Saved.multirect);
     }
-    const uint32_t targetLmMask = next.active ? (next.lmMask & path.lms) : 0u;
-    const uint32_t prevLmMask = cursorProgrammed.active ? (cursorProgrammed.lmMask & path.lms) : 0u;
-    if (targetLmMask != prevLmMask || next.active != cursorProgrammed.active) {
+    if (force || targetLmMask != prevLmMask || next.active != cursorProgrammed.active) {
       const unsigned stOff = lmStage(unsigned(path.cursorStage));
       for (unsigned l = 0; l < kLmCount; ++l) {
         if (!((path.lms >> l) & 1u)) continue;
         const bool wasOn = ((prevLmMask >> l) & 1u) != 0;
         const bool nowOn = ((targetLmMask >> l) & 1u) != 0;
-        if (wasOn == nowOn && next.active == cursorProgrammed.active) continue;
+        if (!force && wasOn == nowOn && next.active == cursorProgrammed.active) continue;
         const uint64_t lmPa = kMdp + kLmBase + kLmStride * l + stOff;
         if (nowOn) {
           hw.wr(lmPa + kLmBlendOp, kLmBlendOpPremultiV12);
           hw.wr(lmPa + kLmConstAlpha, kLmConstAlphaOpaqueV12);
           hw.wr(lmPa + kLmFgSrcSel, kLmSrcDma4Rect0);
         } else {
-          hw.wr(lmPa + kLmFgSrcSel, path.lmStageSaved[l].src);
+          hw.wr(lmPa + kLmFgSrcSel, kLmSrcNone);
           hw.wr(lmPa + kLmBlendOp, path.lmStageSaved[l].op);
           hw.wr(lmPa + kLmConstAlpha, path.lmStageSaved[l].alpha);
         }
@@ -643,7 +646,7 @@ class Flipper {
       }
       mask |= kCtlFlushCtl;
     }
-    cursorProgrammed = next;
+    cursorProgrammed = targetLmMask != 0 ? next : CursorHwProg{};
     return mask;
   }
   uint32_t program(const Target &t, const CursorHwProg *cursorOverride = nullptr)
@@ -667,11 +670,12 @@ class Flipper {
     }
     uint32_t flushMask = path.flushMask;
     if (!t.surface) {
-      // Returning to boot framebuffer (toBoot / revert / ladder): always atomically park DMA4 to prevent double cursor.
+      // Returning to boot framebuffer (toBoot / revert / ladder): always force-detach DMA4 and
+      // flush LM + CTL even if a prior park attempt failed to latch, preventing a ghost cursor.
       cursorHasStaged = false;
       cursorStaged = {};
       if (cursorProgrammed.active || cursorCurrent.active)
-        flushMask |= stageCursorRegisters(CursorHwProg{});
+        flushMask |= stageCursorRegisters(CursorHwProg{}, true);
     } else if (cursorOverride) {
       flushMask |= stageCursorRegisters(*cursorOverride);
     }
@@ -720,6 +724,7 @@ class Flipper {
   {
     const bool applyStagedCursor = t.surface && cursorHasStaged;
     const CursorHwProg nextCursor = applyStagedCursor ? cursorStaged : CursorHwProg{};
+    const CursorHwProg prevProgrammed = cursorProgrammed;
     const uint64_t beforeSeq = hw.lastVsyncSeq();
     vsyncOn();
     const uint32_t flushMask = program(t, applyStagedCursor ? &nextCursor : nullptr);
@@ -733,13 +738,16 @@ class Flipper {
         cursorCurrent = nextCursor;
         cursorHasStaged = false;
       }
+    } else {
+      cursorProgrammed = prevProgrammed;
     }
     return l;
   }
-  Latch flushCursorOnly(const CursorHwProg &next)
+  Latch flushCursorOnly(const CursorHwProg &next, bool force = false)
   {
     cursorHasStaged = false;
-    const uint32_t mask = stageCursorRegisters(next);
+    const CursorHwProg prevProgrammed = cursorProgrammed;
+    const uint32_t mask = stageCursorRegisters(next, force);
     if (!mask) {
       Latch l;
       l.ok = true;
@@ -754,6 +762,7 @@ class Flipper {
     const Latch l = waitLatch(beforeSeq, mask);
     vsyncOff();
     if (l.ok) cursorCurrent = next;
+    else cursorProgrammed = prevProgrammed;
     return l;
   }
   bool parkCursorNow()
@@ -762,7 +771,7 @@ class Flipper {
     cursorStaged = {};
     if (!cursorCurrent.active && !cursorProgrammed.active) return true;
     if (state != State::ready) return false;
-    const Latch l = flushCursorOnly(CursorHwProg{});
+    const Latch l = flushCursorOnly(CursorHwProg{}, true);
     if (!l.ok) {
       revert("cursor park did not latch");
       return false;
@@ -1210,7 +1219,9 @@ class Flipper {
   {
     r.result = kPianoDpuFlipShown;
     r.latchUs = r.workUs = 0;
-    if (sameTarget(current, Target{}) && programmedValid && sameTarget(programmed, Target{}) && slots.pending < 0) return r.result;
+    if (sameTarget(current, Target{}) && programmedValid && sameTarget(programmed, Target{}) &&
+        slots.pending < 0 && !cursorCurrent.active && !cursorProgrammed.active && !cursorHasStaged)
+      return r.result;
     if (state != State::ready) return r.result = kPianoDpuFlipOff;
     const Latch l = flushTo(Target{});
     r.latchUs = l.us;
