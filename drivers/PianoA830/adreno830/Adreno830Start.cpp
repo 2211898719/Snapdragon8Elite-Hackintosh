@@ -2221,7 +2221,7 @@ struct TierProbe {
 };
 // Persistent storage in case a poisoned VM retains the probe's mapping reference.
 NativeAdrenoMemory tierProbePage;
-IOMemoryDescriptor *tierProbeDescriptor;
+[[maybe_unused]] IOMemoryDescriptor *tierProbeDescriptor;  // keep-alive global; set-only by design (clang 23 -Wunused-but-set-global)
 
 bool tierProbe(uint64_t pa,unsigned run,void *cookie)
 {
