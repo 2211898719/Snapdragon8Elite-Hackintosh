@@ -2676,6 +2676,28 @@ static void testHwCursorAndMultiSwapCoalesce()
     CHECK(!ad.coalesced && ad.waitSerial >= 77 && !hazardSlot.coalescing);
   }
 
+  // Live DPU scanout hazard guard: even when copyLoop is idle (Busy.serial == 0), a superseded swap
+  // that releases the currently scanned flippedSurface must never coalesce-complete early.
+  {
+    Busy idleBusy;
+    Slot scanoutSlot;
+    LayerChange releasesA;
+    releasesA.base = true;
+    releasesA.released[0] = A;
+    Job jB;
+    jB.kind = Job::kFull;
+    jB.base = B;
+    jB.serial = 79;
+    Admission adBlocked =
+        admitSwap(scanoutSlot, idleBusy, jB, releasesA, kDeferAlways, /*coalesceSuperseded=*/true, true, /*flippedSurface=*/A);
+    CHECK(!adBlocked.coalesced && adBlocked.waitSerial == 79 && !scanoutSlot.coalescing);
+
+    Slot safeSlot;
+    Admission adSafe =
+        admitSwap(safeSlot, idleBusy, jB, releasesA, kDeferAlways, /*coalesceSuperseded=*/true, true, /*flippedSurface=*/B);
+    CHECK(adSafe.coalesced && adSafe.waitSerial == 0 && safeSlot.coalescing);
+  }
+
   // 3. Layer capability contract: DMA4 hardware cursor exposes MaxNumLayers=2 with Pipe 1 strictly
   //    bounded to 256x256 (blocking fullscreen video/window detach), while rollback/external stays at 1.
   {

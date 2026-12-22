@@ -779,6 +779,8 @@ enum : unsigned {NativeAdrenoResidencyLineBytes=384};
 int native_adreno_residency_line(unsigned slot,bool closed,char *line,size_t size);
 /* Connections opened and closed so far, and the published service (null before S9). */
 uint32_t native_adreno_publish_stats(uint32_t *closed);
+uint32_t native_adreno_app_inflight_cap(void);
+void native_adreno_set_app_inflight_cap(uint32_t cap);
 IOService *native_adreno_published_service(void);
 struct DisplayHoldSnapshot;
 struct DisplayHoldWaitResult;

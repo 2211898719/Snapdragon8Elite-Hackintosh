@@ -2461,6 +2461,7 @@ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *vm,NativeAdrenoSubmit 
         return kIOReturnNoMemory;
     }
     g.vm=vm;g.submit=submit;g.ring=ring;g.clock=*clock;g.timer=timer;g.info=info;g.windows=windows;
+    submit->setAppInflightCap(native_adreno_app_inflight_cap());
     g.input_bits=input_bits;g.output_bits=output_bits;g.service=service;
     /* The VM's phase and kind counters count from here on (pagani-gpu-kopt bit 5): the clients' mappings, which is what they are for. */
     native_adreno_vm_now_us=NativeAdrenoKoptOn(NativeAdrenoKoptVmClock)?nowUs:nullptr;
@@ -2546,6 +2547,17 @@ extern "C" uint32_t native_adreno_coherent_imports(void)
     /* Level 2 is a promise about GPU-written imports and own BOs (the plugin skips their invalidates): only with CachedCoherent published. */
     if(level==2 && !(g.info && (g.info->flags&NativeAdrenoDeviceCachedCoherent)))level=1;
     return level;
+}
+static uint32_t gAppInflightCap=2u;
+extern "C" uint32_t native_adreno_app_inflight_cap(void)
+{
+    return __atomic_load_n(&gAppInflightCap,__ATOMIC_ACQUIRE);
+}
+extern "C" void native_adreno_set_app_inflight_cap(uint32_t cap)
+{
+    if(cap>NativeAdrenoSubmitJobs)cap=NativeAdrenoSubmitJobs;
+    __atomic_store_n(&gAppInflightCap,cap,__ATOMIC_RELEASE);
+    if(g.submit)g.submit->setAppInflightCap(cap);
 }
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed)
 {

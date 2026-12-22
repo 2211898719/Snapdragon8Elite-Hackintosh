@@ -79,7 +79,7 @@ args = [
   "piano-power-rp=1" ,
   "piano-power-ps=1" ,
   "piano-policy=2" ,
-  "piano-policy-profile=1" ,
+  "piano-policy-profile=2" ,
   "piano-video=6" ,
   "piano-video-vt=1" ,
   "piano-usb=2" ,
@@ -157,5 +157,6 @@ args = [
   "native-gop-display-dyn-refresh=1" ,
   "piano-power-hv=1" ,
   "piano-power-hv-caps=1" ,
-  "piano-gpu-pt-2m=1" ,
+  "piano-gpu-pt-2m=0" ,
+  "piano-gpu-app-inflight=2" ,
 ]

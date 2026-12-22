@@ -873,6 +873,9 @@ namespace {
 volatile uint32_t gFlipLossless;
 struct sysctl_oid gOidFlipLossless;
 bool gOidFlipLosslessRegistered;
+volatile uint32_t gGopCoalesce;
+struct sysctl_oid gOidGopCoalesce;
+bool gOidGopCoalesceRegistered;
 
 int sysctlFlipLossless(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
@@ -882,6 +885,17 @@ int sysctlFlipLossless(struct sysctl_oid *oidp, void *, int, struct sysctl_req *
         return err;
     __atomic_store_n(&gFlipLossless, v ? 1u : 0u, __ATOMIC_RELEASE);
     IOLog("NativeGopDisplay: flip mode: '&BGA' plane-0 flips %s (machdep.native_gop_flip_lossless=%d)\n", v ? "on" : "off", v ? 1 : 0);
+    return 0;
+}
+
+int sysctlGopCoalesce(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    int v = int(__atomic_load_n(&gGopCoalesce, __ATOMIC_ACQUIRE));
+    const int err = sysctl_handle_int(oidp, &v, 0, req);
+    if (err || !req->newptr)
+        return err;
+    __atomic_store_n(&gGopCoalesce, v ? 1u : 0u, __ATOMIC_RELEASE);
+    IOLog("NativeGopDisplay: superseded-swap coalescing %s (machdep.piano_gop_coalesce=%d)\n", v ? "on" : "off", v ? 1 : 0);
     return 0;
 }
 }  // namespace
@@ -903,6 +917,26 @@ static void registerFlipLosslessSysctl()
     o.oid_handler = sysctlFlipLossless;
     o.oid_fmt = "I";
     o.oid_descr = "NativeGopDisplay: '&BGA' frames flipped from plane 0 (1) or copied (0)";
+    o.oid_version = SYSCTL_OID_VERSION;
+    o.oid_refcnt = 0;
+    sysctl_register_oid(&o);
+}
+
+static void registerGopCoalesceSysctl()
+{
+    if (gOidGopCoalesceRegistered)
+        return;
+    gOidGopCoalesceRegistered = true;
+    struct sysctl_oid &o = gOidGopCoalesce;
+    o.oid_parent = &sysctl__machdep_children;
+    o.oid_number = OID_AUTO;
+    o.oid_kind = static_cast<int>(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    o.oid_arg1 = nullptr;
+    o.oid_arg2 = 0;
+    o.oid_name = "piano_gop_coalesce";
+    o.oid_handler = sysctlGopCoalesce;
+    o.oid_fmt = "I";
+    o.oid_descr = "NativeGopDisplay: superseded main-frame swap coalescing (0=off, 1=scanout-guarded)";
     o.oid_version = SYSCTL_OID_VERSION;
     o.oid_refcnt = 0;
     sysctl_register_oid(&o);
@@ -1355,6 +1389,12 @@ bool NativeGopDisplay::start(IOService *provider)
         if (fFlipMode) {
             registerFlipLosslessSysctl();
             GOPLOG("flip mode: machdep.native_gop_flip_lossless=%u (root writes 0/1: copied or flipped '&BGA' frames)\n", lossless ? 1u : 0u);
+            unsigned coalesceArg = 0;
+            PE_parse_boot_argn("native-gop-display-coalesce", &coalesceArg, sizeof(coalesceArg));
+            __atomic_store_n(&gGopCoalesce, coalesceArg ? 1u : 0u, __ATOMIC_RELEASE);
+            registerGopCoalesceSysctl();
+            GOPLOG("flip mode: machdep.piano_gop_coalesce=%u (default 0 off; 1 enables scanout-guarded coalescing)\n",
+                   coalesceArg ? 1u : 0u);
         }
     }
     static const char *const deferNames[3] = {"at once (native-gop-display-defer=0)",
@@ -3123,12 +3163,14 @@ void NativeGopDisplay::program_hardware_gated()
     }
     // The job and the completion rule in one step under the lock: the copy thread cannot take a job that reads a surface this swap
     // releases between the check and the offer (the offer merges such a job into this one, which reads only what stays on screen).
-    const bool coalesceSuperseded = hasReadyReplacingMainSwap_gated();
+    const bool coalesceSuperseded =
+        (__atomic_load_n(&gGopCoalesce, __ATOMIC_ACQUIRE) != 0u) && hasReadyReplacingMainSwap_gated();
     const bool asyncHwCursor = fFlipMode && fHwCursor && job.kind == Job::kCursor;
     retainJob(job);
     IOLockLock(fCopyLock);
+    const void *const liveFlipped = __atomic_load_n(&fFlippedSurface, __ATOMIC_ACQUIRE);
     const gopcompose::Admission admission =
-        gopcompose::admitSwap(fSlot, fBusy, job, change, fDefer, coalesceSuperseded, asyncHwCursor);
+        gopcompose::admitSwap(fSlot, fBusy, job, change, fDefer, coalesceSuperseded, asyncHwCursor, liveFlipped);
     fSlotCoalescingHeld = fSlot.coalescing;
     const bool wait = admission.waitSerial && fDoneSerial < admission.waitSerial;
     if (wait)
@@ -3168,12 +3210,13 @@ void NativeGopDisplay::program_hardware_gated()
 
 void NativeGopDisplay::setFlippedSurface(IOSurface *surface, const gopcompose::BaseGeometry &geometry)
 {
-    if (fFlippedSurface != surface) {
+    IOSurface *const prev = fFlippedSurface;
+    if (prev != surface) {
         if (surface)
             reinterpret_cast<OSObject *>(surface)->retain();
-        if (fFlippedSurface)
-            reinterpret_cast<OSObject *>(fFlippedSurface)->release();
-        fFlippedSurface = surface;
+        __atomic_store_n(&fFlippedSurface, surface, __ATOMIC_RELEASE);
+        if (prev)
+            reinterpret_cast<OSObject *>(prev)->release();
     }
     fFlippedGeometry = surface ? geometry : gopcompose::BaseGeometry{};
 }
@@ -3273,6 +3316,10 @@ bool NativeGopDisplay::dpuCursor(IOSurface *cursor, const gopcompose::Overlay &o
     }
     if (dpu->callPlatformFunction(fDpuCursorSymbol, false, &req, nullptr, nullptr, nullptr) != kIOReturnSuccess ||
         req.result != kPianoDpuCursorShown) {
+        fHwCursorActive = false;
+        fHwCursorKey = 0;
+        fHwCursorSurface = nullptr;
+        fHwCursorHash = 0;
         fHwCursorRefusals++;
         return false;
     }

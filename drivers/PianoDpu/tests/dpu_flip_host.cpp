@@ -1792,10 +1792,28 @@ int main(int argc, char **argv)
     sDpHold = false;
     CHECK(r.f.cursorRequest(cr) == kPianoDpuCursorShown && r.f.hwCursorActive());
 
+    r.dpu.writes.clear();
     r.f.cfg.hwCursor = false;
     CHECK(r.f.cursorRequest(cr) == kPianoDpuCursorOff && !r.f.hwCursorActive());
+    CHECK(r.f.state == State::ready);
+    CHECK((r.dpu.active[kMdp + kCtlBase + kCtlPipeActive] & (1u << kPipes[kCursorPipeIndex].activeBit)) == 0);
+    CHECK(r.dpu.active[kMdp + kLmBase + lmStage(1) + kLmFgSrcSel] == kLmSrcNone);
+    {
+      // Confirm the park CTL_FLUSH did NOT set the deactivated DMA4 flush bit.
+      bool sawParkFlush = false;
+      const uint32_t dma4FlushBit = 1u << kPipes[kCursorPipeIndex].flushBit;
+      for (const auto &w : r.dpu.writes) {
+        if (w.first == FakeDpu::kFlush) {
+          sawParkFlush = true;
+          CHECK((w.second & dma4FlushBit) == 0u);
+          CHECK((w.second & kCtlFlushCtl) != 0u);
+        }
+      }
+      CHECK(sawParkFlush);
+    }
     r.f.cfg.hwCursor = true;
     CHECK(r.f.cursorRequest(cr) == kPianoDpuCursorShown && r.f.hwCursorActive());
+    CHECK(r.f.state == State::ready);
 
     // 6. Returning to boot framebuffer (toBoot) atomically parks DMA4 so no ghost cursor remains over splash.
     PianoDpuFlipRequest bootReq = req(nullptr);

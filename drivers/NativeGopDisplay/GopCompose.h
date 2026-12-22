@@ -668,7 +668,8 @@ struct Admission {
 // is not reading any surface this swap releases, hold slot.coalescing = true until that replacing swap arrives and complete this one now.
 // asyncHwCursor: cursor-only swaps under DMA4 hardware cursor complete without stalling kCurrentSwap when no released surface is mid-read.
 inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const LayerChange &change, uint32_t defer,
-                           bool coalesceSuperseded = false, bool asyncHwCursor = false)
+                           bool coalesceSuperseded = false, bool asyncHwCursor = false,
+                           const void *flippedSurface = nullptr)
 {
   Admission a;
   if (job.kind != Job::kNone) {
@@ -676,7 +677,8 @@ inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const L
     a.offer = offer(slot, job, &a.displaced);
   }
   const bool busyHazard = readsReleased(busy, change);
-  if (coalesceSuperseded && !busyHazard) {
+  const bool flippedHazard = flippedSurface != nullptr && change.released[0] == flippedSurface;
+  if (coalesceSuperseded && !busyHazard && !flippedHazard) {
     slot.coalescing = slot.busy;
     a.coalesced = true;
     return a;

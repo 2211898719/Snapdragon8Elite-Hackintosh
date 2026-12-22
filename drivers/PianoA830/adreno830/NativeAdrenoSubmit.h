@@ -153,6 +153,8 @@ class NativeAdrenoSubmit final {
     NativeAdrenoSubmitLocks locks_{};
     NativeAdrenoSubmitStats stats_{};
     bool attached_=false,poisoned_=false,halted_=false;
+    /* Global cap on concurrent non-compositor (range != 0) jobs in flight (0 = disabled; kernel default 2). */
+    uint32_t app_inflight_cap_=0;
     /* submit()'s distinct buffers and ring words, used under the Ring lock: too large for the kernel stack at 128 IBs */
     uint64_t scratch_handles_[NativeAdrenoSubmitMaxBuffers]{};
     uint32_t scratch_words_[NativeAdrenoSubmitJobWords]{};
@@ -173,6 +175,7 @@ class NativeAdrenoSubmit final {
     Job *findLocked(uint32_t fence);
     Job *slotLocked(uint32_t range);
     uint32_t rangeActiveCountLocked(uint32_t range) const;
+    uint32_t appInflightStateLocked(uint32_t *oldest_fence) const;
     bool rangeOutstandingLocked(uint32_t first,uint32_t count,uint32_t context=0) const;
     size_t outstandingLocked() const;
     /* Retiring is entered only after the job fence completed or recovery stopped the GPU. A partial failure preserves the job and
@@ -280,6 +283,11 @@ public:
     bool replayStore() const {return store_!=nullptr;}
     NativeAdrenoRangeMask holdArmed() const;
     uint32_t heldFence() const;
+    void setAppInflightCap(uint32_t cap) {
+        if(cap>NativeAdrenoSubmitJobs)cap=NativeAdrenoSubmitJobs;
+        __atomic_store_n(&app_inflight_cap_,cap,__ATOMIC_RELEASE);
+    }
+    uint32_t appInflightCap() const {return __atomic_load_n(&app_inflight_cap_,__ATOMIC_ACQUIRE);}
     bool poisoned() const {return poisoned_;}
     size_t outstanding() const;
     NativeAdrenoSubmitStats stats() const {return stats_;}

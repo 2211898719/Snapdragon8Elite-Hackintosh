@@ -1072,8 +1072,12 @@ int hwCursorSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
   if (value != 0 && value != 1) return EINVAL;
   IOLockLock(lock);
   gFlipper.cfg.hwCursor = value != 0;
+  gFlipper.cursorHasStaged = false;
+  gFlipper.cursorStaged = {};
   if (!gFlipper.cfg.hwCursor && !__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE))
     gFlipper.parkCursorNow();
+  if (gFlipper.state != flip::State::ready)
+    __atomic_store_n(&gServing, false, __ATOMIC_RELEASE);
   observeCursorYieldLocked();
   IOLockUnlock(lock);
   note("DMA4 hardware cursor now %s (machdep.piano_dpu_hwcursor=%d)", value ? "on" : "off", value);
