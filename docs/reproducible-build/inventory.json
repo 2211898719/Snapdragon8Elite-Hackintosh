@@ -2250,8 +2250,8 @@
     },
     {
       "path": "configs/userland.toml",
-      "old_sha256": "be602a1cd403d93854b58091293c09a424c8447f0ec507cbc61d0f7a38268540",
-      "new_sha256": "43cd6f3ff7873f04aeb4f9c0e05e3875bb870fca8b9b06c83d6508af41d32b7a",
+      "old_sha256": "43cd6f3ff7873f04aeb4f9c0e05e3875bb870fca8b9b06c83d6508af41d32b7a",
+      "new_sha256": "e642f23710b1b47173b337dbbb1689101f7ab8dacd2a47d20587c88fcf8d9300",
       "source": "public-main",
       "class": "A",
       "status": "committed"
