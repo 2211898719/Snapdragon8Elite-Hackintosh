@@ -127,6 +127,10 @@ export_linux_toolchain_env() {
   export UNIXNU_SDKROOT="$X/fakeroot"
   export UNIXNU_SDK_VERSION="26.0"
   export UNIXNU_PLATFORM_PATH="$X/fakeroot/Platforms/iPhoneOS.platform"
+  case " ${CCC_OVERRIDE_OPTIONS:-} " in
+    *" +-Wno-unused-but-set-global "*) ;;
+    *) export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS:+$CCC_OVERRIDE_OPTIONS }+-Wno-unknown-warning-option +-Wno-unused-but-set-global" ;;
+  esac
 }
 
 stage_toolchain() {
