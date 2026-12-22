@@ -486,13 +486,13 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 2026-12-20(k273 补丁系列与 OSS parity 门禁回迁):`patches/k27` 0080/0081、`patches/k273` 0002–0007、`tools/check-oss-parity.py` 与 `tools/tests/test_oss_parity.py` 共 10 个新增公开文件已录入 `oss_audit_source_changes`(旧 SHA-256 为 null,即新增);`AGENTS.md`、`tools/check-kc-gates.py`、`tools/tests/test_kc_gates.py` 三条既有跟踪条目已同步为当前内容哈希。`python3 -B tools/repro-check.py --public` 退出 0。
 
 ### 2026-12-22 XNU `k273` Series (`0008`–`0014`) & `k273-kc/0001` Reproducible Sync
-- `k27/patches/k273/0008-bsd-vm-code-signing-text-fixups-from-chosen.patch`: `null` -> `bc09801c371145bb15d9f76d860e07c1368319bb464fc3663bbb11cee9a69fad` (Class A, `committed`)
-- `k27/patches/k273/0009-bsd-sandbox-sysctlbyname-vmm-rebind-and-pagesize-read.patch`: `null` -> `8ab518ecacff15376fbe7b2d8146c35535eccd70f935bc488ec62102da578279` (Class A, `committed`)
-- `k27/patches/k273/0010-arm64-oryon-ssbs-isar0-ccidx-inner-shareable-pipt-wc-and-idle-pop.patch`: `null` -> `79f40c09888341f81948c7dd1e48d4544149d147e1995000fb1883aa702d5f90` (Class A, `committed`)
-- `k27/patches/k273/0011-sched-amp-fast-spill-ecore-stickiness-and-ui-critical-tg.patch`: `null` -> `c03a3bcd40e43e9e9e1a9b162661456cb07aac6c9a2b68f5ed5cc32719b14a84` (Class A, `committed`)
-- `k27/patches/k273/0012-arm64-piano-cpuidle-quick-return-wfi-and-residency-gate.patch`: `null` -> `e807588e389ad6f035442224c15b0a33c3b1aa5a5ce3ebcd7f242173a4910dad` (Class A, `committed`)
-- `k27/patches/k273/0013-config-strip-dev-assertions-and-ubsan-codegen-keep-abi.patch`: `null` -> `0072f44b639a061df2c7ca9ada7418f958270b815c7cecc3e0244062ee4ce720` (Class A, `committed`)
-- `k27/patches/k273/0014-arm64-sched-ecore-affinity-ssbs-toggle-and-el0-timebase-fast-trap.patch`: `null` -> `54fc5aa507aae42236e8f5a2bd8d77a14f63e5c89fa33ebe4170e6dd1fc299af` (Class A, `committed`)
+- `k27/patches/k273/0011-bsd-vm-code-signing-text-fixups-from-chosen.patch`: `null` -> `bc09801c371145bb15d9f76d860e07c1368319bb464fc3663bbb11cee9a69fad` (Class A, `committed`)
+- `k27/patches/k273/0012-bsd-sandbox-sysctlbyname-vmm-rebind-and-pagesize-read.patch`: `null` -> `8ab518ecacff15376fbe7b2d8146c35535eccd70f935bc488ec62102da578279` (Class A, `committed`)
+- `k27/patches/k273/0013-arm64-oryon-ssbs-isar0-ccidx-inner-shareable-pipt-wc-and-idle-pop.patch`: `null` -> `79f40c09888341f81948c7dd1e48d4544149d147e1995000fb1883aa702d5f90` (Class A, `committed`)
+- `k27/patches/k273/0014-sched-amp-fast-spill-ecore-stickiness-and-ui-critical-tg.patch`: `null` -> `c03a3bcd40e43e9e9e1a9b162661456cb07aac6c9a2b68f5ed5cc32719b14a84` (Class A, `committed`)
+- `k27/patches/k273/0015-arm64-piano-cpuidle-quick-return-wfi-and-residency-gate.patch`: `null` -> `e807588e389ad6f035442224c15b0a33c3b1aa5a5ce3ebcd7f242173a4910dad` (Class A, `committed`)
+- `k27/patches/k273/0016-config-strip-dev-assertions-and-ubsan-codegen-keep-abi.patch`: `null` -> `0072f44b639a061df2c7ca9ada7418f958270b815c7cecc3e0244062ee4ce720` (Class A, `committed`)
+- `k27/patches/k273/0017-arm64-sched-ecore-affinity-ssbs-toggle-and-el0-timebase-fast-trap.patch`: `null` -> `54fc5aa507aae42236e8f5a2bd8d77a14f63e5c89fa33ebe4170e6dd1fc299af` (Class A, `committed`)
 - `k27/patches/k273-kc/0001-kc-the-27.3-mac17j-collection-as-the-base.patch`: `e93b43c33e8a8000ed23d2b2aaa6c9840d0527d628a0d0a53288d53d64710378` -> `c93568ae0d7765af55422aa68dc6c3df27d7e3dfab1f94d5a3de7e863b8cae0d` (Class A, `committed`)
 - `k27/patches/k273/README.md`: `de0adc977750d51124095e1f4ad038f7ff26bbb7869f58af2e56c9d69fbd7b30` -> `fb7252e224b289d6b6fea8c1e63d9ea7e9e7633ceaaabdc6bf563aa4e7c06a78` (Class A, `committed`)
 
