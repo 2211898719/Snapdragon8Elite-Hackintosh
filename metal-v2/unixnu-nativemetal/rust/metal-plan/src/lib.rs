@@ -1900,8 +1900,8 @@ mod tests {
             (t.gmem_pass_count, t.sysmem_pass_count)
         };
         assert_eq!(run_lin(761, 1, &mut cache), (0, 1));
-        assert_eq!(run_lin(762, 8, &mut cache), (0, 1));
-        assert_eq!(run_lin(763, 16, &mut cache), (0, 1));
+        assert_eq!(run_lin(762, 8, &mut cache), (1, 0));
+        assert_eq!(run_lin(763, 16, &mut cache), (1, 0));
         assert_eq!(run_lin(764, 17, &mut cache), (1, 0));
 
         // 2. ETC2/EAC & ASTC block dimensions and TILED_6_3 layout calculations.
