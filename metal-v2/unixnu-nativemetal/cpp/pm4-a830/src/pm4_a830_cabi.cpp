@@ -4076,9 +4076,11 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                     } else if (!(max_samples > 1u || has_depth_stencil)) {
                         uint64_t target_bytes = 0ULL;
                         bool any_load = false;
+                        bool all_color_linear = true;
                         for (uint32_t i = 0u; i < rp.color_count; ++i) {
                             if (rp_pl.colors[i].pixel_format == NM_FMT_NONE) continue;
                             if (rp.color[i].load_action == NMV2_LOAD_LOAD) any_load = true;
+                            if (rp_pl.colors[i].layout != NM_LAYOUT_LINEAR) all_color_linear = false;
                             nmv2_a830_format_info_t finfo{};
                             if (nmv2_a830_map_pixel_format(rp.color[i].surface.format, &finfo) == NMV2_OK && finfo.bpp > 0u) {
                                 const uint64_t w = rp.color[i].surface.width ? rp.color[i].surface.width : rp.render_width;
@@ -4086,46 +4088,83 @@ static NmEmitStatus emit_batch_impl(const uint8_t *batch_bytes, size_t batch_len
                                 target_bytes += w * h * static_cast<uint64_t>(finfo.bpp);
                             }
                         }
+                        static const bool sLinearMultiTileSysmem = []() {
+                            const char *e = std::getenv("NM_A830_LINEAR_MULTI_TILE_SYSMEM");
+                            return !(e && e[0] == '0' && e[1] == '\0');
+                        }();
+                        static const bool sLargeLinearFbfSysmem = []() {
+                            const char *e = std::getenv("NM_A830_LARGE_LINEAR_FBF_SYSMEM");
+                            return !(e && e[0] == '0' && e[1] == '\0');
+                        }();
+                        const uint64_t render_pixels =
+                            static_cast<uint64_t>(rp.render_width) * static_cast<uint64_t>(rp.render_height);
+                        const bool fbf_route_sysmem =
+                            has_fb_fetch && sLargeLinearFbfSysmem && all_color_linear &&
+                            (render_pixels >= 2000000ULL);
+                        const bool keep_gmem_for_fbf = has_fb_fetch && !fbf_route_sysmem;
                         if (sFlexLegacyLlcc) {
                             constexpr uint64_t kLlccHotBytes = 5ULL * 512ULL * 1024ULL; /* 2.5 MiB */
                             if (!any_load) {
-                                const bool keep_gmem = has_fb_fetch ||
+                                const bool keep_gmem = keep_gmem_for_fbf ||
                                     ((target_bytes <= kLlccHotBytes)
                                          ? (pass_draws >= 16u)
                                          : (pass_draws >= 4u || (any_clear && pass_draws >= 2u)));
                                 if (!keep_gmem) {
                                     rp.use_gmem = 0u;
+                                    if (fbf_route_sysmem) rp.rp_flags &= ~NMV2_RP_FLAG_USES_FB_FETCH;
                                     gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
                                 }
                             } else {
-                                const bool keep_gmem = has_fb_fetch ||
+                                const bool keep_gmem = keep_gmem_for_fbf ||
                                     (target_bytes >= (4ULL << 20) && pass_draws >= 8u) ||
                                     (pass_draws >= 24u);
                                 if (!keep_gmem) {
                                     rp.use_gmem = 0u;
+                                    if (fbf_route_sysmem) rp.rp_flags &= ~NMV2_RP_FLAG_USES_FB_FETCH;
                                     gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
                                 }
                             }
+                        } else if (fbf_route_sysmem) {
+                            /* Large (>= 2MP) multi-tile Linear framebuffer-fetch passes (e.g. 3200x2136
+                             * compositor glass or Weather backdrops) avoid 20-bin no-VSC GMEM Load+Store
+                             * replay by executing directly in SYSMEM with CCU/UCHE feedback drain. */
+                            rp.use_gmem = 0u;
+                            rp.rp_flags &= ~NMV2_RP_FLAG_USES_FB_FETCH;
+                            if (any_load) {
+                                gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
+                            } else {
+                                gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
+                            }
                         } else if (!any_load) {
-                            /* Bandwidth-amplifying 1x GMEM admission:
-                             * - Clear/DontCare with >= 2 draws or (Clear + blend + >= 1 draw)
-                             *   eliminates DDR read-modify-write traffic inside 12 MiB on-chip GMEM.
-                             * - Single-draw non-blended overwrites stay in SYSMEM (single linear write). */
-                            const bool keep_gmem = has_fb_fetch ||
-                                (pass_draws >= 2u) ||
-                                (any_clear && pass_uses_blend && pass_draws >= 1u);
+                            /* 1x Clear/DontCare GMEM admission calibrated for A830 without HW VSC:
+                             * - Small/medium RTs (< 4 MiB, e.g. 800x534 blur/glass quads) enter GMEM
+                             *   at >= 2 draws or (Clear + blend + >= 1 draw).
+                             * - Large multi-tile Linear RTs (>= 4 MiB, e.g. 3200x2136 20-bin scanout)
+                             *   require enough draws (>= 16, or >= 8 blended clears) to amortize 20x
+                             *   tile geometry replay without HW VSC. */
+                            const bool large_linear = sLinearMultiTileSysmem && all_color_linear &&
+                                                      (target_bytes >= (4ULL << 20));
+                            const bool keep_gmem = keep_gmem_for_fbf ||
+                                (large_linear
+                                     ? (pass_draws >= 16u || (any_clear && pass_uses_blend && pass_draws >= 8u))
+                                     : (pass_draws >= 2u || (any_clear && pass_uses_blend && pass_draws >= 1u)));
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_small_rt.fetch_add(1ULL, std::memory_order_relaxed);
                             }
                         } else {
-                            /* Load+Store passes: enter GMEM on fb_fetch, multi-blend large RTs
-                             * (>= 4 MiB with >= 4 blended draws), >= 8 draws on >= 4 MiB RTs,
-                             * or >= 16 draws on smaller RTs; keep 1-draw overwrites in SYSMEM. */
-                            const bool keep_gmem = has_fb_fetch ||
-                                (target_bytes >= (4ULL << 20) && pass_uses_blend && pass_draws >= 4u) ||
-                                (target_bytes >= (4ULL << 20) && pass_draws >= 8u) ||
-                                (pass_draws >= 16u);
+                            /* Load+Store passes: without HW VSC/UBWC4, large (>= 4 MiB) Linear
+                             * scanout targets (3200x2136 = 27.3 MiB, 20 bins) pay 54.7 MiB full-screen
+                             * DDR Load+Store plus 20x replay in GMEM; require >= 24 draws to enter
+                             * GMEM while keeping smaller/tiled RTs at >= 16 draws. */
+                            const bool large_linear = sLinearMultiTileSysmem && all_color_linear &&
+                                                      (target_bytes >= (4ULL << 20));
+                            const bool keep_gmem = keep_gmem_for_fbf ||
+                                (large_linear
+                                     ? (pass_draws >= 24u)
+                                     : ((target_bytes >= (4ULL << 20) && pass_uses_blend && pass_draws >= 4u) ||
+                                        (target_bytes >= (4ULL << 20) && pass_draws >= 8u) ||
+                                        (pass_draws >= 16u)));
                             if (!keep_gmem) {
                                 rp.use_gmem = 0u;
                                 gFlexStats.by_load_low_draw.fetch_add(1ULL, std::memory_order_relaxed);
