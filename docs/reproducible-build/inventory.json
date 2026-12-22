@@ -2638,7 +2638,7 @@
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
       "old_sha256": null,
-      "new_sha256": "05d2c0d7d3045783fc9584411ad84b6838e5f82f26b7a5f17780af901b2a4510"
+      "new_sha256": "d1349d964d36bf3e166df6c4848d377c4d7787242857b7403e480f213114f92e"
     },
     {
       "path": "container/Containerfile",

@@ -63,8 +63,8 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 # Pinned Apple OSS & LLVM sources (matching tooling/ci/k27-kernel.sh & UniXNU scripts/linux/prepare-xnu.py)
 XNU_URL=https://github.com/apple-oss-distributions/xnu.git
 XNU_COMMIT=ac9718fb1af618d5ce8678d0dc6e8a58f252216f            # xnu-12377.121.6
-XNU_DRIVERKIT_COMMIT=7efe23e208860586c24fc9ebdca643436d5c70bc  # xnu-10063.121.3 (omitted iokit/DriverKit/*.h)
-XNU_TRUSTCACHE_COMMIT=d7ba6a094659175bea45418224e85e9dd2c15f48 # xnu-8796.101.5  (omitted EXTERNAL_HEADERS/TrustCache/*.h)
+XNU_DRIVERKIT_COMMIT=2c2f96dc2b9a4408a43d3150ae9c105355ca3daa  # xnu-10063.121.3^{} (omitted iokit/DriverKit/*.h)
+XNU_TRUSTCACHE_COMMIT=aca3beaa3dfbd42498b42c5e5ce20a938e6554e5 # xnu-8796.101.5^{}  (omitted EXTERNAL_HEADERS/TrustCache/*.h)
 DISPATCH_URL=https://github.com/apple-oss-distributions/libdispatch.git
 DISPATCH_COMMIT=701f4d1a24ae9c6863901bbbb22624b7d1b87321       # libdispatch-1542.100.32
 PLATFORM_URL=https://github.com/apple-oss-distributions/libplatform.git
