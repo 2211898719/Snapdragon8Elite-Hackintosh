@@ -142,7 +142,7 @@ static inline bool nm_v2_ycbcr_2p_fill_params(uint64_t mtlFormat,
     out->row1[0] = (float)yScale;
     out->row1[1] = (float)(-aCbG * cScale);
     out->row1[2] = (float)(-aCrG * cScale);
-    out->row1[3] = (float)-(yBiasTerm + aCbG * cBiasTerm + aCrG * cBiasTerm);
+    out->row1[3] = (float)(-yBiasTerm + aCbG * cBiasTerm + aCrG * cBiasTerm);
 
     out->row2[0] = (float)yScale;
     out->row2[1] = (float)(aCbB * cScale);

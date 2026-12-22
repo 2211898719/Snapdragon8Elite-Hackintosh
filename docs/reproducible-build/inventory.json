@@ -921,7 +921,7 @@
       "id": "test.kernel.test_userclient.cpp",
       "category": "test",
       "path": "drivers/PianoA830/adreno830/tests/test_userclient.cpp",
-      "sha256": "bf3f202b178255de3cc6820f7ec5f30fa18e4b915b8a43630559cf45b11c28db",
+      "sha256": "e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c",
       "previous_sha256": "fcba45f1a5beaf347e94fa461154b922b2578be8975762f1e2cf07d0d15bd1ad",
       "origin": "fix14-21g restore (metal-phase2). Owner: Lead.",
       "class": "A",
