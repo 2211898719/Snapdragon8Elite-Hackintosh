@@ -896,7 +896,7 @@
       "id": "test.kernel.test_submit.cpp",
       "category": "test",
       "path": "drivers/PianoA830/adreno830/tests/test_submit.cpp",
-      "sha256": "c675e5a6207f442eecf68a6dc06b70a281a9df7a3c9c547ad8ba3e605c2e30c7",
+      "sha256": "6494b1c281357bf5f6623538c449d4293dcd79afebdd4ff687987b9009630393",
       "previous_sha256": "67b16fe932dfae1f6952f9fde2fd8e549aeac4d5d7478e5510fd3f0e255ec2df",
       "origin": "Final clean build: burst-pool slot-fill contract + History-constant eviction (test-only). Owner: metal-cpu-tester.",
       "class": "A",

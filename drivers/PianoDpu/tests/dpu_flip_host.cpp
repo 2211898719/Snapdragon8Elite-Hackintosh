@@ -1803,7 +1803,7 @@ int main(int argc, char **argv)
       bool sawParkFlush = false;
       const uint32_t dma4FlushBit = 1u << kPipes[kCursorPipeIndex].flushBit;
       for (const auto &w : r.dpu.writes) {
-        if (w.first == FakeDpu::kFlush) {
+        if (w.first == DpuModel::kFlush) {
           sawParkFlush = true;
           CHECK((w.second & dma4FlushBit) == 0u);
           CHECK((w.second & kCtlFlushCtl) != 0u);
