@@ -361,12 +361,13 @@ Chain (evidence: `docs/data-store.md` §9, `docs/data-store.md` §7,
    from an IPSW** — the install was made once, offline, and its Data
    volume extracted as `out/inputs/scratch-data.img`. This is the
    largest open-source gap in this chain (see §13.4).
-2. **Staging** — `tooling/k27/stage-soft-metal.py` (macOS-only: mounts
-   the APFS volume read-write) copies the input seed, puts the Metal
-   plugin into `/Library/GPUBundles` (IOGPU's first search directory;
-   `/Library` is a firmlink into Data), edits the boot job, and
-   prepends a trust module. `tooling/userland/stage.py` stages the
-   userland files the same way, with `--gpu-bundle` as one more unit.
+2. **Staging** — current pure-Linux path uses
+   `tooling/userland/make-k273-data-seed-linux.sh` (`mkapfs` + `apfs-dkms`) and
+   `tooling/userland/stage.py --gpu-bundle` to put the Metal plugin into
+   `/Library/GPUBundles` (IOGPU's first search directory; `/Library` is a
+   firmlink into Data), update the boot job, and prepend a trust module.
+   (Historical note: `tooling/k27/stage-soft-metal.py` was the legacy macOS-only
+   staging helper prior to Linux `apfs-dkms` support.)
 3. **Pinning** — `tooling/persist/base-seed.py pin --seed --trust`
    records the pair in `out/persistent/installed.json` / `base-seed.json`.
    The seed identity is SHA-256 over `SHNGSEED2`, the logical size,
@@ -441,8 +442,10 @@ IPSW→input-seed extraction script.
    Data-volume extraction were one-off manual steps; a first-time
    teammate cannot reproduce `out/inputs/scratch-data.img` from the
    repo alone.
-2. **APFS staging is macOS-only (MEDIUM).** Seed-mode staging mounts
-   APFS on a Mac; only the `--live` layer path runs on Debian.
+2. **APFS seed staging on Linux (RESOLVED).** Superseded by
+   `tooling/userland/make-k273-data-seed-linux.sh` (`mkapfs` + `apfs-dkms`) and
+   `tooling/userland/stage.py`; macOS is no longer required for Data seed
+   creation or staging (only legacy `stage-soft-metal.py` still requires macOS).
 3. **candidate-r2 layer invocation unrecorded (MEDIUM).** Whether
    candidate-r2/fix14-21g used `--layer` or a restaged seed is not
    in the current checkout's records.

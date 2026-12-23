@@ -1579,7 +1579,7 @@
     {
       "path": "docs/BUILD-GUIDE.md",
       "old_sha256": "d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6",
-      "new_sha256": "e8537e825f72e85dc7ed6cae22e0b16fe61a90716764d349ef517a5e303dcd80",
+      "new_sha256": "a9e9e7a58f274f06ade843e6d0380003e2dd4e5bbc62edac22fe12ccb64c2c3d",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2691,7 +2691,7 @@
     {
       "path": "docs/zh-CN/build-and-install.md",
       "old_sha256": null,
-      "new_sha256": "7efb0e1d4b217550826c546036144173b70812e60b238844aaa51d62b2ecdff3",
+      "new_sha256": "e86f45944715756747ceef99ae027fa45de1f096d6a3ddc8abcdae55f636b14a",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
