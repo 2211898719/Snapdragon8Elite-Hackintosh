@@ -309,6 +309,20 @@ def plan_macos_layout(
                     f'>= {MIN_DATA_GIB} GiB'
                 )
             gib = avail_gib
+            # Exact metadata-aware clamp for very large (>1 TiB) partitions where persist_store_blocks()
+            # bitmap/table overhead can exceed the coarse 1 GiB tail margin.
+            reserve_blocks_est = RESERVE_BYTES // lba_bytes
+            while (
+                gib >= MIN_DATA_GIB
+                and root_eff + (reserve_blocks_est + persist_store_blocks(gib * SEED_PAGES_PER_GIB, lba_bytes)) * lba_bytes
+                > target['size_bytes']
+            ):
+                gib -= 1
+            if gib < MIN_DATA_GIB:
+                raise SystemExit(
+                    f'FAIL: --auto-data on partition {target["name"]!r} '
+                    f'({target["size_bytes"]} B): cannot fit minimum {MIN_DATA_GIB} GiB Data store + metadata + reserve'
+                )
         seed_pages = gib * SEED_PAGES_PER_GIB
 
     reserve_blocks = RESERVE_BYTES // lba_bytes

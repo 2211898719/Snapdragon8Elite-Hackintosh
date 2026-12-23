@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Copyright (c) 2026 Leo Zhang. All rights reserved.
 """Build the Dynamic Island runtime outside every Git checkout.
 
 Stages the re-pinned MenuBarAgent bindfs overlay (tooling/native/dynamic-island/dynamic_island.py's output) plus the

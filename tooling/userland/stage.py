@@ -573,22 +573,29 @@ def add_camera_linux_runtime(plan):
     existing = {f['dest'] for u in plan['units'] for f in u['files']}
     for name, record in sorted((report.get('files') or {}).items()):
         path = root / name
-        if path.is_symlink() or not path.is_file() or sha(path.read_bytes()) != record.get('sha256'):
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f'Camera Linux runtime file missing or changed: {name}')
+        raw = path.read_bytes()
+        if sha(raw) != record.get('sha256'):
             raise SystemExit(f'Camera Linux runtime file missing or changed: {name}')
         dest = camera_runtime_dest(name)
         if dest is None:
             raise SystemExit(f'Camera Linux runtime file has no destination: {name}')
         if dest in existing:
             raise SystemExit(f'Camera Linux runtime destination already staged: {dest}')
-        base = name.rpartition('/')[2]
+        is_macho = raw[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
         if name.endswith('.sha256'):
             mode = '0400'
-        elif name.endswith('.plist') or base in ('Info.plist', 'CodeResources'):
-            mode = '0644'
-        else:
+        elif is_macho or name.startswith('libexec/'):
             mode = '0755'
-        trust = (name.startswith('PianoCamera.app/')
-                 or name in ('camera-sysextd/Helpers/sysextd', 'libexec/piano-camera-sysextd-mount'))
+        else:
+            mode = '0644'
+        # Only actual Mach-O executables enter kernel.macho.trustcache (Info.plist / CodeResources / bundle
+        # resources stay trust=False). PianoCameraCapture.app is deliberately omitted from the static
+        # trustcache: signed ad-hoc with hardened runtime (CS_RUNTIME 0x10002) so AMFI runs it as a regular
+        # client app without CS_PLATFORM_BINARY interfering with TCC camera authorization.
+        trust = is_macho and (name.startswith('PianoCamera.app/')
+                              or name in ('camera-sysextd/Helpers/sysextd', 'libexec/piano-camera-sysextd-mount'))
         unit['files'].append(check_file({'source': str(path), 'dest': dest, 'build': 'copy',
                                          'mode': mode, 'trust': trust,
                                          'staged': f'files/{unit["name"]}/{name}'}, unit, problems))

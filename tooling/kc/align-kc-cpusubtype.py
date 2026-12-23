@@ -55,7 +55,7 @@ def main(path):
         print(f"align-kc-cpusubtype: {path}: not an MH_MAGIC_64 Mach-O -- fail-closed",
               file=sys.stderr)
         return 2
-    _magic, _cpu, root_cpusubtype, filetype, _count, _sizeofcmds = struct.unpack_from("<6I", data, 0)
+    _magic, root_cpu, root_cpusubtype, filetype, _count, _sizeofcmds = struct.unpack_from("<6I", data, 0)
     if filetype != MH_FILESET:
         print(f"align-kc-cpusubtype: {path}: filetype {filetype:#x} is not MH_FILESET -- fail-closed",
               file=sys.stderr)
@@ -65,7 +65,12 @@ def main(path):
         print(f"align-kc-cpusubtype: {path}: no {KERNEL_BUNDLE.decode()} LC_FILESET_ENTRY -- fail-closed",
               file=sys.stderr)
         return 2
-    entry_cpusubtype, = struct.unpack_from("<I", data, fileoff + 8)
+    entry_magic, entry_cpu, entry_cpusubtype = struct.unpack_from("<3I", data, fileoff)
+    if (entry_magic, entry_cpu) != (MH_MAGIC_64, root_cpu):
+        print(f"align-kc-cpusubtype: {path}: {KERNEL_BUNDLE.decode()} entry header "
+              f"(magic=0x{entry_magic:x}, cpu=0x{entry_cpu:x}) mismatches root (cpu=0x{root_cpu:x}) -- fail-closed",
+              file=sys.stderr)
+        return 2
     if entry_cpusubtype == root_cpusubtype:
         print(f"align-kc-cpusubtype: {path}: {KERNEL_BUNDLE.decode()} cpusubtype "
               f"already 0x{root_cpusubtype:x} (fileset root)")

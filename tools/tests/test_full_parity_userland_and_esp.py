@@ -193,7 +193,8 @@ def camera_linux_root(tmp, head):
     execs = {'Contents/MacOS/PianoCamera', 'Contents/MacOS/PianoCameraCapture',
              f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/MacOS/{ext}'}
     bundles = {
-        'PianoCamera.app': ['Contents/Info.plist', 'Contents/MacOS/PianoCamera',
+        'PianoCamera.app': ['Contents/Info.plist', 'Contents/PkgInfo',
+                            'Contents/Resources/AppIcon.icns', 'Contents/MacOS/PianoCamera',
                             'Contents/_CodeSignature/CodeResources',
                             f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/Info.plist',
                             f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/MacOS/{ext}',
@@ -964,12 +965,14 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
             '/usr/local/libexec/piano-camera-sysextd-mount': ('0755', True, 'file'),
             '/usr/local/libexec/piano-camera-sysextd-start': ('0755', False, 'file'),
             '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist': ('0644', False, 'daemon'),
-            '/Applications/PianoCamera.app/Contents/Info.plist': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/Info.plist': ('0644', False, 'file'),
+            '/Applications/PianoCamera.app/Contents/PkgInfo': ('0644', False, 'file'),
+            '/Applications/PianoCamera.app/Contents/Resources/AppIcon.icns': ('0644', False, 'file'),
             '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera': ('0755', True, 'file'),
-            '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources': ('0644', True, 'file'),
-            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/Info.plist': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/Info.plist': ('0644', False, 'file'),
             '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/MacOS/com.unixnu.PianoCamera.Extension': ('0755', True, 'file'),
-            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/_CodeSignature/CodeResources': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
             '/Applications/PianoCameraCapture.app/Contents/Info.plist': ('0644', False, 'file'),
             '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture': ('0755', False, 'file'),
             '/Applications/PianoCameraCapture.app/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
@@ -1043,11 +1046,17 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
                 self.assertIsNone(record['cdhash'])
         self.assertGreaterEqual(macho_seen, 5)
         trusted = {f['dest'] for f in unit['files'] if f['trust']}
-        for dest in ('/private/var/piano/camera-sysextd/Helpers/sysextd',
-                     '/usr/local/libexec/piano-camera-sysextd-mount',
-                     '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera'):
-            self.assertIn(dest, trusted)
+        self.assertEqual(trusted, {
+            '/private/var/piano/camera-sysextd/Helpers/sysextd',
+            '/usr/local/libexec/piano-camera-sysextd-mount',
+            '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera',
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/MacOS/com.unixnu.PianoCamera.Extension',
+        })
         for dest in ('/usr/local/libexec/piano-camera-sysextd-start',
                      '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist',
+                     '/Applications/PianoCamera.app/Contents/Info.plist',
+                     '/Applications/PianoCamera.app/Contents/PkgInfo',
+                     '/Applications/PianoCamera.app/Contents/Resources/AppIcon.icns',
+                     '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources',
                      '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture'):
             self.assertNotIn(dest, trusted)

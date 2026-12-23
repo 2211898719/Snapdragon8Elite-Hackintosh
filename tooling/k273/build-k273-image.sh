@@ -9,7 +9,8 @@
 #
 # Environment (defaults in this checkout's out/):
 #   K273_TREE    the 27.3 line's k27 tree (tooling/k273/prepare-k27-tree.sh: a clone of PIANO_K27_TREE with patches/k273-kc and the
-#                27.3 segment addresses, its kernel relinked): out/k273/k27-tree
+#                27.3 segment addresses, its kernel relinked): out/k273/k27-tree-gpu-tier-wc (default, PIANO_K27_GPU_TIER_WC=1)
+#                or out/k273/k27-tree (when PIANO_K27_GPU_TIER_WC=0)
 #   K273_KERNEL  the relinked kernel (default the newest $K273_TREE/out/k27/kernel-k273-*-native.macho)
 #   K273_INPUTS  the IPSW-derived inputs (tooling/k273/ipsw-members.py, decompress-kernelcache.py, make-*.sh): out/inputs/k273
 #   K273_ROOT    k273 (default): the 27.3 root image on linux_data (native-ufs-root-part=linux_data), its seed and trust cache from
@@ -23,7 +24,10 @@
 # (out/ram-NAME) before the next build of the other line.
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd); cd "$D"
-T=${K273_TREE:-$D/out/k273/k27-tree}
+WC=${PIANO_K27_GPU_TIER_WC:-1}
+TREE_NAME=k27-tree
+if [ "$WC" = 1 ]; then TREE_NAME=k27-tree-gpu-tier-wc; fi
+T=${K273_TREE:-$D/out/k273/$TREE_NAME}
 I=${K273_INPUTS:-$D/out/inputs/k273}
 [ -f "$T/k27/kc-build273-piano.py" ] || { echo "no 27.3 k27 tree at $T: tooling/k273/prepare-k27-tree.sh" >&2; exit 1; }
 [ -f "$I/kc/kc273-mac17j.bin" ] || { echo "no $I/kc/kc273-mac17j.bin: tooling/k273/decompress-kernelcache.py" >&2; exit 1; }

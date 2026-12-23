@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Copyright (c) 2026 Leo Zhang. All rights reserved.
 """Deploy the Pure UniXNU Multi-OS ESP menu: kernel/ADT/trust/seed payloads, firmware and a clean unixnu.toml.
 
 macOS / HyperOS / Linux / Fastboot switch directly in the UniXNU UEFI menu — our UniXNU UEFI FD with the
@@ -79,7 +78,7 @@ def boot_args(profile_path, root_part, data_store_lba):
 
 
 def entry_text(entry):
-    return '[[entry]]\n' + ''.join(f'{k} = "{v}"\n' for k, v in entry.items())
+    return '[[entry]]\n' + ''.join(f'{k} = {json.dumps(str(v))}\n' for k, v in entry.items())
 
 
 def toml_text(entries, logo=False):

@@ -30,7 +30,7 @@ NEW_K273 = [
     "0027-vm-16k-aslr-user-map-align-and-arm64e-pac.patch",
     "0028-mac-cloudkit-homed-sandbox-and-exec-cryptex-path.patch",
 ]
-NEW_K27 = ["0082-k27-sdam-lockfree-workinterval-and-pmap-ctr-diag.patch"]
+NEW_K27 = ["0082-k27-pmap-ctr-diag.patch"]
 NEW_K273_KC = ["0002-kc-build-cover-mt2-codeless-and-subtype.patch"]
 
 PREPARE = REPO / "tooling/k273/prepare-k27-tree.sh"
@@ -154,13 +154,14 @@ class TestSync204Patches(unittest.TestCase):
         self.assertIn("MAC_POLICY_ITERATE", open_hunk)
         self.assertIn("piano_ck_sandbox_allow", open_hunk)
 
-    def test_0082_carries_only_non0021_hunks(self):
-        text = read("k27/patches/k27/0082-k27-sdam-lockfree-workinterval-and-pmap-ctr-diag.patch")
+    def test_0082_carries_only_pmap_ctr_diag(self):
+        text = read("k27/patches/k27/0082-k27-pmap-ctr-diag.patch")
         self.assertIn("@@ -2325,6 +2330,16 @@", text, "pmap CTR hunk missing")
-        for h in ("@@ -1124,7", "@@ -1137,11", "@@ -1212,34", "@@ -1250,22"):
-            self.assertIn(h, text, "SDAM hunk %s missing" % h)
-        # the 0021 outside-memory hunk (@3157) and the other pmap hunks must be gone
-        self.assertNotIn("@@ -3157", text, "0021 machine_routines hunk leaked")
+        # machine_routines.c must NOT be in 0082 (preserves k27/0081 SDAM spinlock & atomic failure path)
+        self.assertNotIn("machine_routines.c", text, "stale machine_routines hunk must not revert SDAM lock")
+        self.assertNotIn("s_sdam_write_lock", text, "SDAM lock removal must not appear in 0082")
+        self.assertNotIn("fix13", text, "internal fix13 tag must not appear in 0082")
+        # the 0021 pmap hunks must be gone
         for dropped in ("@@ -539", "@@ -7939", "@@ -11953"):
             self.assertNotIn(dropped, text, "0021 pmap hunk %s leaked" % dropped)
 
