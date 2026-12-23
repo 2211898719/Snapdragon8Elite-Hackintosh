@@ -441,8 +441,8 @@ class TestCleanCloneBlockerFixes(unittest.TestCase):
         self.assertIn('extract-macos-sdk.py --fetch-apple-cdn --out $TOOLCHAIN/sdks', txt)
         self.assertNotIn('<CLT.pkg>', txt)
         zh = self._read('docs/zh-CN/build-and-install.md')
-        self.assertIn('util-linux kmod pahole libelf-dev bc', zh)
-        self.assertIn("a['name'].startswith('ipsw_') and 'linux_${IPSW_ARCH}.tar.gz' in a['name']", zh)
+        self.assertIn('bash tooling/linux/install-host-deps.sh --toolchain', zh)
+        self.assertIn('bash tooling/linux/install-host-deps.sh --check', zh)
 
     def test_volume_manifest_zero_flag_groups_exclude_sip_flagged(self):
         vm = load_mod('volume_manifest_fixes', 'tooling/repro/volume-manifest.py')
@@ -460,12 +460,12 @@ class TestCleanCloneBlockerFixes(unittest.TestCase):
         self.assertEqual(len(idx), 1)
         self.assertEqual(lines[idx[0] + 1], 'export PIANO_REPO_ROOT="$P"')
 
-    def test_0078_patch_clean_upstream_sandbox_skip_no_piano_ck(self):
+    def test_0078_patch_layers_cleanly_over_0028_piano_ck(self):
         txt = self._read('k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch')
-        self.assertNotIn('piano_ck', txt)
-        self.assertIn('@@ -1668,8 +1898,14 @@ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)', txt)
-        self.assertIn('@@ -1716,6 +1952,11 @@ mac_vnode_check_readdir(vfs_context_t ctx, struct vnode *dvp)', txt)
-        self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);', txt)
+        p28 = self._read('k27/patches/k273/0028-mac-cloudkit-homed-sandbox-and-exec-cryptex-path.patch')
+        self.assertIn('piano_ck_sandbox_allow', p28)
+        self.assertIn('bool gpu_bundle_ok = (acc_mode & (FWRITE | O_APPEND | O_TRUNC)) == 0 &&', txt)
+        self.assertIn('@@ -2179,10 +2409,21 @@ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)', txt)
         self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_access, cred, vp, mac_vnode_label(vp), mask);', txt)
         self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_readdir, cred, dvp, mac_vnode_label(dvp));', txt)
 

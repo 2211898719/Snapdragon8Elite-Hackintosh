@@ -382,6 +382,13 @@ class PianoStatusAppTests(unittest.TestCase):
         plan = self.add(None)
         self.assertEqual(plan['units'], [])
 
+    def test_unplans_manifest_piano_status_unit(self):
+        app = piano_status_app(self.base)
+        plan = {'units': [{'name': 'piano-status', 'planned': True, 'files': []}]}
+        stage.add_piano_status_app(plan, app)
+        self.assertFalse(plan['units'][0]['planned'])
+        self.assertEqual(plan['units'][1]['name'], 'piano-status-app')
+
     def test_flag_beats_a_broken_env(self):
         app = piano_status_app(self.base)
         with mock.patch.dict(os.environ, {'PIANO_STATUS_APP': '/nonexistent/PianoStatus.app'}):

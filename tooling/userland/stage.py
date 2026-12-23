@@ -644,6 +644,9 @@ def add_piano_status_app(plan, supplied=None):
         unit['files'].append(file)
     if problems:
         raise SystemExit('PianoStatus.app layout:\n  ' + '\n  '.join(problems))
+    for existing_unit in plan['units']:
+        if existing_unit['name'] == 'piano-status' and existing_unit.get('planned'):
+            existing_unit['planned'] = False
     plan['units'].append(unit)
     return plan
 

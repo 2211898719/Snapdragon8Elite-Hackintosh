@@ -138,12 +138,12 @@ class TestSync204Patches(unittest.TestCase):
                 self.assertNotIn(sym, text, "%s: 0021 symbol leak %r" % (p.name, sym))
 
     def test_k273_numbering_reserved(self):
-        # 0021/0022 belong to sibling worktrees (zero numbering collision in this one)
+        # 0021 is reserved for #8 (v0.7.2-rc2-combined); 0022 is #10's merged TrustCache chain patch
         names = {q.name for q in K273.glob("0*.patch")}
         for name in NEW_K273:
             self.assertIn(name, names)
         self.assertFalse(any(n.startswith("0021-") for n in names), "0021 present (reserved for #8)")
-        self.assertFalse(any(n.startswith("0022-") for n in names), "0022 present (reserved for #10)")
+        self.assertIn("0022-trustcache-secondary-loadable-chain.patch", names)
 
     def test_0028_open_hunk_stripped_for_0078(self):
         text = read("k27/patches/k273/0028-mac-cloudkit-homed-sandbox-and-exec-cryptex-path.patch")
