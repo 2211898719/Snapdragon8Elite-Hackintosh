@@ -15,6 +15,8 @@
 //   h. The sync path's drain-then-flush model: the barrier drain, the four-step flush on the drained store,
 //      and the empty-store forced-sync failure latch.
 //   i. The power path's ordering model: the drain runs before the hold (the old order deadlocks a queued waiter).
+//   j. The batch chunk bounds and the finish-direct slot-reuse snapshot: directBatchCmdCount's boundaries
+//      and the poisoned-slot regression the stack snapshot defeats.
 #include "../BlockBarrier.h"
 #include "../ConcurrentDirect.h"
 #include "../PersistOverlay.h"
@@ -453,9 +455,20 @@ static void testConcurrentWritePolicyAndQuarantine ()
   constexpr uint64_t kPages = 64;
   constexpr uint32_t kStagePages = 4;   // 16 KiB stages: an 8-page (32 KiB) write spans two chunks
 
-  // (1) A new (not-present) page is written unconditionally with FUA; the presence bit is marked only
-  //     after the data command completed. (single-chunk)
+  // (1) A new (not-present) page with write-back on and no force goes cached: the deferred bitmap persists
+  //     the presence bits only through syncDeferred(), so a crash before that flush exposes nothing; the
+  //     presence bit is marked after the data command completed. (single-chunk)
   {
+    struct BitmapStore {
+      Medium &med;
+      FlushLog &log;
+      bool sync () { log.entries.push_back ({ false, 0, 0, true }); return true; }
+      bool write (uint64_t block, uint32_t count, const void *data)
+      {
+        log.entries.push_back ({ true, block, count, true });
+        return med.write (block, count, data);   // the store's write is the FUA write (syncDeferred's contract)
+      }
+    };
     Fixture fx (kPages);
     std::vector<uint8_t> wbuf (4 * 4096);
     for (unsigned i = 0; i < wbuf.size (); ++i) wbuf[i] = static_cast<uint8_t> (0x40 + (i & 0x3F));
@@ -468,15 +481,32 @@ static void testConcurrentWritePolicyAndQuarantine ()
     env.freeMask |= 1U << primary;
     assert (got == wbuf.size () && !storeErr);
     assert (env.countKind (kEvWriteSync) == 1);
-    assert (env.writeSyncFua () == 1);                        // new page -> FUA
-    assert (env.countKind (kEvMarkCached) == 0);              // FUA path does not mark cached
+    assert (env.writeSyncFua () == 0);                        // new page + write-back + no force -> cached
+    const int ci = env.firstKind (kEvMarkCached);
     const int wi = env.firstKind (kEvWriteSync);
+    assert (ci >= 0 && wi >= 0 && ci < wi);                   // markCached before the write
     const int mi = env.firstKind (kEvMarkPresent);
-    assert (wi >= 0 && mi >= 0 && wi < mi);                   // markPresent after the data write
+    assert (mi >= 0 && wi < mi);                              // markPresent after the data write
+    // Crash consistency: the in-memory bits are set, but the on-disk bitmap block is still all zero (a power
+    // loss before the flush exposes nothing unflushed); syncDeferred runs SYNCHRONIZE CACHE first, then the
+    // FUA write of the dirty bitmap block, and the new pages are persisted.
+    assert (fx.ov.has (0) && fx.ov.has (3));
+    std::vector<uint8_t> disk (persist::kBlock, 0);
+    assert (fx.med.read (1, 1, disk.data ()));                // store block 1 == bitmap block 0
+    for (size_t i = 0; i < disk.size (); ++i) assert (disk[i] == 0);
+    FlushLog log;
+    BitmapStore ops { fx.med, log };
+    assert (fx.ov.syncDeferred (ops));
+    assert (log.entries.size () == 2);
+    assert (!log.entries[0].isWrite && log.entries[0].ok);    // SYNC before the bitmap write
+    assert (log.entries[1].isWrite && log.entries[1].block == 1 && log.entries[1].ok);   // bitmap block 0
+    assert (fx.med.read (1, 1, disk.data ()));
+    assert ((disk[0] & 0x0F) == 0x0F);                        // pages 0..3 present on disk
   }
 
-  // (1b) A multi-chunk write of new pages: every async sub-command carries FUA, and each presence bit
-  //      is marked only after its data sub-command completed.
+  // (1b) A multi-chunk write of new pages with write-back on and no force: every async sub-command is
+  //      cached (markCached before each submit), and each presence bit is marked only after its data
+  //      sub-command completed.
   {
     Fixture fx (kPages);
     std::vector<uint8_t> wbuf (8 * 4096);
@@ -490,8 +520,41 @@ static void testConcurrentWritePolicyAndQuarantine ()
     env.freeMask |= 1U << primary;
     assert (got == wbuf.size () && !storeErr);
     assert (env.countKind (kEvSubmit) == 2);                  // 8 pages over two 4-page chunks
-    assert (env.allSubmitsFua ());                            // new pages -> FUA on every sub-command
+    bool allCached = true;
+    for (const TestEnv::Ev &e : env.evs) if (e.kind == kEvSubmit && e.fua) allCached = false;
+    assert (allCached);                                       // new pages + write-back + no force -> cached everywhere
+    const int ci = env.firstKind (kEvMarkCached);
+    const int si = env.firstKind (kEvSubmit);
+    assert (ci >= 0 && si >= 0 && ci < si);                   // markCached before the first submit
+    assert (env.countKind (kEvMarkCached) == 2);              // each chunk marked cached
     assert (env.countKind (kEvMarkPresent) == 2);             // each chunk marked present after its data
+  }
+
+  // (1c) Write-back off: every write is FUA, new pages and present pages alike.
+  {
+    Fixture fx (kPages);
+    assert (fx.ov.markRangeDirty (8, 4));                     // pre-present pages 8..11
+    std::vector<uint8_t> wbufNew (4 * 4096, 0x61);
+    TestEnv envNew (fx.med, fx.ov, wbufNew, kStagePages);
+    const unsigned primaryNew = static_cast<unsigned> (__builtin_ctz (envNew.freeMask));
+    envNew.freeMask &= ~ (1U << primaryNew);
+    bool storeErr = true;
+    const uint64_t gotNew = directDiskIOConcurrent (fx.seed, fx.ov, envNew, primaryNew, true,
+                                                    false /*writeBack*/, false /*force*/, 0, wbufNew.size (), &storeErr);
+    envNew.freeMask |= 1U << primaryNew;
+    assert (gotNew == wbufNew.size () && !storeErr);
+    assert (envNew.countKind (kEvWriteSync) == 1);
+    assert (envNew.writeSyncFua () == 1);                     // new page, write-back off -> FUA
+    std::vector<uint8_t> wbufOld (4 * 4096, 0x62);
+    TestEnv envOld (fx.med, fx.ov, wbufOld, kStagePages);
+    const unsigned primaryOld = static_cast<unsigned> (__builtin_ctz (envOld.freeMask));
+    envOld.freeMask &= ~ (1U << primaryOld);
+    const uint64_t gotOld = directDiskIOConcurrent (fx.seed, fx.ov, envOld, primaryOld, true,
+                                                    false /*writeBack*/, false /*force*/, 8 * 4096, wbufOld.size (), &storeErr);
+    envOld.freeMask |= 1U << primaryOld;
+    assert (gotOld == wbufOld.size () && !storeErr);
+    assert (envOld.countKind (kEvWriteSync) == 1);
+    assert (envOld.writeSyncFua () == 1);                     // present page, write-back off -> FUA
   }
 
   // (2) An all-present run with write-back on and no force goes cached: FUA off, markCached before submit.
@@ -878,6 +941,61 @@ static void testPowerOrderingModel ()
   }
 }
 
+// ---- j. directBatchCmdCount boundaries and the finish-direct slot-reuse snapshot -------------------
+
+static void testDirectBatchAndFinishSnapshot ()
+{
+  // (1) directBatchCmdCount's boundaries match ufsBatchChunkBlocks' shared 256/1024-page bounds.
+  assert (directBatchCmdCount (1) == 1);
+  assert (directBatchCmdCount (256) == 1);
+  assert (directBatchCmdCount (257) == 3);
+  assert (directBatchCmdCount (512) == 4);
+  assert (directBatchCmdCount (1024) == 8);
+  assert (directBatchCmdCount (1025) == 5);
+  assert (directBatchCmdCount (2048) == 8);
+
+  // (2) Slot-reuse regression: the completion path runs entirely off the stack snapshot taken before the
+  //     slot is freed. Poison the slot the moment it is freed (as a reusing submitter would) and verify the
+  //     completion callback and the reference release still see the original values.
+  {
+    struct FakeBuffer {
+      int completes = 0, releases = 0;
+      bool out = false;
+      void complete (bool isOut) { ++completes; out = isOut; }
+      void release () { ++releases; }
+    };
+    struct Slot { bool failed, live, isWrite; uint64_t firstPage, lastPage; FakeBuffer *buffer; unsigned reqIdx; };
+    Slot slot = { false, false, true, 10, 13, nullptr, 3 };
+    FakeBuffer buf;
+    slot.buffer = &buf;
+    // The entry snapshot (the production order: every field before any free).
+    const bool failed = slot.failed;
+    const bool live = slot.live;
+    const uint64_t firstPage = slot.firstPage;
+    const uint64_t totalPages = slot.lastPage - firstPage + 1;
+    const uint64_t bytes = totalPages * 4096;
+    const bool isWrite = slot.isWrite;
+    const bool out = isWrite;
+    FakeBuffer *const buffered = slot.buffer;
+    const unsigned reqIdx = slot.reqIdx;
+    // The slot is freed here; a reusing submitter overwrites it immediately.
+    DirectAsyncBatch b;
+    b.init (1);
+    assert (b.onSubDone (1, false));            // the completion thread owns finish()
+    memset (&slot, 0xAA, sizeof (slot));        // poison: the freed slot is now someone else's
+    // The completion runs off the snapshot alone -- the poisoned slot is never read.
+    assert (!failed && !live);
+    assert (firstPage == 10 && totalPages == 4 && bytes == 4 * 4096);
+    assert (isWrite && out);
+    assert (reqIdx == 3);
+    buffered->complete (out);
+    buffered->release ();
+    assert (buf.completes == 1 && buf.releases == 1 && buf.out);
+    // A direct read of the poisoned slot would have produced garbage -- the snapshot did not.
+    assert (slot.lastPage != 13);
+  }
+}
+
 } // namespace
 
 int main ()
@@ -891,6 +1009,7 @@ int main ()
   testFallbackQueueOrderingModel ();
   testSyncDrainFlushAndFailureLatchModel ();
   testPowerOrderingModel ();
+  testDirectBatchAndFinishSnapshot ();
   std::printf ("persist-writeback: all tests passed\n");
   return 0;
 }

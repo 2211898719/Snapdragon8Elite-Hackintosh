@@ -798,8 +798,8 @@ void NativeRamBlock::configureDirect()
   concurrentArmed = arm;
   writeBack = cache == 1;
   if (writeBack) setProperty(kIOBlockStorageDeviceWriteCacheStateKey, kOSBooleanTrue);
-  // Publish 4 MiB read/write max-IO limits aligned with reportBlockSize() == 512 (8192 blocks).
-  constexpr uint64_t kDirectMaxIoBytes = 4ULL << 20;
+  // Publish 8 MiB read/write max-IO limits aligned with reportBlockSize() == 512 (16384 blocks).
+  constexpr uint64_t kDirectMaxIoBytes = 8ULL << 20;
   constexpr uint64_t kMediaBlockSize = 512ULL;
   setProperty(kIOMaximumByteCountReadKey, kDirectMaxIoBytes, 64);
   setProperty(kIOMaximumBlockCountReadKey, kDirectMaxIoBytes / kMediaBlockSize, 64);
@@ -1570,7 +1570,7 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   retain();
   buffer->retain();
   // The buffer is prepared before the gate (a page fault inside a lock is a deadlock).
-  const IODirection dir = buffer->getDirection();
+  const IODirection dir = write ? kIODirectionOut : kIODirectionIn;
   if (buffer->prepare(dir) != kIOReturnSuccess) {
     buffer->release();
     release();
@@ -1611,14 +1611,13 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   req.reqSeq = reqSeq;
   req.reqIdx = reqIdx;
   req.rangeIdx = rangeIdx;
-  const unsigned expectedCmds = static_cast<unsigned>((totalPages + 255) / 256);
+  const unsigned expectedCmds = directBatchCmdCount(static_cast<uint32_t>(totalPages));
   req.batch.init(expectedCmds);
   env.unlock();
-  // The FUA rule: force, write-back off, or any page of the run not yet present -> FUA (the data is durable before
-  // the callback); only a whole run of present pages with write-back on and no force goes cached, marked before the
-  // submit.
-  const bool allPresent = write ? overlay.hasRange(firstPage, totalPages) : true;
-  const bool fua = write && (force || !writeBack || !allPresent);
+  // The deferred write-back engine persists bitmap blocks only in flushDirectStore() after SYNCHRONIZE CACHE,
+  // so newly written pages stay invisible across a crash until flushed; cached writes stay crash-consistent
+  // and unlock WriteBooster unless forced or write-back is off.
+  const bool fua = write && (force || !writeBack);
   if (write && !fua) writeState.markCached();
   int rc = -1;   // no provider linked: refused before the doorbell (the caller runs the staging fallback)
   if (&native_ufs_store_submit_pages_batch_async)
@@ -1685,9 +1684,9 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
   const uint64_t firstPage = offset / 4096, lastPage = (offset + bytes - 1) / 4096;
   const bool exclusive = writeBack && write && force;
   // The engine's write policy for this request (the same rule directDiskIOConcurrent applies per chunk):
-  // force, write-back off, or any page not yet present -> FUA; a whole run of present pages goes cached.
-  const bool allPresent = write ? overlay.hasRange(firstPage, lastPage - firstPage + 1) : true;
-  const bool fua = write && (force || !writeBack || !allPresent);
+  // force or write-back off -> FUA; write-back on and no force goes cached, new pages included (the
+  // deferred bitmap persists only through syncDeferred()'s SYNCHRONIZE CACHE-then-FUA-write order).
+  const bool fua = write && (force || !writeBack);
   retain();
   buffer->retain();
   DirectEnv env{*this};

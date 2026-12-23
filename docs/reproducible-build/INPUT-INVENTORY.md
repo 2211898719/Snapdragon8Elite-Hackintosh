@@ -52,6 +52,49 @@ committed**. Special cases:
   `b47e0383…` (different revision). Restoring the backup `.o` is
   forbidden by PLAN principle 2; the v9 source + kits must be recovered
   and pinned. **backup-only / missing** (see gaps).
+
+  Dec 10, not in git history). An earlier HEAD had `NativeUfs.cpp`
+  `b47e0383…` (different revision); `inventory.json` pinned
+  `e269513c…`, then `3e04e65e…` (the write max-IO limits are published
+  alongside the read limits), then `bcdd375e…` (the GIC SPI 297
+  completion interrupt replaces the poll-only build), then `83fb6b5d…` (the
+  stage-1 coherent SMMU stream replaces the bypass-only stream setup), then `28359221…` (the
+  31+1 slot SDB async engine, the CPU QoS hold, the 150 ms auto-hibernate timer and the
+  clean-room reset with its SMMU fault circuit breaker), then `a3c3ba48…` (the engine's
+  interrupt-locked command path, the recovery slot's pure-poll ring, the real DME attribute
+  replay with the power-mode wait, and the suspend rollback), then `13ce37e1…` (the
+  engine-ownership gate that stops a fatal window from poisoning the transport, the recovery
+  thread's poison exemption, and the power-mode attribute replayed last with its stale
+  completion bit pre-cleared), then `3bfeb6eb…` (the zero-copy physical-page batch async
+  bridge: the per-slot PRDT table pool, the batch slot admission, and the physical-page
+  submit export the Data engine's fast path rides), then `e5f0dec9…` (the batch PRDT
+  indexing fix: the per-slot table was reached through `(*gSlotPrds)[slot]`, which
+  dereferences to row 0, corrected to `gSlotPrds[slot]` so the batch submit fills and its
+  requeue re-prepares the right slot's PRDTs), then `21ba5804…` (the callback publication
+  ordering fix: register_ready_cb and register_power_cb publish the context before the
+  callback with release stores, the ready fire site consumes the callback with seq_cst and
+  loads the context with acquire, and the power-hook readers load the callback before the
+  context -- a concurrent registration can no longer be observed with a callback but
+  without its context), then `ccafbc2c…` (the kext build's name-resolution fix: the four
+  register accesses inside the member functions named read32 and write32 -- the controller
+  mirror's ordered read and fenced write, the reset port's read, and the power-mode
+  attribute's result read -- now qualify the global register accessors so the members no
+  longer shadow them, and the write-only slot-bank mirror is gone so the unused-but-set
+  warning cannot fire), then `c194f8f1…` (the stage-1 stream alignment and deferred engine
+  init: the 1 GiB block descriptor drops the non-global bit, the coherent-CBAR rewrite and
+  the orphaned firmware-bank shutdown are gone -- the bank keeps the bypass CBAR
+  prepareUfsContext wrote and read back -- the ATOSNS-inverted CB_ATS1PR check is removed,
+  the queue and engine default-construct and bind at async init, the interrupt path calls
+  the kernel's armcpu_spi_mask, the link snapshot and the auto-hibernate timer became
+  boot-arg opt-ins, and the Wi-Fi bank's TLB flush writes the non-WZR dummy with a bounded
+  status spin), now `7181864a…` (the driver-side half of the 4,000 MB/s performance
+  round: the delivery threads rise to eight to match the 8-core reap, and readDirect's
+  PRDT table is heap-allocated so the 256-entry table never rides the kernel stack).
+  Restoring the
+  backup `.o` is forbidden
+  by PLAN principle 2; the v9 source + kits must be recovered and
+  pinned. **backup-only / missing** (see gaps).
+
 - **Sm8750Platform kits** — present only on the MacBook
   (`reference/UniXNU-sm8750-common/kits/`); Debian research tree has
   only `dts/`. GitHub: `IssacL04/UniXNU-sm8750-common`. **missing** on
@@ -634,3 +677,10 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 DarwinBoot Per-Run Post-EBS Cache Flush (Skip Excluded Holes) & MemorySizeActual Sync
 - `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36` -> `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` (Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` -> `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` (Class A, `committed`)
+
+### 2026-12-23 Stage-1 SMMU Alignment + Kernel SPI Mask + Deferred Engine Init Sync
+- `drivers/NativeUfs/NativeUfs.cpp`: `ccafbc2c3f7826a94aeb799a5149fbd5616682f590c77b52b75835e67a3dde4f` -> `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` (Class A, `committed`)
+- `tooling/k27/kext/NativeUfs.json`: `643f5e9a3073cab7533ad33f97d1d3274a30536562861059f03de1aaa9ea755f` -> `1b4c405319b9ebab6fa134fc6b2698fcaeba1ebc71d3b91d6d3b72463aed4838` (Class A, `committed`) — the kext descriptor declares the apps-SMMU owner library
+
+### 2026-12-24 UFS 4,000 MB/s PRDT + Write-Policy Sync
+- `drivers/NativeUfs/NativeUfs.cpp`: `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` -> `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` (Class A, `committed`)
