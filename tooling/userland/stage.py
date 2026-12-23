@@ -15,6 +15,12 @@ job told to run it, the Mach-Os' CDHashes added to the trust cache, and a record
     --hal-bundle DRIVER (with any mode, repeatable)                a Core Audio HAL plug-in (AudioServerPlugIn) as one more unit,
                                                                    audio-<name>: every file of DRIVER at
                                                                    /Library/Audio/Plug-Ins/HAL/<name>.driver/..., Mach-Os trusted
+    --piano-status-app DIR                                         a built PianoStatus.app as one more unit
+                                                                   (/Applications/PianoStatus.app), its Mach-O trusted; the same
+                                                                   as $PIANO_STATUS_APP when set. $PIANO_DI_RUNTIME likewise
+                                                                   stages an external Dynamic Island runtime (tooling/native/
+                                                                   dynamic-island/build-di-runtime.py's output) as unit
+                                                                   piano-dynamic-island.
 In seed mode GPU bundle and HAL plug-in files are also put at their final paths before packing. WindowServer can load Metal (and
 coreaudiod its HAL plug-ins) before the boot installer runs; staging an updated executable only beside install.sh would leave its
 first process using the seed's old binary.
@@ -109,6 +115,17 @@ HAL_BUNDLE_FILE = re.compile(r'/Library/Audio/Plug-Ins/HAL/[A-Za-z0-9_-]+\.drive
 BT_ROOT = '/private/var/piano/bluetooth-path1'
 BT_DATA = frozenset(f'{BT_ROOT}/{name}' for name in ('bin/bluetoothd', 'bin/BlueTool',
                     'bin/PianoBluetooth.runtime', 'lib/QcaBTType0.dylib', 'runtime.sha256'))
+# Only the explicit external Dynamic Island runtime may use these Data destinations (the same discipline as BT_DATA):
+# the re-pinned MenuBarAgent + the hash file piano-di-mount verifies (mount-di.c reads exactly 64 hex chars, no newline).
+DI_ROOT = '/private/var/piano/dynamic-island'
+DI_DATA = frozenset((f'{DI_ROOT}/MacOS/MenuBarAgent', f'{DI_ROOT}/MenuBarAgent.sha256'))
+# Only the explicit external camera Linux runtime may use these Data destinations (the same discipline as DI_DATA):
+# the re-pinned sysextd overlay + the hash file mount-sysextd.c verifies (strict '<64hex>  Helpers/sysextd\n').
+CAMERA_SYSEXTD_ROOT = '/private/var/piano/camera-sysextd'
+CAMERA_SYSEXTD_DATA = frozenset((f'{CAMERA_SYSEXTD_ROOT}/Helpers/sysextd', f'{CAMERA_SYSEXTD_ROOT}/sysextd.sha256'))
+# The signed PianoStatus.app (tooling/native/piano-status/build-piano-status.sh): the five files the piano-status agent
+# job runs (its job plist comes from configs/userland.toml, unit piano-status).
+PIANO_STATUS_BUNDLE_FILE = re.compile(r'/Applications/PianoStatus\.app/Contents/(?:Info\.plist|MacOS/PianoStatus|Resources/(?:AppIcon\.icns|(?:en|zh-Hans)\.lproj/Localizable\.strings))$')
 CAMERA_BUNDLE_FILE = re.compile(
     r'/Applications/(?:PianoCamera|PianoCameraCapture)\.app/Contents/'
     r'(?:Library/SystemExtensions/com\.unixnu\.PianoCamera\.Extension\.systemextension/Contents/)?'
@@ -135,6 +152,44 @@ def trust_helpers():
 def soft_metal():
     """Backward-compatible alias returning trust_helpers()."""
     return trust_helpers()
+
+
+FAT_MAGICS = (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')   # FAT_MAGIC (32-bit) and FAT_MAGIC_64
+CPU_TYPE_ARM64 = 0x0100000C
+
+
+def macho_cdhashes(data, label):
+    """Every thin arm64/arm64e slice CDHash of DATA (a thin or fat Mach-O's bytes), hex, in slice order.
+
+    A fat's slices are each trusted on their own (the kernel maps whichever slice a process's ABI needs); a slice that
+    is not a signed thin Mach-O stops the run, as an unsigned thin file always has."""
+    if data[:4] == b'\xcf\xfa\xed\xfe':
+        cd = trust_helpers().cdhash_bytes(data, label)
+        return [cd.hex()] if cd else []
+    if data[:4] in FAT_MAGICS:
+        fat64 = data[:4] == b'\xca\xfe\xba\xbf'
+        count, = struct.unpack_from('>I', data, 4)
+        width = 32 if fat64 else 20
+        hashes = []
+        for index in range(count):
+            at = 8 + index * width
+            if at + width > len(data):
+                raise SystemExit(f'{label}: truncated fat header')
+            cputype, cpusubtype = struct.unpack_from('>II', data, at)
+            if cputype != CPU_TYPE_ARM64:
+                continue
+            offset, size = (struct.unpack_from('>QQ', data, at + 8) if fat64
+                            else struct.unpack_from('>II', data, at + 8))
+            if offset + size > len(data):
+                raise SystemExit(f'{label}: an arm64 slice runs past the end of the file')
+            cd = trust_helpers().cdhash_bytes(data[offset:offset + size], f'{label} (arm64 slice)')
+            if cd is None:
+                raise SystemExit(f'{label}: an arm64 slice is not a thin Mach-O')
+            hashes.append(cd.hex())
+        if not hashes:
+            raise SystemExit(f'{label}: a fat Mach-O with no arm64 slice')
+        return hashes
+    raise SystemExit(f'{label}: not a Mach-O')
 
 
 def sha(data):
@@ -228,7 +283,8 @@ def dest_kind(dest):
     if not WORD.fullmatch(dest) or not base or base.startswith('.') or '..' in dest.split('/'):
         return None
     return DIRS.get(parent) or ('file' if GPU_BUNDLE_FILE.fullmatch(dest) or HAL_BUNDLE_FILE.fullmatch(dest) or
-                                CAMERA_BUNDLE_FILE.fullmatch(dest) or dest in BT_DATA else None)
+                                CAMERA_BUNDLE_FILE.fullmatch(dest) or dest in BT_DATA or dest in DI_DATA or dest in CAMERA_SYSEXTD_DATA or
+                                PIANO_STATUS_BUNDLE_FILE.fullmatch(dest) else None)
 
 
 def check_file(f, unit, problems):
@@ -445,6 +501,153 @@ def add_bluetooth_runtime(plan):
     return plan
 
 
+def add_dynamic_island_runtime(plan):
+    """Opt-in external Dynamic Island runtime built from this committed checkout; no Apple bytes enter the tree."""
+    supplied = os.environ.get('PIANO_DI_RUNTIME')
+    if not supplied:
+        return plan
+    root = Path(supplied).resolve(strict=True)
+    if root.is_relative_to(D) or any((p / '.git').exists() for p in (root, *root.parents)):
+        raise SystemExit('PIANO_DI_RUNTIME must be outside every Git checkout')
+    report = json.loads((root / 'report.json').read_text())
+    commit = sh(['git', '-C', str(D), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    if report.get('format') != 1 or report.get('build') != '26C5035r' or report.get('source_commit') != commit:
+        raise SystemExit('Dynamic Island runtime source/build provenance differs; rebuild it from this commit')
+    destinations = {'MacOS/MenuBarAgent': f'{DI_ROOT}/MacOS/MenuBarAgent',
+                    'MenuBarAgent.sha256': f'{DI_ROOT}/MenuBarAgent.sha256',
+                    'helpers/piano-di-mount': '/usr/local/libexec/piano-di-mount',
+                    'launchd/com.unixnu.piano-dynamic-island.plist':
+                    '/Library/LaunchDaemons/com.unixnu.piano-dynamic-island.plist'}
+    # pinned: its job file is staged byte for byte as the runtime's report records it (no BTM_LAUNCHER rewrite)
+    unit = {'name': 'piano-dynamic-island', 'about': 'Dynamic Island bindfs overlay (re-pinned MenuBarAgent + mount helper)',
+            'on': True, 'default_on': True, 'planned': False, 'pinned': True, 'files': []}
+    problems = []
+    existing = {f['dest'] for u in plan['units'] for f in u['files']}
+    for name, dest in destinations.items():
+        path = root / name
+        record = report.get('files', {}).get(name, {})
+        if path.is_symlink() or not path.is_file() or sha(path.read_bytes()) != record.get('sha256'):
+            raise SystemExit(f'Dynamic Island runtime file missing or changed: {name}')
+        if dest in existing:
+            raise SystemExit(f'Dynamic Island runtime destination already staged: {dest}')
+        mode = '0400' if name.endswith('.sha256') else ('0644' if name.startswith('launchd/') else '0755')
+        trust = name in ('MacOS/MenuBarAgent', 'helpers/piano-di-mount')
+        unit['files'].append(check_file({'source': str(path), 'dest': dest, 'build': 'copy',
+                                         'staged': f'files/{unit["name"]}/{name}', 'mode': mode, 'trust': trust},
+                                        unit, problems))
+    if problems:
+        raise SystemExit('Dynamic Island runtime:\n  ' + '\n  '.join(problems))
+    plan['units'].append(unit)
+    return plan
+
+
+def camera_runtime_dest(name):
+    """Where one report.json key of the camera Linux runtime lands; None when the key has no destination."""
+    if name.startswith('PianoCamera.app/') or name.startswith('PianoCameraCapture.app/'):
+        return f'/Applications/{name}'
+    exact = {'camera-sysextd/Helpers/sysextd': f'{CAMERA_SYSEXTD_ROOT}/Helpers/sysextd',
+             'camera-sysextd/sysextd.sha256': f'{CAMERA_SYSEXTD_ROOT}/sysextd.sha256',
+             'libexec/piano-camera-sysextd-mount': '/usr/local/libexec/piano-camera-sysextd-mount',
+             'libexec/piano-camera-sysextd-start': '/usr/local/libexec/piano-camera-sysextd-start',
+             'plists/com.unixnu.piano-camera-sysextd.plist': '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist'}
+    return exact.get(name)
+
+
+def add_camera_linux_runtime(plan):
+    """Opt-in front/rear camera runtime built on Linux from the stock 27.3 sysextd: the signed camera apps plus
+    the re-pinned sysextd overlay; no Apple bytes enter the tree beyond the provenance-checked external input."""
+    supplied = os.environ.get('PIANO_CAMERA_LINUX_RUNTIME')
+    if not supplied:
+        return plan
+    root = Path(supplied).resolve(strict=True)
+    if root.is_relative_to(D) or any((p / '.git').exists() for p in (root, *root.parents)):
+        raise SystemExit('PIANO_CAMERA_LINUX_RUNTIME must be outside every Git checkout')
+    report = json.loads((root / 'report.json').read_text())
+    commit = sh(['git', '-C', str(D), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    if report.get('format') != 1 or report.get('build') != '26C5035r' or report.get('source_commit') != commit:
+        raise SystemExit('Camera Linux runtime source/build provenance differs; rebuild it from this commit')
+    unit = {'name': 'piano-camera-sysextd',
+            'about': 'front/rear camera apps + bindfs sysextd overlay (zero Apple developer certs)',
+            'on': True, 'default_on': True, 'planned': False, 'pinned': True, 'files': []}
+    problems = []
+    existing = {f['dest'] for u in plan['units'] for f in u['files']}
+    for name, record in sorted((report.get('files') or {}).items()):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or sha(path.read_bytes()) != record.get('sha256'):
+            raise SystemExit(f'Camera Linux runtime file missing or changed: {name}')
+        dest = camera_runtime_dest(name)
+        if dest is None:
+            raise SystemExit(f'Camera Linux runtime file has no destination: {name}')
+        if dest in existing:
+            raise SystemExit(f'Camera Linux runtime destination already staged: {dest}')
+        base = name.rpartition('/')[2]
+        if name.endswith('.sha256'):
+            mode = '0400'
+        elif name.endswith('.plist') or base in ('Info.plist', 'CodeResources'):
+            mode = '0644'
+        else:
+            mode = '0755'
+        trust = (name.startswith('PianoCamera.app/')
+                 or name in ('camera-sysextd/Helpers/sysextd', 'libexec/piano-camera-sysextd-mount'))
+        unit['files'].append(check_file({'source': str(path), 'dest': dest, 'build': 'copy',
+                                         'mode': mode, 'trust': trust,
+                                         'staged': f'files/{unit["name"]}/{name}'}, unit, problems))
+    if problems:
+        raise SystemExit('Camera Linux runtime:\n  ' + '\n  '.join(problems))
+    plan['units'].append(unit)
+    return plan
+
+
+def add_piano_status_app(plan, supplied=None):
+    """The signed PianoStatus.app (tooling/native/piano-status/build-piano-status.sh) as one more unit, without a job:
+    the manifest's piano-status agent job (/Library/LaunchAgents/com.unixnu.piano-status.plist) runs it. Active when
+    PIANO_STATUS_APP is set non-empty or --piano-status-app is passed; never when neither is."""
+    if supplied is None:
+        supplied = os.environ.get('PIANO_STATUS_APP')
+    if not supplied:
+        return plan
+    bundle = Path(supplied).expanduser().resolve()
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise SystemExit(f'PIANO_STATUS_APP: not a PianoStatus.app directory: {supplied}')
+    if bundle.name != 'PianoStatus.app':
+        raise SystemExit(f'PIANO_STATUS_APP: the directory must be named PianoStatus.app (got {bundle.name})')
+    unit = {'name': 'piano-status-app', 'about': 'signed PianoStatus menu bar agent (build-piano-status.sh)',
+            'on': True, 'default_on': True, 'planned': False, 'files': []}
+    problems = []
+    existing = {f['dest'] for u in plan['units'] for f in u['files']}
+    for inside in ('Contents/Info.plist', 'Contents/MacOS/PianoStatus', 'Contents/Resources/AppIcon.icns',
+                   'Contents/Resources/en.lproj/Localizable.strings',
+                   'Contents/Resources/zh-Hans.lproj/Localizable.strings'):
+        path = bundle / inside
+        if path.is_symlink() or not path.is_file():
+            problems.append(f'{inside}: missing or a symlink in {bundle.name}')
+            continue
+        dest = f'/Applications/{bundle.name}/{inside}'
+        if dest in existing:
+            problems.append(f'{dest}: destination already staged')
+            continue
+        executable = inside == 'Contents/MacOS/PianoStatus'
+        if executable:
+            data = path.read_bytes()
+            if data[:4] != b'\xcf\xfa\xed\xfe':
+                problems.append(f'{inside}: not a thin arm64 Mach-O')
+                continue
+            try:
+                trust_helpers().cdhash_bytes(data, f'{bundle.name}/{inside}')
+            except SystemExit as error:
+                problems.append(f'{inside}: {error}')
+                continue
+        file = check_file({'source': str(path), 'dest': dest, 'build': 'copy',
+                           'staged': f'files/{unit["name"]}/{inside}',
+                           'mode': '0755' if executable else '0644', 'trust': executable}, unit, problems)
+        existing.add(dest)
+        unit['files'].append(file)
+    if problems:
+        raise SystemExit('PianoStatus.app layout:\n  ' + '\n  '.join(problems))
+    plan['units'].append(unit)
+    return plan
+
+
 def check_jobs(plan, built):
     """Each launchd job of the plan against the plan: its Label is its file name, its program is installed by the manifest (or a
     system path), the paths under /usr/local it names are the manifest's, Disabled is not set by hand."""
@@ -610,10 +813,11 @@ def build_all(plan, build_dir):
             f['path'] = path
             data = path.read_bytes()
             cdhash = None
-            if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'):
-                if data[:4] != b'\xcf\xfa\xed\xfe':
-                    raise SystemExit(f'{f["dest"]}: a fat Mach-O; build one architecture (the trust cache takes a thin file\'s CDHash)')
-                cdhash = soft_metal().cdhash(path).hex()
+            if data[:4] in (b'\xcf\xfa\xed\xfe',) + FAT_MAGICS:
+                hashes = macho_cdhashes(data, f['dest'])
+                if len(hashes) > 1 and f['trust']:
+                    f['cdhashes'] = hashes   # a fat's every slice, for the trust cache (stage_seed/stage_live collect them)
+                cdhash = hashes[0] if hashes else None
             elif f['build'] in ('cc', 'script') and f['trust']:
                 raise SystemExit(f'{f["dest"]}: built, but not a Mach-O ({rel(path)})')
             if 'verified_cdhash' in f and cdhash != f['verified_cdhash']:
@@ -1139,6 +1343,7 @@ def files_record(built):
     return [{'unit': f['unit'], 'dest': f['dest'], 'kind': f['kind'], 'label': f.get('label', '-'), 'on': f['on'],
              'owner': f['owner'], 'mode': f['mode'], 'build': f['build'], 'from': rel(f['path']), 'sha256': f['sha256'],
              'cdhash': f['cdhash'],
+             **({'cdhashes': f['cdhashes']} if f.get('cdhashes') else {}),
              **({'merged_bootargs': True} if f['dest'] in merged_readers else {})} for f, _ in built]
 
 
@@ -1211,7 +1416,8 @@ def stage_seed(a, plan):
     addon_mode, addon_name = gpu_addon_request()
     seed_info_in = common.seed_info(seed_in)
     trust_bytes = trust_in.read_bytes()
-    trusted_cdhashes = sorted({f['cdhash'] for f, _ in built if f['cdhash']})
+    trusted_cdhashes = sorted({h for f, _ in built
+                               for h in (f.get('cdhashes') or ([f['cdhash']] if f['cdhash'] else []))})
     stamp = sha(json.dumps({'format': FORMAT, 'seed': seed_info_in['file_sha256'], 'trust': sha(trust_bytes), 'boot': command,
                             'compact_free_space': os.environ.get('PIANO_USERLAND_COMPACT') == '1',
                             'camera_approval': bake['record'] if bake else None,
@@ -1365,19 +1571,24 @@ def stage_live(a, plan):
               'files': files_record(built), 'installed_trust': rel(installed) if installed else None,
               'installed_trust_sha256': common.sha(installed) if installed else None}
     print(f'{rel(out / "userland-update.tar")}: {len(archive)} bytes, sha256 {sha(archive)[:16]}; {rel(out / "apply-update.sh")}')
-    machos = [f for f, _ in built if f['cdhash']]
+    machos = [f for f, _ in built if f['cdhash'] or f.get('cdhashes')]
     if not installed:
         print('the installed trust cache is unknown (--installed-trust, or PIANO_INSTALLED_SEED=<the ESP record>.json): which '
               'Mach-Os the running kernel trusts cannot be told; ' + ', '.join(f['dest'] for f in machos))
     else:
         have = common.trust_hashes(installed)
-        new = [f for f in machos if bytes.fromhex(f['cdhash']) not in have]
+
+        def hashes_of(f):
+            return f.get('cdhashes') or ([f['cdhash']] if f['cdhash'] else [])
+
+        new = [f for f in machos if any(bytes.fromhex(h) not in have for h in hashes_of(f))]
         for f in machos:
-            print(f'  {f["dest"]}: CDHash {f["cdhash"][:16]} ' + ('in the installed trust cache: live' if f not in new else
-                                                                 'NOT in the installed trust cache'))
+            shown = ' '.join(h[:16] for h in hashes_of(f))
+            print(f'  {f["dest"]}: CDHash {shown} ' + ('in the installed trust cache: live' if f not in new else
+                                                       'NOT in the installed trust cache'))
         report['untrusted'] = [f['dest'] for f in new]
         if new:
-            trust_new, added = add_trust(installed.read_bytes(), [f['cdhash'] for f in new])
+            trust_new, added = add_trust(installed.read_bytes(), [h for f in new for h in hashes_of(f)])
             (out / 'kernel.macho.trustcache').write_bytes(trust_new)
             report['trust'] = {'path': rel(out / 'kernel.macho.trustcache'), 'sha256': sha(trust_new), 'added_cdhashes': added}
             print(f'{rel(out / "kernel.macho.trustcache")}: the installed trust cache + {len(added)} CDHash(es). An ESP with it '
@@ -1417,9 +1628,11 @@ def main():
                    help='a Metal plugin bundle as one more unit (/Library/GPUBundles/<name>.bundle), its Mach-Os trusted')
     p.add_argument('--hal-bundle', action='append', default=[], type=Path, metavar='DRIVER',
                    help='a Core Audio HAL plug-in as one more unit (/Library/Audio/Plug-Ins/HAL/<name>.driver), its Mach-Os trusted')
+    p.add_argument('--piano-status-app', type=Path, default=None, metavar='DIR',
+                   help='a built PianoStatus.app as one more unit (/Applications/PianoStatus.app), its Mach-O trusted '
+                        '(default: $PIANO_STATUS_APP when set)')
     a = p.parse_args()
-    plan = add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle),
-                                                                    a.hal_bundle)))
+    plan = add_piano_status_app(add_dynamic_island_runtime(add_camera_linux_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle))))), a.piano_status_app)
     if a.plan:
         show_plan(plan)
     elif a.live:
