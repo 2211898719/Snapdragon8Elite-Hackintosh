@@ -995,7 +995,7 @@ static IOReturn program(void *,unsigned,const ArmSmmu4KContextImage *image,uint6
 {CHECK(image && r);*r={};r->want=*image;r->want.ttbr1=ttbr1;r->got=r->want;r->context_offset=gOffset;r->step=14;return kIOReturnSuccess;}
 static IOReturn route(void *,unsigned,const ArmSmmu4KStream *) {return kIOReturnSuccess;}
 static IOReturn verify(void *,unsigned,const ArmSmmu4KStream *,size_t) {return kIOReturnSuccess;}
-static IOReturn faultStreams(void *,unsigned,const ArmSmmu4KStream *) {return kIOReturnSuccess;}
+static IOReturn faultStreams(void *,unsigned,const ArmSmmu4KStream *,size_t) {return kIOReturnSuccess;}
 static IOReturn disable(void *,unsigned) {return kIOReturnSuccess;}
 static NativeAdrenoSmmuProgrammer programmer()
 {return {&gOffset,&model.io,0x4C017E18,0x40000015,0x5511,claim,program,route,verify,faultStreams,disable,false};}

@@ -588,3 +588,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `k27/patches/k273/README.md`: `fae34e502913f3f75fd7b3a532fb66af332f297cfb7ea6a12f9a7521bf2ce79c` -> `f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828` (Class A, `committed`)
 - `tooling/k27/vm-kva-policy/vm_compressor_kva_policy.h`: `None` -> `e00870bc650a2fb90278b66399cebba6b6ec39969a36d0b72c34b38bbb668a4c` (Class A, `committed`)
 - `tools/tests/test_vm_kva_policy.py`: `None` -> `e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8` (Class A, `committed`)
+
+### 2026-12-23 Host Test SMMU Fault Callback & Arena Sizing Sync
+- `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `''' + OLD_USERCLIENT_ITEMS + '''` -> `''' + NEW_USERCLIENT + '''` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `''' + OLD_PAGEDVM + '''` -> `''' + NEW_PAGEDVM + '''` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_userclient.cpp`: `''' + OLD_USERCLIENT_ITEMS + '''` -> `''' + NEW_USERCLIENT + '''` (Class A, `committed`)

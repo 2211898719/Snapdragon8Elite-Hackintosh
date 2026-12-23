@@ -98,13 +98,13 @@ static int failed(int step,int status)
     std::fprintf(stderr,"exposed: step %d returned %d\n",step,status);
     return status?status:kIOReturnBadArgument;
 }
-static int exposed(Path &p,uint32_t output_bits=36)
+static int exposed(Path &p,uint32_t output_bits=36,uint64_t arena_bytes=ArenaBytes)
 {
     smmuReset();cp=CpPeer{};clock_us=0;
     std::memset(ringmem,0xef,sizeof(ringmem));std::memset(fencemem,0,sizeof(fencemem));
     int status=p.tables.allocate(32*4096,40,true,32*4096);
     if(status)return failed(1,status);
-    status=NativeAdrenoPrepareSmmuMemory(&p.tables,32,40,Base,ArenaBytes,0,16,&p.arena,&p.state,&p.visibility);
+    status=NativeAdrenoPrepareSmmuMemory(&p.tables,32,40,Base,arena_bytes,0,size_t(arena_bytes/4096),&p.arena,&p.state,&p.visibility);
     if(status)return failed(2,status);
     context=(ArmSmmu4KContextConfig){.lower=&p.arena.config,.upper=nullptr,.lower_tables=&p.state.tables,.upper_tables=nullptr,
         .id0=mmio[0x20/4],.id2=mmio[0x28/4],.asid=1,.coherent_walk=1,
@@ -1645,7 +1645,7 @@ int main()
      * BO and freeBo's release, never an underflow), the =0 fallback — and the unique physical surface accounting's per-process cap:
      * an import's pages cost nothing of it, own BOs past it are refused (NativeAdrenoVmWhyProcCap). */
     {
-        Path p;CHECK(exposed(p)==kIOReturnSuccess);
+        Path p;CHECK(exposed(p,36,12u<<20)==kIOReturnSuccess);
         const uint32_t alloc0=native_adreno_gpu_mem_alloc_cap_mib,unique0=native_adreno_gpu_mem_unique_surface,
                        proccap0=native_adreno_gpu_mem_proc_cap_mib;
         fixture.allocation_fail=false;fixture.allocation_fail_count=0;fixture.write_protected_imports=false;fixture.prepare_fail=false;
