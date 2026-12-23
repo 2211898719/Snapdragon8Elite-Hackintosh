@@ -48,10 +48,12 @@ committed**. Special cases:
 
 - **NativeUfs** — fix14 linked the `local/v9-0098-test` backup
   `NativeUfs.o` `c7750faa…` (built from `NativeUfs.cpp` `32f8509c…`,
-  Dec 10, not in git history). Current HEAD `NativeUfs.cpp` is
-  `b47e0383…` (different revision). Restoring the backup `.o` is
-  forbidden by PLAN principle 2; the v9 source + kits must be recovered
-  and pinned. **backup-only / missing** (see gaps).
+  Dec 10, not in git history). An earlier HEAD had `NativeUfs.cpp`
+  `b47e0383…` (different revision); `inventory.json` pinned
+  `e269513c…`, now `3e04e65e…` (the write max-IO limits are published
+  alongside the read limits). Restoring the backup `.o` is forbidden
+  by PLAN principle 2; the v9 source + kits must be recovered and
+  pinned. **backup-only / missing** (see gaps).
 - **Sm8750Platform kits** — present only on the MacBook
   (`reference/UniXNU-sm8750-common/kits/`); Debian research tree has
   only `dts/`. GitHub: `IssacL04/UniXNU-sm8750-common`. **missing** on

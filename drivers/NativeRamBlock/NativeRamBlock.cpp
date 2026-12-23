@@ -696,6 +696,13 @@ void NativeRamBlock::configureDirect()
   concurrentArmed = arm;
   writeBack = cache == 1;
   if (writeBack) setProperty(kIOBlockStorageDeviceWriteCacheStateKey, kOSBooleanTrue);
+  // Publish 1 MiB read/write max-IO limits aligned with reportBlockSize() == 512.
+  constexpr uint64_t kDirectMaxIoBytes = 1ULL << 20;
+  constexpr uint64_t kMediaBlockSize = 512ULL;
+  setProperty(kIOMaximumByteCountReadKey, kDirectMaxIoBytes, 64);
+  setProperty(kIOMaximumBlockCountReadKey, kDirectMaxIoBytes / kMediaBlockSize, 64);
+  setProperty(kIOMaximumByteCountWriteKey, kDirectMaxIoBytes, 64);
+  setProperty(kIOMaximumBlockCountWriteKey, kDirectMaxIoBytes / kMediaBlockSize, 64);
   if (directFailed) writeState.fail();  // a prepublication flatten may have failed
   __atomic_store_n(&commitGate, lock, __ATOMIC_RELEASE);
   if (arm && !startParallel) IOLog("NativeRamBlock: Data concurrency armed at depth %u; starting in single-gate mode\n", count);

@@ -2598,11 +2598,14 @@ bool NativeUfsBlock::start (IOService *provider)
   }
   online = true;
   if (product[0] && !pianodisk::publish (this, product, "1.0")) product[0] = 0;   // internal, UFS, solid state (PianoDiskIdentity.h)
-  // native-ufs-maxio=KiB: the read size the layers above may send (IOBlockStorageDriver, the BSD client's DKIOCGETMAXBYTECOUNTREAD that
-  // sizes the file systems' clusters); set before registerService, which starts IOBlockStorageDriver. Write keys stay absent.
+  // native-ufs-maxio=KiB: the read/write size the layers above may send (IOBlockStorageDriver, the BSD client's
+  // DKIOCGETMAXBYTECOUNTREAD/WRITE that sizes the file systems' clusters); set before registerService, which starts
+  // IOBlockStorageDriver.
   if (gMaxIoBytes) {
     setProperty (kIOMaximumByteCountReadKey, gMaxIoBytes, 64);
     setProperty (kIOMaximumBlockCountReadKey, gMaxIoBytes / 512, 64);
+    setProperty (kIOMaximumByteCountWriteKey, gMaxIoBytes, 64);
+    setProperty (kIOMaximumBlockCountWriteKey, gMaxIoBytes / 512, 64);
   }
   registerService ();
   return true;
