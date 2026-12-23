@@ -263,8 +263,8 @@ static void testH4()
   CHECK(seen.ibs.size() == 2 && seen.ibs[0] == kIbsSleepInd && seen.ibs[1] == kIbsWakeInd);
   CHECK(dec.stats().resyncs == 1 && dec.stats().packets == 3 && dec.stats().ibs == 2);
   // An ACL packet longer than the buffer is skipped whole; the next packet decodes.
-  std::vector<uint8_t> big = {0x02, 0x01, 0x00, 0x00, 0x08};   // 2048 bytes
-  big.resize(big.size() + 2048, 0x55);
+  std::vector<uint8_t> big = {0x02, 0x01, 0x00, 0x00, 0x0c};   // 3072 bytes (> kMax)
+  big.resize(big.size() + 3072, 0x55);
   big.insert(big.end(), {0x04, 0x10, 0x01, 0x42});
   seen = {};
   dec.feed(big.data(), big.size(), sinkFor(seen));
@@ -796,7 +796,72 @@ static void testSetup()
     s.noBoardId = true;
     s.expect[Sim::kNvm] = uint32_t(s.files["gngbtnv20.bin"].size());
     SetupResult r;
-    CHECK(qcaSetup(simIo(s), SetupOptions(), r, nvm, sizeof nvm) == kSetupOk && !r.boardIdRead && !strcmp(r.nvm, "gngbtnv20.bin"));
+    CHECK(qcaSetup(simIo(s), SetupOptions(), r, nvm, sizeof nvm) == kSetupOk && !r.boardIdRead && !r.boardIdOverride &&
+          !r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.bin"));
+  }
+  {
+    Sim s;   // (a) boardId == 0 + fallbackBoardId == 0x2e loads gngbtnv20.b2e
+    stock(s);
+    s.boardIdReply = 0x0000;
+    SetupOptions o;
+    o.fallbackBoardId = 0x2e;
+    SetupResult r;
+    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupOk);
+    CHECK(r.boardIdRead && r.boardId == 0 && r.boardIdOverride && !r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.b2e"));
+    CHECK(s.received[Sim::kNvm].size() == s.files["gngbtnv20.b2e"].size());
+    CHECK(r.nvmInfo.hciBefore == 0x83 && r.nvmInfo.hciAfter == 0x03);
+  }
+  {
+    Sim s;   // (a2) boardId unread or 0xffff + fallbackBoardId == 0x2e also loads gngbtnv20.b2e
+    stock(s);
+    s.noBoardId = true;
+    SetupOptions o;
+    o.fallbackBoardId = 0x2e;
+    SetupResult r;
+    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupOk);
+    CHECK(!r.boardIdRead && r.boardIdOverride && !r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.b2e"));
+
+    Sim s2;
+    stock(s2);
+    s2.boardIdReply = 0xffff;
+    SetupResult r2;
+    CHECK(qcaSetup(simIo(s2), o, r2, nvm, sizeof nvm) == kSetupOk);
+    CHECK(r2.boardIdRead && r2.boardId == 0xffff && r2.boardIdOverride && !r2.nvmFallback && !strcmp(r2.nvm, "gngbtnv20.b2e"));
+  }
+  {
+    Sim s;   // (a3) boardId == 0 + fallbackBoardId == 0 (A/B rollback) loads gngbtnv20.bin
+    stock(s);
+    s.boardIdReply = 0x0000;
+    s.expect[Sim::kNvm] = uint32_t(s.files["gngbtnv20.bin"].size());
+    SetupResult r;
+    CHECK(qcaSetup(simIo(s), SetupOptions(), r, nvm, sizeof nvm) == kSetupOk);
+    CHECK(r.boardIdRead && r.boardId == 0 && !r.boardIdOverride && !r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.bin"));
+  }
+  {
+    Sim s;   // (b) boardId == 0 + fallbackBoardId == 0x2e with missing .b2e falls back cleanly to gngbtnv20.bin
+    stock(s);
+    s.boardIdReply = 0x0000;
+    s.files.erase("gngbtnv20.b2e");
+    s.expect[Sim::kNvm] = uint32_t(s.files["gngbtnv20.bin"].size());
+    SetupOptions o;
+    o.fallbackBoardId = 0x2e;
+    SetupResult r;
+    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupOk);
+    CHECK(r.boardIdRead && r.boardId == 0 && !r.boardIdOverride && r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.bin"));
+    CHECK(s.received[Sim::kNvm].size() == s.files["gngbtnv20.bin"].size());
+  }
+  {
+    Sim s;   // (c) non-zero boardId takes precedence over fallbackBoardId
+    stock(s);
+    s.boardIdReply = 0x000b;
+    s.files["gngbtnv20.b0b"] = makeNvm(true, 0x83, 0x01);
+    s.expect[Sim::kNvm] = uint32_t(s.files["gngbtnv20.b0b"].size());
+    SetupOptions o;
+    o.fallbackBoardId = 0x2e;
+    SetupResult r;
+    CHECK(qcaSetup(simIo(s), o, r, nvm, sizeof nvm) == kSetupOk);
+    CHECK(r.boardIdRead && r.boardId == 0x0b && !r.boardIdOverride && !r.nvmFallback && !strcmp(r.nvm, "gngbtnv20.b0b"));
+    CHECK(r.nvmInfo.sleepBefore == 0x01 && r.nvmInfo.sleepAfter == 0x00);
   }
   {
     Sim s;   // a hardware error in the middle of the rampatch (an ELF: the error is the reply to the last segment's wait)

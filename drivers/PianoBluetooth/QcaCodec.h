@@ -364,6 +364,7 @@ struct SetupOptions {
   bool resetFirst = true;               // HCI_Reset at 115200 before the version (no answer is not fatal)
   bool verifyBaud = true;               // read the version again at the new speed
   int ibs = 0, deepSleep = 0;           // NVM bits: 1 set (Linux), 0 clear (the first bring-up: no in-band sleep to serve), -1 keep
+  uint16_t fallbackBoardId = 0;         // board id override when EDL board id is unread/0/0xffff (0: disabled, direct .bin)
   const uint8_t *address = nullptr;     // the unit's public address, display order, from a private source; never logged
   unsigned commandMs = 3000, finalSegmentMs = 10000;
   int stopAfter = 0;                    // return after this step (debugging)
@@ -399,7 +400,7 @@ struct SetupResult {
   QcaVersion version, versionAtSpeed;
   uint32_t baud = 115200;
   uint16_t boardId = 0;
-  bool boardIdRead = false, nvmFallback = false;
+  bool boardIdRead = false, boardIdOverride = false, nvmFallback = false;
   char rampatch[24] = {}, nvm[24] = {}, build[64] = {};
   DownloadPlan rampatchPlan, nvmPlan;
   unsigned acks = 0, unmatched = 0;
@@ -569,12 +570,18 @@ inline int qcaSetup(const SetupIo &io, const SetupOptions &o, SetupResult &r, ui
   if (s.stopHere(kStepBoardId)) return r.error = kSetupStopped;
 
   s.announce(kStepNvm, "the NVM, read from the firmware partition and patched");
-  if (!nvmName(r.nvm, sizeof r.nvm, r.version.romCode, r.boardId)) return s.fail(kStepNvm, kSetupArgument);
+  r.nvmFallback = false;
+  r.boardIdOverride = false;
+  const bool useFallbackBoard =
+      (!r.boardIdRead || r.boardId == 0 || r.boardId == 0xffff) && o.fallbackBoardId != 0 && o.fallbackBoardId != 0xffff;
+  const uint16_t primaryBoardId = useFallbackBoard ? o.fallbackBoardId : r.boardId;
+  if (!nvmName(r.nvm, sizeof r.nvm, r.version.romCode, primaryBoardId)) return s.fail(kStepNvm, kSetupArgument);
   if (io.fwSize(io.ctx, r.nvm, &bytes)) {
     if (!nvmName(r.nvm, sizeof r.nvm, r.version.romCode, 0)) return s.fail(kStepNvm, kSetupArgument);
     r.nvmFallback = true;
     if (io.fwSize(io.ctx, r.nvm, &bytes)) return s.fail(kStepNvm, kSetupNoFile);
   }
+  r.boardIdOverride = useFallbackBoard && !r.nvmFallback;
   if (bytes > nvmCap || !bytes) return s.fail(kStepNvm, kSetupBadFile);
   if (io.fwRead(io.ctx, r.nvm, 0, nvmBuffer, bytes)) return s.fail(kStepNvm, kSetupBadFile);
   r.nvmInfo = patchNvm(nvmBuffer, bytes, uint8_t(code), o.ibs, o.deepSleep);
