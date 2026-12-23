@@ -517,21 +517,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `oss_audit_source_changes[drivers/NativeGopDisplay/tests/gop_host.cpp]` (`drivers/NativeGopDisplay/tests/gop_host.cpp`): `45a08e3e23d9e86dec3cde72506026aea8a493333996c63bac1005bb7de89995` -> `b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7` (Class A, `committed`)
 - `oss_audit_source_changes[configs/profiles/piano-120hz-v2.toml]` (`configs/profiles/piano-120hz-v2.toml`): `2db17fe45a2fdda83781d2c5d7f69e9269cd4507fe73f02b5bc6d1e6a1f786ad` -> `4bc8490bda465aa132905b61eb26c3492a0fc684b2db16d342a045e9f2719fe0` (Class A, `committed`)
 
-
-### DMA4 hardware cursor and swap retirement
-
-Hashes below cover the merge with upstream `a497e76`. The standalone branch predates the empty DisplayHold fix. Its `NativeGopDisplay.cpp` hash is `75533dde243ef3e60cb2d2d6c6006c39869652f552700da617a47917af687035`.
-
-| Path | Old SHA-256 | New SHA-256 | Source | Class | Status |
-| --- | --- | --- | --- | --- | --- |
-| `drivers/NativeGopDisplay/GopCompose.h` | `ae8b1761001ab6a03161646ea1ad9250c6addb747d5a7598a88855bac03fca52` | `82a43ccfe74574ea4e159c8296951dd7d455e60e62e3b298a3aebc7775ec2c79` | public-main | A | committed |
-| `drivers/NativeGopDisplay/NativeGopDisplay.cpp` | `b61597d31b8b1af6487413d711327610791f20281fdf1adc3e754d0fd10d2dd4` | `9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41` | public-main | A | committed |
-| `drivers/NativeGopDisplay/SwapChainTimeline.h` | `64fffdc46c6d1759afc3da01c26b60e32da9cdec463f3ab38a050a9e3ab63ab4` | `d1eb5569b37566ae84b9ff7413166a1f942575ea1367833d80a21effbd5a50a2` | public-main | A | committed |
-| `drivers/NativeGopDisplay/tests/gop_host.cpp` | `cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4` | `4405d4ead0fef4ae2ee87a7c0f9c65fa806e456dd6822939403ac1702157ee09` | public-main | A | committed |
-| `drivers/NativeGopDisplay/tests/swap-timeline.cpp` | `0ca862b6d36d9337f630c46f3f6b8dd14dec5967030cef5fe8793eb4f3f72b87` | `096ab4ecec1111b631b7c46c289988bc944c4d9976daaf5fd1a7c87c0253760d` | public-main | A | committed |
-| `drivers/PianoDpu/DpuFlip.h` | `af2a9d48e6b4ae41f726a3665d4d76471696931fd0af01d8dd199a9f113d3c16` | `f53b34bc12aa1cbe8209970fb9aaa1dd731537114e0e670f6590ed285d53d974` | public-main | A | committed |
-| `drivers/PianoDpu/tests/dpu_flip_host.cpp` | `5b8b7e8da8ea8903f30df1f4bad4e696e4ac8f692f0c3ebe72b8d2f1c896c35d` | `2980c5cd3aa0e0dd90d191090b4b54ba6c9040267d2530ca28732619000985ca` | public-main | A | committed |
-
 ### 2026-12-22 Linear Scanout Flex, Guarded DMA4 Cursor, Touch Firmware Packaging & Default Threshold Sync
 - `oss_audit_source_changes[drivers/NativeGopDisplay/tests/gop_host.cpp]` (`drivers/NativeGopDisplay/tests/gop_host.cpp`): `b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7` -> `cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4` (Class A, `committed`)
 - `oss_audit_source_changes[tooling/k27/build-native-piano-touch.sh]` (`tooling/k27/build-native-piano-touch.sh`): `75a1afb9e2c454b49280874f94ee87c3cb576b0a284a2f49c46b8be6302730bf` -> `b48b482c8634443f61a89b1a063a7ce5965c594dd269d590f93ebdd1d3c3900c` (Class A, `committed`)
