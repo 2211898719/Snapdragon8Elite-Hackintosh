@@ -50,8 +50,10 @@ committed**. Special cases:
   `NativeUfs.o` `c7750faa…` (built from `NativeUfs.cpp` `32f8509c…`,
   Dec 10, not in git history). An earlier HEAD had `NativeUfs.cpp`
   `b47e0383…` (different revision); `inventory.json` pinned
-  `e269513c…`, now `3e04e65e…` (the write max-IO limits are published
-  alongside the read limits). Restoring the backup `.o` is forbidden
+  `e269513c…`, then `3e04e65e…` (the write max-IO limits are published
+  alongside the read limits), now `bcdd375e…` (the GIC SPI 297
+  completion interrupt replaces the poll-only build). Restoring the
+  backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).
 - **Sm8750Platform kits** — present only on the MacBook

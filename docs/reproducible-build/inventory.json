@@ -371,7 +371,7 @@
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
       "path": "drivers/NativeUfs/NativeUfs.cpp",
-      "sha256": "3e04e65e403854fdf1a74a08bcd42c903dea5fcb2092b107703095daf576b870",
+      "sha256": "bcdd375ebf5a70611b75bfb8d8b2a285570c08aa7e67881c810e2b9767bec60f",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",
@@ -2003,7 +2003,7 @@
     {
       "path": "tooling/k27/build-native-ufs.sh",
       "old_sha256": "548016851bd47c81768b5bf535a34d42de5fc0f3e04b218ff4c58ed6d3675ad1",
-      "new_sha256": "198da789d6ddc42b095a6d1ab1a36f6fdd28967473d6ea3df3f7f2c8808c8421",
+      "new_sha256": "210147b2cbd09557162c2c19d3a8dac39aa245096a104994f720d9ef62a30b94",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"

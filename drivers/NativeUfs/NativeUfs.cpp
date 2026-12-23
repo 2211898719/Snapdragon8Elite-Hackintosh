@@ -1103,18 +1103,20 @@ static void hostPowerPanic (const char *text)
 // commands whose bits are clear and wakes only their waiters; a waiter rechecks its own doorbell bit and OCS. A wait polls for its
 // spin budget (gSpinUs) first and then sleeps until its slot's completion. Bring-up and the panic path always poll; without the
 // interrupt (attach refused) the host polls as before.
-#if !(defined(NATIVE_UFS_POLL_ONLY) && NATIVE_UFS_POLL_ONLY)
-extern "C" IOReturn armcpu_spi_attach (uint32_t, bool, void (*) (void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
-extern "C" IOReturn armcpu_spi_mask (uint32_t, bool) __attribute__((weak_import));
-#endif
+extern "C" IOReturn armcpu_spi_attach (uint32_t, bool, void (*) (void *), void *, uint32_t *, uint64_t *);
+extern "C" IOReturn armcpu_spi_enable (uint32_t);
+extern "C" IOReturn armcpu_spi_disable (uint32_t);
+extern "C" uint64_t armcpu_spi_count (uint32_t);
 constexpr uint32_t kUfsIrq = 265 + 32;
+constexpr uint32_t kUfsIrqReadbackMask = 0xFF07u;
+constexpr uint32_t kUfsIrqReadbackLevel = 0xA003u;
 static volatile uint32_t gIrqCount = 0;
-static bool gIrqMode = false;
+static volatile bool gIrqMode = false;
 extern "C" volatile uint64_t native_ufs_irq_sleeps = 0, native_ufs_irqs = 0;
 extern "C" volatile uint32_t native_ufs_irq_mode = 0;
 
 static uint32_t hostCompletionCount (unsigned slot) { return __atomic_load_n (&gSlotGen[slot], __ATOMIC_ACQUIRE); }
-static bool hostInterruptMode (void) { return gIrqMode && !gHostPanic; }
+static bool hostInterruptMode (void) { return __atomic_load_n (&gIrqMode, __ATOMIC_ACQUIRE) && !gHostPanic; }
 static uint64_t gSpinTicks = 0;
 static uint32_t gSpinTicksUs = ~0U;
 
@@ -1267,20 +1269,34 @@ extern "C" void native_ufs_set_spin (uint32_t us) { gSpinUs = us; }
 
 static void hostEnableInterrupt (void)
 {
-#if defined(NATIVE_UFS_POLL_ONLY) && NATIVE_UFS_POLL_ONLY
-  // UniXNU-piano: k27 links an ArmCpu without armcpu_spi_attach/mask, and its KC linker takes no weak imports;
-  // completion stays on the UTRCE polling path.
-  (void) kUfsIrq;
-  (void) hostInterrupt;
-  return;
-#else
-  if (gIrqMode || !&armcpu_spi_attach || !&armcpu_spi_mask) return;
-  if (armcpu_spi_attach (kUfsIrq, false, hostInterrupt, nullptr, nullptr, nullptr) != kIOReturnSuccess) return;
+  if (__atomic_load_n (&gIrqMode, __ATOMIC_ACQUIRE)) return;
+  // Mask controller interrupts and clear stale UTRCS before attaching GIC SPI 265 (INTID 297).
+  hostWrite (0x24, 0);
+  hostWrite (0x20, 1);
+  uint32_t readback = 0;
+  uint64_t router = 0;
+  const IOReturn attached = armcpu_spi_attach (kUfsIrq, false, hostInterrupt, nullptr, &readback, &router);
+  if (attached != kIOReturnSuccess || (readback & kUfsIrqReadbackMask) != kUfsIrqReadbackLevel) {
+    if (attached == kIOReturnSuccess) (void) armcpu_spi_disable (kUfsIrq);
+    IOLog ("NativeUfs: SPI %u attach fallback to poll (ret=%#x readback=%#x)\n", kUfsIrq, attached, readback);
+    return;
+  }
+  const IOReturn enabled = armcpu_spi_enable (kUfsIrq);
+  if (enabled != kIOReturnSuccess) {
+    if (enabled == kIOReturnUnsupported && (readback & 2u) != 0) {
+      IOLog ("NativeUfs: SPI %u already enabled by attach (readback=%#x)\n", kUfsIrq, readback);
+    } else {
+      (void) armcpu_spi_disable (kUfsIrq);
+      IOLog ("NativeUfs: SPI %u enable failed (%#x); fallback to poll\n", kUfsIrq, enabled);
+      return;
+    }
+  }
+  // Publish IRQ mode before unmasking HC IE so the first interrupt observes IRQ mode active.
+  __atomic_store_n (&gIrqMode, true, __ATOMIC_RELEASE);
+  __atomic_store_n (&native_ufs_irq_mode, 1u, __ATOMIC_RELEASE);
   hostWrite (0x24, 1);                      // UTRCE only
-  if (armcpu_spi_mask (kUfsIrq, false) != kIOReturnSuccess) { hostWrite (0x24, 0); return; }
-  gIrqMode = true;
-  native_ufs_irq_mode = 1;
-#endif
+  IOLog ("NativeUfs: IRQ enabled INTID=%u readback=%#x router=%#llx\n", kUfsIrq, readback,
+         static_cast<unsigned long long> (router));
 }
 
 // The request list on a write-combined page of its own (RootTransportLayout.h): every entry serves a slot, and region A's slots use
