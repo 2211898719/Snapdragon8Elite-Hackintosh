@@ -7,8 +7,10 @@ the poll-only define, carries the drivers include, and probes the kernel's expor
 the CPU QoS symbol; the driver declares the four armcpu_spi entry points as strong
 imports and publishes IRQ mode before unmasking the host controller's interrupt enable;
 the stage-1 coherent SMMU stream keeps its table-before-lock ordering, its check
-translation before the attach, and the last-match boot-arg fallback parser; and the
-boot-args tool replaces an overridden token in place.
+translation before the attach, and the last-match boot-arg fallback parser; the
+boot-args tool replaces an overridden token in place; and the Data engine's drain
+barrier, deferred write-back durability and zero-copy batch bridge keep their pinned
+contracts.
 
 Run: python3 -m unittest discover -s tools/tests -v
 """
@@ -26,6 +28,12 @@ BOOT_ARGS_TOOL = REPO / "tooling" / "adt" / "boot_args.py"
 ASYNC_QUEUE_HEADER = REPO / "drivers" / "NativeUfs" / "UfsAsyncQueue.h"
 CPU_QOS_HEADER = REPO / "drivers" / "NativeUfs" / "UfsCpuQos.h"
 RESET_HEADER = REPO / "drivers" / "NativeUfs" / "UfsReset.h"
+RAMBLOCK_SOURCE = REPO / "drivers" / "NativeRamBlock" / "NativeRamBlock.cpp"
+BARRIER_HEADER = REPO / "drivers" / "NativeRamBlock" / "BlockBarrier.h"
+OVERLAY_HEADER = REPO / "drivers" / "NativeRamBlock" / "PersistOverlay.h"
+RAMBLOCK_TEST_RUNNER = REPO / "drivers" / "NativeRamBlock" / "Test" / "run-tests.sh"
+BARRIER_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "block_barrier.cpp"
+WRITEBACK_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "persist_writeback.cpp"
 
 
 class UfsBuildGateTest(unittest.TestCase):
@@ -137,6 +145,39 @@ class UfsBuildGateTest(unittest.TestCase):
                        "native_ufs_store_register_power_cb"):
             self.assertIn(export, source)
         self.assertIn("uint32_t ahitMs = 150;", source)
+
+    def test_native_ram_block_concurrent_barrier_and_durability_contracts(self):
+        # The drain barrier header and its two host tests exist.
+        self.assertTrue(BARRIER_HEADER.exists())
+        self.assertTrue(BARRIER_TEST.exists())
+        self.assertTrue(WRITEBACK_TEST.exists())
+        # The host runner wires both in and keeps the serial-parity digest untouched.
+        runner = RAMBLOCK_TEST_RUNNER.read_text()
+        self.assertIn("block_barrier", runner)
+        self.assertIn("persist_writeback", runner)
+        self.assertIn("serial_hash=3ef1a172ffcdd70afaa4999ebf9b4bdedd5492505dff900f08169be9707c88b1", runner)
+        # The zero-copy batch bridge: the C export in the driver, the PRDT-table machinery in the shared
+        # header, the corrected slot indexing on both sides, and neither file carrying the (*gSlotPrds)[slot
+        # mis-dereference (the declaration's (*gSlotPrds)[kMaxPrds] is a valid array declarator, not the bug).
+        source = DRIVER_SOURCE.read_text()
+        commands = COMMANDS_HEADER.read_text()
+        self.assertIn("native_ufs_store_submit_pages_batch_async", source)
+        self.assertIn("hostStoreSubmitPagesBatchAsync", commands)
+        self.assertIn("gSlotPrds[slot]", source)
+        self.assertIn("gSlotPrds[slotIdx[c]]", commands)
+        self.assertNotIn("(*gSlotPrds)[slot", source)
+        self.assertNotIn("(*gSlotPrds)[slot", commands)
+        # The concurrent engine: the 4 MiB Max-IO bound, the batch/ready/power contracts, the async slot
+        # count, and the barrier's paired leave() that the suspend flush-failure rollback rides.
+        engine = RAMBLOCK_SOURCE.read_text()
+        self.assertIn("4ULL << 20", engine)
+        for contract in ("native_ufs_store_submit_pages_batch_async", "native_ufs_store_register_ready_cb",
+                         "native_ufs_store_register_power_cb", "kDirectAsyncReqs", "directBarrier.leave()"):
+            self.assertIn(contract, engine)
+        # The deferred write-back overlay: the range/dirty/sync contracts plus the binding and flatten it keeps.
+        overlay = OVERLAY_HEADER.read_text()
+        for contract in ("hasRange", "markRangeDirty", "syncDeferred", "kBound", "flatten"):
+            self.assertIn(contract, overlay)
 
 
 if __name__ == "__main__":

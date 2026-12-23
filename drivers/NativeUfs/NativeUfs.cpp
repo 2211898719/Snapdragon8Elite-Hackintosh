@@ -1726,7 +1726,7 @@ static void hostStoreRequeueRun (void *param, void *ref)
   hostStoreDescriptor (s, sa.opcode, sa.fua, sa.lba, sa.blocks);
   const bool prepared = sa.physPages
       ? gSlotPrds != nullptr &&
-            hostPrepareCommand (s, direction, bytes, (*gSlotPrds)[slot], sa.prds, nullptr, true, hostInterruptMode ())
+            hostPrepareCommand (s, direction, bytes, gSlotPrds[slot], sa.prds, nullptr, true, hostInterruptMode ())
       : hostPrepareCommand (s, direction, bytes, nullptr, sa.prds, sa.buffer, false, hostInterruptMode ());
   if (!prepared) {
     hostCpuQosEnd ();

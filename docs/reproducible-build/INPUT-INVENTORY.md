@@ -60,9 +60,12 @@ committed**. Special cases:
   replay with the power-mode wait, and the suspend rollback), then `13ce37e1…` (the
   engine-ownership gate that stops a fatal window from poisoning the transport, the recovery
   thread's poison exemption, and the power-mode attribute replayed last with its stale
-  completion bit pre-cleared), now `3bfeb6eb…` (the zero-copy physical-page batch async
+  completion bit pre-cleared), then `3bfeb6eb…` (the zero-copy physical-page batch async
   bridge: the per-slot PRDT table pool, the batch slot admission, and the physical-page
-  submit export the Data engine's fast path rides). Restoring the
+  submit export the Data engine's fast path rides), now `e5f0dec9…` (the batch PRDT
+  indexing fix: the per-slot table was reached through `(*gSlotPrds)[slot]`, which
+  dereferences to row 0, corrected to `gSlotPrds[slot]` so the batch submit fills and its
+  requeue re-prepares the right slot's PRDTs). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).

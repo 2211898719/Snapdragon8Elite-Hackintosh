@@ -1081,7 +1081,7 @@ static int hostStoreSubmitPagesBatchAsync (bool write, bool fua, uint64_t baseLb
   for (unsigned c = 0; c < numCmds; ++c) {
     const uint32_t n = totalBlocks - doneBlocks > maxBlocks ? maxBlocks : totalBlocks - doneBlocks;
     const unsigned prds = hostPrdsFromSegments (segments, baseOffset + uint64_t (doneBlocks) * 4096, uint64_t (n) * 4096,
-                                                (*gSlotPrds)[slotIdx[c]], gDmaLimit);
+                                                gSlotPrds[slotIdx[c]], gDmaLimit);
     if (!prds) {
       for (unsigned k = 0; k < numCmds; ++k) hostSlotGive (ufsSlot (slotIdx[k]), true);
       return -1;
@@ -1102,7 +1102,7 @@ static int hostStoreSubmitPagesBatchAsync (bool write, bool fua, uint64_t baseLb
       break;
     }
     hostStoreDescriptor (slot, opcode, fua, baseLba + doneBlocks, n);
-    if (!hostPrepareCommand (slot, direction, n * 4096U, (*gSlotPrds)[slotIdx[c]], prdCounts[c], nullptr, true,
+    if (!hostPrepareCommand (slot, direction, n * 4096U, gSlotPrds[slotIdx[c]], prdCounts[c], nullptr, true,
                              hostInterruptMode ()) ||
         !hostAsyncStoreSubmit (slot, opcode, fua, baseLba + doneBlocks, n, prdCounts[c], nullptr, done, ctx, true)) {
       for (unsigned k = c; k < numCmds; ++k) hostSlotGive (ufsSlot (slotIdx[k]), true);
