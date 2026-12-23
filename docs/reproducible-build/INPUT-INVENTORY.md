@@ -565,3 +565,26 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-23 v0.7.1 Gate 6B BT MAC Allowlist Sync
 - `tools/check-kc-gates.py`: `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` -> `04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d` (Class A, `committed`) — add per-machine `/arm-io/piano-bt:bt-address` to `DEFAULT_ADT_DIFF_ALLOW`
+
+### 2026-12-23 XNU 4K Desktop VM Parity, Shared Fixed-PAC AUTH Cache & GPU Memory Accounting Sync
+- `items[kernel.src.NativeAdrenoVm.cpp]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`): `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122` (Class A, `committed`)
+- `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c` -> `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` (Class A, `committed`)
+- `items[test.kernel.run-host-tests.py]` (`drivers/PianoA830/adreno830/tests/run-host-tests.py`): `b7aba3ba8674b9d246b1316fac4acb4ff6befd41736ea53372c8540061cd3a42` -> `c3a61b1db374e7a555e2ab5a0a147f3d5171e38e139faabd7f0e1a5bac3e118f` (Class A, `committed`)
+- `items[header.kernel.NativeAdrenoVm.h]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.h`): `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244` (Class A, `committed`)
+- `docs/kb/runbooks/memory-diagnostics.md`: `None` -> `4fe3e70428bfb4d01e4088a7f9f1a85a853dfe7ce0a126cf483cb0a7e433c0ee` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoMapLines.h`: `f90da3ce59a050abf637fbdac469f7d7f3dfbc7630c34d0baad94885a6474e56` -> `529b0a90733be7ff04e52d497e7588dfc717fcdd3727d7382b0bce029e8c962a` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoPublish.cpp`: `502958ec766a9b565091537f08cad9bd1f0426df050c4b0a37454dd9788ba394` -> `1d4d9fc9fb299cd3de2d8dfb317eb1fbb5f4735d59d6ef8d47c3bce0f37edec3` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoUserClient.cpp`: `a4c97f6fd0f1e6a099c2dd616a85522411caf49ab0a7f0f11eed925aa3c99b31` -> `d791dccfae54143c93e6aa7789db5ecca9c8422860dd002898ade3e8424b37a0` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoUserClient.h`: `b2616fd7766ee3ea2a342038d59e0f0043ded1b1cbb6ed173b8159f97a7e94ff` -> `b79a37aed76094cfeb044379a264ca6f0ffa352f7a77d4dec4cc889a494a90ec` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`: `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.h`: `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/run-host-tests.py`: `b7aba3ba8674b9d246b1316fac4acb4ff6befd41736ea53372c8540061cd3a42` -> `c3a61b1db374e7a555e2ab5a0a147f3d5171e38e139faabd7f0e1a5bac3e118f` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `86d6b0214172fd22cd952dce1e9e832c5949d25bf56391ad8dbd734f7ed91c75` -> `544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_userclient.cpp`: `e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c` -> `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` (Class A, `committed`)
+- `drivers/PianoA830/board/PianoA830.cpp`: `611290d34fc8c098b78de14de5e3584115a6a9fb9529ff233e6d0d5b6aa95f58` -> `59e695948606c7d059505f31595ad336730adf1d180545ddd47340e9233c61da` (Class A, `committed`)
+- `k27/patches/k273/0018-vm-4k-free-page-and-compressor-reserve-parity.patch`: `None` -> `d4b075f14e8e806b1fbe74a9390ea58438d756989d2ab3bd9374466b154bbcc3` (Class A, `committed`)
+- `k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch`: `None` -> `c95fb4fd3f0b8778befad1df490860502e2a7521388d563d6ca953405c364c95` (Class A, `committed`)
+- `k27/patches/k273/0020-vm-desktop-sizing-and-kva-bounded-compressor.patch`: `None` -> `8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `fae34e502913f3f75fd7b3a532fb66af332f297cfb7ea6a12f9a7521bf2ce79c` -> `f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828` (Class A, `committed`)
+- `tooling/k27/vm-kva-policy/vm_compressor_kva_policy.h`: `None` -> `e00870bc650a2fb90278b66399cebba6b6ec39969a36d0b72c34b38bbb668a4c` (Class A, `committed`)
+- `tools/tests/test_vm_kva_policy.py`: `None` -> `e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8` (Class A, `committed`)
