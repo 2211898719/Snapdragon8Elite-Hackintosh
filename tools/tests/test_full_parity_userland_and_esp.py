@@ -922,6 +922,16 @@ class CameraBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(camera_builder._default_sdk(), Path('/opt/unixnu-linux/sdks/MacOSX.sdk'))
 
+    def test_default_compiler_and_isp_header(self):
+        text = CAMERA_BUILDER.read_text()
+        self.assertIn('darwin-a830-cc', text)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(camera_builder._default_cc(), ROOT / 'metal-v2/bin/darwin-a830-cc')
+        isp = (ROOT / 'drivers/PianoCamera/CameraIsp.h').read_text()
+        self.assertIn('pianoIspPreviewBGRA', isp)
+        self.assertIn('PianoIspConfig', isp)
+        self.assertIn('PianoIspState', isp)
+
 
 class CameraLinuxRuntimeTests(unittest.TestCase):
     def setUp(self):

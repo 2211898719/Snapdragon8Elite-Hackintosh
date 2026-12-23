@@ -38,8 +38,8 @@ ENTITLEMENTS = {
     CAPTURE: {CAMERA: True},
 }
 
-DEFAULT_CLANG = Path("/opt/unixnu-linux/llvm/bin/clang")
 TOOLCHAIN = Path("/opt/unixnu-linux")
+DARWIN_CC_WRAPPER = REPO / "metal-v2/bin" / "darwin-a830-cc"
 
 
 def _default_bin_dir():
@@ -59,6 +59,13 @@ def _default_sdk():
         if cand.is_dir():
             return cand
     return TOOLCHAIN / "sdks/MacOSX.sdk"
+
+
+def _default_cc():
+    """$DARWIN_CC or metal-v2's darwin-a830-cc: the wrapper carries -target/-isysroot/-B/-fuse-ld=lld itself
+    through its MACOS_SDK/LLVM_BIN env contract - repeating them there breaks the ObjC __objc_const relocations."""
+    env = os.environ.get("DARWIN_CC")
+    return Path(env) if env else DARWIN_CC_WRAPPER
 
 
 DEFAULT_BIN_DIR = _default_bin_dir()
@@ -278,7 +285,23 @@ def has_entitlement_slots(data: bytes, *, require_xml: bool = True, require_der:
     return False
 
 
-def compile_targets(package: Path, version: str, build: str, *, clang: Path, sdk: Path, bin_dir: Path) -> None:
+def _compile_cmd(cc: Path, sdk: Path, bin_dir: Path, out_path: Path, src_path: Path, *, objc: bool):
+    """One target's compile line + env. darwin-a830-cc (the default entry) carries -target/-isysroot/-B/
+    -fuse-ld=lld itself through its MACOS_SDK/LLVM_BIN env contract - repeating them there breaks the ObjC
+    __objc_const relocations; an explicitly requested bare clang keeps the legacy flags."""
+    base = ["-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+    if objc:
+        base.append("-fobjc-arc")
+    tail = ["-Wl,-headerpad_max_install_names", *base, "-o", str(out_path), str(src_path)]
+    if cc.name == "darwin-a830-cc":
+        env = {**os.environ, "MACOS_SDK": str(sdk),
+               "LLVM_BIN": os.environ.get("LLVM_BIN", "/opt/unixnu-linux/llvm/bin")}
+        return [str(cc), *tail], env
+    return [str(cc), "-target", "arm64e-apple-macos14.0", "-isysroot", str(sdk), f"-B{bin_dir}",
+            "-fuse-ld=lld", *tail], None
+
+
+def compile_targets(package: Path, version: str, build: str, *, cc: Path, sdk: Path, bin_dir: Path) -> None:
     frameworks = {
         HOST: ("Foundation", "SystemExtensions"),
         EXT: ("Foundation", "CoreMediaIO", "CoreMedia", "CoreVideo", "IOSurface", "IOKit", "CoreGraphics"),
@@ -287,21 +310,10 @@ def compile_targets(package: Path, version: str, build: str, *, clang: Path, sdk
     for identifier, bundle, executable, src_name in entries(package):
         setup_bundle(bundle, identifier, executable, version, build)
         out_bin = bundle / "Contents/MacOS" / executable
-        cmd = [
-            str(clang),
-            "-target", "arm64e-apple-macos14.0",
-            "-isysroot", str(sdk),
-            f"-B{bin_dir}",
-            "-fuse-ld=lld",
-            "-Wl,-headerpad_max_install_names",
-            "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-            "-fobjc-arc",
-            "-o", str(out_bin),
-            str(SOURCE / src_name),
-        ]
+        cmd, env = _compile_cmd(cc, sdk, bin_dir, out_bin, SOURCE / src_name, objc=True)
         for fw in frameworks[identifier]:
             cmd.extend(("-framework", fw))
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, env=env)
         out_bin.chmod(0o755)
 
 
@@ -444,7 +456,7 @@ PLIST_FILES = (
 )
 
 
-def build_and_sign_tools(package: Path, *, clang: Path, sdk: Path, bin_dir: Path, sign4k_path: Path) -> list[dict]:
+def build_and_sign_tools(package: Path, *, cc: Path, sdk: Path, bin_dir: Path, sign4k_path: Path) -> list[dict]:
     sm = _load_sign4k(sign4k_path)
     tools_manifest = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -453,21 +465,10 @@ def build_and_sign_tools(package: Path, *, clang: Path, sdk: Path, bin_dir: Path
             out_path = package / rel_out
             out_path.parent.mkdir(parents=True, exist_ok=True)
             src_path = SOURCE / src_name
-            cmd = [
-                str(clang),
-                "-target", "arm64e-apple-macos14.0",
-                "-isysroot", str(sdk),
-                f"-B{bin_dir}",
-                "-fuse-ld=lld",
-                "-Wl,-headerpad_max_install_names",
-                "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-            ]
-            if src_name.endswith(".m"):
-                cmd.append("-fobjc-arc")
-            cmd.extend(["-o", str(out_path), str(src_path)])
+            cmd, env = _compile_cmd(cc, sdk, bin_dir, out_path, src_path, objc=src_name.endswith(".m"))
             for fw in frameworks:
                 cmd.extend(("-framework", fw))
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, check=True, env=env)
             out_path.chmod(0o755)
             sign_cmd = [sys.executable, str(sign4k_path), str(out_path), "--identifier", ident, "--cdhash"]
             if ents is not None:
@@ -515,7 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--with-tools", action="store_true", help="Also cross-compile and 4K-sign standalone camera tools and lint plists")
     ap.add_argument("--build", default="2")
     ap.add_argument("--version", default="1.1")
-    ap.add_argument("--clang", type=Path, default=DEFAULT_CLANG)
+    ap.add_argument("--clang", type=Path, default=None,
+                    help="compiler override (default: $DARWIN_CC or metal-v2/bin/darwin-a830-cc; a bare clang keeps the legacy flags)")
     ap.add_argument("--sdk", type=Path, default=DEFAULT_SDK)
     ap.add_argument("--bin-dir", type=Path, default=DEFAULT_BIN_DIR)
     ap.add_argument("--sign4k", type=Path, default=DEFAULT_SIGN4K)
@@ -523,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--p12", type=Path, default=None, help="Optional PKCS#12 identity for rcodesign (overrides PIANO_CAMERA_SIGN_P12)")
     ap.add_argument("--p12-password", default=None, help="Optional PKCS#12 password (defaults to PIANO_CAMERA_SIGN_P12_PASSWORD)")
     args = ap.parse_args(argv)
+    cc = args.clang or _default_cc()
 
     package = ensure_external_output(args.package)
     if args.verify:
@@ -558,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     package.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".camera-", dir=package.parent) as tmp:
         working = Path(tmp) / "package"
-        compile_targets(working, args.version, args.build, clang=args.clang, sdk=args.sdk, bin_dir=args.bin_dir)
+        compile_targets(working, args.version, args.build, cc=cc, sdk=args.sdk, bin_dir=args.bin_dir)
         if p12_path is not None:
             sign_with_rcodesign(working, p12_path.expanduser().resolve(strict=True), p12_pw)
         else:
@@ -566,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = {"source_commit": source_commit(), "executables": verify_package(working, args.sign4k)}
         (working / "cdhashes.json").write_text(json.dumps(manifest, indent=2) + "\n")
         if args.with_tools:
-            tools_manifest = build_and_sign_tools(working, clang=args.clang, sdk=args.sdk, bin_dir=args.bin_dir, sign4k_path=args.sign4k)
+            tools_manifest = build_and_sign_tools(working, cc=cc, sdk=args.sdk, bin_dir=args.bin_dir, sign4k_path=args.sign4k)
             (working / "tools-cdhashes.json").write_text(json.dumps({"source_commit": manifest["source_commit"], "tools": tools_manifest}, indent=2) + "\n")
         if args.sysextd is not None:
             input_sha = package_sysextd(working, args.sysextd, args.sign4k)
