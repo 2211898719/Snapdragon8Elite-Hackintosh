@@ -144,7 +144,9 @@ struct Overlay {
   uint64_t boundLba = 0;           // the window LBA the store is bound to (kBound), 0 when unbound
   bool boundElsewhere = false;     // open(bindLba): a valid store not bound to bindLba, kept as another seed's
 
-  bool has (uint64_t i) const { return bitmap[i >> 3] >> (i & 7) & 1; }
+  // An acquire load: the concurrent path reads presence bits without the bitmap lock while markRangeDirty's
+  // atomic fetch_or sets them (the same shape hasRange and directPagePresent use).
+  bool has (uint64_t i) const { return (__atomic_load_n (&bitmap[i >> 3], __ATOMIC_ACQUIRE) >> (i & 7)) & 1; }
 
   // Fast check whether every page in [first, first + count) has its presence bit set.
   bool hasRange (uint64_t first, uint64_t count) const

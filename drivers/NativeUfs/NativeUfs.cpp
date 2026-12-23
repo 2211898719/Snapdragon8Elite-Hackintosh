@@ -2029,13 +2029,15 @@ static void *gStoreReadyCtx = nullptr;
 
 static bool hostPowerStoreSuspend (void)
 {
-  const auto cb = gPowerStoreSuspendCb;
-  return !cb || cb (gPowerStoreSuspendCtx);
+  // The callback is published after its context (register_power_cb): an acquire load of the callback orders
+  // the context load below after it.
+  const auto cb = __atomic_load_n (&gPowerStoreSuspendCb, __ATOMIC_ACQUIRE);
+  return !cb || cb (__atomic_load_n (&gPowerStoreSuspendCtx, __ATOMIC_ACQUIRE));
 }
 static void hostPowerStoreResume (void)
 {
-  const auto cb = gPowerStoreResumeCb;
-  if (cb) cb (gPowerStoreResumeCtx);
+  const auto cb = __atomic_load_n (&gPowerStoreResumeCb, __ATOMIC_ACQUIRE);
+  if (cb) cb (__atomic_load_n (&gPowerStoreResumeCtx, __ATOMIC_ACQUIRE));
 }
 static void hostCpuQosQuiesce (void) { ufsCpuQosQuiesce (gCpuQosPort, gCpuQos); }
 static void hostCpuQosResume (void) { ufsCpuQosResume (gCpuQosPort, gCpuQos); }
@@ -2827,21 +2829,32 @@ extern "C" int native_ufs_store_submit_pages_batch_async (int write, int fua, ui
 extern "C" int native_ufs_store_register_ready_cb (void (*cb) (void *ctx), void *ctx)
 {
   if (!cb) return -1;
-  gStoreReadyCb = cb;
-  gStoreReadyCtx = ctx;
-  if (gStoreGeometry.valid && gHost.ready) {
-    const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_ACQ_REL);   // consume once, never twice
-    if (fire) fire (gStoreReadyCtx);
+  // Publish the context before the callback: a reader that sees the callback must see its context (the
+  // seq_cst store below is the release for the context store above; the fire site consumes the same way).
+  __atomic_store_n (&gStoreReadyCtx, ctx, __ATOMIC_RELEASE);
+  __atomic_store_n (&gStoreReadyCb, cb, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n (&gStoreGeometry.valid, __ATOMIC_ACQUIRE) && gHost.ready) {
+    const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_SEQ_CST);   // consume once, never twice
+    if (fire) fire (__atomic_load_n (&gStoreReadyCtx, __ATOMIC_ACQUIRE));
   }
   return 1;
 }
 
 extern "C" int native_ufs_store_register_power_cb (bool (*onSuspend) (void *ctx), void (*onResume) (void *ctx), void *ctx)
 {
-  gPowerStoreSuspendCb = onSuspend;
-  gPowerStoreSuspendCtx = ctx;
-  gPowerStoreResumeCb = onResume;
-  gPowerStoreResumeCtx = ctx;
+  // Registering publishes both contexts before either callback; unregistering (both null) takes the callbacks
+  // down first, the contexts after -- a reader that saw a callback must not find its context cleared under it.
+  if (onSuspend || onResume) {
+    __atomic_store_n (&gPowerStoreSuspendCtx, ctx, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreResumeCtx, ctx, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreSuspendCb, onSuspend, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreResumeCb, onResume, __ATOMIC_RELEASE);
+  } else {
+    __atomic_store_n (&gPowerStoreSuspendCb, nullptr, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreResumeCb, nullptr, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreSuspendCtx, nullptr, __ATOMIC_RELEASE);
+    __atomic_store_n (&gPowerStoreResumeCtx, nullptr, __ATOMIC_RELEASE);
+  }
   return 1;
 }
 
@@ -4578,9 +4591,10 @@ bool NativeUfs::startRoot (IOService *provider)
   gStoreGeometry = { true, layout->userdataFirst, layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
   // The async store path's ready notice, once (the export registered it before the layout was up): an atomic
-  // consume so a concurrent register_ready_cb never fires it twice.
-  const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_ACQ_REL);
-  if (fire) fire (gStoreReadyCtx);
+  // consume so a concurrent register_ready_cb never fires it twice. The context is published before the
+  // callback (register_ready_cb), so the seq_cst exchange below orders the context's acquire load after it.
+  const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_SEQ_CST);
+  if (fire) fire (__atomic_load_n (&gStoreReadyCtx, __ATOMIC_ACQUIRE));
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   gRootObjects = layout->objects;
   for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];

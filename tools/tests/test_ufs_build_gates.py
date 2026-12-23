@@ -9,7 +9,8 @@ imports and publishes IRQ mode before unmasking the host controller's interrupt 
 the stage-1 coherent SMMU stream keeps its table-before-lock ordering, its check
 translation before the attach, and the last-match boot-arg fallback parser; the
 boot-args tool replaces an overridden token in place; and the Data engine's drain
-barrier, deferred write-back durability and zero-copy batch bridge keep their pinned
+barrier, deferred write-back durability, zero-copy batch bridge, the sync path's
+drain-then-flush ordering and the callback publication order keep their pinned
 contracts.
 
 Run: python3 -m unittest discover -s tools/tests -v
@@ -178,6 +179,31 @@ class UfsBuildGateTest(unittest.TestCase):
         overlay = OVERLAY_HEADER.read_text()
         for contract in ("hasRange", "markRangeDirty", "syncDeferred", "kBound", "flatten"):
             self.assertIn(contract, overlay)
+
+    def test_native_ram_block_drain_ordering_and_callback_publication_contracts(self):
+        # The sync path's engine drain: synchronizeDirect's concurrent branch drains the barrier, flushes the
+        # store outside the gate, and releases the barrier either way (a failed flush must not strand waiters).
+        engine = RAMBLOCK_SOURCE.read_text()
+        start = engine.index("IOReturn NativeRamBlock::synchronizeDirect(IOOptionBits options)")
+        end = engine.index("\n}\n", start)
+        body = engine[start:end]
+        for contract in ("drainEngineBarrier", "flushDirectStore(/*forceSync=*/true)", "directBarrier.leave()"):
+            self.assertIn(contract, body)
+        # The callback publication: the context is published before the callback (a reader that sees the
+        # callback must see its context), and the fire site consumes with seq_cst + an acquire context load.
+        source = DRIVER_SOURCE.read_text()
+        start = source.index('extern "C" int native_ufs_store_register_ready_cb (void (*cb) (void *ctx), void *ctx)')
+        end = source.index("\n}\n", start)
+        body = source[start:end]
+        ctxPos = body.index("__atomic_store_n (&gStoreReadyCtx, ctx, __ATOMIC_RELEASE)")
+        cbPos = body.index("__atomic_store_n (&gStoreReadyCb, cb, __ATOMIC_SEQ_CST)")
+        self.assertLess(ctxPos, cbPos)
+        self.assertIn("__atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_SEQ_CST)", body)
+        self.assertIn("__atomic_load_n (&gStoreReadyCtx, __ATOMIC_ACQUIRE)", body)
+        # The batch take's popcount comparison: the signed __builtin_popcount result is cast before comparing.
+        commands = COMMANDS_HEADER.read_text()
+        self.assertIn("static_cast<unsigned> (__builtin_popcount (available)) < wanted", commands)
+        self.assertNotIn("if (__builtin_popcount (available) < wanted)", commands)
 
 
 if __name__ == "__main__":

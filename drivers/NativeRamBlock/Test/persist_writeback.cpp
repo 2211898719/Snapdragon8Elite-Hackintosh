@@ -10,6 +10,11 @@
 //      pre-submission refusal fallback, and live-subcommand stage quarantine).
 //   f. The S2R onSuspend rollback model: a failed syncDeferred pair-releases the barrier (blocked
 //      requests resume, zero deadlock); a successful one holds the barrier until onResume leaves it.
+//   g. The fallback queue's ordering model: same-page WAW/RAW strict order under a full wakeup and no write
+//      starvation (the older-waiter conflict check mirrored).
+//   h. The sync path's drain-then-flush model: the barrier drain, the four-step flush on the drained store,
+//      and the empty-store forced-sync failure latch.
+//   i. The power path's ordering model: the drain runs before the hold (the old order deadlocks a queued waiter).
 #include "../BlockBarrier.h"
 #include "../ConcurrentDirect.h"
 #include "../PersistOverlay.h"
@@ -666,6 +671,211 @@ static void testS2RSuspendRollbackModel ()
   assert (b.finishedTicket == 2);
 }
 
+// ---- g. the fallback queue's ordering model --------------------------------------------------------
+
+static void testFallbackQueueOrderingModel ()
+{
+  // The driver's predicate, mirrored (hasOlderWaiterConflictLocked walks the waiters queued ahead of self;
+  // the shape is DirectAdmission::Request::conflicts: exclusive against anything, a write against anything
+  // that writes or is exclusive).
+  struct W { uint64_t seq, first, last; bool write, exclusive; uint8_t value; };
+  auto conflicts = [] (const W &a, const W &b) {
+    return a.exclusive || b.exclusive || ((a.write || b.write) && a.first <= b.last && b.first <= a.last);
+  };
+  // The mirrored admission: a waiter serves when no older queued waiter conflicts with it and no active range
+  // conflicts; serving removes it and the pass restarts (the driver re-checks on every wakeup).
+  auto drain = [&] (const std::vector<W> &queueIn, const std::vector<W> &active, std::vector<uint8_t> &medium,
+                    std::vector<W> &served, std::vector<uint8_t> &observed) {
+    std::vector<W> queue = queueIn;
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (size_t i = 0; i < queue.size (); ++i) {
+        bool blocked = false;
+        for (size_t j = 0; j < i; ++j) if (conflicts (queue[j], queue[i])) { blocked = true; break; }
+        for (const W &act : active) if (conflicts (act, queue[i])) { blocked = true; break; }
+        if (blocked) continue;
+        if (queue[i].write) medium[queue[i].first] = queue[i].value;
+        else observed.push_back (medium[queue[i].first]);
+        served.push_back (queue[i]);
+        queue.erase (queue.begin () + i);
+        changed = true;
+        break;                       // the queue changed: restart the pass
+      }
+    }
+  };
+
+  // WAW: an in-flight read (R1) holds page 8; W1 (earlier) and W2 (later) both write it. While R1 is in
+  // flight neither write may start; when R1 completes, the full wakeup must serve W1 before W2 -- the later
+  // write's value must not be overwritten by the earlier write's stale value afterwards.
+  {
+    constexpr uint64_t kPages = 16;
+    std::vector<uint8_t> medium (kPages, 0);
+    const W r1 { 1, 8, 8, false, false, 0 };
+    const W w1 { 2, 8, 8, true, false, 0xA1 };
+    const W w2 { 3, 8, 8, true, false, 0xB2 };
+    std::vector<W> queue { w1, w2 }, active { r1 }, served;
+    std::vector<uint8_t> observed;
+    drain (queue, active, medium, served, observed);
+    assert (served.empty ());                       // the in-flight read blocks both writes
+    active.clear ();                                // R1 completed; the wakeup re-checks
+    drain (queue, active, medium, served, observed);
+    assert (served.size () == 2);
+    assert (served[0].seq == 2 && served[1].seq == 3);   // W1 before W2: strict queue order
+    assert (medium[8] == 0xB2);                            // the last write's value stands
+  }
+
+  // RAW + no write starvation: a later read (R2) queues behind a waiting writer (W1, page 8). The read must
+  // not overtake the writer (a stale read, and a writer starved forever): W1 serves first, R2 then reads the
+  // fresh value.
+  {
+    constexpr uint64_t kPages = 16;
+    std::vector<uint8_t> medium (kPages, 0);
+    const W w1 { 4, 8, 8, true, false, 0xC3 };
+    const W r2 { 5, 8, 8, false, false, 0 };
+    std::vector<W> queue { w1, r2 }, active, served;
+    std::vector<uint8_t> observed;
+    drain (queue, active, medium, served, observed);
+    assert (served.size () == 2);
+    assert (served[0].seq == 4 && served[1].seq == 5);        // the writer served before the later read
+    assert (observed.size () == 1 && observed[0] == 0xC3);    // the read saw the fresh value, not stale
+  }
+}
+
+// ---- h. the sync path's drain-then-flush model ------------------------------------------------------
+
+static void testSyncDrainFlushAndFailureLatchModel ()
+{
+  constexpr uint64_t kPages = 64;
+  std::vector<uint8_t> bits (static_cast<size_t> (persist::bitmapBlocks (kPages) * persist::kBlock), 0);
+  std::vector<uint8_t> dirty (static_cast<size_t> (persist::dirtyBitmapBytes (kPages)), 0);
+  persist::Overlay ov;
+  ov.pages = kPages;
+  ov.bitmap = bits.data ();
+  ov.setDirtyBitmap (dirty.data ());
+  ov.readOnly = false;
+  ov.active = true;
+
+  FlushLog log;
+  FlushOps ops { log };
+  BlockBarrier b;
+
+  // The drain blocks while a request is in flight, then owns exclusive quiescence (the sync's first step).
+  const uint64_t req1 = b.assignSeq ();
+  assert (b.canStart (req1));
+  b.startRequest ();
+  const uint64_t t1 = b.takeTicket ();
+  assert (!b.tryEnter (t1, false, 0));          // in flight > 0
+  b.finishRequest ();
+  assert (b.tryEnter (t1, false, 0));           // the barrier owns the drained store
+  assert (b.active);
+
+  // The flush on the drained store: the four-step order (cache sync, the dirty bitmap block's FUA write, the
+  // marks cleared) -- the same order flushDirectStore's syncDeferred runs.
+  assert (ov.markRangeDirty (4, 4));
+  log.clear ();
+  assert (ov.syncDeferred (ops));
+  assert (!ov.hasDirtyBitmap ());
+  assert (log.entries.size () == 2);
+  assert (!log.entries[0].isWrite && log.entries[0].ok);                             // SYNC
+  assert (log.entries[1].isWrite && log.entries[1].block == 1 && log.entries[1].ok); // bitmap block 0
+  b.leave ();                                  // the sync's paired release
+  assert (!b.active);
+
+  // The empty-store forced-sync decision table (flushDirectStore's empty branch, mirrored): a non-forced
+  // empty flush is a no-op success; a forced one confirms the cache and counts; a failed forced sync runs
+  // the full failure latch (write state, degraded state, error count, veto).
+  unsigned flushes = 0, syncs = 0, errors = 0;
+  bool writeFailed = false, directFailed = false, vetoed = false;
+  uint32_t state = 3;
+  auto forcedFlush = [&] (bool forceSync, bool syncOk) {
+    assert (!ov.hasDirtyBitmap () && !writeFailed);   // the store is empty and not latched yet
+    if (!forceSync) return true;
+    if (syncOk) {
+      ++flushes;
+      ++syncs;
+      return true;
+    }
+    writeFailed = true;
+    directFailed = true;
+    state = 5;
+    ++errors;
+    vetoed = true;
+    return false;
+  };
+  assert (forcedFlush (false, true));                 // non-forced: no sync issued
+  assert (flushes == 0 && syncs == 0);
+  assert (forcedFlush (true, true));                  // forced + ok: counted
+  assert (flushes == 1 && syncs == 1 && !writeFailed);
+  assert (!forcedFlush (true, false));                // forced + failed: the full latch ran
+  assert (writeFailed && directFailed && state == 5 && errors == 1 && vetoed);
+}
+
+// ---- i. the power path's ordering model --------------------------------------------------------------
+
+static void testPowerOrderingModel ()
+{
+  // The old order (the deadlock): the hold is set before the drain. A waiter W queued before the hold is
+  // blocked by the hold at the driver level, while the drain waits for W to start and finish -- neither moves.
+  {
+    BlockBarrier b;
+    const uint64_t wSeq = b.assignSeq ();       // W queued (a fallback request waiting for a stage/range)
+    bool powerBarrierHeld = false;
+    bool admissionHeld = true;                  // the hold set first (the old experimentPower order)
+    const uint64_t t = b.takeTicket ();
+    // The drain records the fence and waits for the queue: W is still queued (the hold blocks its start).
+    assert (!b.tryEnter (t, true, wSeq));
+    assert (b.waiting);
+    // The driver's start check (!powerBarrierHeld && !admission.held && canStart): the hold fails it -- the
+    // barrier would let W through, but W never starts, so the drain never completes.
+    const bool mayStart = !powerBarrierHeld && !admissionHeld && b.canStart (wSeq);
+    assert (!mayStart);
+  }
+
+  // The new order (the fix): the drain (and the flush) run before the hold. W starts and finishes first (the
+  // barrier lets waiters at or before its fence through, and nothing holds them), the drain then owns
+  // exclusive quiescence, the flush runs, and only then is the hold set -- the parent's own suspend hook
+  // finds the barrier held and returns idempotently.
+  {
+    constexpr uint64_t kPages = 64;
+    std::vector<uint8_t> bits (static_cast<size_t> (persist::bitmapBlocks (kPages) * persist::kBlock), 0);
+    std::vector<uint8_t> dirty (static_cast<size_t> (persist::dirtyBitmapBytes (kPages)), 0);
+    persist::Overlay ov;
+    ov.pages = kPages;
+    ov.bitmap = bits.data ();
+    ov.setDirtyBitmap (dirty.data ());
+    ov.readOnly = false;
+    ov.active = true;
+    FlushLog log;
+    FlushOps ops { log };
+    BlockBarrier b;
+    const uint64_t wSeq = b.assignSeq ();
+    // W starts and finishes (the hold is not yet set): the barrier's fence lets it through.
+    assert (b.canStart (wSeq));
+    b.startRequest ();
+    b.finishRequest ();
+    // W leaves the queue (the driver unlinks it after serving); the drain now succeeds.
+    const uint64_t t = b.takeTicket ();
+    assert (b.tryEnter (t, false, 0));
+    assert (b.active);
+    // The flush runs on the drained store (the four-step order), then the hold is set: the barrier stays
+    // active across the sleep.
+    assert (ov.markRangeDirty (4, 4));
+    log.clear ();
+    assert (ov.syncDeferred (ops));
+    assert (!ov.hasDirtyBitmap ());
+    bool powerBarrierHeld = true;
+    assert (powerBarrierHeld && b.active);
+    // Resume: leave() releases the barrier; the hold clears (the driver's onUfsPowerResume).
+    b.leave ();
+    assert (!b.active);
+    powerBarrierHeld = false;
+    // A request after the fence now starts.
+    const uint64_t after = b.assignSeq ();
+    assert (b.canStart (after));
+  }
+}
+
 } // namespace
 
 int main ()
@@ -676,6 +886,9 @@ int main ()
   testExtraStageStarvationGuard ();
   testConcurrentWritePolicyAndQuarantine ();
   testS2RSuspendRollbackModel ();
+  testFallbackQueueOrderingModel ();
+  testSyncDrainFlushAndFailureLatchModel ();
+  testPowerOrderingModel ();
   std::printf ("persist-writeback: all tests passed\n");
   return 0;
 }

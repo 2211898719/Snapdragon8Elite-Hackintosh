@@ -62,10 +62,15 @@ committed**. Special cases:
   thread's poison exemption, and the power-mode attribute replayed last with its stale
   completion bit pre-cleared), then `3bfeb6eb…` (the zero-copy physical-page batch async
   bridge: the per-slot PRDT table pool, the batch slot admission, and the physical-page
-  submit export the Data engine's fast path rides), now `e5f0dec9…` (the batch PRDT
+  submit export the Data engine's fast path rides), then `e5f0dec9…` (the batch PRDT
   indexing fix: the per-slot table was reached through `(*gSlotPrds)[slot]`, which
   dereferences to row 0, corrected to `gSlotPrds[slot]` so the batch submit fills and its
-  requeue re-prepares the right slot's PRDTs). Restoring the
+  requeue re-prepares the right slot's PRDTs), now `21ba5804…` (the callback publication
+  ordering fix: register_ready_cb and register_power_cb publish the context before the
+  callback with release stores, the ready fire site consumes the callback with seq_cst and
+  loads the context with acquire, and the power-hook readers load the callback before the
+  context -- a concurrent registration can no longer be observed with a callback but
+  without its context). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).

@@ -670,7 +670,7 @@ static bool hostSlotTryTakeBatch (unsigned wanted, unsigned *outSlots)
   if (!wanted) return false;
   IOLockLock (gSlotLock);
   const unsigned available = gHostHeld || gSlotWaitHead ? 0 : gSlotFree;
-  if (__builtin_popcount (available) < wanted) {
+  if (static_cast<unsigned> (__builtin_popcount (available)) < wanted) {
     IOLockUnlock (gSlotLock);
     return false;
   }

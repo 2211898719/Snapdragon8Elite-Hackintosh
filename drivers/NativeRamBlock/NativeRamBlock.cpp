@@ -255,7 +255,7 @@ class NativeRamBlock : public IOBlockStorageDevice {
     DirectAsyncBatch batch;
   };
   struct DirectRangeSlot { uint64_t first = 0, last = 0; bool write = false, exclusive = false, occupied = false; };
-  struct DirectWaiter { uint64_t reqSeq = 0; DirectWaiter *next = nullptr; };   // a fallback queue node (the request itself stays on its thread's stack)
+  struct DirectWaiter { uint64_t reqSeq = 0; uint64_t first = 0, last = 0; bool write = false, exclusive = false; DirectWaiter *next = nullptr; };   // a fallback queue node (the request itself stays on its thread's stack)
   BlockBarrier directBarrier;
   IOLock *bitmapLock = nullptr, *asyncWaitLock = nullptr;
   uint8_t *overlayDirtyBits = nullptr;
@@ -320,6 +320,7 @@ class NativeRamBlock : public IOBlockStorageDevice {
   static bool onUfsPowerSuspend(void *);
   static void onUfsPowerResume(void *);
   bool hasRangeConflictLocked(bool, bool, uint64_t, uint64_t) const;
+  bool hasOlderWaiterConflictLocked(const DirectWaiter *) const;
   void directWriteAccounting(uint64_t actual, bool cached) {
     __atomic_fetch_add(&native_data_persist_writes, (actual + 4095) / 4096, __ATOMIC_RELAXED);
     if (!cached) __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
@@ -660,7 +661,9 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
     auto *ready = readyLock ? static_cast<ReadyWait *>(IOMallocZero(sizeof(ReadyWait))) : nullptr;
     if (ready) {
       ready->lock = readyLock;
-      native_ufs_store_register_ready_cb(ReadyFire::fire, ready);   // fires at once when the store is already ready
+      // No provider linked: the callback never registers; the poll below still proves readiness.
+      if (&native_ufs_store_register_ready_cb)
+        native_ufs_store_register_ready_cb(ReadyFire::fire, ready);   // fires at once when the store is already ready
       unsigned waited = 0;
       IOLockLock(readyLock);
       while (!ready->done && waited < 600 && !native_ufs_store_ready()) {
@@ -841,7 +844,8 @@ void NativeRamBlock::configureDirect()
       if (kernel_thread_start(deferredWorkThread, this, &deferred) == KERN_SUCCESS) {
         thread_deallocate(deferred);
         directConcurrentReady = true;
-        native_ufs_store_register_power_cb(onUfsPowerSuspend, onUfsPowerResume, this);
+        if (&native_ufs_store_register_power_cb)
+          native_ufs_store_register_power_cb(onUfsPowerSuspend, onUfsPowerResume, this);
         IOLog("NativeRamBlock: Data concurrent engine armed: %u async slots, %u staging stages, %u range slots, S2R power hooks registered\n",
               kDirectAsyncReqs, directStageCount, kMaxActiveRanges);
       } else {
@@ -1004,7 +1008,7 @@ int NativeRamBlock::directModeSysctl(struct sysctl_oid *oid, void *arg, int, str
       if (ok && engine && !disk.flushDirectStore()) ok = false;
       if (ok && disk.writeBack && disk.writeState.dirty() && !disk.flushWriteBack()) ok = false;
       if (ok) {
-        disk.admission.parallel = value != 0;
+        __atomic_store_n(&disk.admission.parallel, value != 0, __ATOMIC_RELEASE);
         disk.admission.peak = 0;
         disk.admission.waits = 0;
         __atomic_store_n(&disk.bitmapPublications, 0, __ATOMIC_RELAXED);
@@ -1126,10 +1130,13 @@ IOReturn NativeRamBlock::doSynchronizeCache()
 
 bool NativeRamBlock::flushWriteBack()
 {
+  if (writeState.failed()) return false;
+  // The engine's store flush carries the deferred dirty bitmap through the same four-step order (cache sync,
+  // dirty bitmap blocks, cached mark cleared); the path below only syncs the cache.
+  if (directConcurrentReady) return flushDirectStore(/*forceSync=*/true);
   struct Store {
     bool sync() { return native_ufs_store_sync(); }
   } store;
-  if (writeState.failed()) return false;
   __atomic_fetch_add(&flushes, 1, __ATOMIC_RELAXED);
   if (writeState.flush(store)) {
     __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
@@ -1152,6 +1159,30 @@ IOReturn NativeRamBlock::synchronizeDirect(IOOptionBits options)
     const IOReturn status = !online ? kIOReturnNotReady : directFailed ? kIOReturnIOError : kIOReturnSuccess;
     env.unlock();
     return status;
+  }
+  if (directConcurrentReady) {
+    // The engine's quiescence: the barrier's ticket drains the in-flight requests (a queued fallback that
+    // predates the barrier is waited for too; a suspend hold blocks the drain until the resume leaves it),
+    // then the store's flush -- cache sync plus the deferred dirty bitmap -- runs outside the gate. The
+    // barrier is released either way: a failed flush must not strand the waiters on a closed barrier.
+    if (!online) { env.unlock(); return kIOReturnNotReady; }
+    if (options & kIOStorageSynchronizeOptionBarrier) __atomic_fetch_add(&barriers, 1, __ATOMIC_RELAXED);
+    const bool drained = drainEngineBarrier();
+    if (!drained) { env.unlock(); return kIOReturnNotReady; }
+    const bool alreadyHeld = powerBarrierHeld || admission.held;
+    bool ok;
+    if (!alreadyHeld) {
+      env.unlock();
+      ok = !writeState.failed() && flushDirectStore(/*forceSync=*/true);
+      env.lock();
+    } else {
+      ok = !writeState.failed();   // a suspend hold owns the flush: the barrier stays closed across the sleep
+    }
+    directBarrier.leave();
+    IOLockWakeup(gate, &directBarrier, false);
+    IOLockWakeup(gate, &activeRanges, false);
+    env.unlock();
+    return ok ? kIOReturnSuccess : kIOReturnIOError;
   }
   if (!admission.beginFence(env)) { env.unlock(); return kIOReturnNotReady; }
   if (options & kIOStorageSynchronizeOptionBarrier) __atomic_fetch_add(&barriers, 1, __ATOMIC_RELAXED);
@@ -1306,6 +1337,19 @@ bool NativeRamBlock::hasRangeConflictLocked(bool write, bool exclusive, uint64_t
   return false;
 }
 
+// Called with the gate held: a conflict against the waiters queued ahead of self -- the same predicate as the
+// occupied ranges (exclusive against anything, a write against anything that writes or is exclusive), so a
+// full wakeup never lets a later same-page write overtake an earlier one (WAW) or a later read overtake a
+// waiting write (RAW, and a starving writer).
+bool NativeRamBlock::hasOlderWaiterConflictLocked(const DirectWaiter *self) const
+{
+  for (const DirectWaiter *older = directWaitHead; older && older != self; older = older->next) {
+    if (self->exclusive || older->exclusive ||
+        ((self->write || older->write) && self->first <= older->last && older->first <= self->last)) return true;
+  }
+  return false;
+}
+
 // Marks the pages present in the in-memory bitmap and records the affected bitmap blocks as dirty (the deferred
 // write-back: no medium bitmap write here -- syncDeferred persists them at flush/suspend/shutdown).
 bool NativeRamBlock::directMarkPresent(uint64_t firstPage, uint64_t count)
@@ -1325,7 +1369,20 @@ bool NativeRamBlock::flushDirectStore(bool forceSync)
 {
   if (!bitmapLock) {
     if (writeState.failed()) return false;
-    if (!writeState.dirty() && !overlay.hasDirtyBitmap()) return forceSync ? native_ufs_store_sync() != 0 : true;
+    if (!writeState.dirty() && !overlay.hasDirtyBitmap()) {
+      if (!forceSync) return true;
+      if (native_ufs_store_sync() != 0) {
+        __atomic_fetch_add(&flushes, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
+        return true;
+      }
+      writeState.fail();
+      directFailed = true;
+      __atomic_store_n(&native_data_persist_state, 5, __ATOMIC_RELAXED);
+      __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
+      if (&native_ufs_power_veto) native_ufs_power_veto("NativeRamBlock: Data store sync failed");
+      return false;
+    }
     struct Sops {
       bool sync() { return native_ufs_store_sync() != 0; }
       bool write(uint64_t b, uint32_t n, const void *s) { return native_ufs_store_write(b, n, s) != 0; }
@@ -1336,7 +1393,18 @@ bool NativeRamBlock::flushDirectStore(bool forceSync)
   if (writeState.failed()) { IOLockUnlock(bitmapLock); return false; }
   if (!writeState.dirty() && !overlay.hasDirtyBitmap()) {
     IOLockUnlock(bitmapLock);
-    return forceSync ? native_ufs_store_sync() != 0 : true;
+    if (!forceSync) return true;
+    if (native_ufs_store_sync() != 0) {
+      __atomic_fetch_add(&flushes, 1, __ATOMIC_RELAXED);
+      __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
+      return true;
+    }
+    writeState.fail();
+    directFailed = true;
+    __atomic_store_n(&native_data_persist_state, 5, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
+    if (&native_ufs_power_veto) native_ufs_power_veto("NativeRamBlock: Data store sync failed");
+    return false;
   }
   struct Sops {
     bool sync() { return native_ufs_store_sync() != 0; }
@@ -1352,7 +1420,7 @@ bool NativeRamBlock::flushDirectStore(bool forceSync)
     writeState.fail();
     __atomic_store_n(&native_data_persist_state, 5, __ATOMIC_RELAXED);
     __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
-    native_ufs_power_veto("NativeRamBlock: the Data store's flush failed");
+    if (&native_ufs_power_veto) native_ufs_power_veto("NativeRamBlock: the Data store's flush failed");
   }
   IOLockUnlock(bitmapLock);
   return ok;
@@ -1385,10 +1453,11 @@ void NativeRamBlock::onDirectAsyncSubDone(void *ctx, int ok, bool live)
 
 // The batch's finish: the bookkeeping (range slot, async slot, barrier, active count) is freed under the gate, the
 // completion and the references run outside it. A live subcommand (the device may still own the pages) latches the
-// failure and keeps the buffer wired and prepared -- never completed or released back to the pool, and no
-// completion: the request is dropped, not returned (the store's fault circuit breaker has lowered live where it
-// could). A failed write latches the write state and stops further writes; a completed write marks its pages
-// present (the in-memory bitmap and the deferred dirty bitmap) before the range slot goes away.
+// failure and keeps the buffer wired and prepared -- never completed or released back to the pool -- while still
+// reporting an I/O error once, so the caller never waits on a completion that never comes (the store's fault
+// circuit breaker has lowered live where it could). A failed write latches the write state and stops further
+// writes; a completed write marks its pages present (the in-memory bitmap and the deferred dirty bitmap) before
+// the range slot goes away.
 void NativeRamBlock::finishDirectAsync(DirectAsyncReq *req)
 {
   const bool failed = req->batch.isFailed();
@@ -1397,6 +1466,10 @@ void NativeRamBlock::finishDirectAsync(DirectAsyncReq *req)
   const uint64_t bytes = totalPages * 4096;
   const IODirection dir = req->write ? kIODirectionOut : kIODirectionIn;
   if (live) {
+    // The device may still own the pages: the veto goes in first, the buffer stays wired and prepared (never
+    // completed or released back to the pool), and the request still reports EIO -- a dropped completion would
+    // strand the caller in biowait() forever.
+    if (&native_ufs_power_veto) native_ufs_power_veto("NativeRamBlock: live async DMA quarantined");
     writeState.fail();
     directFailed = true;
     __atomic_store_n(&native_data_persist_state, 5, __ATOMIC_RELAXED);
@@ -1412,6 +1485,9 @@ void NativeRamBlock::finishDirectAsync(DirectAsyncReq *req)
     IOLockWakeup(gate, &directBarrier, false);
     IOLockWakeup(gate, &activeRanges, false);
     env.unlock();
+    if (req->write) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(&native_ram_block_reads, 1, __ATOMIC_RELAXED);
+    req->completion.action(req->completion.target, req->completion.parameter, kIOReturnIOError, 0);
     release();
     return;
   }
@@ -1451,9 +1527,16 @@ void NativeRamBlock::deferredWorkThread(void *context, wait_result_t)
   env.lock();
   for (;;) {
     DirectAsyncReq *req = nullptr;
-    if (disk.deferredCount) req = disk.deferredItems[--disk.deferredCount];
-    else if (!disk.online) { env.unlock(); break; }
-    else { env.wait(); continue; }
+    if (disk.deferredCount) {
+      req = disk.deferredItems[--disk.deferredCount];
+      IOLockWakeup(disk.gate, &disk.directBarrier, false);   // stop()'s drain wait re-checks (the count moved)
+    } else if (!disk.online) {
+      IOLockWakeup(disk.gate, &disk.directBarrier, false);   // stop()'s drain wait sees the thread gone
+      break;                                                 // the single env.unlock() below owns the gate
+    } else {
+      env.wait();
+      continue;
+    }
     env.unlock();
     disk.finishDirectAsync(req);
     env.lock();
@@ -1474,6 +1557,7 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   if ((offset | bytes) & 4095) return kDirectTryFallback;
   if (totalPages > kDirectMaxBatchCmds * 256) return kDirectTryFallback;
   if (!overlay.active) return kDirectTryFallback;
+  if (lastPage >= overlay.pages) return kDirectTryFallback;   // past the store window: the staging path (the serial route reports it)
   if (write && (overlay.readOnly || writeState.failed())) return kDirectTryFallback;
   if (!write && !overlay.hasRange(firstPage, totalPages)) return kDirectTryFallback;   // a seed hole: the staging path
   retain();
@@ -1488,8 +1572,11 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   DirectEnv env{*this};
   env.lock();
   const uint64_t freeRanges = ~activeRangeMask & ((1ULL << kMaxActiveRanges) - 1);
+  // admission.parallel is re-checked under the gate: the mode switch's tail window must not let a fast-path
+  // submit collide with the serial path (the caller then runs the staging fallback, which hands off to serial).
   const bool open = online && !powerBarrierHeld && !admission.held && !directBarrier.active && !directBarrier.waiting &&
-      !directFallbackQueued && directAsyncFree && freeRanges && !hasRangeConflictLocked(write, exclusive, firstPage, lastPage);
+      !directFallbackQueued && admission.parallel && directAsyncFree && freeRanges &&
+      !hasRangeConflictLocked(write, exclusive, firstPage, lastPage);
   if (!open) {
     env.unlock();
     buffer->complete(dir);
@@ -1526,9 +1613,11 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   const bool allPresent = write ? overlay.hasRange(firstPage, totalPages) : true;
   const bool fua = write && (force || !writeBack || !allPresent);
   if (write && !fua) writeState.markCached();
-  const int rc = native_ufs_store_submit_pages_batch_async(write ? 1 : 0, fua ? 1 : 0,
-      persist::pageBlock(overlay.pages, firstPage), static_cast<uint32_t>(totalPages), buffer, 0,
-      onDirectAsyncSubDone, &req);
+  int rc = -1;   // no provider linked: refused before the doorbell (the caller runs the staging fallback)
+  if (&native_ufs_store_submit_pages_batch_async)
+    rc = native_ufs_store_submit_pages_batch_async(write ? 1 : 0, fua ? 1 : 0,
+        persist::pageBlock(overlay.pages, firstPage), static_cast<uint32_t>(totalPages), buffer, 0,
+        onDirectAsyncSubDone, &req);
   if (rc <= 0) {
     // Nothing usable went down: undo the reservation, latch the transport error (rc == 0), and hand back.
     env.lock();
@@ -1551,6 +1640,17 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
       return kDirectTryError;
     }
     return kDirectTryFallback;
+  }
+  // The engine's write telemetry (the serial path's counters, per request): a forced write counts as forced,
+  // a durable (FUA) submit also counts as a sync, a cached submit counts as cached.
+  if (write) {
+    if (exclusive) __atomic_fetch_add(&forcedWrites, 1, __ATOMIC_RELAXED);
+    if (fua) {
+      __atomic_fetch_add(&fuaWrites, 1, __ATOMIC_RELAXED);
+      __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
+    } else {
+      __atomic_fetch_add(&cachedWrites, 1, __ATOMIC_RELAXED);
+    }
   }
   // Submitted (rc commands; each runs its callback exactly once). A multi-command batch whose every subcommand
   // already completed before the submitter finished its bookkeeping is finished on the deferred thread, never on
@@ -1577,6 +1677,10 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
 {
   const uint64_t firstPage = offset / 4096, lastPage = (offset + bytes - 1) / 4096;
   const bool exclusive = writeBack && write && force;
+  // The engine's write policy for this request (the same rule directDiskIOConcurrent applies per chunk):
+  // force, write-back off, or any page not yet present -> FUA; a whole run of present pages goes cached.
+  const bool allPresent = write ? overlay.hasRange(firstPage, lastPage - firstPage + 1) : true;
+  const bool fua = write && (force || !writeBack || !allPresent);
   retain();
   buffer->retain();
   DirectEnv env{*this};
@@ -1589,17 +1693,23 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
   }
   DirectWaiter waiter;
   waiter.reqSeq = directBarrier.assignSeq();
+  waiter.first = firstPage;
+  waiter.last = lastPage;
+  waiter.write = write;
+  waiter.exclusive = exclusive;
   waiter.next = nullptr;
   if (directWaitTail) directWaitTail->next = &waiter; else directWaitHead = &waiter;
   directWaitTail = &waiter;
   ++directFallbackQueued;
   unsigned stageIdx = ~0U, rangeIdx = ~0U;
+  bool serialHandoff = false;
   for (;;) {
     const uint64_t freeStages = directStageFree & ~static_cast<uint64_t>(directStageQuarantined);
     const uint64_t freeRanges = ~activeRangeMask & ((1ULL << kMaxActiveRanges) - 1);
     if (!online) break;
+    if (!admission.parallel) { serialHandoff = true; break; }   // the mode switched back to serial while queued
     if (!powerBarrierHeld && !admission.held && directBarrier.canStart(waiter.reqSeq) && freeStages && freeRanges &&
-        !hasRangeConflictLocked(write, exclusive, firstPage, lastPage)) {
+        !hasRangeConflictLocked(write, exclusive, firstPage, lastPage) && !hasOlderWaiterConflictLocked(&waiter)) {
       stageIdx = static_cast<unsigned>(__builtin_ctzll(freeStages));
       directStageFree &= ~static_cast<uint32_t>(1ULL << stageIdx);
       rangeIdx = static_cast<unsigned>(__builtin_ctzll(freeRanges));
@@ -1627,6 +1737,14 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
   --directFallbackQueued;
   IOLockWakeup(gate, &directBarrier, false);
   const bool started = stageIdx != ~0U;
+  if (serialHandoff) {
+    // The mode switched back to serial while this request was queued: the serial path takes it with the gate
+    // held (zero window between the re-check and the handoff), the engine's own references given back first.
+    IOLockWakeup(gate, &activeRanges, false);
+    buffer->release();
+    release();
+    return serveExperiment(buffer, offset, bytes, force, completion);
+  }
   env.unlock();
   if (!started) {
     buffer->release();
@@ -1637,7 +1755,7 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
     NativeRamBlock &disk;
     IOMemoryDescriptor *buffer;
     bool write, writeBack, force;
-    uint64_t stagePages(unsigned idx) const { return disk.directStages[idx].pages; }
+    uint32_t stagePages(unsigned idx) const { return disk.directStages[idx].pages; }
     uint8_t *stageBuf(unsigned idx) { return disk.directStages[idx].buf; }
     bool canAsyncBatch() const { return true; }
     int tryTakeExtraStage() {
@@ -1668,8 +1786,9 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
     uint64_t readBuf(uint64_t at, void *p, uint64_t n) { return buffer->readBytes(at, p, n); }
     uint64_t writeBuf(uint64_t at, const void *p, uint64_t n) { return buffer->writeBytes(at, p, n); }
     int submitAsync(bool out, bool fua, uint64_t blk, uint32_t pages, void *buf, void (*cb)(void *, int, bool), void *ctx) {
-      return out ? native_ufs_store_write_async(blk, pages, buf, fua, cb, ctx)
-                 : native_ufs_store_read_async(blk, pages, buf, cb, ctx);
+      // No provider linked: refused before the doorbell (the chunked path runs the write or read synchronously).
+      if (out) return &native_ufs_store_write_async ? native_ufs_store_write_async(blk, pages, buf, fua, cb, ctx) : -1;
+      return &native_ufs_store_read_async ? native_ufs_store_read_async(blk, pages, buf, cb, ctx) : -1;
     }
     bool writeSync(uint64_t blk, uint32_t pages, void *buf, bool fua, bool *live) {
       const bool ok = (fua ? native_ufs_store_write_tracked(blk, pages, buf, live)
@@ -1705,6 +1824,14 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
     __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
     if (write) { writeState.fail(); directFailed = true; }
   }
+  // The engine's write telemetry (the serial path's counters, per request): a forced write counts as forced,
+  // a durable (FUA) request also counts as a sync, a cached one counts as cached.
+  if (write) {
+    if (exclusive) __atomic_fetch_add(&forcedWrites, 1, __ATOMIC_RELAXED);
+    if (fua) __atomic_fetch_add(&fuaWrites, 1, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(&cachedWrites, 1, __ATOMIC_RELAXED);
+  }
+  if (write && actual && fua) __atomic_fetch_add(&native_data_persist_syncs, 1, __ATOMIC_RELAXED);
   if (write && actual) __atomic_fetch_add(&native_data_persist_writes, (actual + 4095) / 4096, __ATOMIC_RELAXED);
   if (write) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
   else __atomic_fetch_add(&native_ram_block_reads, 1, __ATOMIC_RELAXED);
@@ -1723,16 +1850,16 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
 bool NativeRamBlock::onUfsPowerSuspend(void *ctx)
 {
   auto &disk = *static_cast<NativeRamBlock *>(ctx);
-  if (disk.powerBarrierHeld) return true;   // idempotent: a second suspend without a resume changes nothing
   DirectEnv env{disk};
   env.lock();
+  if (disk.powerBarrierHeld) { env.unlock(); return true; }   // idempotent: a second suspend without a resume changes nothing
   const bool drained = disk.drainEngineBarrier();
   const bool latched = drained && !disk.writeState.failed() && !disk.directStageQuarantined && !disk.admission.quarantined;
   env.unlock();
   if (!drained) return false;   // the disk went offline mid-drain
-  const bool flushed = latched && disk.flushDirectStore();
+  const bool flushed = latched && disk.flushDirectStore(/*forceSync=*/true);
   if (!flushed) {
-    native_ufs_power_veto("NativeRamBlock: the Data store's sleep flush failed");
+    if (&native_ufs_power_veto) native_ufs_power_veto("NativeRamBlock: the Data store's sleep flush failed");
     env.lock();
     disk.powerBarrierHeld = false;
     disk.directBarrier.leave();
@@ -1774,7 +1901,7 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
   const bool force = attributes && (attributes->options & kIOStorageOptionForceUnitAccess);
   // The concurrent engine's entry routing (the gate-protected state is re-checked inside tryDirectAsync and
   // serveDirectFallback, so a stale read here costs at most one request's routing).
-  if (commitGate && directConcurrentReady && admission.parallel) {
+  if (commitGate && directConcurrentReady && __atomic_load_n(&admission.parallel, __ATOMIC_ACQUIRE)) {
     const int rc = tryDirectAsync(buffer, block * 512, bytes, write, force, completion);
     if (rc == kDirectTryFallback) return serveDirectFallback(buffer, block * 512, bytes, write, force, completion);
     return rc == kDirectTryError ? kIOReturnIOError : kIOReturnSuccess;
@@ -1926,7 +2053,8 @@ IOReturn NativeRamBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 blo
 void NativeRamBlock::stop(IOService *provider)
 {
   // Unhook the engine's power callbacks before the store goes down (a late suspend would find a half-torn disk).
-  if (directConcurrentReady) native_ufs_store_register_power_cb(nullptr, nullptr, nullptr);
+  if (directConcurrentReady && &native_ufs_store_register_power_cb)
+    native_ufs_store_register_power_cb(nullptr, nullptr, nullptr);
   if (gate) {
     DirectEnv env{*this};
     env.lock();
@@ -1935,6 +2063,20 @@ void NativeRamBlock::stop(IOService *provider)
       admission.stop(env);
       asyncEnding = true;
       env.wake();
+      if (directConcurrentReady) {
+        // The engine's shutdown: wake its waiters (they see !online and leave), wait for every in-flight
+        // request, queued fallback and deferred finish to drain, then give the store the same flush the sync
+        // and the suspend run -- outside the gate, like both of them.
+        IOLockWakeup(gate, &directBarrier, false);
+        IOLockWakeup(gate, &activeRanges, false);
+        while (directActive || directFallbackQueued || deferredCount)
+          IOLockSleep(gate, &directBarrier, THREAD_UNINT);
+        if (!powerBarrierHeld && !admission.held && (writeState.dirty() || overlay.hasDirtyBitmap())) {
+          env.unlock();
+          flushDirectStore(/*forceSync=*/true);
+          env.lock();
+        }
+      }
       if (writeBack && writeState.dirty() && !admission.held && !flushWriteBack())
         IOLog("NativeRamBlock: stopped with an unconfirmed Data write-back epoch\n");
     } else if (!storeAttached) {
@@ -2086,7 +2228,7 @@ IOReturn NativeRamBlock::setPowerState(unsigned long state, IOService *)
   if (commitGate) return experimentPower(state);
   struct Store {
     bool sync() { return native_ufs_store_sync(); }
-    void veto(const char *who) { native_ufs_power_veto(who); }
+    void veto(const char *who) { if (&native_ufs_power_veto) native_ufs_power_veto(who); }
   } store;
   IOLockLock(gate);   // waits for the request in progress: none is half done below
   if (state != pianopower::kOff) powerSeenOn = true;
@@ -2114,6 +2256,12 @@ IOReturn NativeRamBlock::setPowerState(unsigned long state, IOService *)
 
 IOReturn NativeRamBlock::experimentPower(unsigned long state)
 {
+  // The engine's suspend order: drain the engine and flush the store on the barrier before the admission fence
+  // closes -- a queued fallback waiter would otherwise be stranded behind the closed fence while the barrier
+  // waits for it to start (the parent's own suspend hook then finds the barrier held and returns idempotently).
+  // A failed flush vetoed the sleep and released the barrier: nothing is held, the ack stands.
+  if (state == pianopower::kOff && powerSeenOn && directConcurrentReady && !onUfsPowerSuspend(this))
+    return kIOPMAckImplied;
   DirectEnv env{*this};
   env.lock();
   if (!admission.beginFence(env)) { env.unlock(); return kIOPMAckImplied; }
@@ -2121,6 +2269,8 @@ IOReturn NativeRamBlock::experimentPower(unsigned long state)
   if (state != pianopower::kOff) {
     powerSeenOn = true;
     admission.held = false;
+    IOLockWakeup(gate, &directBarrier, false);   // the engine's waiters re-check (the barrier itself opens in onUfsPowerResume below)
+    IOLockWakeup(gate, &activeRanges, false);
     if (power.on())
       IOLog("NativeRamBlock: resume %u: Data I/O released (%llu admission waits)\n", power.holds, admission.waits);
   } else if (powerSeenOn && !admission.held) {
@@ -2130,7 +2280,7 @@ IOReturn NativeRamBlock::experimentPower(unsigned long state)
         if (disk.writeState.failed() || disk.admission.quarantined) return false;
         return disk.writeBack ? disk.flushWriteBack() : native_ufs_store_sync();
       }
-      void veto(const char *who) { native_ufs_power_veto(who); }
+      void veto(const char *who) { if (&native_ufs_power_veto) native_ufs_power_veto(who); }
     } store{*this};
     // The fence stays closed across the command, while callers can sleep on the gate.
     env.unlock();
@@ -2149,6 +2299,7 @@ IOReturn NativeRamBlock::experimentPower(unsigned long state)
 
   admission.endFence(env);
   env.unlock();
+  if (state != pianopower::kOff && directConcurrentReady) onUfsPowerResume(this);   // idempotent: releases the barrier the suspend held
   return kIOPMAckImplied;
 }
 
