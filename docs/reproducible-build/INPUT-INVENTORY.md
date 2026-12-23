@@ -57,10 +57,12 @@ committed**. Special cases:
   31+1 slot SDB async engine, the CPU QoS hold, the 150 ms auto-hibernate timer and the
   clean-room reset with its SMMU fault circuit breaker), then `a3c3ba48…` (the engine's
   interrupt-locked command path, the recovery slot's pure-poll ring, the real DME attribute
-  replay with the power-mode wait, and the suspend rollback), now `13ce37e1…` (the
+  replay with the power-mode wait, and the suspend rollback), then `13ce37e1…` (the
   engine-ownership gate that stops a fatal window from poisoning the transport, the recovery
   thread's poison exemption, and the power-mode attribute replayed last with its stale
-  completion bit pre-cleared). Restoring the
+  completion bit pre-cleared), now `3bfeb6eb…` (the zero-copy physical-page batch async
+  bridge: the per-slot PRDT table pool, the batch slot admission, and the physical-page
+  submit export the Data engine's fast path rides). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).

@@ -251,7 +251,7 @@ static bool hostAsyncWaitDirect (const UfsSlot &, uint64_t, uint32_t *, IOReturn
 static void hostCpuQosBegin () {}
 static void hostCpuQosEnd () {}
 static bool hostAsyncStoreSubmit (const UfsSlot &, uint8_t, bool, uint64_t, uint32_t, unsigned, const void *,
-                                  void (*) (void *, int, bool), void *) { return false; }
+                                  void (*) (void *, int, bool), void *, bool) { return false; }
 static bool hostRecoverOwner () { return false; }   // the harness is never the error handler's thread
 static bool hostAsyncOwned () { return false; }     // the harness runs the poll ring only
 static bool hostPowerStoreSuspend () { return true; }

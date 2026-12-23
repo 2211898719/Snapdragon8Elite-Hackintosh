@@ -1616,6 +1616,7 @@ struct UfsStoreAsync {
   uint32_t blocks = 0;
   unsigned prds = 0;
   const void *buffer = nullptr;
+  bool physPages = false;   // the batch physical-page submit: the PRDTs live in gSlotPrds (dataSynced), buffer is null
   void (*done) (void *ctx, int ok, bool live) = nullptr;
   void *ctx = nullptr;
   uint64_t startedTick = 0;
@@ -1645,7 +1646,9 @@ static void hostStoreAsyncDone (void *ref, int status, uint32_t ocs, bool live)
       if (!gListUncached)
         cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (slot.utrd) & ~uintptr_t (63)), 64);
       cacheInvalidate (slot.ucd, kPrdtOffset);
-      if (sa->opcode == 0x28 && sa->buffer && sa->blocks)
+      // The batch physical-page submit carries no caller buffer (its pages are the caller's, maintained around the
+      // batch): only the buffer-carrying reads invalidate one here.
+      if (!sa->physPages && sa->opcode == 0x28 && sa->buffer && sa->blocks)
         cacheInvalidate (sa->buffer, sa->blocks * 4096U);
     }
     const uint8_t *rsp = slot.ucd + kRspOffset;
@@ -1717,9 +1720,15 @@ static void hostStoreRequeueRun (void *param, void *ref)
     return;
   }
   // Fill the command descriptor and CDB first, then the request fields and the cache maintenance: the flush must
-  // see the bytes the descriptor wrote, or the fallback mode rings a zeroed NOP OUT.
+  // see the bytes the descriptor wrote, or the fallback mode rings a zeroed NOP OUT. The batch physical-page submit
+  // re-prepares from the slot's gSlotPrds table (dataSynced; no caller buffer), the ordinary path rebuilds the
+  // table from the caller's buffer.
   hostStoreDescriptor (s, sa.opcode, sa.fua, sa.lba, sa.blocks);
-  if (!hostPrepareCommand (s, direction, bytes, nullptr, sa.prds, sa.buffer, false, hostInterruptMode ())) {
+  const bool prepared = sa.physPages
+      ? gSlotPrds != nullptr &&
+            hostPrepareCommand (s, direction, bytes, (*gSlotPrds)[slot], sa.prds, nullptr, true, hostInterruptMode ())
+      : hostPrepareCommand (s, direction, bytes, nullptr, sa.prds, sa.buffer, false, hostInterruptMode ());
+  if (!prepared) {
     hostCpuQosEnd ();
     hostSlotGive (s, true);
     if (sa.done) sa.done (sa.ctx, 0, false);
@@ -1739,7 +1748,8 @@ static void hostStoreRequeueRun (void *param, void *ref)
 // The store path's engine submit (RootCommands.h's hostStore*Async): the prepared slot rides the engine with the
 // slot's callback carrier; the callback runs in the delivery threads (hostStoreAsyncDone).
 static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua, uint64_t lba, uint32_t blocks,
-                                  unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx)
+                                  unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx,
+                                  bool physPages)
 {
   if (!gAsyncReady || gAsyncEngine.isDown () || gHost.poisoned || !gHost.ready) return false;
   if (!gAsyncEngine.isRecovering () && (read32 (gHost.hc, 0x20) & kUfsFatalStatus)) gAsyncEngine.startRecovery ();
@@ -1751,6 +1761,7 @@ static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua,
   sa.blocks = blocks;
   sa.prds = prds;
   sa.buffer = buffer;
+  sa.physPages = physPages;
   sa.done = done;
   sa.ctx = ctx;
   sa.startedTick = mach_absolute_time ();
@@ -2066,9 +2077,7 @@ static void hostInterrupt (void *)
   }
 }
 
-// Zero copy (RootCommands.h): a kernel page's physical address, if the storage stream can reach it (gDmaLimit, from the SMMU's
-// bypass width and the controller's 64-bit addressing, set at bring-up; 0 until then, so no zero copy).
-static uint64_t gDmaLimit = 0;
+// Zero copy (gDmaLimit, RootCommands.h): a kernel page's physical address, if the storage stream can reach it.
 static uint64_t hostDmaAddress (const void *va)
 {
   const uint64_t address = ml_vtophys (reinterpret_cast<vm_offset_t> (va));
@@ -2788,6 +2797,31 @@ extern "C" int native_ufs_store_sync_async (NativeUfsStoreCallback cb, void *ctx
   if (!cb || !hostInterruptMode ()) return -1;
   if (storeMode () != 2 || !gStoreRegionBlocks || !gHost.ready || gHost.poisoned || gHostPanic) return 0;
   return hostStoreSyncAsync (cb, ctx) ? 1 : -1;
+}
+
+// The batch physical-page submit (the Data store's zero-copy fast path, RootCommands.h's hostStoreSubmitPagesBatchAsync):
+// mdPtr is the request's IOMemoryDescriptor and baseOffset its first byte of data; the segments come from
+// getPhysicalSegment. More than 0: that many commands submitted (each callback runs exactly once); 0: the transport
+// or the window is not usable now; -1: refused before the doorbell -- the caller falls back to the chunked path.
+extern "C" int native_ufs_store_submit_pages_batch_async (int write, int fua, uint64_t rel, uint32_t blocks,
+                                                          void *mdPtr, uint64_t baseOffset,
+                                                          NativeUfsStoreCallback cb, void *ctx)
+{
+  if (!cb || !mdPtr || !blocks || !hostInterruptMode ()) return -1;
+  if (write && storeMode () != 2) return 0;
+  if (!gStoreRegionBlocks || rel >= gStoreRegionBlocks || blocks > gStoreRegionBlocks - rel || !gHost.ready ||
+      gHost.poisoned || gHostPanic)
+    return 0;
+  struct Segments {
+    IOMemoryDescriptor *buffer;
+    uint64_t operator() (uint64_t at, uint64_t *length) {
+      IOByteCount segment = 0;
+      const addr64_t address = buffer->getPhysicalSegment (at, &segment, kIOMemoryMapperNone);
+      *length = segment;
+      return address;
+    }
+  } segments = { static_cast<IOMemoryDescriptor *> (mdPtr) };
+  return hostStoreSubmitPagesBatchAsync (write != 0, fua != 0, gStoreRegionFirst + rel, blocks, segments, baseOffset, cb, ctx);
 }
 
 extern "C" int native_ufs_store_register_ready_cb (void (*cb) (void *ctx), void *ctx)
@@ -4342,6 +4376,11 @@ bool NativeUfs::start (IOService *provider)
     }
     bzero (gScratch, kDataMax);
   }
+  // The batch physical-page PRDT tables (RootCommands.h's hostStoreSubmitPagesBatchAsync): one kMaxPrds-entry table
+  // per slot for the kext's lifetime -- the reset path never frees them, stop does. A failed allocation leaves them
+  // null, and the batch submit refuses (-1) so its caller falls back to the chunked path.
+  if (!gSlotPrds)
+    gSlotPrds = static_cast<UfsPrd (*)[kMaxPrds]> (IOMallocZero (kSlots * kMaxPrds * sizeof (UfsPrd)));
   // UniXNU-piano: the read path switches (all off by default: the read path as before); see "Read path switches" above.
   {
     uint32_t fast = 0, perf = 0, workers = 0, bounceKiB = 0, maxioKiB = 0, nap = 0, napSpin = 30, direct = 0;
@@ -4642,6 +4681,12 @@ void NativeUfs::stop (IOService *provider)
   if (fPowerJoined) {
     PMstop ();
     fPowerJoined = false;
+  }
+  // The batch physical-page PRDT tables live for the kext's lifetime (start allocates them; the reset path never
+  // frees them), so they go here.
+  if (gSlotPrds) {
+    IOFree (gSlotPrds, kSlots * kMaxPrds * sizeof (UfsPrd));
+    gSlotPrds = nullptr;
   }
   fCmdDesc.reset ();
   fMap.reset ();

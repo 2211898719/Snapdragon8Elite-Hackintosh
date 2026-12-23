@@ -146,6 +146,15 @@ struct UfsPrd { uint64_t addr; uint32_t bytes; };
 static constexpr unsigned kMaxPrds = (kUcdStride - kPrdtOffset) / 16;
 static constexpr uint32_t kXferMax = 1U << 20, kPrdMax = 256U << 10;
 static bool gZeroCopy = true;
+// The batch physical-page submit (hostStoreSubmitPagesBatchAsync below): at most kMaxBatchCmds commands per batch, and
+// one kMaxPrds-entry PRDT table per slot -- the driver allocates them once (IOMallocZero over kSlots) and frees them
+// at stop; null (the allocation failed) refuses the batch before the doorbell, so its caller falls back to the
+// chunked path.
+static constexpr unsigned kMaxBatchCmds = 8;
+static UfsPrd (*gSlotPrds)[kMaxPrds] = nullptr;
+// The storage stream's DMA reach (from the SMMU's bypass width and the controller's addressing, set at bring-up; 0
+// until then, so no zero copy). hostDmaAddress (the port's) and the batch submit's segment walks are bounded by it.
+static uint64_t gDmaLimit = 0;
 // Defined below, after the slot geometry: hostIssue's zero-copy branch fills the command descriptor's table with it.
 static unsigned hostBuildPrdsToTable (const void *buffer, uint64_t bytes, uint32_t *table);
 
@@ -157,8 +166,11 @@ static bool hostAsyncSubmitDirect (const UfsSlot &slot, uint64_t deadline);
 static bool hostAsyncWaitDirect (const UfsSlot &slot, uint64_t deadline, uint32_t *ocs, IOReturn *result, bool *live);
 static void hostCpuQosBegin (void);
 static void hostCpuQosEnd (void);
+// physPages (the batch physical-page submit): the PRDTs were filled from the caller's physical segments into
+// gSlotPrds (dataSynced) -- buffer is null and the slot's data area is not used.
 static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua, uint64_t lba, uint32_t blocks,
-                                  unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx);
+                                  unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx,
+                                  bool physPages = false);
 // The error handler's own thread (gRecoverOwner == current_thread()): its commands ring raw and poll on the
 // reserved slot, never riding the engine the reset is restarting, and a single failed attempt is the handler's
 // to weigh (finishRecovery decides), not a quarantined transport. The system sleep's drain turns the engine's
@@ -650,6 +662,31 @@ static int hostSlotTryTake ()
   return index;
 }
 
+// The batch path's non-blocking take: all `wanted` slots or none (outSlots receives their indices; nothing waits
+// here, and a batch never cuts the queue of takers that is already waiting). The reserved recovery slot is not in
+// gSlotFree. The slots come back with hostSlotGive, from the delivery context.
+static bool hostSlotTryTakeBatch (unsigned wanted, unsigned *outSlots)
+{
+  if (!wanted) return false;
+  IOLockLock (gSlotLock);
+  const unsigned available = gHostHeld || gSlotWaitHead ? 0 : gSlotFree;
+  if (__builtin_popcount (available) < wanted) {
+    IOLockUnlock (gSlotLock);
+    return false;
+  }
+  unsigned freeMask = available;
+  for (unsigned i = 0; i < wanted; ++i) {
+    const unsigned index = static_cast<unsigned> (__builtin_ctz (freeMask));
+    outSlots[i] = index;
+    freeMask &= ~(1U << index);
+  }
+  gSlotFree = freeMask;
+  gSlotsBusy += wanted;
+  if (gSlotsBusy > gSlotsPeak) gSlotsPeak = gSlotsBusy;
+  IOLockUnlock (gSlotLock);
+  return true;
+}
+
 // A command the device refused for now: BUSY (0x08) or TASK SET FULL (0x28), as when more commands are queued than it accepts. It is
 // sent again after a short pause, up to kBusyRetries times; any other status is final.
 static constexpr unsigned kBusyRetries = 50;
@@ -1010,5 +1047,71 @@ static bool hostStoreSyncAsync (void (*done) (void *ctx, int ok, bool live), voi
   if (!hostPrepareCommand (slot, 0, 0, nullptr, 0, nullptr, false, hostInterruptMode ())) { hostSlotGive (slot, true); return false; }
   if (!hostAsyncStoreSubmit (slot, 0x35, false, 0, 0, 0, nullptr, done, ctx)) { hostSlotGive (slot, true); return false; }
   return true;
+}
+
+// The batch physical-page submit (the Data store's zero-copy fast path): totalBlocks blocks of LUN 0 at baseLba over
+// the caller's physical segments (segments(at, &length), as hostPrdsFromSegments takes them; baseOffset the first
+// byte of data in the descriptor), sliced into at most kMaxBatchCmds commands of at most kXferMax each. Every
+// slot's PRDT table is filled in gSlotPrds before the first doorbell and each command rides the engine with
+// dataSynced (the pages are the caller's; its cache maintenance runs around the batch). More than 0: that many
+// commands submitted -- each runs its callback exactly once; 0: the transport is not usable now; -1: refused before
+// the doorbell (not the coherent engine, no tables, over the batch maximum, the pool full or held) -- the caller
+// falls back to the chunked synchronous path.
+template <class Segments>
+static int hostStoreSubmitPagesBatchAsync (bool write, bool fua, uint64_t baseLba, uint32_t totalBlocks,
+                                           Segments &segments, uint64_t baseOffset,
+                                           void (*done) (void *ctx, int ok, bool live), void *ctx)
+{
+  if (gHostPanic || !gHost.ready || gHost.poisoned || !done || !totalBlocks || baseLba > 0xffffffffULL - (totalBlocks - 1) ||
+      (write && !hostInWindow (baseLba, totalBlocks)))
+    return 0;
+  // The zero-copy physical-page path runs only on the stage-1 coherent stream: the fallback's per-command cache
+  // maintenance has no single buffer to hang on here (the pages are the caller's), so it refuses before the
+  // doorbell and the caller takes its staging path instead.
+  if (!gUfsCoherent || !hostInterruptMode () || !gDmaLimit || !gSlotPrds) return -1;
+  const uint32_t maxBlocks = kXferMax / 4096;
+  const uint32_t numCmds = (totalBlocks + maxBlocks - 1) / maxBlocks;
+  if (!numCmds || numCmds > kMaxBatchCmds) return -1;
+  unsigned slotIdx[kMaxBatchCmds];
+  if (!hostSlotTryTakeBatch (numCmds, slotIdx)) return -1;
+  const uint8_t opcode = write ? 0x2a : 0x28;
+  const uint32_t direction = write ? 1 : 2;
+  unsigned prdCounts[kMaxBatchCmds] = {};
+  uint32_t doneBlocks = 0;
+  for (unsigned c = 0; c < numCmds; ++c) {
+    const uint32_t n = totalBlocks - doneBlocks > maxBlocks ? maxBlocks : totalBlocks - doneBlocks;
+    const unsigned prds = hostPrdsFromSegments (segments, baseOffset + uint64_t (doneBlocks) * 4096, uint64_t (n) * 4096,
+                                                (*gSlotPrds)[slotIdx[c]], gDmaLimit);
+    if (!prds) {
+      for (unsigned k = 0; k < numCmds; ++k) hostSlotGive (ufsSlot (slotIdx[k]), true);
+      return -1;
+    }
+    prdCounts[c] = prds;
+    doneBlocks += n;
+  }
+  // Ring the prepared commands. A command that cannot be cleared, prepared or submitted leaves the rest of the batch
+  // on the pool (the failed command included -- it was never rung): the submitted ones still run their callbacks, so
+  // the count above the doorbell is what the caller reconciles against its expected command count.
+  uint32_t submitted = 0;
+  doneBlocks = 0;
+  for (unsigned c = 0; c < numCmds; ++c) {
+    const UfsSlot slot = ufsSlot (slotIdx[c]);
+    const uint32_t n = totalBlocks - doneBlocks > maxBlocks ? maxBlocks : totalBlocks - doneBlocks;
+    if (!hostClearUcd (slot)) {
+      for (unsigned k = c; k < numCmds; ++k) hostSlotGive (ufsSlot (slotIdx[k]), true);
+      break;
+    }
+    hostStoreDescriptor (slot, opcode, fua, baseLba + doneBlocks, n);
+    if (!hostPrepareCommand (slot, direction, n * 4096U, (*gSlotPrds)[slotIdx[c]], prdCounts[c], nullptr, true,
+                             hostInterruptMode ()) ||
+        !hostAsyncStoreSubmit (slot, opcode, fua, baseLba + doneBlocks, n, prdCounts[c], nullptr, done, ctx, true)) {
+      for (unsigned k = c; k < numCmds; ++k) hostSlotGive (ufsSlot (slotIdx[k]), true);
+      break;
+    }
+    ++submitted;
+    doneBlocks += n;
+  }
+  if (submitted) return static_cast<int> (submitted);
+  return gHost.ready && !gHost.poisoned ? -1 : 0;
 }
 
