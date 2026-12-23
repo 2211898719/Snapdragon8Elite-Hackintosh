@@ -31,7 +31,7 @@
 // rail whose PMIC state could not be read), piano-bt-addr=0 (keep the NVM's default address), piano-bt-stop=N (return after step N).
 // Level 5 (on by default since bt/hid1; piano-bt-lemask=0 turns it off): the kext ORs LE Data Length Change and LE PHY Update Complete into the host's LE Set Event Mask (bluetoothd's
 // type-zero mask lacks both, and its LE link-ready state machine waits for them: docs/drivers/bluetooth.md, "LE link ready"); machdep.piano_bt_lemask changes it at run time.
-// Level 5: piano-bt-lerdy=1 hands bluetoothd a no-change LE Data Length Change / PHY Update Complete for an LE link that has its
+// Level 5 (on by default; piano-bt-lerdy=0 turns it off): hands bluetoothd a no-change LE Data Length Change / PHY Update Complete for an LE link that has its
 // remote features but no such event and no GATT/SMP start from the host after 0.75 / 1.5 / 2.25 s (HciH4.h LeReadyAssist);
 // machdep.piano_bt_lerdy changes it at run time (new links' next step).
 // Level 5: bt-radio1 buckets the RSSI of every advertising and inquiry report (HciH4.h RadioRssi; piano-bt-radio-* properties).
@@ -57,6 +57,8 @@
 #include "BtRpmh.h"
 #include "GeniUart.h"
 #include "HciH4.h"
+#include "PianoBtHciShim.h"
+#include "PianoBtUartIrq.h"
 #include "QcaCodec.h"
 #include "SpmiObserver.h"
 
@@ -83,7 +85,7 @@ namespace {
 
 struct Args {
   uint32_t level, delay, se, smmu, hwcg, spmi;
-  uint32_t baud, peri, ibs, reset0, loop, release, blind, addr, stop;
+  uint32_t baud, peri, ibs, reset0, loop, release, blind, addr, stop, boardId;
   bool spmiDefaulted, delayDefaulted;
 };
 Args gArgs;
@@ -102,7 +104,7 @@ void readArgs()
   gArgs.delayDefaulted = !PE_parse_boot_argn("piano-bt-delay", &v, sizeof v);
   // PianoWifi's level 1 PMIC survey and level 2 read the same peripherals over the observer channel and take no PMU lock yet
   // (docs/drivers/bluetooth.md section 7.2): at level 2 and up, by default, start after it.
-  gArgs.delay = gArgs.delayDefaulted ? (gArgs.level >= 2 && bootArg("piano-wifi", 0) >= 1 ? 30 : 0) : v;
+  gArgs.delay = gArgs.delayDefaulted ? (gArgs.level >= 2 && bootArg("piano-wifi", 0) >= 1 ? 2 : 0) : v;
   if (gArgs.delay > 600) gArgs.delay = 600;
   gArgs.se = bootArg("piano-bt-se", 1);
   gArgs.smmu = bootArg("piano-bt-smmu", 1);
@@ -116,10 +118,12 @@ void readArgs()
   gArgs.ibs = bootArg("piano-bt-ibs", 0);
   gArgs.reset0 = bootArg("piano-bt-reset0", 1);
   gArgs.loop = bootArg("piano-bt-loop", 1);
-  gArgs.release = bootArg("piano-bt-release", 1);
-  gArgs.blind = bootArg("piano-bt-blind", 0);
+  gArgs.release = 0; // APPS DRV-2 shares rail votes with consumers outside WCN PMU.
+  gArgs.blind = 0;   // Shared rail changes require a valid PMIC reading.
   gArgs.addr = bootArg("piano-bt-addr", 1);
   gArgs.stop = bootArg("piano-bt-stop", 0);
+  gArgs.boardId = bootArg("piano-bt-board-id", 0x2e);
+  if (gArgs.boardId > 0xffffu) gArgs.boardId = 0x2e;
   if (gArgs.level == 5) {
     // This endpoint is a fixed, already initialized H4 line; in-band sleep is not
     // a byte protocol the Apple POSIX client understands.
@@ -861,6 +865,7 @@ Options bringupOptions(unsigned level, bool haveAddress)
   o.setup.resetFirst = gArgs.reset0 != 0;
   o.setup.ibs = gArgs.ibs ? -1 : 0;
   o.setup.deepSleep = 0;
+  o.setup.fallbackBoardId = uint16_t(gArgs.boardId);
   o.setup.stopAfter = int(gArgs.stop);
   o.setup.address = haveAddress ? gAddress : nullptr;
   return o;
@@ -945,6 +950,17 @@ void reportSetup(const SetupResult &r, const Port &p, bool haveAddress)
        r.rampatchPlan.kind == FwKind::elf ? "ELF" : "TLV", r.rampatchPlan.mode, r.boardId, r.boardIdRead ? "" : " (not read)",
        r.nvm[0] ? r.nvm : "-", r.nvmPlan.bytes, r.nvmPlan.segments, r.nvmInfo.tags, r.nvmInfo.hciBefore, r.nvmInfo.hciAfter,
        r.nvmInfo.baudBefore, r.nvmInfo.baudAfter, r.nvmInfo.sleepBefore, r.nvmInfo.sleepAfter, r.acks, r.unmatched);
+  if (r.nvm[0] || (r.step < 0 && -r.step >= kStepNvm)) {
+    const char *nvmSource = r.boardIdOverride ? "board-id override (.bXX)"
+                          : r.nvmFallback     ? "default .bin fallback"
+                          : (!r.boardIdRead || r.boardId == 0 || r.boardId == 0xffff)
+                                                ? (gArgs.boardId && gArgs.boardId != 0xffffu
+                                                       ? "default .bin"
+                                                       : "default .bin (override disabled)")
+                                                : "hardware board-id";
+    note("level 4: NVM %s loaded via %s (hardware board id %04x%s, piano-bt-board-id=%#x)",
+         r.nvm[0] ? r.nvm : "-", nvmSource, r.boardId, r.boardIdRead ? "" : " not read", gArgs.boardId);
+  }
   if (r.build[0]) note("level 4: build \"%s\"", r.build);
   if (r.addressRead)
     note("level 4: address: the controller started with %s; %s", r.addressIsNvmDefault ? "its NVM's default" : "another address",
@@ -976,7 +992,6 @@ class PianoBluetooth : public IOService {
   void levels();
   bool publishRadio();
   void transportResult();
-  void resetTransportStream();
   void pump();
   void linkEvent(const uint8_t *event, size_t bytes);
   static void transportWake(void *);
@@ -994,10 +1009,10 @@ class PianoBluetooth : public IOService {
   // Disconnection Complete; the first few are logged with status/handle/reason only (never an address).
   uint64_t fLeConnections = 0, fLeLengthChanges = 0, fLePhyUpdates = 0, fDisconnections = 0, fLinkEventsLogged = 0;
   bool fFirstTx = false, fFirstRx = false;
-  H4Decoder fTxDecoder, fRxDecoder;
-  H4LeMaskPatcher fLeMask;
-  LeReadyAssist fLeReady;
-  uint64_t fLeReadyLogged = 0;
+  H4Decoder fRxDecoder;
+  PianoBtHciShim *fShim = nullptr;
+  PianoBtUartIrq fUartIrq;
+  bool fSessionActive = false;
   RadioRssi fRssi;             // bt-radio1: the RSSI of every advertising and inquiry report
   uint64_t fRadioLoggedAt = 0, fRadioLoggedReports = ~0ull;
   size_t fObserved = 0;
@@ -1029,9 +1044,9 @@ bool PianoBluetooth::start(IOService *provider)
                         bootArg("piano-bt-wait-baseline", 0) == 1;
   // On by default at level 5 since bt/hid1 (2026-11-26): the mask fix ran on the tablet on 11-22 (owner-am2: both of bluetoothd's
   // masks patched to 0x185f, no HCI error) and is the only way an LE link reaches GATT. piano-bt-lemask=0 restores the host's mask.
-  qbt_bt_lemask = bootArg("piano-bt-lemask", gArgs.level == 5 ? 1 : 0) == 1 ? 1 : 0;
+  qbt_bt_lemask = bootArg("piano-bt-lemask", 1) == 1 ? 1 : 0;
   if (gArgs.level == 5) note("bt-lemask1: piano-bt-lemask=%u (machdep.piano_bt_lemask changes it for the next LE Set Event Mask)", qbt_bt_lemask);
-  qbt_bt_lerdy = bootArg("piano-bt-lerdy", 0) == 1 ? 1 : 0;
+  qbt_bt_lerdy = bootArg("piano-bt-lerdy", 1) == 1 ? 1 : 0;
   if (gArgs.level == 5) note("bt-lerdy1: piano-bt-lerdy=%u (machdep.piano_bt_lerdy changes it at run time)", qbt_bt_lerdy);
   if (qbt_bt_trace_enabled) {
     thread_t sampler = nullptr;
@@ -1045,18 +1060,24 @@ bool PianoBluetooth::start(IOService *provider)
        gArgs.hwcg, gArgs.spmi, gArgs.spmiDefaulted && !gArgs.spmi ? " (PianoWifi reads BT_EN in this boot)" : "",
        (unsigned long long)kSe6, kSpiUart14, kBtEnPpid);
   if (gArgs.level >= 2)
-    note("levels: 1 survey, 2 power%s%s (baud %u, peri %u, ibs %u, reset0 %u, loop %u, release %u, blind %u, addr %u, stop %u)",
+    note("levels: 1 survey, 2 power%s%s (baud %u, peri %u, ibs %u, reset0 %u, loop %u, release %u, blind %u, addr %u, stop %u, board_id %#x)",
          gArgs.level >= 3 ? ", 3 UART" : "", gArgs.level >= 4 ? ", 4 controller" : "", gArgs.baud, gArgs.peri, gArgs.ibs, gArgs.reset0,
-         gArgs.loop, gArgs.release, gArgs.blind, gArgs.addr, gArgs.stop);
+         gArgs.loop, gArgs.release, gArgs.blind, gArgs.addr, gArgs.stop, gArgs.boardId);
   if (gArgs.level > 5) note("piano-bt=%u: levels above 5 are not implemented; running up to level 4", gArgs.level);
   note("level 1: loads only, nothing written (the SPMI observer's read command is the only store)");
   setProperty("piano-bt", gArgs.level, 32);
   fLock = IOLockAlloc();
-  if (!fLock) {
+  if (!fLock || !fUartIrq.init(fLock, &fWant)) {
     stage(-1, "no lock");
     return true;
   }
   if (gArgs.level == 5) {
+    fShim = static_cast<PianoBtHciShim *>(IOMallocZeroData(sizeof(PianoBtHciShim)));
+    if (!fShim) {
+      stage(-1, "no HCI shim buffer");
+      return true;
+    }
+    fShim->resetController();
     if (!publishRadio()) {
       stage(-500, "bt-path1: no valid address or bluetooth service; the H4 endpoint stays absent");
       return true;
@@ -1085,7 +1106,12 @@ bool PianoBluetooth::start(IOService *provider)
 
 void PianoBluetooth::stop(IOService *provider)
 {
+  fUartIrq.destroy();
   if (fTransport) qbt_transport_unregister_sysctls();
+  if (fShim) {
+    IOFreeData(fShim, sizeof(PianoBtHciShim));
+    fShim = nullptr;
+  }
   IOService::stop(provider);
 }
 
@@ -1102,7 +1128,7 @@ bool PianoBluetooth::publishRadio()
   if (!readAddress()) return false;
   IORegistryEntry *node = IORegistryEntry::fromPath("/arm-io/bluetooth", gIODTPlane);
   IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
-  uint32_t encoding = 1, baud = kOperBaud;
+  uint32_t encoding = 3, baud = kOperBaud;
   bool ok = node && chosen && node->setProperty("local-mac-address", gAddress, 6) &&
             chosen->setProperty("mac-address-bluetooth0", gAddress, 6);
   if (node) {
@@ -1128,10 +1154,7 @@ bool PianoBluetooth::publishRadio()
 
 void PianoBluetooth::transportWake(void *context)
 {
-  PianoBluetooth *self = static_cast<PianoBluetooth *>(context);
-  // The continuous worker polls at most 1 ms apart. Avoid taking fLock here:
-  // transport_result calls this while that same worker owns fLock.
-  IOLockWakeup(self->fLock, &self->fWant, true);
+  static_cast<PianoBluetooth *>(context)->fUartIrq.kick();
 }
 
 int PianoBluetooth::transportPower(void *context, bool enabled)
@@ -1140,8 +1163,15 @@ int PianoBluetooth::transportPower(void *context, bool enabled)
   if (!enabled) return ENOTSUP;
   IOLockLock(self->fLock);
   if (self->fSuspended) { IOLockUnlock(self->fLock); return ENETDOWN; }
-  self->fPowerRequest = true;
-  IOLockWakeup(self->fLock, &self->fWant, true);
+  // Re-run hardware bring-up when a previous bring-up or runtime TX failure left the controller down.
+  if ((!gB.up || self->fBootError) && self->fBootError != EAGAIN) {
+    self->fWant = true;
+    self->fBootError = EAGAIN;
+    if (self->fTransport) qbt_transport_boot_pending();
+  } else {
+    self->fPowerRequest = true;
+  }
+  self->fUartIrq.kick();
   IOLockUnlock(self->fLock);
   return 0;
 }
@@ -1149,28 +1179,30 @@ int PianoBluetooth::transportPower(void *context, bool enabled)
 namespace {
 // The owner retains bytes the tty cannot take. portPoll refuses to pop a FIFO
 // snapshot unless it fits here, including when portSend polls RX while waiting.
-uint8_t gStream[16384], gTransportTx[512];
-}
-
-void PianoBluetooth::resetTransportStream()
-{
-  gB.port.raw = nullptr;
-  gB.port.rawCap = gB.port.rawHave = 0;
-  fObserved = 0;
-  fTxDecoder.reset();
-  fRxDecoder.reset();
-  fLeMask.reset();
-  fLeReady.reset();
+uint8_t gStream[QBT_TTY_FIFO_BYTES];
 }
 
 void PianoBluetooth::transportResult()
 {
   if (!fBootError) {
+    const bool freshBringup = (gB.port.raw != gStream);
     gB.port.raw = gStream;
     gB.port.rawCap = sizeof gStream;
-    // A repeated boot/power query must not discard bytes already in flight.
-    if (!gB.port.rawHave) fObserved = 0;
+    // Reset shim/stream state only on a fresh bring-up so a repeated healthy power query keeps live LE handles intact.
+    if (freshBringup) {
+      gB.port.rawHave = 0;
+      fObserved = 0;
+      fRxDecoder.reset();
+      fShim->resetController();
+    }
+    uint32_t rb = 0;
+    const bool wasAtt = fUartIrq.attached;
+    const IOReturn irc = fUartIrq.bindAndAttach(gWin[kWinSe].va, rb);
+    if (!wasAtt) note("bt-irq: spi=%u intid=%u rc=%#x readback=%#x", kSpiUart14, kSpiUart14 + 32u, irc, rb);
+  } else {
+    fUartIrq.mask(true);
   }
+  setProperty("piano-bt-irq-active", fUartIrq.attached);
   qbt_transport_boot_result(fBootError, gB.setup.build, kOperBaud);
   setProperty("piano-bt-host-ready", fBootError == 0);
   note("bt-path1: H4 controller %s error=%d (fixed 3200000, IBS disabled)", fBootError ? "unavailable" : "ready", fBootError);
@@ -1237,6 +1269,11 @@ void PianoBluetooth::radioStats()
 void PianoBluetooth::pump()
 {
   Port &p = gB.port;
+  const bool attached = qbt_transport_active();
+  if (attached != fSessionActive) {
+    if (!attached) fShim->resetSession();
+    fSessionActive = attached;
+  }
   const uint64_t rxBefore = p.rxBytes;
   auto traceRx = [&]() {
     if (qbt_bt_trace_enabled && !fFirstRx && p.rxBytes > rxBefore) {
@@ -1244,7 +1281,14 @@ void PianoBluetooth::pump()
       note("bt-reset-phase: runtime UART first RX bytes=%llu", p.rxBytes - rxBefore);
     }
   };
+  auto drainShimRx = [&]() {
+    if (fShim->rxFramer.pos != 0 || !fShim->rxAvailable()) return;
+    (void)fShim->drainRx([](const uint8_t *buf, size_t len) -> size_t {
+      return qbt_transport_receive(buf, uint32_t(len));
+    });
+  };
   auto flush = [&]() {
+    drainShimRx();
     if (p.rawHave > fObserved) {
       fRxDecoder.feed(gStream + fObserved, p.rawHave - fObserved, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
         if (!packet) return;
@@ -1260,67 +1304,89 @@ void PianoBluetooth::pump()
         if (type == kH4Event && bytes >= 3 && packet[0] == 0x3e && (packet[2] == 2 || packet[2] == 0x0d)) ++fLeReports;
         if (type == kH4Event) {
           linkEvent(packet, bytes);
-          fLeReady.onEvent(packet, bytes, nowUs() / 1000);
           fRssi.onEvent(packet, bytes);
         }
       });
       fObserved = p.rawHave;
     }
-    // The link-ready assist hands its event to the host between two controller packets only (the decoder idle at the end of
-    // what it has seen), after every byte received so far, so the stream stays well formed; a full buffer waits for the next pass.
-    LeReadyAssist::Inject inj;
-    if (fRxDecoder.idle() && fObserved == p.rawHave && p.rawCap - p.rawHave >= sizeof inj.bytes &&
-        fLeReady.due(nowUs() / 1000, qbt_bt_lerdy == 1, inj)) {
-      memcpy(gStream + p.rawHave, inj.bytes, inj.len);
-      p.rawHave += inj.len;
-      fObserved = p.rawHave;
-      if (++fLeReadyLogged <= 32)
-        note("bt-lerdy1: injected %s handle=%03x step=%u (no %s from the controller, no GATT/SMP start from the host)",
-             inj.kind == LeReadyAssist::kInjectLength ? "LE data length change 27/328" : "LE PHY update complete 1M/1M", inj.handle,
-             inj.step, inj.kind == LeReadyAssist::kInjectLength ? "length change" : "PHY update");
-    }
-    const uint32_t taken = qbt_transport_receive(gStream, uint32_t(p.rawHave));
-    if (taken) {
+    while (p.rawHave && !(fShim->rxFramer.pos == 0 && fShim->rxAvailable())) {
+      const size_t taken = fShim->forwardRealRx(gStream, p.rawHave, [](const uint8_t *buf, size_t len) -> size_t {
+        return qbt_transport_receive(buf, uint32_t(len));
+      });
+      if (!taken) break;
       memmove(gStream, gStream + taken, p.rawHave - taken);
       p.rawHave -= taken;
       fObserved -= taken;
+      drainShimRx();
     }
   };
+  const bool lemask = qbt_bt_lemask == 1;
+  const bool lerdy = qbt_bt_lerdy == 1;
+  fShim->enableLeReadyEvents = lemask && lerdy;
   flush();
   (void)portPoll(p);
   traceRx();
   flush();
-  const uint32_t n = qbt_transport_tx_take(gTransportTx, sizeof gTransportTx);
-  if (n) {
-    const bool lemask = qbt_bt_lemask == 1;
-    fLeMask.patch(gTransportTx, n, lemask, [&](const H4LeMaskPatcher::Seen &seen) {
-      if (fLeMask.stats().masks <= 16)
-        note("bt-lemask1: LE event mask %016llx -> %016llx (piano-bt-lemask=%u)", (unsigned long long)seen.from,
-             (unsigned long long)seen.to, lemask ? 1u : 0u);
-    });
-    fTxDecoder.feed(gTransportTx, n, [&](uint8_t type, const uint8_t *packet, size_t bytes) {
-      if (!packet) return;
+  if (!attached) {
+    qbt_transport_finish_close();
+  } else {
+    size_t budget = QBT_TTY_FIFO_BYTES;
+    while (budget > 0) {
+      drainShimRx();
+      const int action = fShim->pullFrame([&](uint8_t *dst, uint32_t max) -> uint32_t {
+        const uint32_t cap = max < budget ? max : uint32_t(budget);
+        if (!cap) return 0;
+        const uint32_t got = qbt_transport_tx_take(dst, cap);
+        budget -= got;
+        return got;
+      });
+      if (!action) break;
+      if (action == 2) {
+        drainShimRx();
+        continue;
+      }
+      const uint32_t n = uint32_t(fShim->txHave);
+      if (fShim->sawLeMaskThisFrame && fShim->leMaskCount <= 16)
+        note("bt-lemask1: LE event mask %016llx -> %016llx (piano-bt-lemask=%u)",
+             (unsigned long long)fShim->lastLeMaskFrom,
+             (unsigned long long)fShim->lastLeMaskTo, lemask ? 1u : 0u);
       ++fTxPackets;
-      if (type == kH4Acl) fLeReady.onHostAcl(packet, bytes);
-      if (qbt_bt_trace_enabled && fTxPackets <= 24 && type == kH4Command && bytes >= 3)
-        note("bt-reset-phase: HCI TX queued opcode=%04x bytes=%zu", le16(packet), bytes);
-    });
-    const int rc = portSend(p, gTransportTx, n, 1000);
-    if (qbt_bt_trace_enabled && !fFirstTx && !rc) {
-      fFirstTx = true;
-      note("bt-reset-phase: runtime UART first TX bytes=%u", n);
+      if (qbt_bt_trace_enabled && fTxPackets <= 24 && fShim->txBuf[0] == kH4Command && n >= 4)
+        note("bt-reset-phase: HCI TX queued opcode=%04x bytes=%u", le16(fShim->txBuf + 1), n - 1);
+      // Bounded 1000 ms per-frame GENI UART TX deadline (BtBringup.h portSend).
+      const int rc = portSend(p, fShim->txBuf, n, 1000);
+      fShim->consumeForwarded();
+      if (qbt_bt_trace_enabled && !fFirstTx && !rc) {
+        fFirstTx = true;
+        note("bt-reset-phase: runtime UART first TX bytes=%u", n);
+      }
+      traceRx();
+      if (rc && rc != kBtCancelled) {
+        fBootError = EIO;
+        note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
+        fUartIrq.mask(true);
+        safeOff(gB, gHw, bringupOptions(4, false));
+        gB.port.raw = nullptr;
+        gB.port.rawHave = 0;
+        fObserved = 0;
+        fRxDecoder.reset();
+        fShim->resetController();
+        fSessionActive = false;
+        qbt_transport_power_result(false, EIO, nullptr, kOperBaud);
+        qbt_transport_finish_close();
+        setProperty("piano-bt-host-ready", false);
+        return;
+      }
+      (void)portPoll(p);
+      traceRx();
+      flush();
     }
-    traceRx();
-    if (rc && rc != kBtCancelled) {
-      fBootError = EIO;
-      note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
-      safeOff(gB, gHw, bringupOptions(4, false));
-      resetTransportStream();
-      qbt_transport_power_result(false, EIO, nullptr, kOperBaud);
-      setProperty("piano-bt-host-ready", false);
-      return;
+    if (__atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE)) {
+      const bool wireIdle = !fShim->txPending() &&
+                            !(detail::seRd(p, kGeniStatus) & kMCmdActive) &&
+                            !(detail::seRd(p, kTxFifoStatus) & kTxWordsMask);
+      if (wireIdle) (void)qbt_transport_wire_idle();
     }
-    flush();
   }
   if (nowUs() >= fNextStats) {
     fNextStats = nowUs() + 5000000;
@@ -1332,15 +1398,13 @@ void PianoBluetooth::pump()
     setProperty("piano-bt-h4-le-length-changes", fLeLengthChanges, 64);
     setProperty("piano-bt-h4-le-phy-updates", fLePhyUpdates, 64);
     setProperty("piano-bt-h4-disconnections", fDisconnections, 64);
-    setProperty("piano-bt-h4-le-masks", fLeMask.stats().masks, 64);
-    setProperty("piano-bt-h4-le-masks-patched", fLeMask.stats().patched, 64);
-    setProperty("piano-bt-h4-le-mask-resyncs", fLeMask.stats().resyncs, 64);
+    setProperty("piano-bt-h4-le-masks", fShim->leMaskCount, 64);
+    setProperty("piano-bt-h4-le-masks-patched", fShim->leMaskPatched, 64);
     setProperty("piano-bt-lemask", (unsigned long long)qbt_bt_lemask, 32);
     setProperty("piano-bt-lerdy", (unsigned long long)qbt_bt_lerdy, 32);
-    setProperty("piano-bt-h4-lerdy-features", fLeReady.stats().features, 64);
-    setProperty("piano-bt-h4-lerdy-host-started", fLeReady.stats().hostStarted, 64);
-    setProperty("piano-bt-h4-lerdy-injected-length", fLeReady.stats().injectedLength, 64);
-    setProperty("piano-bt-h4-lerdy-injected-phy", fLeReady.stats().injectedPhy, 64);
+    setProperty("piano-bt-vsc-count", fShim->vscCount, 64);
+    setProperty("piano-bt-h4-le-pb-fixed", fShim->leAclPbFixed, 64);
+    fUartIrq.publish(this);
     setProperty("piano-bt-h4-backpressure", p.backpressurePolls, 64);
     const auto &framing = fRxDecoder.stats();
     setProperty("piano-bt-h4-resyncs", framing.resyncs, 64);
@@ -1430,6 +1494,10 @@ void PianoBluetooth::survey()
 void PianoBluetooth::levels()
 {
   unsigned level = gArgs.level > 4 ? 4 : gArgs.level;
+  gB.port.raw = nullptr;
+  gB.port.rawHave = 0;
+  fObserved = 0;
+  fRxDecoder.reset();
   fBootError = EIO;
   ++fRuns;
   note("levels 2..%u: climb %u%s", level, fRuns, fRuns > 1 ? " (after a wake)" : "");
@@ -1539,10 +1607,19 @@ void PianoBluetooth::run()
   IOLockLock(fLock);
   fWant = !fSuspended;
   for (;;) {
-    while (fSuspended || (!fWant && !fPowerRequest && (!fTransport || fBootError)))
+    while (fSuspended || (!fWant && !fPowerRequest && (!fTransport || fBootError))) {
+      if (fTransport && !qbt_transport_active()) {
+        if (fSessionActive) {
+          fShim->resetSession();
+          fSessionActive = false;
+        }
+        qbt_transport_finish_close();
+      }
       IOLockSleep(fLock, &fWant, THREAD_UNINT);
+    }
     if (fWant) {
       fWant = false;
+      fPowerRequest = false;
       if (qbt_bt_trace_enabled) note("bt-reset-phase: hardware bring-up begin");
       levels();
       if (qbt_bt_trace_enabled) note("bt-reset-phase: hardware bring-up end error=%d", fBootError);
@@ -1553,10 +1630,28 @@ void PianoBluetooth::run()
       fPowerRequest = false;
       transportResult();
     }
-    if (fTransport && !fBootError && gB.up && !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE)) pump();
-    IOLockUnlock(fLock);
-    IOSleep(1);  // bounded polled FIFO; hardware RTS/CTS supplies backpressure
-    IOLockLock(fLock);
+    bool slept = false, fastYield = false;
+    if (fTransport && !fBootError && gB.up && !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE)) {
+      const uint32_t obs = fUartIrq.wake.load();
+      const uint64_t rxBefore = gB.port.rxBytes, txBefore = fTxPackets;
+      pump();
+      const bool rxPending = (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
+      const bool drainPending = __atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE) != 0;
+      const bool idle = !fWant && !fPowerRequest && !fSuspended && !fBootError &&
+                        !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE) &&
+                        !gB.port.rawHave && !qbt_transport_tx_pending() && !drainPending;
+      slept = fUartIrq.sleepIfIdle(idle, obs, rxPending);
+      const bool rxNow = (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
+      fastYield = !slept && (gB.port.rxBytes != rxBefore || fTxPackets != txBefore ||
+                             fWant || fPowerRequest || fSuspended ||
+                             fUartIrq.wake.load() != obs ||
+                             (rxNow && gB.port.rawHave < gB.port.rawCap));
+    }
+    if (!slept) {
+      IOLockUnlock(fLock);
+      if (!fastYield) IOSleep(1);  // GeniUart.h polled fallback if IRQ unattached, draining TX, or RX-backpressured
+      IOLockLock(fLock);
+    }
   }
 }
 
@@ -1567,11 +1662,21 @@ void PianoBluetooth::quiesce(const char *why)
   __atomic_store_n(&gAbort, true, __ATOMIC_RELEASE);
   IOLockLock(fLock);
   const bool wasUp = gB.up;
+  fUartIrq.mask(true);
   safeOff(gB, gHw, bringupOptions(gArgs.level, false));
-  resetTransportStream();
+  gB.port.raw = nullptr;
+  gB.port.rawHave = 0;
+  fObserved = 0;
+  fRxDecoder.reset();
   fBootError = ENETDOWN;
   fSuspended = true;
-  if (fTransport) qbt_transport_power_result(false, ENETDOWN, nullptr, kOperBaud);
+  setProperty("piano-bt-host-ready", false);
+  if (fTransport) {
+    fShim->resetController();
+    fSessionActive = false;
+    qbt_transport_power_result(false, ENETDOWN, nullptr, kOperBaud);
+    qbt_transport_finish_close();
+  }
   __atomic_store_n(&gAbort, false, __ATOMIC_RELEASE);
   IOLockUnlock(fLock);
   note("%s: the radio is off (%s; BT_EN low, the UART stopped, the clock votes and the rails let go; rails state %#x)", why,
@@ -1590,7 +1695,8 @@ IOReturn PianoBluetooth::setPowerState(unsigned long state, IOService *)
     fSuspended = false;
     fWant = true;
     fBootError = EAGAIN;
-    IOLockWakeup(fLock, &fWant, true);
+    if (fTransport) qbt_transport_boot_pending();
+    fUartIrq.kick();
     note("wake: the ladder climbs again to level %u", gArgs.level > 4 ? 4 : gArgs.level);
   }
   IOLockUnlock(fLock);

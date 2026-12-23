@@ -50,7 +50,7 @@ inline size_t h4Acl(uint8_t *out, size_t cap, uint16_t handle, uint8_t flags, co
 // counted (resynchronisation); a packet longer than the buffer is skipped whole and counted.
 class H4Decoder {
  public:
-  static constexpr size_t kMax = 4 + 1024;   // the longest header (ACL/ISO: 4) and 1024 payload bytes
+  static constexpr size_t kMax = 4 + 2064;   // header (4) + full-MTU A2DP ACL (PianoBtHciShim::kTxBufBytes)
   struct Stats {
     uint64_t packets = 0, ibs = 0, resyncs = 0, oversized = 0, bytes = 0;
   };
