@@ -843,8 +843,34 @@ class TestPatch0021Completeness(unittest.TestCase):
         self.assertIn("STATIC DARWIN_MEM_PAIR   mAdoptedHoles[DARWIN_EXCLUDED_MAX_RUNS];", text)
         self.assertNotIn("DarwinPianoAdoptedRuns", text)
         self.assertNotIn("DarwinMapIsConventional", text)
-        self.assertGreaterEqual(text.count("if (AdoptedWindow)"), 2)
+        self.assertGreaterEqual(text.count("if (AdoptedWindow)"), 3)
         self.assertIn("STATIC DARWIN_EFI_REGION mAblRegions[DARWIN_ABL_MAP_MAX];", text)
+        self.assertIn("ASM_FUNC(DarwinFlush)", text)
+        self.assertIn("VOID EFIAPI DarwinFlush (UINT64 Memory, UINT64 Size);", text)
+        self.assertIn("DarwinFlush (mAdoptedRuns[Index].base,", text)
+        self.assertIn("mAdoptedRuns[0].base, mAdoptedRuns[0].end - mAdoptedRuns[0].base,", text)
+        self.assertIn("Args->MemorySizeActual = WindowSize - ExcludedBytes;", text)
+        self.assertGreaterEqual(
+            text.count("Run->NumberOfPages > ((MAX_UINT64 - start) >> EFI_PAGE_SHIFT)"), 2)
+
+    def test_adopted_cache_flush_never_touches_excluded_holes(self):
+        # Regression guard for post-EBS DC CIVAC across unmapped/XPU-fenced holes:
+        # DarwinEnter flushes run 0 and DarwinFlush flushes runs 1..N-1 individually.
+        plan = plan_adopted_window(
+            TestDynamicAdoptedWindow.OS405_MAP, 0x4000, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, wbase, wsize = plan
+        flushed_total = 0
+        for rbase, rend in runs:
+            self.assertGreater(rend, rbase)
+            flushed_total += rend - rbase
+            for hbase, hsize in holes:
+                self.assertFalse(rbase < hbase + hsize and hbase < rend,
+                                 f"flush run [{rbase:#x},{rend:#x}) overlaps hole [{hbase:#x},{hbase+hsize:#x})")
+        excluded_total = sum(hsize for _, hsize in holes)
+        self.assertEqual(flushed_total, wsize - excluded_total)
+        self.assertEqual(runs[0][0], wbase)
+        self.assertEqual(runs[0][1], holes[0][0])
 
     def test_0004_and_22g_tooling_caps(self):
         p0004 = (DEVICE / "firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch").read_text()
@@ -991,7 +1017,8 @@ class TestPatchSyntax(unittest.TestCase):
     def test_0005_structure(self):
         text = PATCH_0005.read_text()
         self.assertNotIn(b"\0", PATCH_0005.read_bytes())
-        for rel in ("DarwinBootPkg/Driver/WindowSize.h",
+        for rel in ("DarwinBootPkg/Driver/Entry.S",
+                    "DarwinBootPkg/Driver/WindowSize.h",
                     "DarwinBootPkg/Driver/MemoryAdoption.h",
                     "DarwinBootPkg/Driver/DarwinBoot.c",
                     "Test/window-size.c",
