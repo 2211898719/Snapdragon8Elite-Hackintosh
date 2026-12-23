@@ -16,21 +16,6 @@
   ],
   "items": [
     {
-      "id": "source.dma4.NativeGopDisplay",
-      "category": "source",
-      "path": "drivers/NativeGopDisplay/NativeGopDisplay.cpp",
-      "old_sha256": "b61597d31b8b1af6487413d711327610791f20281fdf1adc3e754d0fd10d2dd4",
-      "new_sha256": "9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41",
-      "sha256": "9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41",
-      "origin": "DMA4 cursor changes merged with a497e76",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed",
-      "check": "manual",
-      "note": "The fork predates the empty DisplayHold fix. Verify the merged source against sha256, or the standalone topic branch against branch_sha256.",
-      "branch_sha256": "75533dde243ef3e60cb2d2d6c6006c39869652f552700da617a47917af687035"
-    },
-    {
       "id": "image.fix14-21g.ws-on",
       "category": "final-artifact",
       "path": "out/releases/v13.20-stagec-0098b-fix14-21g/120hz-ws-on.img (MacBook) = out/releases/v13.21-stagec-fix14-21g-persist-ws-on/boot-piano-macos-ram-A-bundled.img (Debian)",
@@ -1667,6 +1652,14 @@
       "path": "drivers/NativeGopDisplay/GopCompose.h",
       "old_sha256": "ae8b1761001ab6a03161646ea1ad9250c6addb747d5a7598a88855bac03fca52",
       "new_sha256": "82a43ccfe74574ea4e159c8296951dd7d455e60e62e3b298a3aebc7775ec2c79",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/NativeGopDisplay/NativeGopDisplay.cpp",
+      "old_sha256": "b61597d31b8b1af6487413d711327610791f20281fdf1adc3e754d0fd10d2dd4",
+      "new_sha256": "9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41",
       "source": "public-main",
       "class": "A",
       "status": "committed"
