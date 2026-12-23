@@ -129,7 +129,8 @@ PIANO_STATUS_BUNDLE_FILE = re.compile(r'/Applications/PianoStatus\.app/Contents/
 CAMERA_BUNDLE_FILE = re.compile(
     r'/Applications/(?:PianoCamera|PianoCameraCapture)\.app/Contents/'
     r'(?:Library/SystemExtensions/com\.unixnu\.PianoCamera\.Extension\.systemextension/Contents/)?'
-    r'(?:Info\.plist|MacOS/[A-Za-z0-9._-]+|_CodeSignature/CodeResources)')
+    r'(?:Info\.plist|PkgInfo|MacOS/[A-Za-z0-9._-]+|_CodeSignature/CodeResources'
+    r'|Resources/(?:[A-Za-z0-9._-]+\.lproj/)?[A-Za-z0-9._-]+)$')
 SYSTEM_PROGRAMS = ('/bin/', '/usr/bin/', '/sbin/', '/usr/sbin/', '/usr/libexec/')
 WORD = re.compile(r'[A-Za-z0-9._+@/-]+')
 MODE = re.compile(r'0[0-7]{3}')

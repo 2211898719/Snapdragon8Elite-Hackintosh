@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "62c19d22ccb128efd01d2b6630764b2ae912799f988e8aff684be227ea807d3f",
+      "sha256": "0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -3107,7 +3107,7 @@
     {
       "path": "tooling/userland/stage.py",
       "old_sha256": "d838c49e24830ef2ae32440b5f64c400f05fb96d7ff02ca0e11878f5b24ab19a",
-      "new_sha256": "62c19d22ccb128efd01d2b6630764b2ae912799f988e8aff684be227ea807d3f",
+      "new_sha256": "0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d",
       "source": "public-main",
       "class": "A",
       "status": "committed"

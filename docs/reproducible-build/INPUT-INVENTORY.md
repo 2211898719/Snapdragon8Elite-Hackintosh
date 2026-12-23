@@ -644,7 +644,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/repro/verify-root.py`: `e4d360108bbb06b0b3153ff30544862b00e33b0d2e207b337b6c68c8ef74e49d` -> `c4d333d1c697debffd2ea5379f7ce17dfaf63531d22875b40156736084d5002d` (Class A, `committed`)
 - `tooling/repro/volume-manifest.py`: `24f464fc65ad085c4044038a34446083dfb9fcd4af54cb48353a505f6c7f202a` -> `03d8e0462d876d759d00f2896160785acb897cc506fa6ce9fc9a35ed5991951b` (Class A, `committed`)
 - `tooling/userland/make-k273-data-seed-linux.sh`: `506e02529492dd13296dcf08fed2503f0f2afdd7615246f87e11aaf8f8f33893` -> `89ca0556e11ebc7fe8e8998b63703b8266ac78c390d21c82d51a059a47a886c2` (Class A, `committed`)
-- `tooling/userland/stage.py`: `62c19d22ccb128efd01d2b6630764b2ae912799f988e8aff684be227ea807d3f` -> `62c19d22ccb128efd01d2b6630764b2ae912799f988e8aff684be227ea807d3f` (Class A, `committed`)
+- `tooling/userland/stage.py`: `0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d` -> `0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d` (Class A, `committed`)
 - `tooling/userland/test-stage.py`: `71cfea32f214c747c3be2686fc60a4c42399b3130c76884831811255097be080` -> `bee88d005a12d41a03bb702fec7d6533eb618608aea67de9022ef04ae33a8e0f` (Class A, `committed`)
 - `tools/check-oss-buildability.py`: `51c7b3df05c985be9fe387a275bbbebbf332fdb1d07feb7db12aa138defd0b33` -> `1c1f633220cebe27d8fdde60d4d01ea848ed410639231a2f31ec489c6be1c9fb` (Class A, `committed`)
 - `tools/doctor.sh`: `cf1d95c8ad75cae42db1f71ed940ebf25d1ad6eb37d75207c77c762357ea1a19` -> `488c2e0350f056513d53000d27285b5b731c5a3bbcc9a25474bf9bf13802f202` (Class A, `committed`)
