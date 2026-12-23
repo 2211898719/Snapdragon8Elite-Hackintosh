@@ -164,6 +164,7 @@ static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua,
 // to weigh (finishRecovery decides), not a quarantined transport. The system sleep's drain turns the engine's
 // lazy watchdog off.
 static bool hostRecoverOwner (void);
+static bool hostAsyncOwned (void);
 static void hostAsyncDisarmTimeout (void);
 
 // hostIssue's descriptor half: the request fields, the PRDT table and the cache maintenance, with the doorbell
@@ -236,20 +237,23 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
   // is the handler's to weigh (finishRecovery decides at the end), not a quarantined transport, so they neither
   // poison the controller nor ride the engine the reset is restarting.
   const bool recoverOwner = hostRecoverOwner ();
-  if (gHost.poisoned) return kIOReturnNotReady;
-  if (read32 (gHost.hc, 0x58) & slot.bit) {
-    if (!recoverOwner) {
-      gHost.poisoned = true;
-      gHost.ready = false;
+  const bool asyncOwned = !recoverOwner && hostAsyncOwned ();
+  if (gHost.poisoned && !recoverOwner) return kIOReturnNotReady;
+  if (!asyncOwned) {
+    if (read32 (gHost.hc, 0x58) & slot.bit) {
+      if (!recoverOwner) {
+        gHost.poisoned = true;
+        gHost.ready = false;
+      }
+      return recordTransport (kIOReturnBusy, *ocs);
     }
-    return recordTransport (kIOReturnBusy, *ocs);
-  }
-  if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {
-    if (!recoverOwner) {
-      gHost.poisoned = true;
-      gHost.ready = false;
+    if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {
+      if (!recoverOwner) {
+        gHost.poisoned = true;
+        gHost.ready = false;
+      }
+      return recordTransport (kIOReturnIOError, *ocs);
     }
-    return recordTransport (kIOReturnIOError, *ocs);
   }
   gRootDiagnostic.command.increment ();
   gRootDiagnostic.type = slot.ucd[0];
@@ -264,15 +268,14 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
                            hostInterruptMode () && !recoverOwner))
     return kIOReturnBadArgument;
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, deadline);
-  if (hostInterruptMode () && !recoverOwner) {
-    // The async engine rings the doorbell and its interrupt wakes the waiter (hostAwait); a refusal (a
-    // transport on its way down) falls through to the poll ring below. The handler's own command rings raw.
+  if (asyncOwned) {
     hostCpuQosBegin ();
     if (hostAsyncSubmitDirect (slot, *deadline)) {
       hostPerfDepth (1);
       return kIOReturnSuccess;
     }
     hostCpuQosEnd ();
+    return recordTransport (kIOReturnNotReady, *ocs);
   }
   if (!hostInterruptMode () || recoverOwner) hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence. With interrupts the handler does -- except the handler's own polled command, which clears UTRCS before ringing raw.
   __atomic_or_fetch (&gOutstanding, slot.bit, __ATOMIC_RELEASE);

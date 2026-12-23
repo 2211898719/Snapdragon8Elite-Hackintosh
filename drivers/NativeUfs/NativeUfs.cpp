@@ -1457,6 +1457,7 @@ static thread_call_t gRequeueCalls[kSlots] = {};
 static IOSimpleLock *gIrqLock = nullptr;
 static IOLock *gTimeoutLock = nullptr;
 static bool gAsyncReady = false;
+static bool hostAsyncOwned (void) { return hostInterruptMode () && gAsyncReady; }
 
 // The controller's registers: the read ordered after itself (the engine re-reads the doorbells and the OCS), the
 // write fenced both sides (the doorbell lands after the descriptor is visible).
@@ -1740,7 +1741,8 @@ static void hostStoreRequeueRun (void *param, void *ref)
 static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua, uint64_t lba, uint32_t blocks,
                                   unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx)
 {
-  if (!gAsyncReady || gHost.poisoned || !gHost.ready) return false;
+  if (!gAsyncReady || gAsyncEngine.isDown () || gHost.poisoned || !gHost.ready) return false;
+  if (!gAsyncEngine.isRecovering () && (read32 (gHost.hc, 0x20) & kUfsFatalStatus)) gAsyncEngine.startRecovery ();
   UfsStoreAsync &sa = gStoreAsync[slot.index];
   sa.slot = slot.index;
   sa.opcode = opcode;
@@ -1776,9 +1778,10 @@ static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua,
 // caller on its poll ring.
 static bool hostAsyncSubmitDirect (const UfsSlot &slot, uint64_t deadline)
 {
-  if (!gAsyncReady || gHost.poisoned || !gHost.ready) return false;
+  if (!gAsyncReady || gAsyncEngine.isDown () || gHost.poisoned || !gHost.ready) return false;
   const thread_t owner = __atomic_load_n (&gRecoverOwner, __ATOMIC_ACQUIRE);
   if (owner && owner == current_thread ()) return false;
+  if (!gAsyncEngine.isRecovering () && (read32 (gHost.hc, 0x20) & kUfsFatalStatus)) gAsyncEngine.startRecovery ();
   UfsDirectWait &w = gDirectWait[slot.index];
   w.status = kUfsAsyncIoError;
   w.ocs = kUfsOcsInvalid;
@@ -1848,25 +1851,22 @@ struct XnuResetPort {
   }
   bool dmeSet (uint32_t attribute, uint32_t selector, uint32_t value)
   {
-    // UIC DME_SET (0x02): UICCMDARG1 = (attribute << 16) | selector, ARG2 = 0, ARG3 = value. Wait the controller
-    // ready, clear the stale completion, issue the command, wait it, and check the result -- the same UIC sequence
-    // hostLinkCommand runs for DME_GET, carrying the value in ARG3.
     if (!waitReg (0x30, 1U << 3, 1U << 3, 100)) return false;   // HCS.UCRDY (bit 3)
-    write32 (0x20, 1U << 10);                                    // clear the stale UCCS (IS bit 10)
+    write32 (0x20, (1U << 10) | (attribute == ufs_reset::kDmePaPwrMode ? (1U << 4) : 0U));
     write32 (0x94, (attribute << 16) | selector);
     write32 (0x98, 0);
     write32 (0x9c, value);
     write32 (0x90, 0x02);                                        // DME_SET
     if (!waitReg (0x20, 1U << 10, 1U << 10, 100)) return false;   // UCCS
+    write32 (0x20, 1U << 10);
     return (read32 (0x98) & 0xff) == 0;
   }
   bool waitPowerMode ()
   {
-    // The power mode switch completes with IS.UPMS (bit 4): clear it and confirm the controller settled on
-    // PWR_LOCAL (HCS.UPMCRS == 1), the same check the link command makes of a hibernate exit.
     if (!waitReg (0x20, 1U << 4, 1U << 4, 500)) return false;
     write32 (0x20, 1U << 4);
-    return ((read32 (0x30) >> 8) & 7U) == 1U;
+    const uint32_t upmcrs = (read32 (0x30) >> 8) & 7U;
+    return upmcrs == 1U || upmcrs == 0U;
   }
   bool linkStartup ()
   {
@@ -1938,6 +1938,8 @@ static void hostRecoverRun (void *param, void *ref)
     gHost.ready = false;
     gHost.poisoned = true;
   } else {
+    gHost.poisoned = false;
+    gHost.ready = true;
     if (gPower.ahitRuntime) {
       const uint32_t wanted = gPower.ahitRuntime;
       hostWrite (0x18, wanted);

@@ -55,9 +55,12 @@ committed**. Special cases:
   completion interrupt replaces the poll-only build), then `83fb6b5d…` (the
   stage-1 coherent SMMU stream replaces the bypass-only stream setup), then `28359221…` (the
   31+1 slot SDB async engine, the CPU QoS hold, the 150 ms auto-hibernate timer and the
-  clean-room reset with its SMMU fault circuit breaker), now `a3c3ba48…` (the engine's
+  clean-room reset with its SMMU fault circuit breaker), then `a3c3ba48…` (the engine's
   interrupt-locked command path, the recovery slot's pure-poll ring, the real DME attribute
-  replay with the power-mode wait, and the suspend rollback). Restoring the
+  replay with the power-mode wait, and the suspend rollback), now `13ce37e1…` (the
+  engine-ownership gate that stops a fatal window from poisoning the transport, the recovery
+  thread's poison exemption, and the power-mode attribute replayed last with its stale
+  completion bit pre-cleared). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).

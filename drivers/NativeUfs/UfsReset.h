@@ -68,7 +68,7 @@ static constexpr unsigned kResetCaptureCount = 10;
 static constexpr uint32_t kResetAttributes[kResetCaptureCount] = {
   kDmePaActiveTxDataLanes, kDmePaTxGear, kDmePaTxTermination, kDmePaHsSeries,
   kDmePaActiveRxDataLanes, kDmePaRxGear, kDmePaRxTermination,
-  kDmePaPwrMode, kDmePaTActivate, kDmePaHibern8Time,
+  kDmePaTActivate, kDmePaHibern8Time, kDmePaPwrMode,
 };
 
 // One DME capture, replayed with DME_SET when the link comes back.
@@ -148,7 +148,10 @@ static inline bool recover (Port &port, const Snapshot &snap)
     // The gear, lanes and power mode the startup left at PWM-G1, back as captured; then wait the power-mode
     // switch to settle on PWR_LOCAL before the vendor configuration and the request list go back.
     if (!replay (port, snap.captures, snap.captureCount)) continue;
-    if (!port.waitPowerMode ()) continue;
+    bool pwrRequested = false;
+    for (unsigned i = 0; i < snap.captureCount; ++i)
+      if (snap.captures[i].valid && snap.captures[i].attribute == kDmePaPwrMode) pwrRequested = true;
+    if (pwrRequested && !port.waitPowerMode ()) continue;
     writeVendor (port, snap);
     if (!port.startQueue ()) continue;
     bool nop = false;

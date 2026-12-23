@@ -65,7 +65,7 @@ int main ()
     static const uint32_t expected[ufs_reset::kResetCaptureCount] = {
       ufs_reset::kDmePaActiveTxDataLanes, ufs_reset::kDmePaTxGear, ufs_reset::kDmePaTxTermination,
       ufs_reset::kDmePaHsSeries, ufs_reset::kDmePaActiveRxDataLanes, ufs_reset::kDmePaRxGear,
-      ufs_reset::kDmePaRxTermination, ufs_reset::kDmePaPwrMode, ufs_reset::kDmePaTActivate, ufs_reset::kDmePaHibern8Time,
+      ufs_reset::kDmePaRxTermination, ufs_reset::kDmePaTActivate, ufs_reset::kDmePaHibern8Time, ufs_reset::kDmePaPwrMode,
     };
     for (unsigned i = 0; i < ufs_reset::kResetCaptureCount; ++i)
       assert (snap.captures[i].valid && snap.captures[i].attribute == expected[i]);
@@ -83,8 +83,12 @@ int main ()
     // queries; the init before the unit ready.
     const std::string pwrMode = "dme" + std::to_string (static_cast<uint32_t> (ufs_reset::kDmePaPwrMode));
     assert (port.at ("hce0") < port.at ("hce1"));
-    assert (port.at ("link") < port.at (pwrMode.c_str ()));       // the gear back after the link startup
-    assert (port.at (pwrMode.c_str ()) < port.at ("pwr"));         // the power-mode wait after the DME_SET
+    const std::string tAct = "dme" + std::to_string (static_cast<uint32_t> (ufs_reset::kDmePaTActivate));
+    const std::string h8Time = "dme" + std::to_string (static_cast<uint32_t> (ufs_reset::kDmePaHibern8Time));
+    assert (port.at ("link") < port.at (tAct.c_str ()));
+    assert (port.at (tAct.c_str ()) < port.at (pwrMode.c_str ()));
+    assert (port.at (h8Time.c_str ()) < port.at (pwrMode.c_str ()));
+    assert (port.at (pwrMode.c_str ()) < port.at ("pwr"));
     assert (port.at ("pwr") < port.at ("queue"));                  // the request list after the switch settled
     assert (port.at ("nop") < port.at ("init"));
     assert (port.at ("init") < port.at ("tur"));
