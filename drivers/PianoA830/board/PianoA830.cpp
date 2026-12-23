@@ -2436,6 +2436,8 @@ IOService *PianoA830::probe(IOService *provider, SInt32 *score)
   __atomic_store_n(&native_adreno_gpu_mem_cap_mib, bootArg("piano-gpu-mem-cap-mib", 0), __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_gpu_mem_reserve_mib, bootArg("piano-gpu-mem-ws-reserve-mib", 0), __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_gpu_mem_proc_cap_mib, bootArg("piano-gpu-mem-proc-cap-mib", 0), __ATOMIC_RELEASE);  // r11.3: 0 = 2048
+  __atomic_store_n(&native_adreno_gpu_mem_alloc_cap_mib, bootArg("piano-gpu-mem-alloc-cap-mib", NativeAdrenoAllocCapDefaultMib), __ATOMIC_RELEASE);  // 0 = off
+  __atomic_store_n(&native_adreno_gpu_mem_unique_surface, bootArg("piano-gpu-mem-unique-surface", 1) != 0 ? 1u : 0u, __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_gpu_pt_audit_s, bootArg("piano-gpu-pt-audit", 0), __ATOMIC_RELEASE);
   __atomic_store_n(&native_adreno_pt_2m, bootArg("piano-gpu-pt-2m", 0) == 1 ? 1u : 0u, __ATOMIC_RELEASE);
   NativeAdrenoMemory::setHuge2mUser(__atomic_load_n(&native_adreno_pt_2m, __ATOMIC_ACQUIRE) != 0);
