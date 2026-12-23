@@ -43,7 +43,8 @@ index 2fb471d..0e9171f 100644
 + * XNU_PLATFORM_MacOSX branch so it can never land on the 32/128 GiB desktop sizes.
   */
  #define ZONE_MAP_MAX            (8ULL << 30)
- #define ZONE_MAP_VA_SIZE        (12ULL << 30)
+-#define ZONE_MAP_VA_SIZE        (12ULL << 30)
++#define ZONE_MAP_VA_SIZE        (8ULL << 30)
 +#elif   XNU_PLATFORM_MacOSX
 +#define ZONE_MAP_MAX            (32ULL << 30)
 +#define ZONE_MAP_VA_SIZE        (128ULL << 30)

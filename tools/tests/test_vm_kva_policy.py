@@ -268,6 +268,8 @@ class TestPatchSeriesSyntax(unittest.TestCase):
         self.assertIn("pager_jop_key = (vm_shared_auth_enable && si->si_ptrauth) ? ml_default_jop_pid() : 0;", text)
         self.assertIn("bsd/vm/vm_unix.c", text)
         self.assertIn("osfmk/vm/vm_shared_region.c", text)
+        self.assertIn("+#if defined(BCM2837) && !HAS_PARAVIRTUALIZED_PAC", text)
+        self.assertNotIn("!XNU_VM_GUEST", text)
 
     def test_0020_master_context_matches_post_0007_0016_state(self):
         text = P0020.read_text()
@@ -291,6 +293,8 @@ class TestPatchSeriesSyntax(unittest.TestCase):
         self.assertIn("assert(compressor_size <= vm_compressor_kva_budget(avail_va, VM_CONFIG_SWAP_IS_ACTIVE));", text)
         self.assertIn("memorystatus_respond_to_compressor_exhaustion();", text)
         self.assertNotIn("vm_compressor_backing_store.c", text)
+        self.assertIn("-#define ZONE_MAP_VA_SIZE        (12ULL << 30)", text)
+        self.assertIn("+#define ZONE_MAP_VA_SIZE        (8ULL << 30)", text)
 
 
 if __name__ == "__main__":

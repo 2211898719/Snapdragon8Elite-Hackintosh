@@ -44,7 +44,7 @@ index a9b12f4..085afa3 100644
 + * shared map, retaining both PAC fixups and copy-on-write protection, for the
 + * tasks that sign pointers. Tasks with their A keys off (arm64, not arm64e)
 + * still get the private unsigned remap, as on Apple's CPUs. */
-+#if defined(BCM2837) && !XNU_VM_GUEST && !HAS_PARAVIRTUALIZED_PAC
++#if defined(BCM2837) && !HAS_PARAVIRTUALIZED_PAC
 +#define SHARED_REGION_COMMON_AUTH 1
 +#else
 +#define SHARED_REGION_COMMON_AUTH 0

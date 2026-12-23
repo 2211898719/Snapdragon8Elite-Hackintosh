@@ -592,3 +592,9 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-23 Host Test SMMU Fault Callback & Arena Sizing Sync
 - `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` -> `d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f` -> `ad910da0250d9e3fc1e586908a3c41f3b9374cdbbde10994bee04ca707f44047` (Class A, `committed`)
+
+### 2026-12-23 K273 VM Patch Guard & 8 GiB Zone VA Sync
+- `k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch`: `c95fb4fd3f0b8778befad1df490960502e2a7521388d563d6ca953405c364c95` -> `cf8af12a6b250a51fa52f3717a6e3d8f8a6471551f9525c02d631e9a76ce394b` (Class A, `committed`)
+- `k27/patches/k273/0020-vm-desktop-sizing-and-kva-bounded-compressor.patch`: `8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c` -> `d5d540e0b90171846933f535efdeb29d06482d3c366ec2d5294c905be5588855` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828` -> `8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4` (Class A, `committed`)
+- `tools/tests/test_vm_kva_policy.py`: `e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8` -> `af901b32766ad917a570517e614f1311f8bfb29f746a9c4e18d6c04cb5d61299` (Class A, `committed`)

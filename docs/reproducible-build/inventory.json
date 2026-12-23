@@ -2522,8 +2522,8 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "fae34e502913f3f75fd7b3a532fb66af332f297cfb7ea6a12f9a7521bf2ce79c",
-      "new_sha256": "f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828",
+      "old_sha256": "f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828",
+      "new_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2802,16 +2802,16 @@
     },
     {
       "path": "k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch",
-      "old_sha256": null,
-      "new_sha256": "c95fb4fd3f0b8778befad1df490860502e2a7521388d563d6ca953405c364c95",
+      "old_sha256": "c95fb4fd3f0b8778befad1df490960502e2a7521388d563d6ca953405c364c95",
+      "new_sha256": "cf8af12a6b250a51fa52f3717a6e3d8f8a6471551f9525c02d631e9a76ce394b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "k27/patches/k273/0020-vm-desktop-sizing-and-kva-bounded-compressor.patch",
-      "old_sha256": null,
-      "new_sha256": "8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c",
+      "old_sha256": "8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c",
+      "new_sha256": "d5d540e0b90171846933f535efdeb29d06482d3c366ec2d5294c905be5588855",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2826,8 +2826,8 @@
     },
     {
       "path": "tools/tests/test_vm_kva_policy.py",
-      "old_sha256": null,
-      "new_sha256": "e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8",
+      "old_sha256": "e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8",
+      "new_sha256": "af901b32766ad917a570517e614f1311f8bfb29f746a9c4e18d6c04cb5d61299",
       "source": "public-main",
       "class": "A",
       "status": "committed"
