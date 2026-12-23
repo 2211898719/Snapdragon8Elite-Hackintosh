@@ -37,6 +37,13 @@ struct PianoBtHciShim {
   static constexpr size_t kMaxRxFrameBytes = 5u + kTxBufBytes;
   static constexpr size_t kMaxLeHandles = 32;
   static constexpr uint8_t kBcm4355ChipId = 0x85;
+  // BCM_20702B0 (0x49 -> bluetoothd chipset_enum 3, matching Snapdragon-Hackintosh X1EBtH4.c):
+  // skips BOTH Broadcom 0xFD48 MultiAdv VSCs (which fail with 0x01 / status 701 and leave
+  // Server.LE.Advertise unstarted when gUseBTSpecAdvSets=0) AND BCM_4377 Olympic VSCs (0xFCE2
+  // VSCommandStall watchdog restarts), routing bluetoothd cleanly to standard BT HCI Legacy
+  // Advertising (0x2006 / 0x2008 / 0x200A) with 0x2005 LE_Set_Random_Address auto-injection.
+  static constexpr uint8_t kBcm20702B0ChipId = 0x49;
+  static constexpr size_t kMaxDeferredCmdBytes = 64;
 
   uint8_t txBuf[kTxBufBytes] = {};
   size_t txHave = 0;
@@ -76,6 +83,41 @@ struct PianoBtHciShim {
   uint64_t lastLeMaskTo = 0;
   uint64_t vscCount = 0;
   uint64_t leAclPbFixed = 0;
+  uint64_t extAdvParamsCount = 0;
+  uint64_t extAdvEnableCount = 0;
+  uint64_t randAddrInjected = 0;
+
+  // X1EBtH4.c 0x2005 LE_Set_Random_Address auto-injection state (preserves Own_Address_Type=0x01
+  // so AirDrop BLE Type 5 and Continuity RPAs transmit over air without 0x0C Command Disallowed).
+  // Default Static Random Address (LSB-first; MSB top two bits = 11), preserved across resets.
+  uint8_t fallbackRandAddr[6] = {0x03u, 0x00u, 0x45u, 0x31u, 0x58u, 0xc2u};
+  bool suppressNext2005Cc = false;
+  uint8_t deferredTxCmd[kMaxDeferredCmdBytes] = {};
+  size_t deferredTxLen = 0;
+  bool deferredTxReady = false;
+
+  // Small 7-byte header hold buffer used only while suppressNext2005Cc is active so the real
+  // controller 0x0E Command Complete for our injected 0x2005 is suppressed without leaking to host.
+  uint8_t rxHold[8] = {};
+  uint8_t rxHoldLen = 0;
+  uint8_t rxHoldPos = 0;
+  bool rxHoldFlushing = false;
+  bool rxHoldDropping = false;
+  size_t rxHoldDropRem = 0;
+  uint8_t rxHoldStatus = 0;
+
+  void resetRandInjectState()
+  {
+    suppressNext2005Cc = false;
+    deferredTxLen = 0;
+    deferredTxReady = false;
+    rxHoldLen = 0;
+    rxHoldPos = 0;
+    rxHoldFlushing = false;
+    rxHoldDropping = false;
+    rxHoldDropRem = 0;
+    rxHoldStatus = 0;
+  }
 
   // Discards client-scoped TX partial state and queued synthetic replies on /dev/cu.BLTH close
   // while keeping rxFramer synchronized with the controller's continuous UART byte stream.
@@ -87,6 +129,7 @@ struct PianoBtHciShim {
     txReady = false;
     rxHead = 0;
     rxLen = 0;
+    resetRandInjectState();
   }
 
   void resetControllerState()
@@ -97,6 +140,7 @@ struct PianoBtHciShim {
     scoMtu = 0;
     advSetRandomMask = 0;
     leHandleCount = 0;
+    resetRandInjectState();
   }
 
   void resetController()
@@ -239,8 +283,11 @@ struct PianoBtHciShim {
     } else if (opcode == 0x200du && plen == 25u) {
       stripRandomOwnAddr(params[12], hasRandomAddress);
     } else if (opcode == 0x2036u && plen == 25u) {
-      const bool setHasRand = params[0] < 64u && ((advSetRandomMask & (uint64_t(1) << params[0])) != 0);
-      stripRandomOwnAddr(params[10], hasRandomAddress || setHasRand);
+      // Bluetooth Core Spec v5.4 Vol 4 Part E 7.8.52-7.8.53: 0x2036 creates/configures the
+      // advertising set BEFORE 0x2035 assigns its per-set RPA; preserve Own_Address_Type=0x01/0x03.
+      ++extAdvParamsCount;
+    } else if (opcode == 0x2039u && plen >= 2u) {
+      if (params[0] == 0x01u) ++extAdvEnableCount;
     } else if (opcode == 0x2041u && plen >= 3u) {
       stripRandomOwnAddr(params[0], hasRandomAddress);
     } else if (opcode == 0x2043u && plen >= 10u) {
@@ -384,12 +431,109 @@ struct PianoBtHciShim {
     return b;
   }
 
+  static bool cmdRequiresRandomAddr(uint16_t opcode, uint8_t plen, const uint8_t *params)
+  {
+    if (opcode == 0x200bu && plen == 7u && (params[5] == 0x01u || params[5] == 0x03u)) return true;
+    if (opcode == 0x2006u && plen == 15u && (params[5] == 0x01u || params[5] == 0x03u)) return true;
+    if (opcode == 0x200du && plen == 25u && (params[12] == 0x01u || params[12] == 0x03u)) return true;
+    if (opcode == 0x2041u && plen >= 3u && (params[0] == 0x01u || params[0] == 0x03u)) return true;
+    if (opcode == 0x2043u && plen >= 10u && (params[1] == 0x01u || params[1] == 0x03u)) return true;
+    return false;
+  }
+
+  void onInjected2005Complete(uint8_t status)
+  {
+    suppressNext2005Cc = false;
+    hasRandomAddress = (status == 0x00u);
+    if (deferredTxLen >= 4u && deferredTxCmd[0] == 0x01u) {
+      // Defensive fallback: if controller unexpectedly rejected 0x2005, strip random own_addr bit
+      // on the deferred command so it still succeeds with Public address instead of 0x0C.
+      if (!hasRandomAddress) {
+        const uint16_t op = uint16_t(deferredTxCmd[1]) | (uint16_t(deferredTxCmd[2]) << 8);
+        sanitizeStandardCmd(op, deferredTxCmd + 4, deferredTxCmd[3]);
+      }
+      deferredTxReady = true;
+    } else {
+      deferredTxLen = 0;
+      deferredTxReady = false;
+    }
+  }
+
   template <class Deliver>
   size_t forwardRealRx(const uint8_t *p, size_t n, Deliver &&deliver)
   {
     size_t totalAccepted = 0;
-    while (totalAccepted < n) {
+    for (;;) {
+      if (rxHoldFlushing) {
+        uint8_t tmp[8];
+        const size_t avail = size_t(rxHoldLen - rxHoldPos);
+        RxFramer trial = rxFramer;
+        trial.stopAfterFrame = false;
+        for (size_t i = 0; i < avail; ++i)
+          tmp[i] = filterRxByte(trial, rxHold[rxHoldPos + i]);
+        const size_t took = deliver(tmp, avail);
+        for (size_t i = 0; i < took; ++i)
+          (void)filterRxByte(rxFramer, rxHold[rxHoldPos + i], this);
+        rxHoldPos = uint8_t(rxHoldPos + took);
+        if (rxHoldPos < rxHoldLen) break;
+        rxHoldLen = 0;
+        rxHoldPos = 0;
+        rxHoldFlushing = false;
+        continue;
+      }
+      if (totalAccepted >= n) break;
+      if (rxHoldDropping) {
+        const size_t avail = n - totalAccepted;
+        const size_t take = avail < rxHoldDropRem ? avail : rxHoldDropRem;
+        totalAccepted += take;
+        rxHoldDropRem -= take;
+        if (rxHoldDropRem == 0u) {
+          rxHoldDropping = false;
+          onInjected2005Complete(rxHoldStatus);
+        }
+        continue;
+      }
       if (rxLen != 0 && rxFramer.pos == 0) break;
+
+      if (rxFramer.pos == 0 && (suppressNext2005Cc || rxHoldLen != 0u)) {
+        if (rxHoldLen == 0u && p[totalAccepted] != 0x04u) {
+          // Non-event packet (ACL/SCO/ISO): forward normally without holding.
+        } else {
+          while (totalAccepted < n && rxHoldLen < 7u) {
+            rxHold[rxHoldLen++] = p[totalAccepted++];
+            if (rxHoldLen == 2u && rxHold[1] != 0x0eu) {
+              rxHoldFlushing = true;
+              rxHoldPos = 0;
+              break;
+            }
+            if (rxHoldLen == 3u && rxHold[2] < 4u) {
+              rxHoldFlushing = true;
+              rxHoldPos = 0;
+              break;
+            }
+          }
+          if (rxHoldFlushing) continue;
+          if (rxHoldLen < 7u) break;
+          const uint16_t op = uint16_t(rxHold[4]) | (uint16_t(rxHold[5]) << 8);
+          const uint8_t st = rxHold[6];
+          if (suppressNext2005Cc && op == 0x2005u) {
+            const size_t rem = (3u + size_t(rxHold[2])) - 7u;
+            rxHoldLen = 0;
+            if (rem == 0u) {
+              onInjected2005Complete(st);
+            } else {
+              rxHoldDropping = true;
+              rxHoldDropRem = rem;
+              rxHoldStatus = st;
+            }
+            continue;
+          }
+          rxHoldFlushing = true;
+          rxHoldPos = 0;
+          continue;
+        }
+      }
+
       uint8_t tmp[256];
       const size_t rem = n - totalAccepted;
       const size_t limit = rem < sizeof(tmp) ? rem : sizeof(tmp);
@@ -398,7 +542,8 @@ struct PianoBtHciShim {
       trial.stopAfterFrame = false;
       for (size_t i = 0; i < limit; ++i) {
         tmp[i] = filterRxByte(trial, p[totalAccepted + i]);
-        if (trial.stopAfterFrame || (rxLen != 0 && trial.pos == 0)) {
+        if (trial.stopAfterFrame || (rxLen != 0 && trial.pos == 0) ||
+            (suppressNext2005Cc && trial.pos == 0)) {
           chunk = i + 1u;
           break;
         }
@@ -471,23 +616,24 @@ struct PianoBtHciShim {
       evLen = 7u;
       break;
     case 0xfc79u:
+      // Exact Snapdragon-Hackintosh X1EBtH4.c kFc79Payload: chip_id=0x49 (BCM_20702B0, chipset=3),
+      // target_id=0x00, build_base=0x0001 (LE), build_num=0x0001 (LE).
       ev[2] = 10u;
-      ev[7] = kBcm4355ChipId;
-      ev[8] = 0x01u;
-      ev[9] = 0x00u;
-      ev[10] = 0x01u;
+      ev[7] = kBcm20702B0ChipId;
+      ev[8] = 0x00u;
+      ev[9] = 0x01u;
+      ev[10] = 0x00u;
       ev[11] = 0x01u;
       ev[12] = 0x00u;
       evLen = 13u;
       break;
-    case 0xfc5au:
-      ev[2] = 12u;
-      ev[7] = kBcm4355ChipId;
-      ev[8] = 0x01u;
-      evLen = 15u;
-      break;
     default:
-      ev[6] = 0x01u;  // Unknown HCI Command
+      if (opcode == 0xfd48u && plen >= 7u) {
+        // Capture fallback static random address if host ever sends 0xFD48 (X1EBtH4.c:430-432).
+        for (size_t i = 0; i < 6u; ++i) fallbackRandAddr[i] = txBuf[5u + i];
+        fallbackRandAddr[5] = uint8_t((fallbackRandAddr[5] & 0x3fu) | 0xc0u);
+      }
+      ev[6] = 0x01u;  // Unknown HCI Command (covers 0xFC5A and all remaining OGF 0x3F VSCs)
       ev[2] = 4u;
       evLen = 7u;
       break;
@@ -527,6 +673,17 @@ struct PianoBtHciShim {
   int pullFrame(Take &&take)
   {
     if (txReady) return 1;
+    if (suppressNext2005Cc) return 0;
+    if (deferredTxReady && deferredTxLen > 0u && deferredTxLen <= kMaxDeferredCmdBytes) {
+      for (size_t i = 0; i < deferredTxLen; ++i) txBuf[i] = deferredTxCmd[i];
+      txHave = deferredTxLen;
+      txNeed = deferredTxLen;
+      deferredTxLen = 0;
+      deferredTxReady = false;
+      sawLeMaskThisFrame = false;
+      txReady = true;
+      return 1;
+    }
     for (;;) {
       while (txDiscard > 0) {
         const uint32_t want = txDiscard < kTxBufBytes ? uint32_t(txDiscard) : uint32_t(kTxBufBytes);
@@ -571,6 +728,25 @@ struct PianoBtHciShim {
             return 2;
           }
           return 0;
+        }
+        // X1EBtH4.c:528-545 — auto-inject 0x2005 LE_Set_Random_Address before the first random-addr
+        // LE adv/scan/connect command when !hasRandomAddress, preserving Own_Address_Type=0x01 intact!
+        if (!hasRandomAddress && !suppressNext2005Cc && txNeed <= kMaxDeferredCmdBytes &&
+            cmdRequiresRandomAddr(opcode, txBuf[3], txBuf + 4)) {
+          for (size_t i = 0; i < txNeed; ++i) deferredTxCmd[i] = txBuf[i];
+          deferredTxLen = txNeed;
+          deferredTxReady = false;
+          txBuf[0] = 0x01u;
+          txBuf[1] = 0x05u;
+          txBuf[2] = 0x20u;
+          txBuf[3] = 0x06u;
+          for (size_t i = 0; i < 6u; ++i) txBuf[4u + i] = fallbackRandAddr[i];
+          txHave = 10u;
+          txNeed = 10u;
+          suppressNext2005Cc = true;
+          ++randAddrInjected;
+          txReady = true;
+          return 1;
         }
         sanitizeStandardCmd(opcode, txBuf + 4, txBuf[3]);
       } else if (txBuf[0] == 0x02u && txNeed >= 5u) {

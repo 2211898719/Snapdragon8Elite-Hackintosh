@@ -72,10 +72,10 @@ static void testVscAndRxFramerAcrossSessions()
   assert(shim.vscCount == 6);
 
   const std::vector<uint8_t> expectedVsc = {
-      0x04, 0x0e, 0x0a, 0x01, 0x79, 0xfc, 0x00, 0x85, 0x01, 0x00, 0x01, 0x01, 0x00,
+      0x04, 0x0e, 0x0a, 0x01, 0x79, 0xfc, 0x00, 0x49, 0x00, 0x01, 0x00, 0x01, 0x00,
       0x04, 0x0e, 0x05, 0x01, 0x5a, 0x0c, 0x00, 0x00,
       0x04, 0x0e, 0x04, 0x01, 0x5b, 0x0c, 0x00,
-      0x04, 0x0e, 0x0c, 0x01, 0x5a, 0xfc, 0x00, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x04, 0x0e, 0x04, 0x01, 0x5a, 0xfc, 0x01,
       0x04, 0x0e, 0x04, 0x01, 0x01, 0xfc, 0x00,
       0x04, 0x0e, 0x04, 0x01, 0x2e, 0xfc, 0x01,
   };
@@ -135,66 +135,63 @@ static void testLeOwnAddressSanitization()
   PianoBtHciShim shim;
   shim.resetController();
 
+  // Case A: First random-addr LE command auto-injects 0x2005 LE_Set_Random_Address, holds the
+  // original command until controller 0x0E CC for 0x2005 is suppressed, then preserves oat=0x01.
   Fifo txIn;
-  txIn.push({0x01, 0x0b, 0x20, 0x07, 0x01, 0x10, 0x00, 0x10, 0x00, 0x01, 0x00});  // 0x200b oat[5] 1 -> 0
-  txIn.push({0x01, 0x0c, 0x20, 0x02, 0x02, 0x03});                                // 0x200c clamp -> 1, 1
-  txIn.push({0x01, 0x41, 0x20, 0x03, 0x03, 0x00, 0x01});                          // 0x2041 oat[0] 3 -> 2
-
-  std::vector<uint8_t> adv2006 = {0x01, 0x06, 0x20, 0x0f};
-  adv2006.resize(4 + 15, 0x00);
-  adv2006[4 + 5] = 0x01;
-  txIn.push(adv2006.data(), adv2006.size());                                      // 0x2006 oat[5] 1 -> 0
-
-  std::vector<uint8_t> conn200d = {0x01, 0x0d, 0x20, 0x19};
-  conn200d.resize(4 + 25, 0x00);
-  conn200d[4 + 12] = 0x03;
-  txIn.push(conn200d.data(), conn200d.size());                                    // 0x200d oat[12] 3 -> 2
-
-  std::vector<uint8_t> extConn2043 = {0x01, 0x43, 0x20, 0x0a};
-  extConn2043.resize(4 + 10, 0x00);
-  extConn2043[4 + 1] = 0x01;
-  txIn.push(extConn2043.data(), extConn2043.size());                              // 0x2043 oat[1] 1 -> 0
-
-  // 0x2036 (hci_cp_le_set_ext_adv_params): own_addr_type is params[10]; tx_power (params[19]) must NOT be modified.
-  txIn.push({0x01, 0x35, 0x20, 0x07, 0x02, 0xc1, 0x11, 0x22, 0x33, 0x44, 0xc5});
-  std::vector<uint8_t> extAdvSet2 = {0x01, 0x36, 0x20, 0x19};
-  extAdvSet2.resize(4 + 25, 0x00);
-  extAdvSet2[4 + 0] = 0x02;
-  extAdvSet2[4 + 10] = 0x01;  // own_addr_type = random
-  extAdvSet2[4 + 19] = 0x03;  // tx_power = +3 dBm (odd bit 0 must stay untouched!)
-  txIn.push(extAdvSet2.data(), extAdvSet2.size());
-
-  std::vector<uint8_t> extAdvSet1 = extAdvSet2;
-  extAdvSet1[4 + 0] = 0x01;   // set 1 has no random address yet
-  txIn.push(extAdvSet1.data(), extAdvSet1.size());
-
-  // Remove set 2 (0x203c): set 2 now strips params[10] 1 -> 0 while keeping params[19] == 0x03.
-  txIn.push({0x01, 0x3c, 0x20, 0x01, 0x02});
-  txIn.push(extAdvSet2.data(), extAdvSet2.size());
-
-  // Global random address (0x2005) enables random oat; HCI_Reset (0x0c03) clears it.
-  txIn.push({0x01, 0x05, 0x20, 0x06, 0xd0, 0x01, 0x02, 0x03, 0x04, 0xd5});
   txIn.push({0x01, 0x0b, 0x20, 0x07, 0x01, 0x10, 0x00, 0x10, 0x00, 0x01, 0x00});
-  txIn.push({0x01, 0x03, 0x0c, 0x00});
-  txIn.push({0x01, 0x0b, 0x20, 0x07, 0x01, 0x10, 0x00, 0x10, 0x00, 0x01, 0x00});
+  txIn.push({0x01, 0x0c, 0x20, 0x02, 0x02, 0x03});
 
   std::vector<std::vector<uint8_t>> toCtrl;
   std::vector<uint8_t> toHost;
   drainAllTx(shim, txIn, toCtrl, toHost);
-
   assert(toHost.empty());
-  assert(toCtrl.size() == 15);
-  assert(toCtrl[0][4 + 5] == 0x00);
-  assert(toCtrl[1][4 + 0] == 0x01 && toCtrl[1][4 + 1] == 0x01);
-  assert(toCtrl[2][4 + 0] == 0x02);
-  assert(toCtrl[3][4 + 5] == 0x00);
-  assert(toCtrl[4][4 + 12] == 0x02);
-  assert(toCtrl[5][4 + 1] == 0x00);
-  assert(toCtrl[7][4 + 10] == 0x01 && toCtrl[7][4 + 19] == 0x03);
-  assert(toCtrl[8][4 + 10] == 0x00 && toCtrl[8][4 + 19] == 0x03);
-  assert(toCtrl[10][4 + 10] == 0x00 && toCtrl[10][4 + 19] == 0x03);
-  assert(toCtrl[12][4 + 5] == 0x01);
-  assert(toCtrl[14][4 + 5] == 0x00);
+  assert(toCtrl.size() == 1);
+  assert(toCtrl[0].size() == 10 && toCtrl[0][0] == 0x01 && toCtrl[0][1] == 0x05 && toCtrl[0][2] == 0x20);
+  assert(shim.randAddrInjected == 1 && shim.suppressNext2005Cc);
+
+  const uint8_t cc2005Ok[7] = {0x04, 0x0e, 0x04, 0x01, 0x05, 0x20, 0x00};
+  std::vector<uint8_t> rxOut;
+  shim.forwardRealRx(cc2005Ok, sizeof(cc2005Ok), [&](const uint8_t *p, size_t n) {
+    rxOut.insert(rxOut.end(), p, p + n);
+    return n;
+  });
+  assert(rxOut.empty());
+  assert(!shim.suppressNext2005Cc && shim.hasRandomAddress);
+
+  drainAllTx(shim, txIn, toCtrl, toHost);
+  assert(toCtrl.size() == 3);
+  assert(toCtrl[1][1] == 0x0b && toCtrl[1][2] == 0x20 && toCtrl[1][4 + 5] == 0x01);
+  assert(toCtrl[2][1] == 0x0c && toCtrl[2][4 + 0] == 0x01 && toCtrl[2][4 + 1] == 0x01);
+
+  // 0x2036 preserves Own_Address_Type=0x01 and tx_power=0x03 even before 0x2035 assigns per-set RPA.
+  std::vector<uint8_t> extAdv = {0x01, 0x36, 0x20, 0x19};
+  extAdv.resize(4 + 25, 0x00);
+  extAdv[4 + 0] = 0x01;
+  extAdv[4 + 10] = 0x01;
+  extAdv[4 + 19] = 0x03;
+  txIn.push({0x01, 0x03, 0x0c, 0x00});  // HCI_Reset clears hasRandomAddress
+  txIn.push(extAdv.data(), extAdv.size());
+  drainAllTx(shim, txIn, toCtrl, toHost);
+  assert(toCtrl.size() == 5);
+  assert(!shim.hasRandomAddress);
+  assert(toCtrl[4][4 + 10] == 0x01 && toCtrl[4][4 + 19] == 0x03 && shim.extAdvParamsCount == 1);
+
+  // Case B: If controller rejects injected 0x2005 (status != 0x00), fallback strips oat 1 -> 0 on deferred cmd.
+  std::vector<uint8_t> adv2006 = {0x01, 0x06, 0x20, 0x0f};
+  adv2006.resize(4 + 15, 0x00);
+  adv2006[4 + 5] = 0x01;
+  txIn.push(adv2006.data(), adv2006.size());
+  drainAllTx(shim, txIn, toCtrl, toHost);
+  assert(toCtrl.size() == 6 && toCtrl[5][1] == 0x05 && toCtrl[5][2] == 0x20 && shim.randAddrInjected == 2);
+
+  const uint8_t cc2005Err[7] = {0x04, 0x0e, 0x04, 0x01, 0x05, 0x20, 0x0c};
+  shim.forwardRealRx(cc2005Err, sizeof(cc2005Err), [&](const uint8_t *p, size_t n) {
+    rxOut.insert(rxOut.end(), p, p + n);
+    return n;
+  });
+  assert(rxOut.empty() && !shim.hasRandomAddress);
+  drainAllTx(shim, txIn, toCtrl, toHost);
+  assert(toCtrl.size() == 7 && toCtrl[6][1] == 0x06 && toCtrl[6][2] == 0x20 && toCtrl[6][4 + 5] == 0x00);
 }
 
 static void testOversizedUnknownDropAndA2dpReassembly()
