@@ -2770,7 +2770,7 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/tests/test_pagedvm.cpp",
-      "old_sha256": "86d6b0214172fd22cd952dce1e9e832c5949d25bf56391ad8dbd734f7ed91c75",
+      "old_sha256": "544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f",
       "new_sha256": "ad910da0250d9e3fc1e586908a3c41f3b9374cdbbde10994bee04ca707f44047",
       "source": "public-main",
       "class": "A",
@@ -2778,7 +2778,7 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/tests/test_userclient.cpp",
-      "old_sha256": "e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c",
+      "old_sha256": "70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041",
       "new_sha256": "d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409",
       "source": "public-main",
       "class": "A",

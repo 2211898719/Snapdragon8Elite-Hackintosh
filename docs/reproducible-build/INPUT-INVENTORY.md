@@ -590,6 +590,5 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/tests/test_vm_kva_policy.py`: `None` -> `e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8` (Class A, `committed`)
 
 ### 2026-12-23 Host Test SMMU Fault Callback & Arena Sizing Sync
-- `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `''' + OLD_USERCLIENT_ITEMS + '''` -> `''' + NEW_USERCLIENT + '''` (Class A, `committed`)
-- `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `''' + OLD_PAGEDVM + '''` -> `''' + NEW_PAGEDVM + '''` (Class A, `committed`)
-- `drivers/PianoA830/adreno830/tests/test_userclient.cpp`: `''' + OLD_USERCLIENT_ITEMS + '''` -> `''' + NEW_USERCLIENT + '''` (Class A, `committed`)
+- `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` -> `d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f` -> `ad910da0250d9e3fc1e586908a3c41f3b9374cdbbde10994bee04ca707f44047` (Class A, `committed`)
