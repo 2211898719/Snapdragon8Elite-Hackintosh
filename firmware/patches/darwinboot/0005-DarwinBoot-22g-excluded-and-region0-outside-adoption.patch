@@ -564,7 +564,7 @@ new file mode 100644
 index 0000000..1cc3335
 --- /dev/null
 +++ b/DarwinBootPkg/Driver/MemoryAdoption.h
-@@ -0,0 +1,871 @@
+@@ -0,0 +1,870 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#ifndef DARWINBOOT_MEMORY_ADOPTION_H
 +#define DARWINBOOT_MEMORY_ADOPTION_H
@@ -625,12 +625,13 @@ index 0000000..1cc3335
 +
 +// Region0's static black list: the boot artifacts and firmware carves the
 +// board never adopts. Ascending, disjoint, and each entry ends at or before
-+// the next begins. Entry 4's upper bound is locked to 0xbd980000: it seals
++// the next begins. Entry 2's upper bound is locked to 0xbd980000: it seals
 +// the 320 KiB overlap with the DXE_Heap start at 0xbd930000.
-+static const DARWIN_MEM_RANGE DarwinPianoRegion0Blacklist[8] = {
++// pil-tail (0x9ee00000..0xa3400000, 70 MiB) is merged into entry 1 because
++// PianoDspMemory.h dedicates it to PianoSensors, PianoAudio, and PianoCdsp.
++static const DARWIN_MEM_RANGE DarwinPianoRegion0Blacklist[7] = {
 +  {0x80000000ULL, 0x89e00000ULL},    // Gunyah / AOP / SMEM / QDSS / dsm
-+  {0x9b000000ULL, 0x9ee00000ULL},    // subsystem carves: ipa/zap/camera/video/cvp/cdsp/soccp
-+  {0xa3400000ULL, 0xa7000000ULL},    // ramoops + Display_Demura
++  {0x9b000000ULL, 0xa7000000ULL},    // subsystem carves + pil-tail (DSP) + ramoops + Display_Demura
 +  {0xb8000000ULL, 0xbd980000ULL},    // xbl_ramdump + ADSP/SLPI (DXE_Heap overlap sealed)
 +  {0xd4e00000ULL, 0xd4f00000ULL},    // hwfence
 +  {0xd7f00000ULL, 0xd8000000ULL},    // Piano_Log
@@ -647,12 +648,10 @@ index 0000000..1cc3335
 +
 +// The opt-in PIL-reserved whitelist (piano-outside-pil=1): adopted only when
 +// the ABL names them, the black list misses them, and the final map is full
-+// EfiReservedMemoryType without EFI_MEMORY_RUNTIME. They fill the gaps the
-+// black list leaves between entry 1 and 2 (modem) and between 2 and 3
-+// (pil-tail).
-+static const DARWIN_MEM_PAIR DarwinPianoPilCandidates[2] = {
-+  {0x89e00000ULL, 0x11200000ULL},    // modem, 274 MiB
-+  {0x9ee00000ULL, 0x4600000ULL}      // pil-tail, 70 MiB
++// EfiReservedMemoryType without EFI_MEMORY_RUNTIME. Only modem remains
++// eligible; pil-tail (0x9ee00000..0xa3400000) is blacklisted for DSP DMA.
++static const DARWIN_MEM_PAIR DarwinPianoPilCandidates[1] = {
++  {0x89e00000ULL, 0x11200000ULL}     // modem, 274 MiB
 +};
 +
 +// EFI memory types and attributes the adoption check knows.
@@ -1459,7 +1458,7 @@ new file mode 100644
 index 0000000..05f8eb2
 --- /dev/null
 +++ b/Test/memory-adoption.c
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,620 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#include <assert.h>
 +#include <stdio.h>
@@ -1514,7 +1513,7 @@ index 0000000..05f8eb2
 +static void testBlacklist(void) {
 +  const unsigned n = (unsigned)(sizeof(DarwinPianoRegion0Blacklist) / sizeof(DarwinPianoRegion0Blacklist[0]));
 +  unsigned i;
-+  assert(n == 8);
++  assert(n == 7);
 +  for (i = 0; i < n; i++) {
 +    const DARWIN_MEM_RANGE *r = &DarwinPianoRegion0Blacklist[i];
 +    assert(r->base >= DARWIN_REGION0_BASE && r->end <= DARWIN_REGION0_END);
@@ -1524,13 +1523,16 @@ index 0000000..05f8eb2
 +      assert(DarwinPianoRegion0Blacklist[i - 1].end <= r->base);   // ascending, disjoint
 +    }
 +  }
-+  // The ADSP boundary: entry 4's upper bound is locked to 0xbd980000, sealing
++  // The ADSP boundary: entry 2's upper bound is locked to 0xbd980000, sealing
 +  // the 320 KiB overlap with the DXE_Heap start at 0xbd930000.
-+  assert(DarwinPianoRegion0Blacklist[3].base == 0xb8000000ULL);
-+  assert(DarwinPianoRegion0Blacklist[3].end == 0xbd980000ULL);
-+  assert(0xbd930000ULL >= DarwinPianoRegion0Blacklist[3].base);
-+  assert(0xbd980000ULL <= DarwinPianoRegion0Blacklist[3].end);
++  assert(DarwinPianoRegion0Blacklist[2].base == 0xb8000000ULL);
++  assert(DarwinPianoRegion0Blacklist[2].end == 0xbd980000ULL);
++  assert(0xbd930000ULL >= DarwinPianoRegion0Blacklist[2].base);
++  assert(0xbd980000ULL <= DarwinPianoRegion0Blacklist[2].end);
 +  assert(0xbd980000ULL - 0xbd930000ULL == 0x50000ULL);            // 320 KiB
++  // pil-tail (0x9ee00000..0xa3400000) is sealed inside entry 1 for DSP DMA.
++  assert(DarwinPianoRegion0Blacklist[1].base <= 0x9ee00000ULL);
++  assert(DarwinPianoRegion0Blacklist[1].end >= 0xa3400000ULL);
 +}
 +
 +static void testDynamicAdoptedWindow(void) {
@@ -1748,13 +1750,16 @@ index 0000000..05f8eb2
 +    assert(p.base + p.size <= 0xbd930000ULL || p.base >= 0xbd980000ULL);
 +  }
 +
-+  // piano-outside-pil=1: modem (274 MiB) + pil-tail (70 MiB) join, 1292.5 MiB.
++  // piano-outside-pil=1: modem (274 MiB) joins, 1222.5 MiB; pil-tail stays blacklisted.
 +  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 1, TestMap, TESTMAP_COUNT,
 +                                   out, DARWIN_OUTSIDE_MAX_RUNS);
-+  assert(count == 6);
-+  assert(pair_total_from_out(out, count) == 1292 * MiB + HALF_MiB);
++  assert(count == 5);
++  assert(pair_total_from_out(out, count) == 1222 * MiB + HALF_MiB);
 +  assert(read_pair(out, 0).base == 0x89e00000ULL && read_pair(out, 0).size == 0x11200000ULL);
-+  assert(read_pair(out, 1).base == 0x9ee00000ULL && read_pair(out, 1).size == 0x4600000ULL);
++  for (i = 0; i < count; i++) {
++    DARWIN_MEM_PAIR p = read_pair(out, i);
++    assert(p.base + p.size <= 0x9ee00000ULL || p.base >= 0xa3400000ULL);
++  }
 +
 +  // Missing FDT (/memory empty): fail closed, zero runs, zeroed buffer.
 +  memset(out, 0xa5, sizeof(out));
@@ -1827,12 +1832,11 @@ index 0000000..05f8eb2
 +
 +// Out-of-order EFI_MEMORY_RUNTIME sub-segment: a runtime sub-entry listed
 +// before the covering reserved entry. The atomic-shrink walk rejects the
-+// modem candidate whole and keeps the clean pil-tail candidate.
++// modem candidate whole; pil-tail remains excluded by the blacklist.
 +static void testPilOutOfOrderRuntime(void) {
 +  unsigned char out[DARWIN_OUTSIDE_PROP_BYTES];
 +  unsigned count;
 +  unsigned i;
-+  int saw_pil_tail = 0;
 +  const DARWIN_EFI_REGION map[] = {
 +    {0x8a200000ULL, 0x200000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, DARWIN_EFI_MEMORY_RUNTIME},
 +    {0x89e00000ULL, 0x11200000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, 0},
@@ -1845,14 +1849,13 @@ index 0000000..05f8eb2
 +  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 1, map,
 +                                   (unsigned)(sizeof(map) / sizeof(map[0])),
 +                                   out, DARWIN_OUTSIDE_MAX_RUNS);
-+  assert(count == 5);
-+  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB + 70 * MiB);
++  assert(count == 4);
++  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB);
 +  for (i = 0; i < count; i++) {
 +    DARWIN_MEM_PAIR p = read_pair(out, i);
 +    assert(p.base != 0x89e00000ULL);                       // modem excised
-+    if (p.base == 0x9ee00000ULL && p.size == 0x4600000ULL) { saw_pil_tail = 1; }
++    assert(p.base + p.size <= 0x9ee00000ULL || p.base >= 0xa3400000ULL);
 +  }
-+  assert(saw_pil_tail);                                    // pil-tail kept
 +}
 +
 +// Fragmented final map: 272 adjacent 1 MiB conventional descriptors tile the

@@ -840,3 +840,72 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-24 Switch Build Artifacts Metal V2 Runner Default to macos-26
 - `.github/workflows/build-artifacts.yml`: `e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb` -> `559ad118ebf054171e430176b645a3d30c0a00f79e267f7798143fe1a5cdcf88` (Class A, `committed`)
+
+## SM8750 CDSP, FastRPC and Vision
+
+Class A, committed source from the piano SM8750 port on `feat/sm8750-cdsp-npu`. Previous hashes refer to `4ba66a8` (`upstream/main`). The firmware and DSP runtime files remain owner-supplied.
+
+| Path | Previous SHA-256 | SHA-256 |
+|---|---|---|
+| `configs/k27-native-kexts.txt` | `6a4bf1229d301f6a638b66628acc0f487457072503641861cf01d143b0ef17ae` | `5a17f5c71392d1502cd785a48fdb92636a2ccf7330915279a2c7ab154108d641` |
+| `drivers/PianoCdsp/PianoCdspAbi.h` | new | `2071ee4521161a4a12cd514e9086d7f82abf638bf85e72214330b08728c35e48` |
+| `drivers/PianoCdsp/PianoCdspCore.c` | new | `82d9a0062400abbabf5ab8428b56e46100d432f5c1da46d75ddd7ae7f76e853b` |
+| `drivers/PianoCdsp/PianoCdspCore.h` | new | `e08caf8b15a4b386e8afc9e6eba46ef9e8f49fab6c4d25b691957931c8c41333` |
+| `drivers/PianoCdsp/PianoCdspFirmware.c` | new | `cbfb5a3ddc40ebb01b204f5098eb301744a5bfaa610df92ff49f73b215a847e1` |
+| `drivers/PianoCdsp/PianoCdspFirmware.h` | new | `1817f7d9ab4a45d8cdcf8760b574377595d156db8cd2fd8c73580d26117575e1` |
+| `drivers/PianoCdsp/PianoCdspPas.h` | new | `7575a094a4001fbaafbb3bfdbeaa5409937f30d5a9156d0928d81989be34a461` |
+| `drivers/PianoCdsp/PianoCdspService.cpp` | new | `26f89cd0ac1b38c01c1e4bea37816abeec915bb3f8c03cf862bce58a8f871584` |
+| `drivers/PianoCdsp/PianoCdspService.h` | new | `386a1b7c4ad550ed1c3deba0eb30a15a4d61a07a657f1151baba957ee79e717b` |
+| `drivers/PianoCdsp/PianoCdspSmmu.h` | new | `c6f1acce899cd9827b7da1aefc853464d9eed883a032c82b89cf235c19df0815` |
+| `drivers/PianoCdsp/PianoFastRpcCore.c` | new | `080b8c93acbb3e4bcd8a17b4445c24b0e6e54f719fd56340e733dd54ccdf556c` |
+| `drivers/PianoCdsp/PianoFastRpcCore.h` | new | `b7b0623baf26d312bf2f4d8df45288528888b6a5d81546311a0f2c50acd228b5` |
+| `drivers/PianoPower/Sm8750Scm.c` | `6e2c36fc87b68e684223988973ad27ca0b591b3119838abf0d2553ed9c79cc2e` | `a1acfebf69c6cf78c2627281a9db3e2225263aa6379884d5b2f755176e0c4372` |
+| `drivers/PianoPower/Sm8750Scm.h` | `0715cbd4e24162ab2b20dcc3c600d8a5d6a7a3f254814afc1983c2deaee1ac7b` | `41e44df5d5d6e2798715560b3cc5536a995d5b17f8a03570702a1ba0a2638ee2` |
+| `drivers/PianoSensors/SensorsPolicy.c` | `21ccfc6d30fb22ebeabcc046a4af87fcd3e8896957910e9f7fd43f5a35b0759f` | `e4a462d39d5ca513f3a6abb1f1088aaf5fca75d547fa4ff126a9537862737c88` |
+| `drivers/PianoSensors/tests/piano.c` | `ca5f0704f96971cd2063d46e2334fd661353ef8f8975dbf136b2ae08efc802f4` | `5c1d9e75302c63eb8d8517d244c7f9464880072a8414b3b98d35834bd4d0d770` |
+| `drivers/PianoVideo/PianoVideo.cpp` | `1e00b934c18d945c677d75c38ba01355a28745ba5567f94a8399f7e61d27a8c8` | `4e3539d6c0863b72d7b56b729492cbef57da97828e538362ac16eb3949104943` |
+| `drivers/PianoVideo/Sm8750Scm.c` | `7300a741d43a418774316303aa1cec18b0ce5d3c7586bbb14622d9216a6a22e9` | `1cec91a45a328b71ada5f8f2c56d86a9cad1600e306737d1565e8862e564ba6e` |
+| `drivers/PianoVideo/Sm8750Scm.h` | `741eea797b1bdbe466b798676c933c2319aa3b8a2751976f5ddd640544e823ac` | `6e990594d88e9d412a8759a8ad3f9a25683833f0452359d22e56deba54c79278` |
+| `drivers/include/PianoDspMemory.h` | `2dbd4bc774bb721b1bc48843b2381a190a0865df9c395526db063d250d5e3868` | `35b0d6c66f6ffb38942cbfd820611bdc4ee1363b9ae3d6caa9a2af94512ee3a5` |
+| `drivers/include/PianoScmLock.h` | `8c7a3a3f28149aa72a130ae3b591e9f5f73255634e2df05d6a0e9c4e19a99227` | `2189d4fe39ae4c448fd59a45275090802179ad13496d05af95feed4ba9aec957` |
+| `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch` | `247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5` | `fa5365d0d0ac07d8f75f72e54a02ca83261e1e90a922fe2762b73c0814cecd26` |
+| `k27/patches/k273/0029-iokit-piano-ane-user-chip-id.patch` | new | `545a84719e90cd11ed370416f093da240a143d0d44d0e44fa5091901724d406e` |
+| `k27/patches/k273/README.md` | `2c7a69d048b3698de6cadf35b42f06fd117297fe957db62fbfccfeb6219c5980` | `5971492548f7f71677ea309d950fdc139e82040273880d396e6d5303e431025f` |
+| `tooling/adt/check-ram-window.py` | `a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6` | `552ae61cd4193a805df8f33c711b27710763de3d53285c79732f4a0397e51069` |
+| `tooling/cdsp-npu/PianoCdspCompat.h` | new | `774e91a252bf6d4da5ddcd16227a9628bc95139478deff14404fa7b049e0ef0e` |
+| `tooling/cdsp-npu/ane_bridge/X1EAneCompare.hpp` | new | `fec64094532c54d65ea0355195efbd13d9b22f186677c33f08f9767c3997508c` |
+| `tooling/cdsp-npu/ane_bridge/X1EAneCore.hpp` | new | `9d4cb0ca6a7dbad98b5085f84947a630272807c357aa2517262a1595582a229b` |
+| `tooling/cdsp-npu/ane_bridge/X1EAneCpuRef.hpp` | new | `d936d8bb330ec81a0bc8380782cc6b45227ca2eb58130101bb3cb769c3cb721e` |
+| `tooling/cdsp-npu/ane_bridge/X1EAneEspressoCompiler.hpp` | new | `069475916d77934bbe24500f782d13358b5645b9d2765341414e5326b33523c2` |
+| `tooling/cdsp-npu/ane_bridge/X1EAneEspressoCpu.hpp` | new | `9f7e906c176f24a2ab59b9f44ff7f4e0dda11cadb08c681f1722e9282a4f18d6` |
+| `tooling/cdsp-npu/ane_bridge/piano_ane_stat.c` | new | `7f7ee4c2747cf53ca8b39bde0e4b573bd432d2bd57e955b89454823068e312a2` |
+| `tooling/cdsp-npu/ane_bridge/x1e_ane_stat.c` | new | `51bd3030f183beb6a009c95725836b57ed14e7e097f0d4b55d67ab178d213cad` |
+| `tooling/cdsp-npu/ane_bridge/x1e_ane_stats.h` | new | `21775eacb9b2e38eea2863c780326e8dff6122a89897a46b8c66f926b5533a30` |
+| `tooling/cdsp-npu/ane_system/com.piano.aned.plist` | new | `62681d293b92d7eab2323d36b3a2b6e3149254e9c62d4546dac9bca92f3856ff` |
+| `tooling/cdsp-npu/ane_system/install-aned.sh` | new | `1ac3e9e1ecc8a93bdfd23420992dc886eaecc469b8338ae658026770bccfa27b` |
+| `tooling/cdsp-npu/ane_system/piano-aned.entitlements` | new | `532be20207f1eaebee4f873081257f195466d313a9a342420f438a8f597ef7b2` |
+| `tooling/cdsp-npu/ane_system/piano_aned.mm` | new | `0c6e06c36f37b3ca3c27048bf0e40c9f3e2a52a2ae9ac1300883048b1e81ac8a` |
+| `tooling/cdsp-npu/ane_system/rollback-aned.sh` | new | `be7e06e3c14a482dcc433a9ffda2a85fb79ac3aad2b1fc4ec681e561b11b1424` |
+| `tooling/cdsp-npu/build.sh` | new | `bb786dcd56c50fda327fc4e8cf85e6feb7bd7e13ee95570f5094e6dc8cb549e1` |
+| `tooling/cdsp-npu/extract_dsp_ext4.py` | new | `23320155e4482ead8bae02ccc6a04ce1941f2cb3256f8e866af8925aed140d00` |
+| `tooling/cdsp-npu/hexagon_skel.lds` | new | `27784d3d8da61f2c81f3e76bb7f793dc1e8761cda6fa3395b3f4962411fb020a` |
+| `tooling/cdsp-npu/libcdsprpc.c` | new | `00029593c83777e7281c13cb1b5cc7f6be70fae3fda47b23212935ed8861418a` |
+| `tooling/cdsp-npu/npu_graph.h` | new | `c63b2e32a42a19f090b4789ff5b0657220817050ddb3c28f164a204004361036` |
+| `tooling/cdsp-npu/npu_hmx.h` | new | `b00b865b1224b7c178421b4e98abff8ab7855661d7115dff722b6cca390e4645` |
+| `tooling/cdsp-npu/npu_hmx_ops.h` | new | `40622c6097f3c90241fc1c5a54a48b781209835fd042a79d3704d837e649319d` |
+| `tooling/cdsp-npu/npu_skel.c` | new | `a45c9d8804839df2b03d3f221fbf25e227fd47fed5f9ec61dbedaff6f31e3d51` |
+| `tooling/cdsp-npu/npud/piano_npud.c` | new | `1eb14c7452bf5ce51984ea25f4cbf63f52d72a8ebf5f269b40d9bec7fff29d24` |
+| `tooling/cdsp-npu/npud/test_npud_60procs.c` | new | `3e0e3e8f00c2ea5140e165795c139deedc72cb0e7fa60b49acbe5b38c6878165` |
+| `tooling/cdsp-npu/npud/x1e_npud_proto.h` | new | `1b1efa02f4effb85526685b78549cb19f5724aedffdc15f961a02dc54e20f821` |
+| `tooling/cdsp-npu/tests/live-text.swift` | new | `d8e4d51f41813fab4918b70cec8fff163396d2c44b0c3bff75205b729bd48bd5` |
+| `tooling/cdsp-npu/tests/test_kill9_stress.c` | new | `fc554d902648cadfd43618d302aa84b0a95f5ddc96444be76a932259250dbf7a` |
+| `tooling/cdsp-npu/tests/test_op_probe.c` | new | `8bcd04cd1edac8dcfb23177bebda435660029f451ad25367c0786cbd041845af` |
+| `tooling/cdsp-npu/x1e_npu.h` | new | `80a3127dcb8466db8cbb1f9bf060bf4a68dd8234574602ee3979163c5c5ad965` |
+| `tooling/cdsp-npu/x1e_npu_bench.c` | new | `32b18ceb9a77ed167bd4d619897b61c7b70dfd33016cb305d44b3108e03c481d` |
+| `tooling/k27/build-native-image.sh` | `9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d` | `6aff9bdf7bcdc4710e84e52a8c4e2c40e639305d7b97c6bbe7e4e32766d96807` |
+| `tooling/k27/build-native-piano-cdsp.sh` | new | `578bfc44f8a9f3107a24ba9cf45e70bd225f9846b7b3a805c575ed2b394d2621` |
+| `tooling/k27/build-native-piano-video.sh` | `c658655cd7f38b0cccf5fe4e3575bfd9a49c627293f2c34719e222baff39e679` | `384983d6fca9e5e9629f3d3b875cba6ecb062924592287b1852b1b34929c912b` |
+| `tooling/k27/kext/PianoCdsp.json` | new | `d9f8e40febb0be40850d7484cab9689dc945ef40b60b7a60fdd7b08ed8708fa8` |
+| `tooling/k27/kext/PianoVideo.json` | `6bc777f9e16a6147a58f80a7d39e818a4a4a14fdcfcbf851e7317093eb879327` | `b9acb2738f61953d27b96f25a823685338272a63d694a0b7cec9f73e2efa798a` |
+| `tooling/native/piano-cdsp-ctl.c` | new | `9e0ddf627213f5a89fde49546845c5abf411271922561950fed4675ab8039ee9` |
+| `tools/tests/test_memory_adoption_geometry.py` | `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` | `adeab3b151e0d5894958efcbca24a1a016cd6fe1234917a8e71f0e1bdfe9a8e2` |

@@ -123,7 +123,7 @@
       "category": "kernel",
       "path": "out/native-kexts/PianoA830/NativeAdrenoSubmit.o (fix14 build, 2026-12-18)",
       "sha256": "b5448d34e35b31cc0a30345d1f1d1b154ee9a0f95de",
-      "origin": "compiled from 02f05be9… cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
+      "origin": "compiled from 02f05be9\u2026 cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
       "class": "A",
       "status": "backup-only",
       "note": "fix14 .o not retained separately; today's rebuild has different hashes (see today.NativeAdrenoSubmit.o)",
@@ -461,7 +461,7 @@
       "category": "bundle.F1",
       "path": "native-metal-v2/f1-stage-c-work/.fix14-artifacts-keep/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2",
       "sha256": "b580e735ecee488ded2de383b3da1c3aa3510f2eafe9aa9be6f49fd3f488147e",
-      "origin": "fix14 bundle; CDHash ae520765…",
+      "origin": "fix14 bundle; CDHash ae520765\u2026",
       "class": "A",
       "status": "generated",
       "check": "manual"
@@ -526,7 +526,7 @@
       "category": "today",
       "path": "bo-lifetime-validation/candidate-r2/kernel.macho.trustcache (Debian)",
       "sha256": "f42a11ee4533cedc233cb0b99df3f6289e50f1b577bdeb45d47d2b23b8693fd3",
-      "origin": "base c5b6ebad… + new bundle CDHash f92c9d32… (18,895 total)",
+      "origin": "base c5b6ebad\u2026 + new bundle CDHash f92c9d32\u2026 (18,895 total)",
       "class": "A",
       "status": "generated",
       "check": "debian",
@@ -568,7 +568,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_sqe.fw",
       "sha256": "9c8f009bea112d7c06dd2ccb67e889999459e53b92f0f4859f5ea0db067ad6b5",
-      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301…, 111,476 B vs actual 111,892 B)",
+      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301\u2026, 111,476 B vs actual 111,892 B)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -590,7 +590,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_aqe.fw",
       "sha256": "f04cb97e1e629b9003a26c5670b8f7e5b7bfeca95d35b2abd581fd8672efed20",
-      "origin": "Qualcomm firmware; pin 67562ad5… in piano-gpu-firmware.json (re-verify in phase 1)",
+      "origin": "Qualcomm firmware; pin 67562ad5\u2026 in piano-gpu-firmware.json (re-verify in phase 1)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -1009,18 +1009,18 @@
     {
       "id": "switch.layout.initial-2026-11-11",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §1 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
+      "path": "docs/persistent-boot.md \u00a71 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md §1) — NOT the user device",
+      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md \u00a71) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
     {
       "id": "switch.layout.current-13.8",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §13.8 / docs/data-store.md §1",
+      "path": "docs/persistent-boot.md \u00a713.8 / docs/data-store.md \u00a71",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md §13.8) — NOT the user device",
+      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md \u00a713.8) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
@@ -1056,7 +1056,7 @@
       "category": "switch.debian",
       "path": "out/inputs/piano-boot.dtb",
       "sha256": null,
-      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36… vendor_boot_a)",
+      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36\u2026 vendor_boot_a)",
       "class": "B",
       "status": "untracked"
     },
@@ -1065,7 +1065,7 @@
       "category": "switch.bootflag",
       "path": "firmware/selector/bootflag.h + selector.c (tooling/firmware/selector/)",
       "sha256": null,
-      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 — see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
+      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 \u2014 see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
       "class": "A",
       "status": "committed"
     },
@@ -1391,13 +1391,13 @@
     "PIANO_DATA_PERSIST": "2",
     "PIANO_INSTALLED_SEED": "8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967",
     "PIANO_SEED": "out/base/8ce07faaa6b6f7c5/scratch-data.img (pinned base)",
-    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418…); candidate-r2: f42a11ee…",
+    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418\u2026); candidate-r2: f42a11ee\u2026",
     "PIANO_DATA_STORE_RELAYOUT": "not used by fix14-21g; candidate-r2 set it but macos branch ignores it",
     "PIANO_FW_ADDON": "1",
-    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219…)",
+    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219\u2026)",
     "PIANO_K27_TREE": "out/k273/k27-tree (Debian)",
     "UNIXNU_RESEARCH": "unixnu-research",
-    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d…)"
+    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d\u2026)"
   },
   "check_roots": {
     "local_default": ".",
@@ -1770,9 +1770,9 @@
     },
     {
       "path": "tooling/k27/build-native-image.sh",
-      "old_sha256": "b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f",
-      "new_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
-      "source": "fix/oss-linux-build-and-ci",
+      "old_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
+      "new_sha256": "6aff9bdf7bcdc4710e84e52a8c4e2c40e639305d7b97c6bbe7e4e32766d96807",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     },
@@ -1930,9 +1930,9 @@
     },
     {
       "path": "tooling/k27/build-native-piano-video.sh",
-      "old_sha256": "5a3192b85c177312d11024c8e5b7b5c09a760949c2f62577d4260d054be5c155",
-      "new_sha256": "c658655cd7f38b0cccf5fe4e3575bfd9a49c627293f2c34719e222baff39e679",
-      "source": "fix/oss-linux-build-and-ci",
+      "old_sha256": "c658655cd7f38b0cccf5fe4e3575bfd9a49c627293f2c34719e222baff39e679",
+      "new_sha256": "384983d6fca9e5e9629f3d3b875cba6ecb062924592287b1852b1b34929c912b",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     },
@@ -2258,9 +2258,9 @@
     },
     {
       "path": "tooling/adt/check-ram-window.py",
-      "old_sha256": "518e8df98c05f7f42af4ddc724b300688e4f2d93abc154d65d651d5258ce0b93",
-      "new_sha256": "a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6",
-      "source": "public-main",
+      "old_sha256": "a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6",
+      "new_sha256": "552ae61cd4193a805df8f33c711b27710763de3d53285c79732f4a0397e51069",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     },
@@ -2514,9 +2514,9 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf",
-      "new_sha256": "2c7a69d048b3698de6cadf35b42f06fd117297fe957db62fbfccfeb6219c5980",
-      "source": "public-main",
+      "old_sha256": "2c7a69d048b3698de6cadf35b42f06fd117297fe957db62fbfccfeb6219c5980",
+      "new_sha256": "5971492548f7f71677ea309d950fdc139e82040273880d396e6d5303e431025f",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     },
@@ -3186,9 +3186,9 @@
     },
     {
       "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
-      "old_sha256": "cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f",
-      "new_sha256": "247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5",
-      "source": "public-main",
+      "old_sha256": "247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5",
+      "new_sha256": "fa5365d0d0ac07d8f75f72e54a02ca83261e1e90a922fe2762b73c0814cecd26",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     },
@@ -3218,9 +3218,457 @@
     },
     {
       "path": "tools/tests/test_memory_adoption_geometry.py",
-      "old_sha256": "117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071",
-      "new_sha256": "fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873",
-      "source": "public-main",
+      "old_sha256": "fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873",
+      "new_sha256": "adeab3b151e0d5894958efcbca24a1a016cd6fe1234917a8e71f0e1bdfe9a8e2",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "configs/k27-native-kexts.txt",
+      "old_sha256": "6a4bf1229d301f6a638b66628acc0f487457072503641861cf01d143b0ef17ae",
+      "new_sha256": "5a17f5c71392d1502cd785a48fdb92636a2ccf7330915279a2c7ab154108d641",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspAbi.h",
+      "old_sha256": null,
+      "new_sha256": "2071ee4521161a4a12cd514e9086d7f82abf638bf85e72214330b08728c35e48",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspCore.c",
+      "old_sha256": null,
+      "new_sha256": "82d9a0062400abbabf5ab8428b56e46100d432f5c1da46d75ddd7ae7f76e853b",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspCore.h",
+      "old_sha256": null,
+      "new_sha256": "e08caf8b15a4b386e8afc9e6eba46ef9e8f49fab6c4d25b691957931c8c41333",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspFirmware.c",
+      "old_sha256": null,
+      "new_sha256": "cbfb5a3ddc40ebb01b204f5098eb301744a5bfaa610df92ff49f73b215a847e1",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspFirmware.h",
+      "old_sha256": null,
+      "new_sha256": "1817f7d9ab4a45d8cdcf8760b574377595d156db8cd2fd8c73580d26117575e1",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspPas.h",
+      "old_sha256": null,
+      "new_sha256": "7575a094a4001fbaafbb3bfdbeaa5409937f30d5a9156d0928d81989be34a461",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspService.cpp",
+      "old_sha256": null,
+      "new_sha256": "26f89cd0ac1b38c01c1e4bea37816abeec915bb3f8c03cf862bce58a8f871584",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspService.h",
+      "old_sha256": null,
+      "new_sha256": "386a1b7c4ad550ed1c3deba0eb30a15a4d61a07a657f1151baba957ee79e717b",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoCdspSmmu.h",
+      "old_sha256": null,
+      "new_sha256": "c6f1acce899cd9827b7da1aefc853464d9eed883a032c82b89cf235c19df0815",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoFastRpcCore.c",
+      "old_sha256": null,
+      "new_sha256": "080b8c93acbb3e4bcd8a17b4445c24b0e6e54f719fd56340e733dd54ccdf556c",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCdsp/PianoFastRpcCore.h",
+      "old_sha256": null,
+      "new_sha256": "b7b0623baf26d312bf2f4d8df45288528888b6a5d81546311a0f2c50acd228b5",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoPower/Sm8750Scm.c",
+      "old_sha256": "6e2c36fc87b68e684223988973ad27ca0b591b3119838abf0d2553ed9c79cc2e",
+      "new_sha256": "a1acfebf69c6cf78c2627281a9db3e2225263aa6379884d5b2f755176e0c4372",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoPower/Sm8750Scm.h",
+      "old_sha256": "0715cbd4e24162ab2b20dcc3c600d8a5d6a7a3f254814afc1983c2deaee1ac7b",
+      "new_sha256": "41e44df5d5d6e2798715560b3cc5536a995d5b17f8a03570702a1ba0a2638ee2",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoSensors/SensorsPolicy.c",
+      "old_sha256": "21ccfc6d30fb22ebeabcc046a4af87fcd3e8896957910e9f7fd43f5a35b0759f",
+      "new_sha256": "e4a462d39d5ca513f3a6abb1f1088aaf5fca75d547fa4ff126a9537862737c88",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoSensors/tests/piano.c",
+      "old_sha256": "ca5f0704f96971cd2063d46e2334fd661353ef8f8975dbf136b2ae08efc802f4",
+      "new_sha256": "5c1d9e75302c63eb8d8517d244c7f9464880072a8414b3b98d35834bd4d0d770",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoVideo/PianoVideo.cpp",
+      "old_sha256": "1e00b934c18d945c677d75c38ba01355a28745ba5567f94a8399f7e61d27a8c8",
+      "new_sha256": "4e3539d6c0863b72d7b56b729492cbef57da97828e538362ac16eb3949104943",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoVideo/Sm8750Scm.c",
+      "old_sha256": "7300a741d43a418774316303aa1cec18b0ce5d3c7586bbb14622d9216a6a22e9",
+      "new_sha256": "1cec91a45a328b71ada5f8f2c56d86a9cad1600e306737d1565e8862e564ba6e",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoVideo/Sm8750Scm.h",
+      "old_sha256": "741eea797b1bdbe466b798676c933c2319aa3b8a2751976f5ddd640544e823ac",
+      "new_sha256": "6e990594d88e9d412a8759a8ad3f9a25683833f0452359d22e56deba54c79278",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/include/PianoDspMemory.h",
+      "old_sha256": "2dbd4bc774bb721b1bc48843b2381a190a0865df9c395526db063d250d5e3868",
+      "new_sha256": "35b0d6c66f6ffb38942cbfd820611bdc4ee1363b9ae3d6caa9a2af94512ee3a5",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/include/PianoScmLock.h",
+      "old_sha256": "8c7a3a3f28149aa72a130ae3b591e9f5f73255634e2df05d6a0e9c4e19a99227",
+      "new_sha256": "2189d4fe39ae4c448fd59a45275090802179ad13496d05af95feed4ba9aec957",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0029-iokit-piano-ane-user-chip-id.patch",
+      "old_sha256": null,
+      "new_sha256": "545a84719e90cd11ed370416f093da240a143d0d44d0e44fa5091901724d406e",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/PianoCdspCompat.h",
+      "old_sha256": null,
+      "new_sha256": "774e91a252bf6d4da5ddcd16227a9628bc95139478deff14404fa7b049e0ef0e",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/X1EAneCompare.hpp",
+      "old_sha256": null,
+      "new_sha256": "fec64094532c54d65ea0355195efbd13d9b22f186677c33f08f9767c3997508c",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/X1EAneCore.hpp",
+      "old_sha256": null,
+      "new_sha256": "9d4cb0ca6a7dbad98b5085f84947a630272807c357aa2517262a1595582a229b",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/X1EAneCpuRef.hpp",
+      "old_sha256": null,
+      "new_sha256": "d936d8bb330ec81a0bc8380782cc6b45227ca2eb58130101bb3cb769c3cb721e",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/X1EAneEspressoCompiler.hpp",
+      "old_sha256": null,
+      "new_sha256": "069475916d77934bbe24500f782d13358b5645b9d2765341414e5326b33523c2",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/X1EAneEspressoCpu.hpp",
+      "old_sha256": null,
+      "new_sha256": "9f7e906c176f24a2ab59b9f44ff7f4e0dda11cadb08c681f1722e9282a4f18d6",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/piano_ane_stat.c",
+      "old_sha256": null,
+      "new_sha256": "7f7ee4c2747cf53ca8b39bde0e4b573bd432d2bd57e955b89454823068e312a2",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/x1e_ane_stat.c",
+      "old_sha256": null,
+      "new_sha256": "51bd3030f183beb6a009c95725836b57ed14e7e097f0d4b55d67ab178d213cad",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_bridge/x1e_ane_stats.h",
+      "old_sha256": null,
+      "new_sha256": "21775eacb9b2e38eea2863c780326e8dff6122a89897a46b8c66f926b5533a30",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_system/com.piano.aned.plist",
+      "old_sha256": null,
+      "new_sha256": "62681d293b92d7eab2323d36b3a2b6e3149254e9c62d4546dac9bca92f3856ff",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_system/install-aned.sh",
+      "old_sha256": null,
+      "new_sha256": "1ac3e9e1ecc8a93bdfd23420992dc886eaecc469b8338ae658026770bccfa27b",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_system/piano-aned.entitlements",
+      "old_sha256": null,
+      "new_sha256": "532be20207f1eaebee4f873081257f195466d313a9a342420f438a8f597ef7b2",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_system/piano_aned.mm",
+      "old_sha256": null,
+      "new_sha256": "0c6e06c36f37b3ca3c27048bf0e40c9f3e2a52a2ae9ac1300883048b1e81ac8a",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/ane_system/rollback-aned.sh",
+      "old_sha256": null,
+      "new_sha256": "be7e06e3c14a482dcc433a9ffda2a85fb79ac3aad2b1fc4ec681e561b11b1424",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/build.sh",
+      "old_sha256": null,
+      "new_sha256": "bb786dcd56c50fda327fc4e8cf85e6feb7bd7e13ee95570f5094e6dc8cb549e1",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/extract_dsp_ext4.py",
+      "old_sha256": null,
+      "new_sha256": "23320155e4482ead8bae02ccc6a04ce1941f2cb3256f8e866af8925aed140d00",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/hexagon_skel.lds",
+      "old_sha256": null,
+      "new_sha256": "27784d3d8da61f2c81f3e76bb7f793dc1e8761cda6fa3395b3f4962411fb020a",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/libcdsprpc.c",
+      "old_sha256": null,
+      "new_sha256": "00029593c83777e7281c13cb1b5cc7f6be70fae3fda47b23212935ed8861418a",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npu_graph.h",
+      "old_sha256": null,
+      "new_sha256": "c63b2e32a42a19f090b4789ff5b0657220817050ddb3c28f164a204004361036",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npu_hmx.h",
+      "old_sha256": null,
+      "new_sha256": "b00b865b1224b7c178421b4e98abff8ab7855661d7115dff722b6cca390e4645",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npu_hmx_ops.h",
+      "old_sha256": null,
+      "new_sha256": "40622c6097f3c90241fc1c5a54a48b781209835fd042a79d3704d837e649319d",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npu_skel.c",
+      "old_sha256": null,
+      "new_sha256": "a45c9d8804839df2b03d3f221fbf25e227fd47fed5f9ec61dbedaff6f31e3d51",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npud/piano_npud.c",
+      "old_sha256": null,
+      "new_sha256": "1eb14c7452bf5ce51984ea25f4cbf63f52d72a8ebf5f269b40d9bec7fff29d24",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npud/test_npud_60procs.c",
+      "old_sha256": null,
+      "new_sha256": "3e0e3e8f00c2ea5140e165795c139deedc72cb0e7fa60b49acbe5b38c6878165",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/npud/x1e_npud_proto.h",
+      "old_sha256": null,
+      "new_sha256": "1b1efa02f4effb85526685b78549cb19f5724aedffdc15f961a02dc54e20f821",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/tests/live-text.swift",
+      "old_sha256": null,
+      "new_sha256": "d8e4d51f41813fab4918b70cec8fff163396d2c44b0c3bff75205b729bd48bd5",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/tests/test_kill9_stress.c",
+      "old_sha256": null,
+      "new_sha256": "fc554d902648cadfd43618d302aa84b0a95f5ddc96444be76a932259250dbf7a",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/tests/test_op_probe.c",
+      "old_sha256": null,
+      "new_sha256": "8bcd04cd1edac8dcfb23177bebda435660029f451ad25367c0786cbd041845af",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/x1e_npu.h",
+      "old_sha256": null,
+      "new_sha256": "80a3127dcb8466db8cbb1f9bf060bf4a68dd8234574602ee3979163c5c5ad965",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/cdsp-npu/x1e_npu_bench.c",
+      "old_sha256": null,
+      "new_sha256": "32b18ceb9a77ed167bd4d619897b61c7b70dfd33016cb305d44b3108e03c481d",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/build-native-piano-cdsp.sh",
+      "old_sha256": null,
+      "new_sha256": "578bfc44f8a9f3107a24ba9cf45e70bd225f9846b7b3a805c575ed2b394d2621",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/kext/PianoCdsp.json",
+      "old_sha256": null,
+      "new_sha256": "d9f8e40febb0be40850d7484cab9689dc945ef40b60b7a60fdd7b08ed8708fa8",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/k27/kext/PianoVideo.json",
+      "old_sha256": "6bc777f9e16a6147a58f80a7d39e818a4a4a14fdcfcbf851e7317093eb879327",
+      "new_sha256": "b9acb2738f61953d27b96f25a823685338272a63d694a0b7cec9f73e2efa798a",
+      "source": "feat/sm8750-cdsp-npu",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/native/piano-cdsp-ctl.c",
+      "old_sha256": null,
+      "new_sha256": "9e0ddf627213f5a89fde49546845c5abf411271922561950fed4675ab8039ee9",
+      "source": "feat/sm8750-cdsp-npu",
       "class": "A",
       "status": "committed"
     }

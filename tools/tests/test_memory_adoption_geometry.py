@@ -50,8 +50,7 @@ WINDOW_22G = 0x580000000
 
 BLACKLIST = (
     (0x80000000, 0x89e00000),
-    (0x9b000000, 0x9ee00000),
-    (0xa3400000, 0xa7000000),
+    (0x9b000000, 0xa7000000),
     (0xb8000000, 0xbd980000),
     (0xd4e00000, 0xd4f00000),
     (0xd7f00000, 0xd8000000),
@@ -70,7 +69,6 @@ BANKS = (
 )
 PIL = (
     (0x89e00000, 0x11200000),
-    (0x9ee00000, 0x4600000),
 )
 ADOPTED_RUNS = (
     (REGION1_BASE, 0x8af6fd000),
@@ -429,7 +427,7 @@ ABL_MEMORY = ((REGION0_BASE, REGION0_END),)
 
 class TestBlacklistMirror(unittest.TestCase):
     def test_mirror_shape(self):
-        self.assertEqual(len(BLACKLIST), 8)
+        self.assertEqual(len(BLACKLIST), 7)
         prev_end = None
         for base, end in BLACKLIST:
             self.assertGreaterEqual(base, REGION0_BASE)
@@ -442,23 +440,26 @@ class TestBlacklistMirror(unittest.TestCase):
             prev_end = end
 
     def test_adsp_overlap_sealed(self):
-        base, end = BLACKLIST[3]
+        base, end = BLACKLIST[2]
         self.assertEqual(base, 0xb8000000)
         self.assertEqual(end, 0xbd980000)
         self.assertGreaterEqual(0xbd930000, base)
         self.assertLessEqual(0xbd980000, end)
         self.assertEqual(0xbd980000 - 0xbd930000, 0x50000)   # 320 KiB
+        # pil-tail (0x9ee00000..0xa3400000) is sealed for DSP DMA
+        self.assertLessEqual(BLACKLIST[1][0], 0x9ee00000)
+        self.assertGreaterEqual(BLACKLIST[1][1], 0xa3400000)
 
     def test_patch_byte_identity(self):
         text = PATCH_0005.read_text()
-        pairs = parse_pairs_from_patch(text, "DarwinPianoRegion0Blacklist[8]")
+        pairs = parse_pairs_from_patch(text, "DarwinPianoRegion0Blacklist[7]")
         self.assertEqual(pairs, list(BLACKLIST))
         self.assertNotIn("DarwinPianoRegion1Holes", text)
         self.assertNotIn("DarwinPianoAdoptedRuns", text)
         self.assertIn("DarwinMemPlanAdoptedWindow", text)
         banks = parse_pairs_from_patch(text, "DarwinPianoDramBanks[3]")
         self.assertEqual(banks, list(BANKS))
-        pil = parse_pairs_from_patch(text, "DarwinPianoPilCandidates[2]")
+        pil = parse_pairs_from_patch(text, "DarwinPianoPilCandidates[1]")
         self.assertEqual(pil, list(PIL))
 
 
@@ -493,7 +494,7 @@ class TestDynamicAdoptedWindow(unittest.TestCase):
         main_net = wsize - excluded
         self.assertAlmostEqual(main_net / GiB, 21.78, delta=0.01)
         self.assertAlmostEqual((main_net + 948 * MiB + MiB // 2) / GiB, 22.71, delta=0.01)
-        self.assertAlmostEqual((main_net + 1292 * MiB + MiB // 2) / GiB, 23.04, delta=0.01)
+        self.assertAlmostEqual((main_net + 1222 * MiB + MiB // 2) / GiB, 22.97, delta=0.01)
 
     def test_legacy_three_hole_layout(self):
         plan = plan_adopted_window(self.LEGACY_3HOLE_MAP, 0, 0x57fe00000, 0x10000000)
@@ -666,24 +667,26 @@ class TestFinalizeSimulation(unittest.TestCase):
     def test_pil_enables_candidates(self):
         pairs = finalize_outside(ABL_MEMORY, (), True, TEST_MAP)
         total = sum(size for _, size in pairs)
-        self.assertEqual(total, 1292 * MiB + MiB // 2)
+        self.assertEqual(total, 1222 * MiB + MiB // 2)
         self.assertEqual(pairs[0], (0x89e00000, 0x11200000))       # modem 274 MiB
-        self.assertEqual(pairs[1], (0x9ee00000, 0x4600000))        # pil-tail 70 MiB
+        for base, size in pairs:
+            self.assertFalse(0x9ee00000 < base + size and base < 0xa3400000)
 
     def test_pil_out_of_order_runtime_excluded(self):
         # A runtime sub-segment listed before the covering reserved entry:
-        # the atomic-shrink walk rejects the modem candidate whole; the
-        # clean pil-tail candidate still joins.
+        # the atomic-shrink walk rejects the modem candidate whole; pil-tail
+        # remains excluded by the blacklist.
         entries = (
             (0x8a200000, 0x200000, EFI_RESERVED, EFI_RUNTIME_ATTR),
             (0x89e00000, 0x11200000, EFI_RESERVED, 0),
             (0x9ee00000, 0x4600000, EFI_RESERVED, 0),
         ) + TEST_MAP[:4]
         pairs = finalize_outside(ABL_MEMORY, (), True, entries)
-        self.assertEqual(len(pairs), 5)
-        self.assertEqual(sum(size for _, size in pairs), 948 * MiB + MiB // 2 + 70 * MiB)
+        self.assertEqual(len(pairs), 4)
+        self.assertEqual(sum(size for _, size in pairs), 948 * MiB + MiB // 2)
         self.assertNotIn((0x89e00000, 0x11200000), pairs)
-        self.assertIn((0x9ee00000, 0x4600000), pairs)
+        for base, size in pairs:
+            self.assertFalse(0x9ee00000 < base + size and base < 0xa3400000)
 
     def test_fragmented_map_online_merge(self):
         # 272 adjacent 1 MiB conventional descriptors tile the first fragment
@@ -700,9 +703,9 @@ class TestFinalizeSimulation(unittest.TestCase):
     def test_totals_gib(self):
         holes = sum(end - base for base, end in HOLES)
         default_total = WINDOW_22G - holes + 948 * MiB + MiB // 2
-        pil_total = WINDOW_22G - holes + 1292 * MiB + MiB // 2
+        pil_total = WINDOW_22G - holes + 1222 * MiB + MiB // 2
         self.assertAlmostEqual(default_total / GiB, 22.78, delta=0.01)
-        self.assertAlmostEqual(pil_total / GiB, 23.11, delta=0.01)
+        self.assertAlmostEqual(pil_total / GiB, 23.04, delta=0.01)
 
     def test_missing_abl_fail_closed(self):
         self.assertEqual(finalize_outside((), (), True, TEST_MAP), [])
@@ -901,7 +904,7 @@ class TestPatch0021Completeness(unittest.TestCase):
         pairs_default = finalize_outside(abl_mem, abl_rsv_no_cma, False, TEST_MAP)
         self.assertEqual(sum(sz for _, sz in pairs_default), 948 * MiB + MiB // 2)
         pairs_pil = finalize_outside(abl_mem, abl_rsv_no_cma, True, TEST_MAP)
-        self.assertEqual(sum(sz for _, sz in pairs_pil), 1292 * MiB + MiB // 2)
+        self.assertEqual(sum(sz for _, sz in pairs_pil), 1222 * MiB + MiB // 2)
         # If reusable CMA had been wrongly put in abl_reserved, 256 MiB would be lost:
         pairs_if_cma_blocked = finalize_outside(
             abl_mem, abl_rsv_no_cma + ((0xe3800000, 0xf3800000),), False, TEST_MAP)
