@@ -16,6 +16,21 @@
   ],
   "items": [
     {
+      "id": "source.dma4.NativeGopDisplay",
+      "category": "source",
+      "path": "drivers/NativeGopDisplay/NativeGopDisplay.cpp",
+      "old_sha256": "b61597d31b8b1af6487413d711327610791f20281fdf1adc3e754d0fd10d2dd4",
+      "new_sha256": "9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41",
+      "sha256": "9792c1604422ada1746dfc8c05d312ad14b10ae1e942ce9953204129d8565b41",
+      "origin": "DMA4 cursor changes merged with a497e76",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed",
+      "check": "manual",
+      "note": "The fork predates the empty DisplayHold fix. Verify the merged source against sha256, or the standalone topic branch against branch_sha256.",
+      "branch_sha256": "75533dde243ef3e60cb2d2d6c6006c39869652f552700da617a47917af687035"
+    },
+    {
       "id": "image.fix14-21g.ws-on",
       "category": "final-artifact",
       "path": "out/releases/v13.20-stagec-0098b-fix14-21g/120hz-ws-on.img (MacBook) = out/releases/v13.21-stagec-fix14-21g-persist-ws-on/boot-piano-macos-ram-A-bundled.img (Debian)",
@@ -1602,8 +1617,8 @@
     },
     {
       "path": "drivers/NativeGopDisplay/tests/gop_host.cpp",
-      "old_sha256": "b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7",
-      "new_sha256": "cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4",
+      "old_sha256": "cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4",
+      "new_sha256": "4405d4ead0fef4ae2ee87a7c0f9c65fa806e456dd6822939403ac1702157ee09",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1613,6 +1628,46 @@
       "old_sha256": "d21bc1b6a79789d8f84ace1dcd4b503b61c3f7c8acf35d5e9b8a80590bb422cf",
       "new_sha256": "ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoDpu/tests/dpu_flip_host.cpp",
+      "old_sha256": "5b8b7e8da8ea8903f30df1f4bad4e696e4ac8f692f0c3ebe72b8d2f1c896c35d",
+      "new_sha256": "2980c5cd3aa0e0dd90d191090b4b54ba6c9040267d2530ca28732619000985ca",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoDpu/DpuFlip.h",
+      "old_sha256": "af2a9d48e6b4ae41f726a3665d4d76471696931fd0af01d8dd199a9f113d3c16",
+      "new_sha256": "f53b34bc12aa1cbe8209970fb9aaa1dd731537114e0e670f6590ed285d53d974",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/NativeGopDisplay/tests/swap-timeline.cpp",
+      "old_sha256": "0ca862b6d36d9337f630c46f3f6b8dd14dec5967030cef5fe8793eb4f3f72b87",
+      "new_sha256": "096ab4ecec1111b631b7c46c289988bc944c4d9976daaf5fd1a7c87c0253760d",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/NativeGopDisplay/SwapChainTimeline.h",
+      "old_sha256": "64fffdc46c6d1759afc3da01c26b60e32da9cdec463f3ab38a050a9e3ab63ab4",
+      "new_sha256": "d1eb5569b37566ae84b9ff7413166a1f942575ea1367833d80a21effbd5a50a2",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/NativeGopDisplay/GopCompose.h",
+      "old_sha256": "ae8b1761001ab6a03161646ea1ad9250c6addb747d5a7598a88855bac03fca52",
+      "new_sha256": "82a43ccfe74574ea4e159c8296951dd7d455e60e62e3b298a3aebc7775ec2c79",
+      "source": "public-main",
       "class": "A",
       "status": "committed"
     },
