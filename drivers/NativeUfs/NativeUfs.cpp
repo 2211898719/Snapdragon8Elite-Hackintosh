@@ -1400,7 +1400,7 @@ static bool hostRecoverOwner (void)
   return owner != nullptr && owner == current_thread ();
 }
 
-static constexpr unsigned kDeliveryWorkers = 4;
+static constexpr unsigned kDeliveryWorkers = 8;
 static thread_call_t gDeliveryCalls[kDeliveryWorkers] = {};
 static thread_call_t gTimeoutCall = nullptr, gRecoverCall = nullptr;
 static thread_call_t gRequeueCalls[kSlots] = {};
@@ -3711,10 +3711,15 @@ bool NativeUfsBlock::readDirect (IOMemoryDescriptor *buffer, UInt64 block, UInt6
       return address;
     }
   } segments = { buffer };
-  UfsPrd prd[kMaxPrds];
+  UfsPrd *prd = static_cast<UfsPrd *> (IOMalloc (kMaxPrds * sizeof (UfsPrd)));
+  if (!prd) {
+    buffer->complete (kIODirectionIn);
+    return false;
+  }
   for (uint64_t at = 0; at < length; at += kXferMax) {
     const uint64_t piece = length - at < kXferMax ? length - at : kXferMax;
     if (!hostPrdsFromSegments (segments, at, piece, prd, gDmaLimit)) {
+      IOFree (prd, kMaxPrds * sizeof (UfsPrd));
       buffer->complete (kIODirectionIn);
       return false;
     }
@@ -3741,6 +3746,7 @@ bool NativeUfsBlock::readDirect (IOMemoryDescriptor *buffer, UInt64 block, UInt6
     __atomic_fetch_add (&native_ufs_bytes_read, piece, __ATOMIC_RELAXED);
   }
   if (result.status == kIOReturnSuccess && result.done != length) result.status = kIOReturnIOError;   // never a short success
+  IOFree (prd, kMaxPrds * sizeof (UfsPrd));
   if (!*held) buffer->complete (kIODirectionIn);
   hostPerfSpan (kUfsPerfDirect, directStart, result.done);
   *outcome = result;

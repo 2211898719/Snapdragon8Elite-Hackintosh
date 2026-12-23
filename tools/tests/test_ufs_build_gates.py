@@ -24,6 +24,7 @@ REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "tooling" / "k27" / "build-native-ufs.sh"
 DRIVER_SOURCE = REPO / "drivers" / "NativeUfs" / "NativeUfs.cpp"
 SMMU_HEADER = REPO / "drivers" / "NativeUfs" / "SmmuTakeover.h"
+LAYOUT_HEADER = REPO / "drivers" / "NativeUfs" / "RootTransportLayout.h"
 COMMANDS_HEADER = REPO / "drivers" / "NativeUfs" / "RootCommands.h"
 BOOT_ARGS_TOOL = REPO / "tooling" / "adt" / "boot_args.py"
 ASYNC_QUEUE_HEADER = REPO / "drivers" / "NativeUfs" / "UfsAsyncQueue.h"
@@ -32,6 +33,7 @@ RESET_HEADER = REPO / "drivers" / "NativeUfs" / "UfsReset.h"
 RAMBLOCK_SOURCE = REPO / "drivers" / "NativeRamBlock" / "NativeRamBlock.cpp"
 BARRIER_HEADER = REPO / "drivers" / "NativeRamBlock" / "BlockBarrier.h"
 OVERLAY_HEADER = REPO / "drivers" / "NativeRamBlock" / "PersistOverlay.h"
+CONCURRENT_HEADER = REPO / "drivers" / "NativeRamBlock" / "ConcurrentDirect.h"
 RAMBLOCK_TEST_RUNNER = REPO / "drivers" / "NativeRamBlock" / "Test" / "run-tests.sh"
 BARRIER_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "block_barrier.cpp"
 WRITEBACK_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "persist_writeback.cpp"
@@ -178,10 +180,10 @@ class UfsBuildGateTest(unittest.TestCase):
         self.assertIn("gSlotPrds[slotIdx[c]]", commands)
         self.assertNotIn("(*gSlotPrds)[slot", source)
         self.assertNotIn("(*gSlotPrds)[slot", commands)
-        # The concurrent engine: the 4 MiB Max-IO bound, the batch/ready/power contracts, the async slot
+        # The concurrent engine: the 8 MiB Max-IO bound, the batch/ready/power contracts, the async slot
         # count, and the barrier's paired leave() that the suspend flush-failure rollback rides.
         engine = RAMBLOCK_SOURCE.read_text()
-        self.assertIn("4ULL << 20", engine)
+        self.assertIn("8ULL << 20", engine)
         for contract in ("native_ufs_store_submit_pages_batch_async", "native_ufs_store_register_ready_cb",
                          "native_ufs_store_register_power_cb", "kDirectAsyncReqs", "directBarrier.leave()"):
             self.assertIn(contract, engine)
@@ -214,6 +216,44 @@ class UfsBuildGateTest(unittest.TestCase):
         commands = COMMANDS_HEADER.read_text()
         self.assertIn("static_cast<unsigned> (__builtin_popcount (available)) < wanted", commands)
         self.assertNotIn("if (__builtin_popcount (available) < wanted)", commands)
+
+    def test_ufs_layout_prdt_and_write_policy_contracts(self):
+        # The DMA layout: the 8 KiB UCD stride and the 12 KiB data offset keep every slot's descriptor and
+        # PRDT table clear of the data, and the stride holds at least 256 PRDT entries.
+        layout = LAYOUT_HEADER.read_text()
+        self.assertIn("kUcdStride = 8192", layout)
+        self.assertIn("kDataOffset = 12288", layout)
+        self.assertIn("kUcdOffset + kUcdStride <= kDataOffset", layout)
+        # The shared command header: the PRDT table is pinned at 256 entries and the batch submit slices
+        # transfers through the adaptive chunk helper.
+        commands = COMMANDS_HEADER.read_text()
+        self.assertIn("kMaxPrds = 256", commands)
+        self.assertIn("ufsBatchChunkBlocks", commands)
+        # The driver: eight delivery threads match the 8-core reap, and readDirect's PRDT table is heap-
+        # allocated (the stack array would overflow at 256 entries).
+        source = DRIVER_SOURCE.read_text()
+        self.assertIn("kDeliveryWorkers = 8", source)
+        self.assertNotIn("UfsPrd prd[kMaxPrds]", source)
+        # The concurrent engine: the adaptive batch command count, the finish snapshot's buffer/completion
+        # locals, and the write path that never forces FUA on pages that are merely not yet present.
+        engine = RAMBLOCK_SOURCE.read_text()
+        self.assertIn("directBatchCmdCount", engine)
+        self.assertIn("IOMemoryDescriptor *const buf = req->buffer;", engine)
+        self.assertIn("const IOStorageCompletion comp = req->completion;", engine)
+        self.assertIn("write && (force || !writeBack)", engine)
+        start = engine.index("int NativeRamBlock::tryDirectAsync")
+        end = engine.index("\n}\n", start)
+        body = engine[start:end]
+        self.assertNotIn("!allPresent", body)
+        self.assertIn("const IODirection dir = write ? kIODirectionOut : kIODirectionIn;", body)
+        start = engine.index("void NativeRamBlock::finishDirectAsync")
+        end = engine.index("\n}\n", start)
+        body = engine[start:end]
+        free = body.index("directAsyncFree |= 1U << reqIdx;")
+        self.assertNotIn("req->", body[free:])
+        # The concurrent header: no chunk forces FUA on pages that are merely not yet present.
+        concurrent = CONCURRENT_HEADER.read_text()
+        self.assertNotIn("!ov.hasRange(", concurrent)
 
 
 if __name__ == "__main__":

@@ -143,14 +143,24 @@ static uint32_t loadBe32 (const uint8_t *at)
 // built from the caller's buffer (hostBuildPrdsToTable) instead of the slot's data area. Up to kMaxPrds entries of up to 256 KiB each,
 // at most kXferMax per command; the caller's buffer gets the cache maintenance the data area otherwise gets.
 struct UfsPrd { uint64_t addr; uint32_t bytes; };
-static constexpr unsigned kMaxPrds = (kUcdStride - kPrdtOffset) / 16;
+static constexpr unsigned kMaxPrds = 256;
 static constexpr uint32_t kXferMax = 1U << 20, kPrdMax = 256U << 10;
+static_assert (kPrdtOffset + kMaxPrds * 16 <= kUcdStride, "PRDT table exceeds UCD stride");
+static_assert (kMaxPrds >= kXferMax / 4096, "PRDT table must cover worst-case 4 KiB pages of kXferMax");
 static bool gZeroCopy = true;
 // The batch physical-page submit (hostStoreSubmitPagesBatchAsync below): at most kMaxBatchCmds commands per batch, and
 // one kMaxPrds-entry PRDT table per slot -- the driver allocates them once (IOMallocZero over kSlots) and frees them
 // at stop; null (the allocation failed) refuses the batch before the doorbell, so its caller falls back to the
 // chunked path.
 static constexpr unsigned kMaxBatchCmds = 8;
+// Batch chunk size in 4 KiB blocks: keep <= 1 MiB transfers in a single slot (preserving 31 concurrent slots
+// under multi-thread load), slice 1..4 MiB transfers into 512 KiB chunks (up to 8 parallel slots for 4 MiB QD8),
+// and slice 4..8 MiB transfers into 1 MiB chunks (up to 8 parallel slots for 8 MiB QD8).
+static constexpr uint32_t ufsBatchChunkBlocks (uint32_t totalBlocks)
+{
+  const uint32_t maxBlocks = kXferMax / 4096;
+  return (totalBlocks > maxBlocks && totalBlocks <= 1024U) ? 128U : maxBlocks;
+}
 static UfsPrd (*gSlotPrds)[kMaxPrds] = nullptr;
 // The storage stream's DMA reach (from the SMMU's bypass width and the controller's addressing, set at bring-up; 0
 // until then, so no zero copy). hostDmaAddress (the port's) and the batch submit's segment walks are bounded by it.
@@ -1069,7 +1079,7 @@ static int hostStoreSubmitPagesBatchAsync (bool write, bool fua, uint64_t baseLb
   // maintenance has no single buffer to hang on here (the pages are the caller's), so it refuses before the
   // doorbell and the caller takes its staging path instead.
   if (!gUfsCoherent || !hostInterruptMode () || !gDmaLimit || !gSlotPrds) return -1;
-  const uint32_t maxBlocks = kXferMax / 4096;
+  const uint32_t maxBlocks = ufsBatchChunkBlocks (totalBlocks);
   const uint32_t numCmds = (totalBlocks + maxBlocks - 1) / maxBlocks;
   if (!numCmds || numCmds > kMaxBatchCmds) return -1;
   unsigned slotIdx[kMaxBatchCmds];

@@ -75,14 +75,17 @@ committed**. Special cases:
   mirror's ordered read and fenced write, the reset port's read, and the power-mode
   attribute's result read -- now qualify the global register accessors so the members no
   longer shadow them, and the write-only slot-bank mirror is gone so the unused-but-set
-  warning cannot fire), now `c194f8f1…` (the stage-1 stream alignment and deferred engine
+  warning cannot fire), then `c194f8f1…` (the stage-1 stream alignment and deferred engine
   init: the 1 GiB block descriptor drops the non-global bit, the coherent-CBAR rewrite and
   the orphaned firmware-bank shutdown are gone -- the bank keeps the bypass CBAR
   prepareUfsContext wrote and read back -- the ATOSNS-inverted CB_ATS1PR check is removed,
   the queue and engine default-construct and bind at async init, the interrupt path calls
   the kernel's armcpu_spi_mask, the link snapshot and the auto-hibernate timer became
   boot-arg opt-ins, and the Wi-Fi bank's TLB flush writes the non-WZR dummy with a bounded
-  status spin). Restoring the
+  status spin), now `7181864a…` (the driver-side half of the 4,000 MB/s performance
+  round: the delivery threads rise to eight to match the 8-core reap, and readDirect's
+  PRDT table is heap-allocated so the 256-entry table never rides the kernel stack).
+  Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).
@@ -603,3 +606,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-23 Stage-1 SMMU Alignment + Kernel SPI Mask + Deferred Engine Init Sync
 - `drivers/NativeUfs/NativeUfs.cpp`: `ccafbc2c3f7826a94aeb799a5149fbd5616682f590c77b52b75835e67a3dde4f` -> `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` (Class A, `committed`)
 - `tooling/k27/kext/NativeUfs.json`: `643f5e9a3073cab7533ad33f97d1d3274a30536562861059f03de1aaa9ea755f` -> `1b4c405319b9ebab6fa134fc6b2698fcaeba1ebc71d3b91d6d3b72463aed4838` (Class A, `committed`) — the kext descriptor declares the apps-SMMU owner library
+
+### 2026-12-24 UFS 4,000 MB/s PRDT + Write-Policy Sync
+- `drivers/NativeUfs/NativeUfs.cpp`: `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` -> `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` (Class A, `committed`)

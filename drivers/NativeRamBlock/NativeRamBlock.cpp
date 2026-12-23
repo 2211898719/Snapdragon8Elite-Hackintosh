@@ -798,8 +798,8 @@ void NativeRamBlock::configureDirect()
   concurrentArmed = arm;
   writeBack = cache == 1;
   if (writeBack) setProperty(kIOBlockStorageDeviceWriteCacheStateKey, kOSBooleanTrue);
-  // Publish 4 MiB read/write max-IO limits aligned with reportBlockSize() == 512 (8192 blocks).
-  constexpr uint64_t kDirectMaxIoBytes = 4ULL << 20;
+  // Publish 8 MiB read/write max-IO limits aligned with reportBlockSize() == 512 (16384 blocks).
+  constexpr uint64_t kDirectMaxIoBytes = 8ULL << 20;
   constexpr uint64_t kMediaBlockSize = 512ULL;
   setProperty(kIOMaximumByteCountReadKey, kDirectMaxIoBytes, 64);
   setProperty(kIOMaximumBlockCountReadKey, kDirectMaxIoBytes / kMediaBlockSize, 64);
@@ -1463,9 +1463,15 @@ void NativeRamBlock::finishDirectAsync(DirectAsyncReq *req)
 {
   const bool failed = req->batch.isFailed();
   const bool live = req->batch.isLive();
-  const uint64_t totalPages = req->lastPage - req->firstPage + 1;
+  const uint64_t firstPage = req->firstPage;
+  const uint64_t totalPages = req->lastPage - firstPage + 1;
   const uint64_t bytes = totalPages * 4096;
-  const IODirection dir = req->write ? kIODirectionOut : kIODirectionIn;
+  const bool isWrite = req->write;
+  const IODirection dir = isWrite ? kIODirectionOut : kIODirectionIn;
+  IOMemoryDescriptor *const buf = req->buffer;
+  const IOStorageCompletion comp = req->completion;
+  const unsigned rangeIdx = req->rangeIdx;
+  const unsigned reqIdx = req->reqIdx;
   if (live) {
     // The device may still own the pages: the veto goes in first, the buffer stays wired and prepared (never
     // completed or released back to the pool), and the request still reports EIO -- a dropped completion would
@@ -1478,44 +1484,44 @@ void NativeRamBlock::finishDirectAsync(DirectAsyncReq *req)
     __atomic_fetch_add(&native_ram_block_failures, 1, __ATOMIC_RELAXED);
     DirectEnv env{*this};
     env.lock();
-    activeRangeMask &= ~(1ULL << req->rangeIdx);
-    activeRanges[req->rangeIdx] = {};
-    directAsyncFree |= 1U << req->reqIdx;
+    activeRangeMask &= ~(1ULL << rangeIdx);
+    activeRanges[rangeIdx] = {};
+    directAsyncFree |= 1U << reqIdx;
     directBarrier.finishRequest();
     --directActive;
     IOLockWakeup(gate, &directBarrier, false);
     IOLockWakeup(gate, &activeRanges, false);
     env.unlock();
-    if (req->write) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
+    if (isWrite) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
     else __atomic_fetch_add(&native_ram_block_reads, 1, __ATOMIC_RELAXED);
-    req->completion.action(req->completion.target, req->completion.parameter, kIOReturnIOError, 0);
+    comp.action(comp.target, comp.parameter, kIOReturnIOError, 0);
     release();
     return;
   }
-  if (!failed && req->write) directMarkPresent(req->firstPage, totalPages);
+  if (!failed && isWrite) directMarkPresent(firstPage, totalPages);
   if (failed) {
-    if (req->write) { writeState.fail(); directFailed = true; }
+    if (isWrite) { writeState.fail(); directFailed = true; }
     __atomic_store_n(&native_data_persist_state, 5, __ATOMIC_RELAXED);
     __atomic_fetch_add(&native_data_persist_errors, 1, __ATOMIC_RELAXED);
   }
   DirectEnv env{*this};
   env.lock();
-  activeRangeMask &= ~(1ULL << req->rangeIdx);
-  activeRanges[req->rangeIdx] = {};
-  directAsyncFree |= 1U << req->reqIdx;
+  activeRangeMask &= ~(1ULL << rangeIdx);
+  activeRanges[rangeIdx] = {};
+  directAsyncFree |= 1U << reqIdx;
   directBarrier.finishRequest();
   --directActive;
   IOLockWakeup(gate, &directBarrier, false);
   IOLockWakeup(gate, &activeRanges, false);
   env.unlock();
   const IOReturn status = failed ? kIOReturnIOError : kIOReturnSuccess;
-  req->buffer->complete(dir);
-  req->completion.action(req->completion.target, req->completion.parameter, status, failed ? 0 : bytes);
-  if (req->write && !failed) __atomic_fetch_add(&native_data_persist_writes, totalPages, __ATOMIC_RELAXED);
-  if (req->write) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
+  buf->complete(dir);
+  comp.action(comp.target, comp.parameter, status, failed ? 0 : bytes);
+  if (isWrite && !failed) __atomic_fetch_add(&native_data_persist_writes, totalPages, __ATOMIC_RELAXED);
+  if (isWrite) __atomic_fetch_add(&native_ram_block_writes, 1, __ATOMIC_RELAXED);
   else __atomic_fetch_add(&native_ram_block_reads, 1, __ATOMIC_RELAXED);
   if (failed) __atomic_fetch_add(&native_ram_block_failures, 1, __ATOMIC_RELAXED);
-  req->buffer->release();
+  buf->release();
   release();
 }
 
@@ -1564,7 +1570,7 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   retain();
   buffer->retain();
   // The buffer is prepared before the gate (a page fault inside a lock is a deadlock).
-  const IODirection dir = buffer->getDirection();
+  const IODirection dir = write ? kIODirectionOut : kIODirectionIn;
   if (buffer->prepare(dir) != kIOReturnSuccess) {
     buffer->release();
     release();
@@ -1605,14 +1611,13 @@ int NativeRamBlock::tryDirectAsync(IOMemoryDescriptor *buffer, uint64_t offset, 
   req.reqSeq = reqSeq;
   req.reqIdx = reqIdx;
   req.rangeIdx = rangeIdx;
-  const unsigned expectedCmds = static_cast<unsigned>((totalPages + 255) / 256);
+  const unsigned expectedCmds = directBatchCmdCount(static_cast<uint32_t>(totalPages));
   req.batch.init(expectedCmds);
   env.unlock();
-  // The FUA rule: force, write-back off, or any page of the run not yet present -> FUA (the data is durable before
-  // the callback); only a whole run of present pages with write-back on and no force goes cached, marked before the
-  // submit.
-  const bool allPresent = write ? overlay.hasRange(firstPage, totalPages) : true;
-  const bool fua = write && (force || !writeBack || !allPresent);
+  // The deferred write-back engine persists bitmap blocks only in flushDirectStore() after SYNCHRONIZE CACHE,
+  // so newly written pages stay invisible across a crash until flushed; cached writes stay crash-consistent
+  // and unlock WriteBooster unless forced or write-back is off.
+  const bool fua = write && (force || !writeBack);
   if (write && !fua) writeState.markCached();
   int rc = -1;   // no provider linked: refused before the doorbell (the caller runs the staging fallback)
   if (&native_ufs_store_submit_pages_batch_async)
@@ -1679,9 +1684,9 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
   const uint64_t firstPage = offset / 4096, lastPage = (offset + bytes - 1) / 4096;
   const bool exclusive = writeBack && write && force;
   // The engine's write policy for this request (the same rule directDiskIOConcurrent applies per chunk):
-  // force, write-back off, or any page not yet present -> FUA; a whole run of present pages goes cached.
-  const bool allPresent = write ? overlay.hasRange(firstPage, lastPage - firstPage + 1) : true;
-  const bool fua = write && (force || !writeBack || !allPresent);
+  // force or write-back off -> FUA; write-back on and no force goes cached, new pages included (the
+  // deferred bitmap persists only through syncDeferred()'s SYNCHRONIZE CACHE-then-FUA-write order).
+  const bool fua = write && (force || !writeBack);
   retain();
   buffer->retain();
   DirectEnv env{*this};

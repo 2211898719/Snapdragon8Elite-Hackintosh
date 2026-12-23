@@ -295,6 +295,15 @@ enum : int {
 
 static constexpr unsigned kDirectMaxBatchCmds = 8;
 static constexpr unsigned kDirectMaxBatch = 4;
+static constexpr uint32_t directBatchChunkPages(uint32_t totalPages)
+{
+  return (totalPages > 256U && totalPages <= 1024U) ? 128U : 256U;
+}
+static constexpr unsigned directBatchCmdCount(uint32_t totalPages)
+{
+  const uint32_t chunk = directBatchChunkPages(totalPages);
+  return static_cast<unsigned>((totalPages + chunk - 1U) / chunk);
+}
 
 // Acquire an optional extra staging buffer for multi-chunk pipelining without starving
 // queued or incoming fallback I/Os: refuses whenever another fallback I/O is queued
@@ -352,10 +361,11 @@ struct DirectAsyncBatch {
 // and multi-chunk async pipelining for transfers spanning more than one stage buffer.
 // Pre-submission async refusals (kDirectAsyncRefused) fall back cleanly to the single-stage
 // synchronous path without setting *storeError; only kDirectAsyncIoError or a failed completion
-// sets *storeError. The FUA rule per write chunk: force, write-back off, or any page of the
-// chunk not yet present -> FUA (the data is durable before the callback); only a whole run of
-// already-present pages with write-back on and no force goes cached, marked cached before the
-// submit. A subcommand that was rung and did not complete (live) quarantines its stage for good
+// sets *storeError. The FUA rule per write chunk: force or write-back off -> FUA (the data is
+// durable before the callback); write-back on and no force goes cached, marked cached before the
+// submit -- new pages included, because the deferred bitmap persists only through syncDeferred()'s
+// SYNCHRONIZE CACHE-then-FUA-write order, so a crash before that flush exposes nothing unflushed.
+// A subcommand that was rung and did not complete (live) quarantines its stage for good
 // (the device may still own its pages); the presence bitmap is updated only for chunks whose
 // data subcommand completed successfully.
 template<class Seed, class Env>
@@ -459,7 +469,7 @@ static uint64_t directDiskIOConcurrent(const Seed &seed, const persist::Overlay 
           const uint64_t blk = persist::pageBlock(ov.pages, batch[i].pageIndex);
           bool fua = false;
           if (write) {
-            fua = force || !writeBack || !ov.hasRange(batch[i].pageIndex, batch[i].pages);
+            fua = force || !writeBack;
             if (!fua) env.markCached();
           }
           batch[i].fua = fua;
@@ -566,7 +576,7 @@ static uint64_t directDiskIOConcurrent(const Seed &seed, const persist::Overlay 
       while (n < stPages && static_cast<uint64_t>(n + 1) * 4096 <= length - done) ++n;
       const uint64_t chunkBytes = static_cast<uint64_t>(n) * 4096;
       if (env.readBuf(done, stBuf, chunkBytes) != chunkBytes) break;
-      const bool fua = force || !writeBack || !ov.hasRange(index, n);
+      const bool fua = force || !writeBack;
       if (!fua) env.markCached();
       bool live = false;
       if (!env.writeSync(persist::pageBlock(ov.pages, index), n, stBuf, fua, &live)) {
@@ -594,7 +604,7 @@ static uint64_t directDiskIOConcurrent(const Seed &seed, const persist::Overlay 
       memcpy(stBuf, page ? page : zero, 4096);
     }
     if (env.readBuf(done, stBuf + skip, n) != n) break;
-    const bool fua = force || !writeBack || !ov.hasRange(index, 1);
+    const bool fua = force || !writeBack;
     if (!fua) env.markCached();
     bool live = false;
     if (!env.writeSync(persist::pageBlock(ov.pages, index), 1, stBuf, fua, &live)) {
