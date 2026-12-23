@@ -4,10 +4,10 @@
 
 Pins the contracts that must not drift without a matching edit: the build script drops
 the poll-only define, carries the drivers include, and probes the kernel's exports for
-the CPU QoS symbol; the driver declares the four armcpu_spi entry points as strong
+the CPU QoS symbol; the driver declares the armcpu_spi entry points as strong
 imports and publishes IRQ mode before unmasking the host controller's interrupt enable;
-the stage-1 coherent SMMU stream keeps its table-before-lock ordering, its check
-translation before the attach, and the last-match boot-arg fallback parser; the
+the stage-1 coherent SMMU stream keeps its table-before-lock ordering and the
+last-match boot-arg fallback parser; the
 boot-args tool replaces an overridden token in place; and the Data engine's drain
 barrier, deferred write-back durability, zero-copy batch bridge, the sync path's
 drain-then-flush ordering and the callback publication order keep their pinned
@@ -35,6 +35,7 @@ OVERLAY_HEADER = REPO / "drivers" / "NativeRamBlock" / "PersistOverlay.h"
 RAMBLOCK_TEST_RUNNER = REPO / "drivers" / "NativeRamBlock" / "Test" / "run-tests.sh"
 BARRIER_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "block_barrier.cpp"
 WRITEBACK_TEST = REPO / "drivers" / "NativeRamBlock" / "Test" / "persist_writeback.cpp"
+KEXT_JSON = REPO / "tooling" / "k27" / "kext" / "NativeUfs.json"
 
 
 class UfsBuildGateTest(unittest.TestCase):
@@ -50,22 +51,26 @@ class UfsBuildGateTest(unittest.TestCase):
     def test_native_ufs_spi_exports_and_enable_sequence(self):
         source = DRIVER_SOURCE.read_text()
         self.assertNotIn("NATIVE_UFS_POLL_ONLY", source)
-        self.assertNotIn("armcpu_spi_mask", source)
+        self.assertIn("armcpu_spi_mask", source)
         for line in source.splitlines():
             if "armcpu_spi_" in line:
                 self.assertNotIn("weak_import", line)
         self.assertIn("armcpu_spi_attach", source)
-        self.assertIn("armcpu_spi_enable", source)
-        self.assertIn("armcpu_spi_disable", source)
-        self.assertIn("armcpu_spi_count", source)
+        self.assertNotIn("armcpu_spi_enable", source)
+        self.assertNotIn("armcpu_spi_disable", source)
         self.assertIn("kUfsIrqReadbackLevel = 0xA003u", source)
+        # The kext descriptor declares the stand-in library providing the apps-SMMU owner lock.
+        descriptor = KEXT_JSON.read_text()
+        self.assertIn('"com.unixnu.driver.ARMPlatformStandIn": "1.0.0"', descriptor)
 
         start = source.index("static void hostEnableInterrupt (void)")
         end = source.index("\n}\n", start)
         body = source[start:end]
         markers = [
             "hostWrite (0x24, 0)",
+            "hostWrite (0x20, ~0U)",
             "armcpu_spi_attach",
+            "armcpu_spi_mask (kUfsIrq, false)",
             "__atomic_store_n (&gIrqMode, true, __ATOMIC_RELEASE)",
             "hostWrite (0x24, kUfsIrqEnableMask)",
         ]
@@ -88,9 +93,11 @@ class UfsBuildGateTest(unittest.TestCase):
         header = SMMU_HEADER.read_text()
         commands = COMMANDS_HEADER.read_text()
         source = DRIVER_SOURCE.read_text()
-        # The identity block descriptor and the coherent CBAR the planner and the driver share.
-        self.assertIn("kSmmuStage1BlockNg = 0xF41ULL", header)
-        self.assertIn("kSmmuCbarS1Coherent", header)
+        # The identity block descriptor and the S2CR fault cut-off the planner and the driver share.
+        self.assertIn("kSmmuStage1Block = 0x741ULL", header)
+        self.assertNotIn("kSmmuCbarS1Coherent", header)
+        self.assertNotIn("prepareUfsCoherentCbar", header)
+        self.assertNotIn("cleanupOrphanSmmuBank", header)
         self.assertIn("kSmmuS2crFault", header)
         # The shared command path: the coherent flag, the two barriers and the last-match parser.
         self.assertIn("static bool gUfsCoherent = false;", commands)
@@ -109,18 +116,16 @@ class UfsBuildGateTest(unittest.TestCase):
             "Sm8750AppsSmmuGuard",
             "planUfsSmmu",
             "prepareUfsContext",
-            "prepareUfsCoherentCbar",
-            "write32 (cb, 0x800",
-            "read32 (cb, 0x8f0)",
             "attachUfsStream",
             "syncUfsSmmu",
-            "cleanupOrphanSmmuBank",
         ]
         positions = []
         for marker in markers:
             self.assertIn(marker, body)
             positions.append(body.index(marker))
         self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("write32 (cb, 0x800", body)
+        self.assertNotIn("cleanupOrphanSmmuBank", source)
 
     def test_native_ufs_async_engine_contracts(self):
         # The three new headers exist and carry the engine's pinned contracts.
@@ -137,7 +142,7 @@ class UfsBuildGateTest(unittest.TestCase):
         self.assertIn("namespace ufs_reset", reset)
         self.assertIn("kHostResets = 5", reset)
         # The driver: the SMMU fault circuit breaker, the cancel-wait teardown, the five async store exports and
-        # the 150 ms auto-hibernate default.
+        # the boot-arg-gated reset snapshot and auto-hibernate.
         source = DRIVER_SOURCE.read_text()
         self.assertIn("kSmmuS2crFault", source)
         self.assertIn("thread_call_cancel_wait", source)
@@ -145,7 +150,12 @@ class UfsBuildGateTest(unittest.TestCase):
                        "native_ufs_store_sync_async", "native_ufs_store_register_ready_cb",
                        "native_ufs_store_register_power_cb"):
             self.assertIn(export, source)
-        self.assertIn("uint32_t ahitMs = 150;", source)
+        self.assertIn("uint32_t ahitMs = 0;", source)
+        self.assertIn("gUfsSdbQueue.bind (&gUfsMmio)", source)
+        self.assertIn("gAsyncEngine.bind (&gUfsSdbQueue, &gAsyncPort)", source)
+        self.assertIn("native-ufs-reset-snap", source)
+        self.assertNotIn("gUfsSdbQueue (gUfsMmio)", source)
+        self.assertNotIn("gAsyncEngine (gUfsSdbQueue", source)
 
     def test_native_ram_block_concurrent_barrier_and_durability_contracts(self):
         # The drain barrier header and its two host tests exist.

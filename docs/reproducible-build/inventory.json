@@ -275,7 +275,7 @@
       "status": "committed",
       "descriptor_hashes": {
         "ARMPlatformStandIn": "5c198be0c7332a7f111ed3de9e1be44bb55a5a05ace9df99cf59662107222994",
-        "NativeUfs": "643f5e9a3073cab7533ad33f97d1d3274a30536562861059f03de1aaa9ea755f",
+        "NativeUfs": "1b4c405319b9ebab6fa134fc6b2698fcaeba1ebc71d3b91d6d3b72463aed4838",
         "NativeRamBlock": "3939783a1b1e801b7371046de7fc232a02ec4b66ab71ed0b46b8621515d51f43",
         "NativeGopDisplay": "1629969f8252230e72cb4997dddc5788e73fa62bd89aaf11d86a233428476df1",
         "PianoA830": "f64c87a33dc6f31acd12bfe321fb0d59ee8f8d294514f87f2ee9794a0da6fa59",
@@ -371,7 +371,7 @@
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
       "path": "drivers/NativeUfs/NativeUfs.cpp",
-      "sha256": "ccafbc2c3f7826a94aeb799a5149fbd5616682f590c77b52b75835e67a3dde4f",
+      "sha256": "c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",

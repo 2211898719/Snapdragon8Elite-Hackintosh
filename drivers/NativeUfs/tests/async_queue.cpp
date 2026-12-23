@@ -231,7 +231,7 @@ int main ()
     assert (q.inflight == 0 && qos.armed && qos.armedAt == qos.clock + kUfsCpuQosLingerUs);   // linger armed
     qos.clock += kUfsCpuQosLingerUs;
     ufsCpuQosTimer (qos, q);
-    assert (!qos.held && q.handle == -1 && !qos.armed);   // released once idle for the linger
+    assert (!qos.held && q.handle == -1 && !q.armed);   // released once idle for the linger
     // Two in flight: the first completion does not arm; the last does.
     qos.clock = 1000; qos.held = false; qos.armed = false; q = UfsCpuQos {};
     ufsCpuQosBegin (qos, q);
@@ -292,6 +292,22 @@ int main ()
     assert (q.quiesced && !qos.armed && qos.cancels >= 1);
     ufsCpuQosTimer (qos, q);                     // fires after the quiesce: quiesced suppresses any re-arm
     assert (!qos.armed);
+  }
+
+  // ---- Default construction + bind: the kext's deferred-init path submits and reaps ------------------------
+  {
+    UfsSdbQueue<MockMmio> sdb;
+    UfsAsyncEngine<UfsSdbQueue<MockMmio>, MockPort> bound;
+    sdb.bind (&mmio);
+    bound.bind (&sdb, &port);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
+    port.wakes.clear (); port.wakeStatus.clear ();
+    port.ocs[5] = 0;
+    assert (bound.submitDirect (5, 5, port.clock + 1000));
+    mmio.regs[0x58 / 4] &= ~(1U << 5);   // the controller clears the doorbell
+    mmio.regs[0x20 / 4] |= kUfsIrqUtrcs;
+    assert (bound.handleInterrupt () == 1);
+    assert (port.wakes.size () == 1 && port.wakes[0] == 5 && port.wakeStatus[0] == kUfsAsyncOk);
   }
 
   return 0;

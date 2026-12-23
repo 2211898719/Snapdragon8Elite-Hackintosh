@@ -498,19 +498,6 @@ static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, u
           }, [&]() { return mach_absolute_time () >= deadline; }, tlbStatus))
         failure = "SMMU TLB sync timeout";
     }
-    // The firmware's old bank (piano leaves SID 0x60 on bank 1) is orphaned once the stream points elsewhere: turn
-    // translation off and flush its TLB entries so later ASID scans do not see it.
-    if (!failure && !plan.reuse && ((plan.s2cr >> 16) & 3U) == 0 && (plan.s2cr & 255U) != bank) {
-      const unsigned banks = read32 (smmu, 0x24) & 255U;
-      unsigned groups = read32 (smmu, 0x20) & 255U;
-      if (groups > 128U) groups = 128U;
-      (void) cleanupOrphanSmmuBank (plan.pages, banks, groups, plan.s2cr & 255U,
-        [smmu](unsigned offset) { return read32 (smmu, offset); },
-        [smmu](unsigned offset, uint32_t value) {
-          write32 (smmu, offset, value);
-          __asm__ volatile ("dsb sy" ::: "memory");
-        });
-    }
 #endif
     smr = read32 (smmu, 0x800 + 4 * index), s2cr = read32 (smmu, 0xc00 + 4 * index);
     cbar = read32 (smmu, 0x1000 + 4 * bank), sctlr = read32 (cb, 0x0);
@@ -534,9 +521,9 @@ static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, u
 }
 
 // The command path's cache maintenance (defined below with its hooks); declared here for the stage-1 setup above it.
-static void cacheCivac (const void *start, size_t length);
+namespace { void cacheCivac (const void *start, size_t length); }
 
-// SID 0x60's stage-1 coherent stream (the default): a pure L0/L1 identity table (512 x 1 GiB non-global WB-RWA ISH
+// SID 0x60's stage-1 coherent stream (the default): a pure L0/L1 identity table (512 x 1 GiB WB-RWA ISH
 // blocks) programmed into the stream's context bank, so the CPU's and the SMMU's views of every DMA buffer share one
 // attribute and the per-command cache maintenance is replaced by the two barriers (RootCommands.h). The map, the
 // table allocation and the clean run outside the owner lock; only the register window, the check translation and the
@@ -602,14 +589,9 @@ static void configureStorageStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &k
       rootDiagnosticFailure (failure);
       panic ("NATIVE_UFS smmu: %s", failure);
     }
-    if (const char *failure = prepareUfsCoherentCbar (plan, readGr, writeGr)) {
-      rootStage ("SMMU coherent CBAR");
-      rootDiagnosticFailure (failure);
-      panic ("NATIVE_UFS smmu: %s", failure);
-    }
-    // Stage 1 on the stream's bank: the coherent CBAR is already set; program the table, the ASID, the translation
-    // controls and the memory attributes, clear the stale fault status, invalidate and sync, then enable and read
-    // every register back.
+    // Stage 1 on the stream's bank: prepareUfsContext already wrote and read back the bypass CBAR; program the
+    // table, the ASID, the translation controls and the memory attributes, clear the stale fault status, invalidate
+    // and sync, then enable and read every register back.
     write32 (cb, 0x0, 0);                                    // SCTLR: translation off while the table is set
     write32 (cb, 0x10, ((idr2 >> 4) & 7U) | (7U << 15));     // TCR2: PASize = the hardware's OAS, SEP 7
     write32 (cb, 0x20, static_cast<uint32_t> (ttbr0Phys));
@@ -638,28 +620,6 @@ static void configureStorageStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &k
       rootDiagnosticFailure ("SMMU context readback");
       panic ("NATIVE_UFS smmu: context readback mismatch");
     }
-    // Hardware check translation of the stream's DMA base (stage 1, privileged read) when IDR0.ATOSNS (bit 26)
-    // is implemented: the identity table must hand the base straight back before the stream is attached.
-    if (read32 (smmu, 0x20) & (1U << 26)) {
-      write32 (cb, 0x800, static_cast<uint32_t> (dma));
-      write32 (cb, 0x804, static_cast<uint32_t> (dma >> 32));
-      __asm__ volatile ("dsb sy" ::: "memory");
-      spin = 0;
-      while ((read32 (cb, 0x8f0) & 1U) && ++spin < 100000U) { }
-      if (spin >= 100000U) {
-        rootStage ("SMMU ATOS check");
-        rootDiagnosticFailure ("SMMU ATOS check timeout");
-        panic ("NATIVE_UFS smmu: ATOS check timeout");
-      }
-      const uint32_t parLo = read32 (cb, 0x50), parHi = read32 (cb, 0x54);
-      if (parLo & 1U || (((uint64_t (parHi) << 32) | parLo) & 0x0000fffffffff000ULL) != (dma & ~0xfffULL)) {
-        rootStage ("SMMU ATOS check");
-        rootDiagnosticFailure ("SMMU ATOS check mismatch");
-        panic ("NATIVE_UFS smmu: ATOS %llx -> lo=%x hi=%x (want %llx)", dma, parLo, parHi, dma & ~0xfffULL);
-      }
-    } else {
-      IOLog ("NativeUfs: SMMU IDR0.ATOSNS=0; skipping CB_ATS1PR check on bank %u\n", bank);
-    }
     if (const char *failure = attachUfsStream (plan, stream, readGr, writeGr)) {
       rootStage ("SMMU attach");
       rootDiagnosticFailure (failure);
@@ -673,26 +633,18 @@ static void configureStorageStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &k
       rootDiagnosticFailure ("SMMU TLB sync timeout");
       panic ("NATIVE_UFS smmu: TLB sync timeout");
     }
-    // The firmware's old bank (piano leaves SID 0x60 on bank 1) is orphaned once the stream points elsewhere: turn
-    // translation off and flush its TLB entries so later ASID scans do not see it.
-    if (!plan.reuse && ((plan.s2cr >> 16) & 3U) == 0 && (plan.s2cr & 255U) != bank) {
-      const unsigned banks = read32 (smmu, 0x24) & 255U;
-      unsigned groups = read32 (smmu, 0x20) & 255U;
-      if (groups > 128U) groups = 128U;
-      (void) cleanupOrphanSmmuBank (plan.pages, banks, groups, plan.s2cr & 255U, readGr, writeGr);
-    }
     gRootDiagnostic.smmuId1 = read32 (smmu, 0x24);
     gRootDiagnostic.smmuId2 = read32 (smmu, 0x28);
     gRootDiagnostic.smmuSlot = index;
     gRootDiagnostic.smr = plan.smr;
     gRootDiagnostic.s2cr = plan.s2cr;
-    gRootDiagnostic.cbar = kSmmuCbarS1Coherent;
+    gRootDiagnostic.cbar = 0x10000U;
     gRootDiagnostic.sctlr = sctlrValue;
     gRootDiagnostic.cba2r = read32 (smmu, 0x1800 + 4 * bank);
   }
   gUfsSmmuSlot = index;
   report[0] = index | (bank << 16);
-  report[1] = kSmmuCbarS1Coherent;
+  report[1] = 0x10000U;
   report[2] = sctlrValue;
   IOLog ("NativeUfs: stage-1 active SID=%#x slot=%u bank=%u asid=%u ias=%u sctlr=%#x\n", stream, index, bank,
          ufsSmmuAsid (bank), ias, sctlrValue);
@@ -1303,9 +1255,7 @@ static void hostPowerPanic (const char *text)
 // spin budget (gSpinUs) first and then sleeps until its slot's completion. Bring-up and the panic path always poll; without the
 // interrupt (attach refused) the host polls as before.
 extern "C" IOReturn armcpu_spi_attach (uint32_t, bool, void (*) (void *), void *, uint32_t *, uint64_t *);
-extern "C" IOReturn armcpu_spi_enable (uint32_t);
-extern "C" IOReturn armcpu_spi_disable (uint32_t);
-extern "C" uint64_t armcpu_spi_count (uint32_t);
+extern "C" IOReturn armcpu_spi_mask (uint32_t, bool);
 constexpr uint32_t kUfsIrq = 265 + 32;
 constexpr uint32_t kUfsIrqReadbackMask = 0xFF07u;
 constexpr uint32_t kUfsIrqReadbackLevel = 0xA003u;
@@ -1545,8 +1495,8 @@ struct XnuUfsAsyncPort {
   }
 };
 static XnuUfsAsyncPort gAsyncPort;
-static UfsSdbQueue<XnuUfsMmio> gUfsSdbQueue (gUfsMmio);
-static UfsAsyncEngine<UfsSdbQueue<XnuUfsMmio>, XnuUfsAsyncPort> gAsyncEngine (gUfsSdbQueue, gAsyncPort);
+static UfsSdbQueue<XnuUfsMmio> gUfsSdbQueue;
+static UfsAsyncEngine<UfsSdbQueue<XnuUfsMmio>, XnuUfsAsyncPort> gAsyncEngine;
 
 // The CPU QoS hold's port (UfsCpuQos.h): the IOLock is thread context only (never the primary interrupt, never
 // under gIrqLock); the hold is the kernel's idle-latency vote when the kernel exports it (the build defines
@@ -1587,8 +1537,8 @@ static void hostCpuQosTimer (void *param, void *ref)
   (void) param; (void) ref;
   ufsCpuQosTimer (gCpuQosPort, gCpuQos);
 }
-static void hostCpuQosBegin (void) { ufsCpuQosBegin (gCpuQosPort, gCpuQos); }
-static void hostCpuQosEnd (void) { ufsCpuQosEnd (gCpuQosPort, gCpuQos); }
+static void hostCpuQosBegin (void) { if (gAsyncReady) ufsCpuQosBegin (gCpuQosPort, gCpuQos); }
+static void hostCpuQosEnd (void) { if (gAsyncReady) ufsCpuQosEnd (gCpuQosPort, gCpuQos); }
 // The engine's lazy watchdog off for the system sleep's drain; the wake's first command re-arms it.
 static void hostAsyncDisarmTimeout (void) { if (gAsyncReady) gAsyncEngine.disarmTimeout (); }
 
@@ -2014,6 +1964,8 @@ static void hostAsyncInit (void)
 #if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
   gRecoverCall = recoverCall;
 #endif
+  gUfsSdbQueue.bind (&gUfsMmio);
+  gAsyncEngine.bind (&gUfsSdbQueue, &gAsyncPort);
   gAsyncReady = true;
 }
 
@@ -2039,9 +1991,9 @@ static void hostPowerStoreResume (void)
   const auto cb = __atomic_load_n (&gPowerStoreResumeCb, __ATOMIC_ACQUIRE);
   if (cb) cb (__atomic_load_n (&gPowerStoreResumeCtx, __ATOMIC_ACQUIRE));
 }
-static void hostCpuQosQuiesce (void) { ufsCpuQosQuiesce (gCpuQosPort, gCpuQos); }
-static void hostCpuQosResume (void) { ufsCpuQosResume (gCpuQosPort, gCpuQos); }
-static void hostManualHibern8Notify (bool on) { gAsyncEngine.setManualHibern8 (on); }
+static void hostCpuQosQuiesce (void) { if (gAsyncReady) ufsCpuQosQuiesce (gCpuQosPort, gCpuQos); }
+static void hostCpuQosResume (void) { if (gAsyncReady) ufsCpuQosResume (gCpuQosPort, gCpuQos); }
+static void hostManualHibern8Notify (bool on) { if (gAsyncReady) gAsyncEngine.setManualHibern8 (on); }
 static void hostRestoreWriteBooster (void)
 {
   uint32_t wb = 0;
@@ -2113,21 +2065,21 @@ static void hostEnableInterrupt (void)
   if (__atomic_load_n (&gIrqMode, __ATOMIC_ACQUIRE)) return;
   // Mask controller interrupts and clear stale UTRCS before attaching GIC SPI 265 (INTID 297).
   hostWrite (0x24, 0);
-  hostWrite (0x20, 1);
+  hostWrite (0x20, ~0U);
   uint32_t readback = 0;
   uint64_t router = 0;
   const IOReturn attached = armcpu_spi_attach (kUfsIrq, false, hostInterrupt, nullptr, &readback, &router);
   if (attached != kIOReturnSuccess || (readback & kUfsIrqReadbackMask) != kUfsIrqReadbackLevel) {
-    if (attached == kIOReturnSuccess) (void) armcpu_spi_disable (kUfsIrq);
+    if (attached == kIOReturnSuccess) (void) armcpu_spi_mask (kUfsIrq, true);
     IOLog ("NativeUfs: SPI %u attach fallback to poll (ret=%#x readback=%#x)\n", kUfsIrq, attached, readback);
     return;
   }
-  const IOReturn enabled = armcpu_spi_enable (kUfsIrq);
+  const IOReturn enabled = armcpu_spi_mask (kUfsIrq, false);
   if (enabled != kIOReturnSuccess) {
     if (enabled == kIOReturnUnsupported && (readback & 2u) != 0) {
       IOLog ("NativeUfs: SPI %u already enabled by attach (readback=%#x)\n", kUfsIrq, readback);
     } else {
-      (void) armcpu_spi_disable (kUfsIrq);
+      (void) armcpu_spi_mask (kUfsIrq, true);
       IOLog ("NativeUfs: SPI %u enable failed (%#x); fallback to poll\n", kUfsIrq, enabled);
       return;
     }
@@ -2374,8 +2326,9 @@ static bool hostBringUp (const char **why)
         write32 (cb, 0x10, 5);                              // TCR2: 48-bit output
         write32 (cb, 0x30, 32U | (1U << 23));               // T0SZ 32, non-cacheable walks, 4 KiB granule, no TTBR1
         write32 (cb, 0x38, attr == 1 ? 0x44 : 0xff);        // MAIR attribute 0: write-back (or non-cacheable)
-        write32 (cb, 0x618, 0); write32 (cb, 0x7f0, 0);     // TLB invalidate all, sync
+        write32 (cb, 0x618, ~0U); write32 (cb, 0x7f0, ~0U);
         __asm__ volatile ("dsb sy" ::: "memory");
+        for (uint32_t tlbSpin = 0; (read32 (cb, 0x7f4) & 1U) && tlbSpin < 100000U; ++tlbSpin) { }
         write32 (cb, 0x0, 1U | (1U << 5) | (1U << 6));      // SCTLR: M, CFRE, CFIE
         __asm__ volatile ("dsb sy; isb" ::: "memory");
         gExtraSmmu = smmuBase; gExtraCb = cb; gExtraBank = extraReport[0] >> 16;
@@ -2511,19 +2464,19 @@ static bool hostBringUp (const char **why)
     if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
       gHost.ready = true;
 #if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
-      // The link's static state for the error handler's clean-room reset (UfsReset.h): taken once here, while AHIT
-      // still reads 0 (nothing in flight, auto-hibernate off), before the runtime timer starts.
-      gLinkSnapshot = ufs_reset::take (gResetPort);
-      gLinkSnapshotValid = gLinkSnapshot.valid;
+      uint32_t resetSnap = 0;
+      (void) ufsParseLastBootArgU32 (PE_boot_args (), "native-ufs-reset-snap", &resetSnap);
+      if (resetSnap == 1) {
+        gLinkSnapshot = ufs_reset::take (gResetPort);
+        gLinkSnapshotValid = gLinkSnapshot.valid;
+      }
 #endif
       hostEnableInterrupt ();
 #if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
-      // native-ufs-ahit=MS: the runtime auto-hibernate timer (RootPower.h); the default is 150 ms, 0 disables it.
-      // The engine's Hibern8 error bits follow the timer.
-      uint32_t ahitMs = 150;
+      uint32_t ahitMs = 0;
       (void) ufsParseLastBootArgU32 (PE_boot_args (), "native-ufs-ahit", &ahitMs);
       hostAutoHibernateStart (ahitMs);
-      gAsyncEngine.setAutoHibern8 (ahitMs != 0);
+      if (gAsyncReady) gAsyncEngine.setAutoHibern8 (ahitMs != 0);
 #endif
       return true;
     }

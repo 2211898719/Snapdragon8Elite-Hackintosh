@@ -31,11 +31,8 @@ static unsigned ufsSmmuAddressBits (unsigned code)
     default: return 0;
   }
 }
-// Stage-1 coherent CBAR: S1 translation with stage-2 bypass, MemAttr=0xf (Normal WB) and BPSHCFG=3 (NSH) so the
-// stage-1 Normal WB-RWA ISH PTEs are not overridden to Device-nGnRnE (the bypass default MemAttr=0).
-static constexpr uint32_t kSmmuCbarS1Coherent = (1U << 16) | (0xfU << 12) | (3U << 8);
-// A 1 GiB stage-1 block descriptor: nG=1, AF=1, SH=3 (ISH), AP=01, AttrIndx=0 (MAIR0 Normal WB RWA), block.
-static constexpr uint64_t kSmmuStage1BlockNg = 0xF41ULL;
+// 1 GiB stage-1 block descriptor: AF=1, SH=3 (ISH), AP=01, AttrIndx=0 (MAIR0 Normal WB RWA), block.
+static constexpr uint64_t kSmmuStage1Block = 0x741ULL;
 // S2CR type FAULT: the hardware cut-off for a stream whose controller reset ended unrecovered (reserved for the
 // recovery path).
 static constexpr uint32_t kSmmuS2crFault = 2U << 16;
@@ -156,17 +153,6 @@ static const char *prepareUfsContext (const UfsSmmuPlan &p, Read read, Write wri
   return nullptr;
 }
 
-template <class Read, class Write>
-static const char *prepareUfsCoherentCbar (const UfsSmmuPlan &p, Read read, Write write)
-{
-  if (p.error) return p.error;
-  const unsigned cb = (p.pages + p.bank) * 4096;
-  if (read (cb) & 1U) return "SMMU bank active before CBAR update";
-  write (0x1000 + 4 * p.bank, kSmmuCbarS1Coherent);
-  if (read (0x1000 + 4 * p.bank) != kSmmuCbarS1Coherent) return "SMMU coherent CBAR readback";
-  return nullptr;
-}
-
 // Attach only after the new stage-1 table and context have been enabled.
 template <class Read, class Write>
 static const char *attachUfsStream (const UfsSmmuPlan &p, uint16_t stream, Read read, Write write)
@@ -207,33 +193,12 @@ static bool syncUfsSmmu (Read read, Write write, Expired expired, uint32_t &stat
 
 // Fill a 2-page (8 KiB) stage-1 identity table strictly compliant with VMSAv8-64:
 // Page 0: pure L0 table (entry[0] -> Page 1 table descriptor, entry[1..511] = 0).
-// Page 1: pure L1 table (512 x 1 GiB non-global WB-RWA ISH block descriptors, 0xF41ULL).
+// Page 1: pure L1 table (512 x 1 GiB WB-RWA ISH block descriptors, 0x741ULL).
 // Returns the TTBR0 base: tablePhys for IAS > 39 (L0 start), tablePhys + 4096 for IAS <= 39 (L1 start).
 static inline uint64_t buildUfsStage1IdentityTable (uint64_t *pages, uint64_t tablePhys, unsigned ias)
 {
   pages[0] = (tablePhys + 4096ULL) | 3ULL;
   for (unsigned i = 1; i < 512; ++i) pages[i] = 0ULL;
-  for (unsigned i = 0; i < 512; ++i) pages[512 + i] = (uint64_t (i) << 30) | kSmmuStage1BlockNg;
+  for (unsigned i = 0; i < 512; ++i) pages[512 + i] = (uint64_t (i) << 30) | kSmmuStage1Block;
   return ias > 39 ? tablePhys : (tablePhys + 4096ULL);
-}
-
-// The firmware's old bank, once the stream points elsewhere and no other stream-match group still references it:
-// turn translation off, flush its TLB entries, and report whether it came back inactive.
-template <class Read, class Write>
-static bool cleanupOrphanSmmuBank (unsigned pages, unsigned banks, unsigned groups, unsigned oldBank, Read read, Write write)
-{
-  if (oldBank >= banks) return false;
-  for (unsigned i = 0; i < groups; ++i) {
-    const uint32_t smr = read (0x800 + 4 * i);
-    if (!(smr & 0x80000000U)) continue;
-    const uint32_t s2cr = read (0xc00 + 4 * i);
-    if (((s2cr >> 16) & 3U) == 0 && (s2cr & 255U) == oldBank) return false;
-  }
-  const unsigned cb = (pages + oldBank) * 4096U;
-  if (!(read (cb) & 1U)) return false;
-  write (cb, 0);
-  write (cb + 0x618U, ~0U);
-  write (cb + 0x7f0U, ~0U);
-  for (unsigned loops = 0; (read (cb + 0x7f4U) & 1U) && loops < 100000; ++loops) { }
-  return (read (cb) & 1U) == 0;
 }

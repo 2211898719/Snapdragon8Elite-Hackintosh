@@ -657,6 +657,7 @@ static void testS2RSuspendRollbackModel ()
   const uint64_t t2 = b.takeTicket ();
   assert (!b.tryEnter (t2, false, 0));          // held while req2 is in flight
   b.finishRequest ();
+  assert (b.tryEnter (t2, false, 0));
   ops.failSync = false;
   log.clear ();
   assert (ov.syncDeferred (ops));

@@ -96,16 +96,18 @@ struct UfsSlotPool {
 // void write32(unsigned offset, uint32_t value).
 template <class Mmio>
 struct UfsSdbQueue {
-  Mmio &mmio;
-  explicit UfsSdbQueue (Mmio &m) : mmio (m) {}
+  Mmio *mmio = nullptr;
+  constexpr UfsSdbQueue () = default;
+  constexpr explicit UfsSdbQueue (Mmio &m) : mmio (&m) {}
+  void bind (Mmio *m) { mmio = m; }
 
-  void submit (uint32_t entry) { mmio.write32 (0x58, 1U << entry); }
-  uint32_t readInterruptStatus () { return mmio.read32 (0x20); }
-  void ackTransferCompletion () { mmio.write32 (0x20, kUfsIrqUtrcs); }
-  void ackHibern8Status () { mmio.write32 (0x20, kUfsIrqHibern8); }   // W1C a manual enter/exit's UHES | UHXS
-  void enableInterrupts (uint32_t mask = kUfsIrqEnableMask) { mmio.write32 (0x24, mask); }
-  void maskInterrupts () { mmio.write32 (0x24, 0); }
-  uint32_t completedMask (uint32_t outstanding) { return outstanding & ~mmio.read32 (0x58); }
+  void submit (uint32_t entry) { mmio->write32 (0x58, 1U << entry); }
+  uint32_t readInterruptStatus () { return mmio->read32 (0x20); }
+  void ackTransferCompletion () { mmio->write32 (0x20, kUfsIrqUtrcs); }
+  void ackHibern8Status () { mmio->write32 (0x20, kUfsIrqHibern8); }   // W1C a manual enter/exit's UHES | UHXS
+  void enableInterrupts (uint32_t mask = kUfsIrqEnableMask) { mmio->write32 (0x24, mask); }
+  void maskInterrupts () { mmio->write32 (0x24, 0); }
+  uint32_t completedMask (uint32_t outstanding) { return outstanding & ~mmio->read32 (0x58); }
 };
 
 using UfsAsyncCallback = void (*) (void *ctx, int status, uint32_t ocs, bool live);
@@ -194,8 +196,8 @@ class UfsAsyncEngine {
 
   static constexpr unsigned kReadyCap = 64;
 
-  Queue &queue;
-  Port &port;
+  Queue *queue = nullptr;
+  Port *port = nullptr;
   unsigned maxSlots = kUfsMaxSlots;
   uint32_t outstanding = 0;
   uint64_t armedDeadline = 0;
@@ -203,7 +205,7 @@ class UfsAsyncEngine {
   bool recovering = false;   // a recovery runs: the interrupt is masked, new commands are held
   bool autoHibern8 = false;  // AHIT != 0: monitor unexpected IS.UHES / IS.UHXS
   bool manualHibern8 = false; // manual DME_HIBERNATE_ENTER/EXIT UIC command in progress
-  int8_t entryToSlot[32];
+  int8_t entryToSlot[32] = {};
   SlotState slots[kUfsMaxSlots];
   UfsAsyncCompletion ready[kReadyCap];
   unsigned readyHead = 0, readyTail = 0;
@@ -244,10 +246,10 @@ class UfsAsyncEngine {
       SlotState st = slots[s];
       slots[s].active = false;
       entryToSlot[entry] = -1;
-      uint32_t ocs = port.readOcs (static_cast<unsigned> (s));
+      uint32_t ocs = port->readOcs (static_cast<unsigned> (s));
       if (ocs == kUfsOcsInvalid) {
         // Re-read after the barrier before declaring an I/O error on a write-combined UTRD page.
-        ocs = port.readOcs (static_cast<unsigned> (s));
+        ocs = port->readOcs (static_cast<unsigned> (s));
       }
       const int status = ocs == 0 ? kUfsAsyncOk : kUfsAsyncIoError;
       if (reapTick > st.submitTick) __atomic_fetch_add (&devTicks, reapTick - st.submitTick, __ATOMIC_RELAXED);
@@ -267,11 +269,11 @@ class UfsAsyncEngine {
   // completed, every other one taken back.
   unsigned beginRecoveryLocked (int cause, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
   {
-    queue.maskInterrupts ();
+    queue->maskInterrupts ();
     recovering = true;
     ++recoveries;
     if (cause == kUfsAsyncTimeout) ++timeouts; else ++fatalCount;
-    const unsigned reaped = reapLocked (queue.completedMask (outstanding), reapTick, d, cbCount);
+    const unsigned reaped = reapLocked (queue->completedMask (outstanding), reapTick, d, cbCount);
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || slots[s].held) continue;
       slots[s].held = true;
@@ -286,10 +288,10 @@ class UfsAsyncEngine {
 
   void deliver (Deliveries &d, unsigned cbCount)
   {
-    for (unsigned i = 0; i < d.wakeCount; ++i) port.wakeDirect (d.wakes[i].slot, d.wakes[i].status, d.wakes[i].ocs, d.wakes[i].live);
+    for (unsigned i = 0; i < d.wakeCount; ++i) port->wakeDirect (d.wakes[i].slot, d.wakes[i].status, d.wakes[i].ocs, d.wakes[i].live);
     for (unsigned i = 0; i < d.callCount; ++i)
       if (d.calls[i].callback) d.calls[i].callback (d.calls[i].ctx, d.calls[i].status, d.calls[i].ocs, d.calls[i].live);
-    if (cbCount) port.scheduleDelivery (cbCount);
+    if (cbCount) port->scheduleDelivery (cbCount);
   }
 
   // A held command that will not be rung fails now.
@@ -306,10 +308,10 @@ class UfsAsyncEngine {
                        UfsAsyncCallback cb, void *ctx)
   {
     if (slot >= maxSlots || entry >= 32 || !deadline || (!directWait && !cb)) return false;
-    const uint64_t nowTick = port.now ();
-    port.lockIrq ();
+    const uint64_t nowTick = port->now ();
+    port->lockIrq ();
     if (down || slots[slot].active || (outstanding & (1U << entry))) {
-      port.unlockIrq ();
+      port->unlockIrq ();
       return false;
     }
     const uint32_t bit = 1U << entry;
@@ -327,23 +329,23 @@ class UfsAsyncEngine {
       // Rung by finishRecovery once the controller is back (or failed with the rest).
       slots[slot].held = true;
       ++heldSubmits;
-      port.unlockIrq ();
+      port->unlockIrq ();
       return true;
     }
     entryToSlot[entry] = static_cast<int8_t> (slot);
     __atomic_store_n (&outstanding, outstanding | bit, __ATOMIC_RELEASE);
-    queue.submit (entry);
+    queue->submit (entry);
     const bool needArm = !armedDeadline || deadline < armedDeadline;
-    port.unlockIrq ();
+    port->unlockIrq ();
     if (needArm) rearm ();
     return true;
   }
 
   void rearm ()
   {
-    port.lockTimeout ();
+    port->lockTimeout ();
     uint64_t armTarget = 0;
-    port.lockIrq ();
+    port->lockIrq ();
     if (!down && !recovering) {
       const uint64_t earliest = nextEarliestLocked ();
       if (earliest && (!armedDeadline || earliest < armedDeadline)) {
@@ -351,9 +353,9 @@ class UfsAsyncEngine {
         armTarget = earliest;
       }
     }
-    port.unlockIrq ();
-    if (armTarget) port.armTimeout (armTarget);
-    port.unlockTimeout ();
+    port->unlockIrq ();
+    if (armTarget) port->armTimeout (armTarget);
+    port->unlockTimeout ();
   }
 
 public:
@@ -370,7 +372,9 @@ public:
   uint64_t irq2cbTicks = 0;
   uint64_t irq2cbCount = 0;
 
-  UfsAsyncEngine (Queue &q, Port &p) : queue (q), port (p) { reset (kUfsMaxSlots); }
+  constexpr UfsAsyncEngine () = default;
+  UfsAsyncEngine (Queue &q, Port &p) : queue (&q), port (&p) { reset (kUfsMaxSlots); }
+  void bind (Queue *q, Port *p) { queue = q; port = p; reset (kUfsMaxSlots); }
 
   void reset (unsigned slotCount)
   {
@@ -398,10 +402,10 @@ public:
 
   void setAutoHibern8 (bool on, bool updateIe = true)
   {
-    port.lockIrq ();
+    port->lockIrq ();
     __atomic_store_n (&autoHibern8, on, __ATOMIC_RELEASE);
-    if (updateIe && !down && !recovering) queue.enableInterrupts (activeIrqMaskLocked ());
-    port.unlockIrq ();
+    if (updateIe && !down && !recovering) queue->enableInterrupts (activeIrqMaskLocked ());
+    port->unlockIrq ();
   }
 
   void setAutoHibern8Unlocked (bool on)
@@ -411,15 +415,15 @@ public:
 
   void setManualHibern8 (bool on, bool updateIe = true)
   {
-    port.lockIrq ();
+    port->lockIrq ();
     __atomic_store_n (&manualHibern8, on, __ATOMIC_RELEASE);
     if (updateIe && !down && !recovering) {
       // Clear the manual enter/exit's residual UHES / UHXS before the mask lets them raise again, so a wake's
       // Hibern8 exit is not mistaken for an auto-hibernate error.
-      if (!on) queue.ackHibern8Status ();
-      queue.enableInterrupts (activeIrqMaskLocked ());
+      if (!on) queue->ackHibern8Status ();
+      queue->enableInterrupts (activeIrqMaskLocked ());
     }
-    port.unlockIrq ();
+    port->unlockIrq ();
   }
 
   void setManualHibern8Unlocked (bool on)
@@ -431,19 +435,19 @@ public:
   // remaining deadline is re-checked under the timeout lock and re-armed if one is still ahead.
   void disarmTimeout ()
   {
-    port.lockTimeout ();
-    port.cancelTimeout ();
+    port->lockTimeout ();
+    port->cancelTimeout ();
     uint64_t rearmDeadline = 0;
-    port.lockIrq ();
+    port->lockIrq ();
     if (down || recovering) {
       armedDeadline = 0;
     } else {
       rearmDeadline = nextEarliestLocked ();
       armedDeadline = rearmDeadline;
     }
-    port.unlockIrq ();
-    if (rearmDeadline) port.armTimeout (rearmDeadline);
-    port.unlockTimeout ();
+    port->unlockIrq ();
+    if (rearmDeadline) port->armTimeout (rearmDeadline);
+    port->unlockTimeout ();
   }
 
   // Non-blocking callback submit: rings the doorbell and delivers via the deferred thread(s).
@@ -467,16 +471,16 @@ public:
     bool started = false;
     Deliveries d;
 
-    port.lockIrq ();
-    const uint64_t reapTick = port.now ();
+    port->lockIrq ();
+    const uint64_t reapTick = port->now ();
     ++irqCount;
     if (down || recovering) {
-      queue.maskInterrupts ();
-      port.unlockIrq ();
+      queue->maskInterrupts ();
+      port->unlockIrq ();
       return 0;
     }
     for (unsigned loops = 0; loops < maxSlots; ++loops) {
-      const uint32_t is = queue.readInterruptStatus () & activeIrqMaskLocked ();
+      const uint32_t is = queue->readInterruptStatus () & activeIrqMaskLocked ();
       if (!is) break;
       if ((is & kUfsIrqFatal) || ufsAsyncAutoHibern8Error (is, autoHibern8, manualHibern8)) {
         // The fatal IS bits stay set as the handler's evidence; IE masked deasserts the level line.
@@ -485,14 +489,14 @@ public:
         break;
       }
       if (is & kUfsIrqUtrcs) {
-        queue.ackTransferCompletion ();
-        reaped += reapLocked (queue.completedMask (outstanding), reapTick, d, &cbCount);
+        queue->ackTransferCompletion ();
+        reaped += reapLocked (queue->completedMask (outstanding), reapTick, d, &cbCount);
       }
     }
-    port.unlockIrq ();
+    port->unlockIrq ();
 
     deliver (d, cbCount);
-    if (started) port.scheduleRecovery ();
+    if (started) port->scheduleRecovery ();
     return reaped;
   }
 
@@ -502,15 +506,15 @@ public:
   {
     unsigned delivered = 0;
     for (;;) {
-      port.lockIrq ();
+      port->lockIrq ();
       if (readyHead == readyTail) {
-        port.unlockIrq ();
+        port->unlockIrq ();
         break;
       }
       UfsAsyncCompletion item = ready[readyHead];
       readyHead = (readyHead + 1U) % kReadyCap;
-      port.unlockIrq ();
-      const uint64_t nowTick = port.now ();
+      port->unlockIrq ();
+      const uint64_t nowTick = port->now ();
       if (item.reapTick && nowTick > item.reapTick) {
         __atomic_fetch_add (&irq2cbTicks, nowTick - item.reapTick, __ATOMIC_RELAXED);
         __atomic_fetch_add (&irq2cbCount, 1ULL, __ATOMIC_RELAXED);
@@ -530,12 +534,12 @@ public:
     unsigned cbCount = 0;
     uint64_t rearmDeadline = 0;
 
-    port.lockTimeout ();
-    port.lockIrq ();
+    port->lockTimeout ();
+    port->lockIrq ();
     if (down || recovering) {
       armedDeadline = 0;
-      port.unlockIrq ();
-      port.unlockTimeout ();
+      port->unlockIrq ();
+      port->unlockTimeout ();
       return 0;
     }
     bool anyExpired = false;
@@ -548,17 +552,17 @@ public:
     if (!anyExpired) {
       armedDeadline = nextEarliestLocked ();
       rearmDeadline = armedDeadline;
-      port.unlockIrq ();
-      if (rearmDeadline) port.armTimeout (rearmDeadline);
-      port.unlockTimeout ();
+      port->unlockIrq ();
+      if (rearmDeadline) port->armTimeout (rearmDeadline);
+      port->unlockTimeout ();
       return 0;
     }
     beginRecoveryLocked (kUfsAsyncTimeout, now, d, &cbCount);
-    port.unlockIrq ();
-    port.cancelTimeout ();
-    port.unlockTimeout ();
+    port->unlockIrq ();
+    port->cancelTimeout ();
+    port->unlockTimeout ();
     deliver (d, cbCount);
-    port.scheduleRecovery ();
+    port->scheduleRecovery ();
     return d.wakeCount + cbCount;
   }
 
@@ -569,18 +573,18 @@ public:
   {
     Deliveries d;
     unsigned cbCount = 0;
-    port.lockIrq ();
+    port->lockIrq ();
     if (down || recovering) {
-      port.unlockIrq ();
+      port->unlockIrq ();
       return false;
     }
-    beginRecoveryLocked (kUfsAsyncFatal, port.now (), d, &cbCount);
-    port.unlockIrq ();
-    port.lockTimeout ();
-    port.cancelTimeout ();
-    port.unlockTimeout ();
+    beginRecoveryLocked (kUfsAsyncFatal, port->now (), d, &cbCount);
+    port->unlockIrq ();
+    port->lockTimeout ();
+    port->cancelTimeout ();
+    port->unlockTimeout ();
     deliver (d, cbCount);
-    port.scheduleRecovery ();
+    port->scheduleRecovery ();
     return true;
   }
 
@@ -593,9 +597,9 @@ public:
   {
     Deliveries d;
     unsigned rung = 0;
-    port.lockIrq ();
+    port->lockIrq ();
     if (!recovering) {
-      port.unlockIrq ();
+      port->unlockIrq ();
       return 0;
     }
     if (!recovered) {
@@ -604,7 +608,7 @@ public:
         if (slots[s].active && slots[s].held) failLocked (s, slots[s].takenBack ? slots[s].cause : kUfsAsyncFatal, live, d);
       __atomic_store_n (&down, true, __ATOMIC_RELEASE);
       __atomic_store_n (&recovering, false, __ATOMIC_RELEASE);
-      port.unlockIrq ();
+      port->unlockIrq ();
       deliver (d, 0);
       return 0;
     }
@@ -616,10 +620,10 @@ public:
       slots[s].takenBack = false;
       prep[preps++] = s;
     }
-    port.unlockIrq ();
-    for (unsigned i = 0; i < preps; ++i) port.prepareRequeue (prep[i]);
-    port.lockIrq ();
-    const uint64_t nowTick = port.now ();
+    port->unlockIrq ();
+    for (unsigned i = 0; i < preps; ++i) port->prepareRequeue (prep[i]);
+    port->lockIrq ();
+    const uint64_t nowTick = port->now ();
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || !slots[s].held) continue;
       slots[s].held = false;
@@ -627,14 +631,14 @@ public:
       slots[s].deadline = nowTick + slots[s].timeoutTicks;
       entryToSlot[slots[s].entry] = static_cast<int8_t> (s);
       __atomic_store_n (&outstanding, outstanding | slots[s].bit, __ATOMIC_RELEASE);
-      queue.submit (slots[s].entry);
+      queue->submit (slots[s].entry);
       ++rung;
     }
     requeued += preps;
     ++recoveredCount;
     __atomic_store_n (&recovering, false, __ATOMIC_RELEASE);
-    queue.enableInterrupts (activeIrqMaskLocked ());
-    port.unlockIrq ();
+    queue->enableInterrupts (activeIrqMaskLocked ());
+    port->unlockIrq ();
     deliver (d, 0);
     if (rung) rearm ();
     return rung;
