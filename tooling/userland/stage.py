@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026, Leo Zhang. All rights reserved.
-"""The userland of native macOS on piano, staged in one reproducible step (docs/userland.md): configs/userland.toml's files built
-(xcrun clang, arm64/arm64e, ad hoc signed by the linker) or copied, put into a copy of the Data seed under the manifest's staging
-directory with the on-tablet installer (tooling/userland/install.sh), the seed's boot job told to run it, the Mach-Os' CDHashes added
-to the trust cache, and a record of every file's sha256.
+"""The userland of native macOS on piano, staged in one reproducible pure-Linux step (docs/userland.md): configs/userland.toml's
+files cross-built (darwin-a830-cc / $UNIXNU_TOOLCHAIN/llvm/bin/clang, arm64/arm64e, 4K ad-hoc signed) or copied, put into a copy
+of the Data seed under the manifest's staging directory with the on-tablet installer (tooling/userland/install.sh), the seed's boot
+job told to run it, the Mach-Os' CDHashes added to the trust cache, and a record of every file's sha256.
 
     stage.py [--seed out/turnip-a830/stage/scratch-data.img] [--trust out/turnip-a830/stage/kernel.macho.trustcache]
              [--out out/userland/stage] [--manifest configs/userland.toml] [--on UNIT]... [--off UNIT]... [--force]
@@ -32,7 +32,7 @@ there itself (the base's plugin) and puts it back when the unit goes, so taking 
 Outputs (seed mode; the input seed and trust cache are only read):
   OUT/scratch-data.img          the input seed plus STAGING (default /private/var/piano/userland: install.sh, manifest.tsv,
                                 SHA256SUMS, files/<unit>/<name>) and the boot job's extra command `sh STAGING/install.sh --boot`
-  OUT/kernel.macho.trustcache   the input trust cache with one more module first (stage-soft-metal.py's trust_bundle) holding the
+  OUT/kernel.macho.trustcache   the input trust cache with one more module first (trust_helpers.py's trust_bundle) holding the
                                 CDHashes it lacks; none added when it has them all
   OUT/userland.json             the record: inputs, every file (unit, dest, owner, mode, sha256, CDHash, on), outputs, identities
   OUT/stamp                     what the outputs were made from
@@ -43,21 +43,21 @@ then the outputs are left byte for byte as they are and the seed keeps its ident
 (never from an earlier output): files of the staging directory that the manifest no longer has are removed, the boot command is
 added once, CDHashes the input already has are not added again.
 
-The seed mechanics are tooling/k27/stage-soft-metal.py's (imported, not changed: its sha256 is in build-native-image.sh's stamp):
-the packed DBRDISK1 disk unpacked to a sparse raw file in OUT, attached and its APFS volume mounted in one hdiutil step (no
-diskutil: this Mac's diskutil mount hangs some days; no sudo: ownership is ignored, the copies are stored as uid/gid 99 with their
-modes), the files written, the disk detached and packed again. Every external command runs under a timeout (sh). The owners and
-modes of configs/userland.toml are applied on the tablet by install.sh, as root,
-from the boot job (launchd refuses a job file that is not root's, and this Mac cannot make one on the seed's volume).
+The seed mechanics use tooling/k27/trust_helpers.py and Linux losetup + mount -t apfs -o readwrite (apfs-dkms): the packed DBRDISK1
+disk is unpacked to a sparse raw file in OUT, loop-mounted read-write, updated with preserved permissions, unmounted/detached, and
+packed again. Every external command runs under a timeout (sh). The owners and modes of configs/userland.toml are also verified/applied
+on the tablet by install.sh as root from the boot job.
 
 Every run that changes the staging makes a new seed identity (APFS writes times and transaction ids): docs/data-store.md applies.
 An ESP with this seed meets the installed store as another seed's (the store guard keeps it, Data runs volatile) unless the store is
 flattened (then the seed is not read at all and none of these files reach Data: the live update path, docs/userland.md section 7).
 """
+from __future__ import annotations
+
 import argparse
 import contextlib
+import ctypes
 import errno
-import fcntl
 import glob
 import hashlib
 import importlib.util
@@ -118,19 +118,23 @@ WORD = re.compile(r'[A-Za-z0-9._+@/-]+')
 MODE = re.compile(r'0[0-7]{3}')
 OWNER = re.compile(r'[a-z_][a-z0-9_]*:[a-z_][a-z0-9_]*')
 UNIT = re.compile(r'[a-z0-9][a-z0-9-]*')
-_SSM = None
+_TH = None
+
+
+def trust_helpers():
+    """tooling/k27/trust_helpers.py: cdhash, trust_bundle, BOOT_JOB, SETTIME, load_packed_ramdisk."""
+    global _TH
+    if _TH is None:
+        sys.path.insert(0, str(D / 'tooling/k27'))
+        spec = importlib.util.spec_from_file_location('trust_helpers', D / 'tooling/k27/trust_helpers.py')
+        _TH = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_TH)
+    return _TH
 
 
 def soft_metal():
-    """tooling/k27/stage-soft-metal.py as a module: cdhash, trust_bundle, data_volume, run, BOOT_JOB, SETTIME, packed_ramdisk (from
-    the k27 tree: PIANO_K27_TREE)."""
-    global _SSM
-    if _SSM is None:
-        sys.path.insert(0, str(D / 'tooling/k27'))
-        spec = importlib.util.spec_from_file_location('stage_soft_metal', D / 'tooling/k27/stage-soft-metal.py')
-        _SSM = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_SSM)
-    return _SSM
+    """Backward-compatible alias returning trust_helpers()."""
+    return trust_helpers()
 
 
 def sha(data):
@@ -504,15 +508,40 @@ def btm_stable(job, dests):
 _TOOLCHAIN = None
 
 
+def _resolve_cc_wrapper() -> list[str]:
+    """Return the pure-Linux Darwin cross-compiler command (metal-v2/bin/darwin-a830-cc or $CC)."""
+    cc_env = os.environ.get('PIANO_USERLAND_CC') or os.environ.get('CC')
+    if cc_env:
+        return shlex.split(cc_env)
+    wrapper = D / 'metal-v2/bin/darwin-a830-cc'
+    if wrapper.is_file() and os.access(wrapper, os.X_OK):
+        return [str(wrapper)]
+    tc = Path(os.environ.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux'))
+    clang = tc / 'llvm/bin/clang'
+    if clang.is_file():
+        return [str(clang)]
+    return ['clang']
+
+
+def _resolve_macos_sdk() -> str:
+    sdk = os.environ.get('MACOS_SDK') or os.environ.get('SDK')
+    if sdk and Path(sdk).is_dir():
+        return sdk
+    tc = Path(os.environ.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux'))
+    for cand in (tc / 'sdks/MacOSX26.1.sdk', tc / 'sdks/MacOSX.sdk'):
+        if cand.is_dir():
+            return str(cand)
+    return ''
+
+
 def toolchain():
-    """What a build depends on beyond its sources: clang, ld and the SDK, as their versions say."""
+    """What a build depends on beyond its sources: cross-compiler, SDK path, and signer."""
     global _TOOLCHAIN
     if _TOOLCHAIN is None:
-        parts = []
-        for command in (['xcrun', 'clang', '--version'], ['xcrun', '--show-sdk-path'], ['xcrun', '--show-sdk-version'],
-                        ['xcrun', 'ld', '-v']):
-            r = sh(command, timeout=60, capture_output=True, text=True)
-            parts.append((r.stdout + r.stderr).strip())
+        cc = _resolve_cc_wrapper()
+        sdk = _resolve_macos_sdk()
+        r = sh([*cc, '--version'], timeout=60, capture_output=True, text=True)
+        parts = [(r.stdout + r.stderr).strip(), f'MACOS_SDK={sdk}']
         _TOOLCHAIN = '\n'.join(parts)
     return _TOOLCHAIN
 
@@ -525,7 +554,11 @@ def build_file(f, build_dir):
     out.parent.mkdir(parents=True, exist_ok=True)
     stamp_file = out.with_name(out.name + '.stamp')
     if f['build'] == 'cc':
-        command = ['xcrun', 'clang', '-arch', f['arch'], f'-mmacosx-version-min={f["min_os"]}', '-O2', '-Wall', '-Wextra', '-Werror',
+        cc = _resolve_cc_wrapper()
+        sdk = _resolve_macos_sdk()
+        sdk_args = ['-isysroot', sdk] if sdk else []
+        target_triple = f'{f["arch"]}-apple-macos{f["min_os"]}'
+        command = [*cc, '-target', target_triple, *sdk_args, '-O2', '-Wall', '-Wextra', '-Werror',
                    *f['cflags'], *f['sources'], *[x for fw in f['frameworks'] for x in ('-framework', fw)], '-o', str(out)]
         inputs = [D / s for s in f['sources']]
         inputs += sorted({Path(p) for pattern in f['inputs'] for p in glob.glob(str(D / pattern)) if Path(p).is_file()})
@@ -550,6 +583,11 @@ def build_file(f, build_dir):
     if result.returncode:
         tail = log.read_text().strip().splitlines()[-15:]
         raise SystemExit(f'{f["dest"]}: the build failed ({shlex.join(command)}); {rel(log)}:\n  ' + '\n  '.join(tail))
+    if f['build'] == 'cc' and out.is_file() and out.read_bytes()[:4] == b'\xcf\xfa\xed\xfe':
+        # Ensure 4 KiB-page-safe ad-hoc CodeDirectory on Linux-built arm64/arm64e Mach-Os
+        signer = D / 'tooling/k27/sign_macho_4k.py'
+        if signer.is_file():
+            sh([sys.executable, str(signer), str(out), '--identifier', f['name']], timeout=60, check=True)
     if f['build'] == 'script':
         produced = D / f['output']
         if not produced.is_file():
@@ -653,8 +691,6 @@ def sync_tree(root, tree):
             os.chmod(path, mode)
     for path in [root, *[p for p in root.rglob('*') if p.is_dir()]]:
         os.chmod(path, 0o755)
-    # the build Mac's com.apple.provenance tag (its sandboxed tools write it) is not carried into the tablet's volume
-    sh(['xattr', '-cr', str(root)], timeout=60, check=False)
     return written, removed
 
 
@@ -714,12 +750,11 @@ def seed_gpu_files(mount, staging, built):
         if not (target.is_file() and target.read_bytes() == data):
             temporary = target.with_name(target.name + '.userland-new')
             temporary.unlink(missing_ok=True)
-            sh(['cp', '-c', str(source), str(temporary)], timeout=60, check=True)
+            shutil.copy2(source, temporary)
             os.replace(temporary, target)
         os.chmod(target, int(f['mode'], 8))
         if common.sha(target) != f['sha256']:
             raise SystemExit(f'{f["dest"]}: seed GPU file differs from the staged manifest')
-        sh(['xattr', '-c', str(target)], timeout=60, check=False)
         installed.append(f['dest'])
     return installed
 
@@ -833,10 +868,7 @@ def seed_gpu_addon(mount, mode, name, trust, built):
     if place in ('app', 'app2'):
         link.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(link.parent, 0o755)
-    sh(['cp', '-cR', str(source), str(target)], timeout=120, check=True)
-    # the seed's com.apple.macl tag stays with the original; this macOS puts its com.apple.provenance tag back on what it writes
-    # (the recipe seed's plugin carries it too)
-    sh(['xattr', '-cr', str(target)], timeout=60, check=False)
+    shutil.copytree(source, target, symlinks=True)
     for path in [target, *target.rglob('*')]:
         if path.is_dir():
             os.chmod(path, 0o755)
@@ -880,8 +912,7 @@ def seed_gpu_addon(mount, mode, name, trust, built):
         copy.parent.mkdir(parents=True, exist_ok=True)
         for directory in (copy.parent.parent, copy.parent):
             os.chmod(directory, 0o755)
-        sh(['cp', '-cR', str(target), str(copy)], timeout=120, check=True)
-        sh(['xattr', '-cr', str(copy)], timeout=60, check=False)
+        shutil.copytree(target, copy, symlinks=True)
         for f in files:
             if common.sha(copy / f['path']) != f['sha256']:
                 raise SystemExit(f'PIANO_GPU_ADDON_PLACE=view3: {copy}/{f["path"]} differs')
@@ -912,7 +943,7 @@ def seed_camera_apps(mount, staging, built):
                 directory.chmod(0o755)
         if target.is_symlink():
             raise SystemExit(f'{f["dest"]}: expected a regular camera file')
-        sh(['cp', '-c', str(source), str(target)], timeout=60, check=True)
+        shutil.copy2(source, target)
         os.chmod(target, int(f['mode'], 8))
         if sha(target.read_bytes()) != f['sha256']:
             raise SystemExit('seed camera app differs from final signed package')
@@ -934,41 +965,32 @@ def check_camera_seed_directories(mount, apps):
             raise SystemExit(f'{directory.relative_to(mount)}: expected root:wheel camera directory with mode {expected}')
 
 
-def camera_seed_ownership(raw, mount):
-    """Reopen only the temporary seed with ownership enabled; persist real root IDs.
-
-    A noowners mount stores new files as uid 99. sysextd checks its staging
-    area's owner/mode before serving requests, so a late boot chown is a race.
-    The host already supports sudo -n (also used by warm-seed.py); never prompt.
-    """
-    entities = sh(['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage', '-owners', 'on', '-nobrowse',
-                   '-mountpoint', str(mount), '-plist', str(raw)], timeout=120, check=True, capture_output=True).stdout
-    attached = plistlib.loads(entities)['system-entities']
-    whole = min((e['dev-entry'] for e in attached), key=lambda d: (len(d), d))
-    try:
-        if not any(e.get('mount-point') == str(mount.resolve()) for e in attached):
-            raise SystemExit('camera seed ownership: wrong mounted volume')
-        paths = [mount / p for p in ('Library/SystemExtensions', 'Applications/PianoCamera.app',
-                                     'Applications/PianoCameraCapture.app')]
-        # /Applications can also be newly created on a sparse Data seed.
-        sh(['sudo', '-n', 'chown', '0:0', str(mount / 'Applications')], timeout=60, check=True)
-        sh(['sudo', '-n', 'chown', '-R', '0:0', *map(str, paths)], timeout=60, check=True)
-        sh(['sudo', '-n', 'xattr', '-cr', *map(str, paths)], timeout=60, check=True)
+def camera_seed_ownership(mount):
+    """Ensure camera staging directories and bundles persist as root:wheel on Linux apfs-dkms mount."""
+    paths = [mount / p for p in ('Library/SystemExtensions', 'Applications/PianoCamera.app',
+                                 'Applications/PianoCameraCapture.app')]
+    if os.geteuid() == 0:
+        os.chown(mount / 'Applications', 0, 0)
         for root in paths:
             for path in (root, *root.rglob('*')):
-                st = path.lstat()
-                if path.is_symlink() or (st.st_uid, st.st_gid) != (0, 0):
-                    raise SystemExit('camera seed ownership did not persist as root:wheel')
-        check_camera_seed_directories(mount, paths[1:])
-    finally:
-        sh(['hdiutil', 'detach', whole], timeout=120, check=True, stdout=subprocess.DEVNULL)
+                if not path.is_symlink():
+                    os.chown(path, 0, 0)
+    else:
+        sh(['sudo', '-n', 'chown', '0:0', str(mount / 'Applications')], timeout=60, check=True)
+        sh(['sudo', '-n', 'chown', '-R', '0:0', *map(str, paths)], timeout=60, check=True)
+    for root in paths:
+        for path in (root, *root.rglob('*')):
+            st = path.lstat()
+            if path.is_symlink() or (st.st_uid, st.st_gid) != (0, 0):
+                raise SystemExit('camera seed ownership did not persist as root:wheel')
+    check_camera_seed_directories(mount, paths[1:])
 
 
 def add_boot_command(job, command, settime):
-    """The seed's boot job, rewritten in place (same file, so the same owner): COMMAND right after settime.sh, once; the commands
-    already there (stage-soft-metal.py --boot-run, --log-errors loops, which never end) stay, after it. Returns (script, changed)."""
+    """The seed's boot job, rewritten in place (preserving root ownership): COMMAND right after settime.sh, once.
+    Returns (script, changed)."""
     if not job.is_file():
-        raise SystemExit(f'{job}: the seed has no boot job; a new plist would not be root\'s and launchd would refuse it')
+        raise SystemExit(f'{job}: the seed has no boot job; launchd refuses a non-root plist')
     record = plistlib.loads(job.read_bytes())
     argv = record.get('ProgramArguments', [])
     if len(argv) != 3 or argv[:2] != ['/bin/sh', '-c'] or settime not in argv[2]:
@@ -978,32 +1000,49 @@ def add_boot_command(job, command, settime):
     script = argv[2].replace(settime, f'{settime}; {command}', 1)
     record['ProgramArguments'] = ['/bin/sh', '-c', script]
     job.write_bytes(plistlib.dumps(record, fmt=plistlib.FMT_XML))
-    sh(['xattr', '-c', str(job)], timeout=60, check=False)
     return script, True
 
 
-def sparsify_zero_ranges(raw):
-    """Deallocate only ranges read back as entirely zero, before DBRDISK1 scans them.
+def _linux_punch_hole(fd: int, offset: int, length: int) -> bool:
+    """Punch a sparse zero hole on Linux via fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)."""
+    if sys.platform != 'linux':
+        return False
+    FALLOC_FL_KEEP_SIZE = 0x01
+    FALLOC_FL_PUNCH_HOLE = 0x02
+    libc = ctypes.CDLL('libc.so.6', use_errno=True)
+    libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64]
+    libc.fallocate.restype = ctypes.c_int
+    rc = libc.fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, length)
+    if rc == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+        return False
+    raise OSError(err, os.strerror(err))
 
-    F_PUNCHHOLE's layout is the Darwin SDK's fpunchhole_t. File contents and
-    logical size stay unchanged. This operates on our detached temporary raw
-    image, never on the input seed or an attached device.
+
+def sparsify_zero_ranges(raw):
+    """Deallocate ranges read back as entirely zero on Linux before DBRDISK1 scans them.
+
+    Gracefully skips hole punching if the underlying filesystem does not support fallocate
+    hole punching (e.g. tmpfs/older FS). File contents and logical size stay unchanged.
     """
     freed = 0
+    packed_ramdisk = trust_helpers().load_packed_ramdisk()
     with raw.open('r+b', buffering=0) as stream:
-        for start, end in soft_metal().packed_ramdisk.data_ranges(stream, raw.stat().st_size):
+        for start, end in packed_ramdisk.data_ranges(stream, raw.stat().st_size):
             for offset in range(start, end, 8 << 20):
                 stream.seek(offset)
                 data = stream.read(min(8 << 20, end - offset))
                 if data and not (offset % 4096 or len(data) % 4096) and data.count(0) == len(data):
-                    fcntl.fcntl(stream.fileno(), 99, struct.pack('=IIqq', 0, 0, offset, len(data)))
-                    freed += len(data)
+                    if _linux_punch_hole(stream.fileno(), offset, len(data)):
+                        freed += len(data)
         os.fsync(stream.fileno())
     return freed
 
 
 def zero_seed_free_space(mount):
-    """The existing compact-seed zero-fill method, inside our copied seed mount."""
+    """Zero-fill free space inside the copied seed mount before hole punching."""
     folder = next((mount / p for p in ('private/var/tmp', 'private/tmp')
                    if (mount / p).is_dir() and os.access(mount / p, os.W_OK)), None)
     if folder is None:
@@ -1028,21 +1067,19 @@ def zero_seed_free_space(mount):
 
 @contextlib.contextmanager
 def mounted_seed(seed, out, result):
-    """SEED's Data volume, mounted read-write from a sparse raw copy under OUT; packed again to OUT/scratch-data.img afterwards
-    (RESULT gets packed_ramdisk.pack's metadata). stage-soft-metal.py's unpack/pack steps, in its order; the attach and mount are
-    hdiutil's in one step (no diskutil: this Mac's diskutil mount hangs some days, hdiutil does not). Non-sudo like the old
-    `diskutil mount`, so the volume ignores ownership the same way: the copies are stored as uid/gid 99 with their modes (inferred
-    from the mount running as this uid either way; the staging's checks below would catch a mount of the wrong volume: the seed's
-    boot job would be missing)."""
-    ssm = soft_metal()
-    logical, extents = ssm.packed_ramdisk.regions(seed.read_bytes())
+    """Mount SEED's Data volume read-write on Linux (losetup + apfs-dkms) from a sparse raw copy under OUT,
+    then re-pack to OUT/scratch-data.img via DarwinBoot's packed_ramdisk."""
+    if sys.platform != 'linux':
+        raise SystemExit(f'seed staging requires Linux with apfs-dkms + losetup (detected {sys.platform}); '
+                         'use --plan or --live on non-Linux hosts')
+    packed_ramdisk = trust_helpers().load_packed_ramdisk()
+    logical, extents = packed_ramdisk.regions(seed.read_bytes())
     compact = os.environ.get('PIANO_USERLAND_COMPACT') == '1'
     raw_parent = D / 'out' if compact else out
     raw_parent.mkdir(parents=True, exist_ok=True)
     if compact and shutil.disk_usage(raw_parent).free < logical + (1 << 30):
         raise SystemExit('seed compaction: worktree out/ needs the logical seed size plus 1 GiB free')
-    # The mount point remains under OUT (hdiutil's approved local mount path).
-    # The potentially large zero-filled raw file belongs to this worktree's out/.
+    sudo_prefix = [] if os.geteuid() == 0 else ['sudo', '-n']
     with tempfile.TemporaryDirectory(prefix='seed-', dir=str(out)) as scratch, \
             tempfile.TemporaryDirectory(prefix='userland-raw-', dir=str(raw_parent)) as raw_scratch:
         raw = Path(raw_scratch) / 'seed.raw'
@@ -1053,41 +1090,38 @@ def mounted_seed(seed, out, result):
                 handle.write(data)
         mount = Path(scratch) / 'mnt'
         mount.mkdir()
-        entities = sh(['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage', '-nobrowse', '-mountpoint', str(mount),
-                       '-plist', str(raw)], timeout=300, check=True, capture_output=True).stdout
-        attached = plistlib.loads(entities)['system-entities']
-        disks = [e['dev-entry'] for e in attached]
-        whole = min(disks, key=lambda d: (len(d), d)).removeprefix('/dev/')   # the image's disk, before its synthesized container
-        detached = False
-        # hdiutil reports the mount point through its realpath (/private/... for a /tmp/... request; confirmed on the host
-        # 2026-11-14), so compare the resolved form of MOUNT:
-        mount_real = str(mount.resolve())
+        loop = sh([*sudo_prefix, 'losetup', '--find', '--show', str(raw)],
+                  timeout=60, check=True, capture_output=True, text=True).stdout.strip()
+        mounted = False
         try:
-            volume = next((e['dev-entry'].removeprefix('/dev/') for e in attached if e.get('mount-point') == mount_real), None)
-            if volume is None:   # attached but nothing mounted here: refuse before any write
-                raise SystemExit(f'{raw.name}: hdiutil attached the seed but mounted no volume at {mount}; refusing to stage')
+            sh([*sudo_prefix, 'mount', '-t', 'apfs', '-o', 'readwrite', loop, str(mount)],
+               timeout=120, check=True, stdout=subprocess.DEVNULL)
+            mounted = True
             try:
-                yield mount, volume
+                yield mount, loop
+                if result.get('camera_ownership'):
+                    camera_seed_ownership(mount)
                 if compact:
                     result['zero_filled_bytes'] = zero_seed_free_space(mount)
+                sh(['sync'], timeout=60, check=True)
             finally:
-                sh(['hdiutil', 'detach', '/dev/' + whole], timeout=120, check=True, stdout=subprocess.DEVNULL)
-                detached = True
+                if mounted:
+                    sh([*sudo_prefix, 'umount', str(mount)], timeout=120, check=True, stdout=subprocess.DEVNULL)
+                    mounted = False
         finally:
-            if not detached:   # the refusal above, or a detach that failed: force the image off so nothing is left attached
-                sh(['hdiutil', 'detach', '-force', '/dev/' + whole], timeout=120, check=False, stdout=subprocess.DEVNULL)
-        if result.get('camera_ownership'):
-            camera_seed_ownership(raw, mount)
+            if mounted:
+                sh([*sudo_prefix, 'umount', '-l', str(mount)], timeout=120, check=False, stdout=subprocess.DEVNULL)
+            sh([*sudo_prefix, 'losetup', '-d', loop], timeout=60, check=False, stdout=subprocess.DEVNULL)
         if compact:
             result['zero_sparsified_bytes'] = sparsify_zero_ranges(raw)
         packed = out / 'scratch-data.img.new'
         packed.unlink(missing_ok=True)
-        result.update(ssm.packed_ramdisk.pack(raw, packed))
+        result.update(packed_ramdisk.pack(raw, packed))
         os.replace(packed, out / 'scratch-data.img')
 
 
 def add_trust(trust_bytes, cdhashes):
-    """The trust cache with the CDHashes it lacks as one more module first (stage-soft-metal.py's trust_bundle); unchanged when it
+    """The trust cache with the CDHashes it lacks as one more module first (trust_helpers.py's trust_bundle); unchanged when it
     has them all. Returns (bytes, added hex list)."""
     ssm = soft_metal()
     with tempfile.NamedTemporaryFile() as handle:
@@ -1131,6 +1165,35 @@ def store_notes(identity, input_identity, seed):
 
 # ---- the modes ---------------------------------------------------------------------------------------------------------------
 
+def _reexec_seed_stage_as_root(out: Path) -> None:
+    """Re-exec stage.py under sudo on Linux so apfs-dkms rw mounts can write to 0:0 directories.
+
+    Called AFTER build_all() has already populated and stamped out.parent / 'build' as the
+    unprivileged user, so the elevated pass hits the build cache without recompiling as root.
+    """
+    sudo_cmd = shlex.split(os.environ.get('SUDO', 'sudo'))
+    keep_keys = ('PATH', 'UNIXNU_TOOLCHAIN', 'MACOS_SDK', 'SDK', 'CC', 'PIANO_USERLAND_CC')
+    env_args = [f'{k}={os.environ[k]}' for k in keep_keys if k in os.environ]
+    for k, v in os.environ.items():
+        if k.startswith(('PIANO_', 'K273_', 'K27_')):
+            env_args.append(f'{k}={v}')
+    cmd = [*sudo_cmd, *env_args, sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+    result = subprocess.run(cmd)
+    if result.returncode != 0:
+        raise SystemExit(result.returncode)
+
+
+def _restore_sudo_ownership(paths: list[Path]) -> None:
+    """When invoked via sudo, hand output artifacts back to SUDO_UID:SUDO_GID."""
+    uid_s, gid_s = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
+    if not uid_s or not gid_s or os.geteuid() != 0:
+        return
+    uid, gid = int(uid_s), int(gid_s)
+    for p in paths:
+        if p.exists():
+            os.chown(p, uid, gid)
+
+
 def stage_seed(a, plan):
     seed_in, trust_in, out = a.seed.resolve(), a.trust.resolve(), a.out.resolve()
     if (out / 'scratch-data.img') in (seed_in,) or (out / 'kernel.macho.trustcache') in (trust_in,):
@@ -1140,7 +1203,7 @@ def stage_seed(a, plan):
             raise SystemExit(f'{rel(path)}: no such file')
     out.mkdir(parents=True, exist_ok=True)
     bake = plan.get('camera_bake')
-    if bake and sh(['sudo', '-n', 'true'], timeout=10, capture_output=True).returncode:
+    if bake and os.geteuid() != 0 and sh(['sudo', '-n', 'true'], timeout=10, capture_output=True).returncode:
         raise SystemExit('camera approval bake requires noninteractive sudo for ownership on the copied seed')
     built = build_all(plan, out.parent / 'build')
     tree = staging_tree(plan, built)
@@ -1169,6 +1232,10 @@ def stage_seed(a, plan):
         print(f'{rel(seed_out)}: up to date (stamp {stamp[:16]}): seed identity {identity[:16]} unchanged; '
               f'{rel(trust_out)} unchanged')
         return record
+
+    if sys.platform == 'linux' and os.geteuid() != 0:
+        _reexec_seed_stage_as_root(out)
+        return json.loads(record_path.read_text()) if record_path.is_file() else {}
 
     trust_new, added = add_trust(trust_bytes, trusted_cdhashes)
     tmp = trust_out.with_name(trust_out.name + '.new')
@@ -1229,6 +1296,7 @@ def stage_seed(a, plan):
     }
     record_path.write_text(json.dumps(record, indent=1) + '\n')
     (out / 'stamp').write_text(stamp + '\n')
+    _restore_sudo_ownership([out, seed_out, trust_out, record_path, out / 'stamp'])
     print(f'{rel(seed_out)}: {seed_info_out["bytes"]} bytes packed, logical {seed_info_out["logical_bytes"]}, identity '
           f'{seed_info_out["identity_sha256"][:16]} (input {seed_info_in["identity_sha256"][:16]})')
     print('\n'.join(store_notes(seed_info_out['identity_sha256'], seed_info_in['identity_sha256'], seed_info_out)))

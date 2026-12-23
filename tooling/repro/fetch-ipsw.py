@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""The 27.3 line's Apple inputs, fetched from Apple's CDN on this Mac and checked against tooling/repro/pins.json at every step.
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""The 27.3 line's Apple inputs, fetched from Apple's CDN on pure Linux and checked against tooling/repro/pins.json.
 
-Nothing from Apple is ever committed or shipped: each user fetches the pinned IPSW's members directly from Apple. The steps, each fail
-closed (the first mismatch stops the run and names the file):
+Nothing from Apple is ever committed or shipped: each user fetches the pinned IPSW's members directly from Apple.
+Every step fails closed (the first mismatch stops the run and names the file):
 
-  1. HEAD the pinned URL: its size and Apple's x-amz-meta-digest-sha256 must be the pins'.
-  2. tooling/k273/ipsw-members.py fetch: only the K114c identity's members (13.3 GB of 27.2 GB), resumable HTTP ranges, the zip's
-     CRC-32 per member; then every member is hashed again here and compared with the pin (not with the downloader's own record).
-     BuildManifest.plist too.
-  3. tooling/k273/decrypt-aea.py for the two AEA disk images: the key comes from Apple's key service through `ipsw fw aea --key`
-     (blacktop/ipsw; the key URL is in the archive's header), decryption by macOS /usr/bin/aea; the key is never written or printed.
-     The plain image's sha256 must be the pin.
-  4. tooling/k273/decompress-kernelcache.py: the KC base (IM4P -> LZFSE -> MH_FILESET) with its pinned sha256.
+  1. HEAD the pinned URL: its size and Apple's x-amz-meta-digest-sha256 must match pins.json.
+  2. tooling/k273/ipsw-members.py fetch: only the K114c identity's members (13.3 GB of 27.2 GB), resumable HTTP ranges,
+     the zip's CRC-32 per member; then every member is hashed again here and compared with the pin.
+  3. tooling/k273/decrypt-aea.py for the two AEA disk images: pure Linux `ipsw fw aea` (blacktop/ipsw) fetches the key
+     from Apple's key service and decrypts directly on Linux without /usr/bin/aea; the plain image sha256 must match the pin.
+  4. tooling/k273/decompress-kernelcache.py: the KC base (IM4P -> Linux `lzfse -decode` -> MH_FILESET) with its pinned sha256.
 
   fetch-ipsw.py [--inputs DIR] [--pins PINS.json] [--remove-aea]     fetch what is missing, check everything
   fetch-ipsw.py --check   [--inputs DIR]                              no network, no writes: every pinned file present and equal
@@ -19,8 +18,9 @@ closed (the first mismatch stops the run and names the file):
 
 DIR defaults to out/inputs/k273 (the members in DIR/26C5035r, the KC in DIR/kc), where tooling/k273/* read them.
 --remove-aea deletes each AEA archive once its plain image is written and checked (keeps 13.9 GB less; a rerun then skips it).
-Disk: about 32 GB at the peak (14 GB downloaded, 17.4 GB decrypted, the 125 MB KC); --dry-run prints the numbers and the free space.
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -69,13 +69,27 @@ def load_pins(path):
     return pins
 
 
+def _resolve_tool(name: str, env_var: str = '') -> str | None:
+    toolchain = os.environ.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux')
+    cands = [
+        os.environ.get(env_var, '') if env_var else '',
+        shutil.which(name) or '',
+        str(Path(toolchain) / 'bin' / name),
+        f'/usr/local/bin/{name}',
+    ]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
 def tools():
-    """(name, path or None, why) for every external tool a real run needs."""
-    return [('curl', shutil.which('curl'), 'the member downloads (ipsw-members.py)'),
-            ('ipsw', shutil.which('ipsw'), 'the AEA key fetch: `ipsw fw aea --key` (brew install blacktop/tap/ipsw)'),
-            ('aea', '/usr/bin/aea' if os.path.exists('/usr/bin/aea') else None, 'macOS AEA decryption (macOS 13 and later)'),
-            ('compression_tool', '/usr/bin/compression_tool' if os.path.exists('/usr/bin/compression_tool') else None,
-             'the kernelcache LZFSE payload (macOS)')]
+    """(name, path or None, why) for every external pure-Linux tool a real run needs."""
+    return [
+        ('curl', shutil.which('curl'), 'the member downloads (ipsw-members.py)'),
+        ('ipsw', _resolve_tool('ipsw', 'IPSW_BIN'), 'pure-Linux AEA decryption: `ipsw fw aea` (blacktop/ipsw)'),
+        ('lzfse', _resolve_tool('lzfse', 'LZFSE_BIN'), 'pure-Linux kernelcache LZFSE decode (/opt/unixnu-linux/bin/lzfse)'),
+    ]
 
 
 def plan(pins, inputs, remove_aea):
@@ -170,7 +184,6 @@ def fetch(pins, inputs, remove_aea):
             continue
         want.append(m['component'])
     if want or not (members / 'BuildManifest.plist').is_file():
-        # ipsw-members.py with no component would fetch its default list: always name them (BuildManifest.plist comes with any)
         run(py + [K273 / 'ipsw-members.py', 'fetch', '--url', pins['ipsw']['url'], '--identity', pins['ipsw']['identity'],
                   '--out', members] + (want or ['DeviceTree']))
     if not check_file_digest_only(members / 'BuildManifest.plist', pins['ipsw']['build_manifest_sha256'], 'BuildManifest.plist'):

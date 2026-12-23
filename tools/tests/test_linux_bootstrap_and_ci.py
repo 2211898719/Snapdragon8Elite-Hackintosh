@@ -44,7 +44,9 @@ class TestLinuxK27BootstrapAndPatch0003(unittest.TestCase):
                        REPO / "metal-v2/bin/darwin-a830-ld",
                        REPO / "metal-v2/bin/darwin-a830-cc",
                        REPO / "metal-v2/bin/darwin-a830-cxx",
-                       REPO / "tooling/ci/k27-kernel.sh",
+                       REPO / "tooling/linux/install-host-deps.sh",
+                       REPO / "tooling/linux/build-all-linux.sh",
+                       REPO / "tooling/k273/make-systemos-linux.sh",
                        REPO / "tooling/ci/build-kexts.sh",
                        REPO / "tools/doctor.sh"):
             proc = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
@@ -64,7 +66,6 @@ class TestLinuxK27BootstrapAndPatch0003(unittest.TestCase):
         per_file: dict[str, dict[str, str]] = {}
         for rel in (
             "tooling/linux/bootstrap-k27-linux.sh",
-            "tooling/ci/k27-kernel.sh",
             "container/Containerfile",
         ):
             commits: dict[str, str] = {}
@@ -81,11 +82,7 @@ class TestLinuxK27BootstrapAndPatch0003(unittest.TestCase):
             per_file[rel] = commits
 
         for key in ("XNU_COMMIT", "DISPATCH_COMMIT", "PLATFORM_COMMIT", "AVAIL_COMMIT"):
-            self.assertEqual(
-                per_file["tooling/linux/bootstrap-k27-linux.sh"][key],
-                per_file["tooling/ci/k27-kernel.sh"][key],
-                f"{key} mismatch between bootstrap-k27-linux.sh and tooling/ci/k27-kernel.sh",
-            )
+            self.assertIn(key, per_file["tooling/linux/bootstrap-k27-linux.sh"])
 
     def test_portable_sha256_matches_hashlib(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,9 +104,10 @@ class TestLinuxK27BootstrapAndPatch0003(unittest.TestCase):
         self.assertIn("piano_find_darwin_lld", ld_script)
         self.assertNotIn("${DARWIN_LLD:-ld64.lld-24}", ld_script)
 
-    def test_k27_kernel_sh_delegates_to_linux_bootstrap(self):
-        text = (REPO / "tooling/ci/k27-kernel.sh").read_text()
-        self.assertIn("tooling/linux/bootstrap-k27-linux.sh", text)
+    def test_bootstrap_includes_upstream_pin_verify_stage(self):
+        text = self.BOOTSTRAP.read_text()
+        self.assertIn("stage_verify()", text)
+        self.assertFalse((REPO / "tooling/ci/k27-kernel.sh").exists())
 
     def test_build_kexts_supports_ci_no_firmware_mode(self):
         text = (REPO / "tooling/ci/build-kexts.sh").read_text()

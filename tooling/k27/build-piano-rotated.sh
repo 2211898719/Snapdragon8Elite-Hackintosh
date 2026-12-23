@@ -2,7 +2,7 @@
 # Build PianoAuto's piano-rotated, native macOS's automatic display rotation agent (docs/drivers/sensors.md section 5a): the host
 # tests first (package/PianoAuto/tests/run-host-tests.py: the rotation policy, the touch transform, the sensor streams, the ambient
 # backlight), then the arm64 binary (ad-hoc signed by the linker) into out/piano-rotated with its launchd job and install script,
-# ready for tooling/k27/stage-soft-metal.py --file (the staging recipe is in sensors.md section 5a). Prints the directory.
+# ready for tooling/userland/stage.py (the staging recipe is in sensors.md section 5a). Prints the directory.
 #   environment: CC / CXX (host compilers for the tests), MACOSX_MIN (deployment target, default 14.0)
 set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
