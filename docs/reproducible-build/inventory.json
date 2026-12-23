@@ -82,7 +82,7 @@
       "id": "kernel.src.NativeAdrenoVm.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
-      "sha256": "82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122",
+      "sha256": "53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -123,7 +123,7 @@
       "category": "kernel",
       "path": "out/native-kexts/PianoA830/NativeAdrenoSubmit.o (fix14 build, 2026-12-18)",
       "sha256": "b5448d34e35b31cc0a30345d1f1d1b154ee9a0f95de",
-      "origin": "compiled from 02f05be9… cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
+      "origin": "compiled from 02f05be9\u2026 cpp on Debian; .o overwritten by Round-2 rebuild (2026-12-20)",
       "class": "A",
       "status": "backup-only",
       "note": "fix14 .o not retained separately; today's rebuild has different hashes (see today.NativeAdrenoSubmit.o)",
@@ -371,7 +371,7 @@
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
       "path": "drivers/NativeUfs/NativeUfs.cpp",
-      "sha256": "e269513c8aab95f63c892d295fce189fb45395e08c3d11fcd92aee05e678235d",
+      "sha256": "c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",
@@ -461,7 +461,7 @@
       "category": "bundle.F1",
       "path": "native-metal-v2/f1-stage-c-work/.fix14-artifacts-keep/NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2",
       "sha256": "b580e735ecee488ded2de383b3da1c3aa3510f2eafe9aa9be6f49fd3f488147e",
-      "origin": "fix14 bundle; CDHash ae520765…",
+      "origin": "fix14 bundle; CDHash ae520765\u2026",
       "class": "A",
       "status": "generated",
       "check": "manual"
@@ -526,7 +526,7 @@
       "category": "today",
       "path": "bo-lifetime-validation/candidate-r2/kernel.macho.trustcache (Debian)",
       "sha256": "f42a11ee4533cedc233cb0b99df3f6289e50f1b577bdeb45d47d2b23b8693fd3",
-      "origin": "base c5b6ebad… + new bundle CDHash f92c9d32… (18,895 total)",
+      "origin": "base c5b6ebad\u2026 + new bundle CDHash f92c9d32\u2026 (18,895 total)",
       "class": "A",
       "status": "generated",
       "check": "debian",
@@ -568,7 +568,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_sqe.fw",
       "sha256": "9c8f009bea112d7c06dd2ccb67e889999459e53b92f0f4859f5ea0db067ad6b5",
-      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301…, 111,476 B vs actual 111,892 B)",
+      "origin": "Qualcomm GPU firmware (device/OTA-extracted); pin in piano-gpu-firmware.json is stale (30ee3301\u2026, 111,476 B vs actual 111,892 B)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -590,7 +590,7 @@
       "category": "firmware",
       "path": "unit-fw/qcom/gen80000_aqe.fw",
       "sha256": "f04cb97e1e629b9003a26c5670b8f7e5b7bfeca95d35b2abd581fd8672efed20",
-      "origin": "Qualcomm firmware; pin 67562ad5… in piano-gpu-firmware.json (re-verify in phase 1)",
+      "origin": "Qualcomm firmware; pin 67562ad5\u2026 in piano-gpu-firmware.json (re-verify in phase 1)",
       "class": "B",
       "status": "untracked",
       "check": "debian",
@@ -633,7 +633,7 @@
       "id": "script.build-ram-images.py.current",
       "category": "scripts",
       "path": "tooling/bootimg/build-ram-images.py",
-      "sha256": "5ea73759451b798d904b233c79032731c91c8ad1490b64c35894b7893610ba45",
+      "sha256": "577a7ac05f05bf178f7c728c201975564edcf56f5d50ee3e30859edba8fbc031",
       "origin": "HEAD state (UEFI menu reset/shutdown/tools)",
       "class": "A",
       "status": "committed",
@@ -686,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": "73ac925186b50a40ce56d01f19b93dde2e3edb8f3072607f5b2998dbf410faab",
+      "sha256": "b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -696,7 +696,7 @@
       "id": "script.build-kc-k27.sh",
       "category": "scripts",
       "path": "tooling/kc/build-kc-k27.sh",
-      "sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
+      "sha256": "e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -788,7 +788,7 @@
       "id": "kc.descriptor.inactive.PianoUsbHostStackA2",
       "category": "kc",
       "path": "tooling/k27/kext/PianoUsbHostStackA2.json",
-      "sha256": "09100160bb1cf3a66df67bbb16415dbb1e0bb38a04490a3bb9542f9dc7231f3b",
+      "sha256": "8fa84fd621e84866478e418ac8185fb521b292db1d7a2152bd33304857fc9ec7",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
@@ -810,7 +810,7 @@
       "id": "kc.descriptor.inactive.PianoXhciHost",
       "category": "kc",
       "path": "tooling/k27/kext/PianoXhciHost.json",
-      "sha256": "7edef622ad0e4c327c19285ade50c7a65d4f99873d977a1b7ed1a55249a16887",
+      "sha256": "a4e93b1aa54b6ef2149922150c73a0d38d5f43cd3e41bbe76712ae88a4e8ad0f",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
@@ -1009,18 +1009,18 @@
     {
       "id": "switch.layout.initial-2026-11-11",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §1 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
+      "path": "docs/persistent-boot.md \u00a71 (LUN 0, 4096-byte LBAs, 124552192 blocks)",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md §1) — NOT the user device",
+      "origin": "UPSTREAM lenzhang 512 GB reference unit only (docs/persistent-boot.md \u00a71) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
     {
       "id": "switch.layout.current-13.8",
       "category": "switch.layout",
-      "path": "docs/persistent-boot.md §13.8 / docs/data-store.md §1",
+      "path": "docs/persistent-boot.md \u00a713.8 / docs/data-store.md \u00a71",
       "sha256": null,
-      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md §13.8) — NOT the user device",
+      "origin": "UPSTREAM lenzhang reference unit only (docs/persistent-boot.md \u00a713.8) \u2014 NOT the user device",
       "class": "A",
       "status": "untracked"
     },
@@ -1056,7 +1056,7 @@
       "category": "switch.debian",
       "path": "out/inputs/piano-boot.dtb",
       "sha256": null,
-      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36… vendor_boot_a)",
+      "origin": "Ubuntu vendor_boot_a DTB, used by ABL pairing (hash in persistent-boot.md: 50f70e36\u2026 vendor_boot_a)",
       "class": "B",
       "status": "untracked"
     },
@@ -1065,7 +1065,7 @@
       "category": "switch.bootflag",
       "path": "firmware/selector/bootflag.h + selector.c (tooling/firmware/selector/)",
       "sha256": null,
-      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 — see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
+      "origin": "SDAM 0x71:0x49 boot flag (ONCE_ANDROID/ONCE_MACOS/DEFAULT_ANDROID; ONCE_LINUX/ONCE_FASTBOOT missing in frozen 5ba8df86 \u2014 see PIANO-8PRO-BOOT-IMAGE-BUILD-DIFF.md)",
       "class": "A",
       "status": "committed"
     },
@@ -1148,7 +1148,7 @@
       "id": "header.kernel.NativeAdrenoVm.h",
       "category": "header",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.h",
-      "sha256": "baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244",
+      "sha256": "8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b",
       "previous_sha256": "9950799a89cf1153a970f6ece9e0bd37586597e4e984d0e9aa619fb1f255734d",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
@@ -1346,7 +1346,7 @@
       "id": "script.boot_args.py",
       "category": "script",
       "path": "tooling/adt/boot_args.py",
-      "sha256": "577d546b4aa90d13e393fb24dbd8742339d9a4cac7a18357c1ce17451caa5320",
+      "sha256": "20eeb9f6dba985902d353c990ce1ddd1f32ba10175672f51b6887dae62042118",
       "origin": "tooling/adt/boot_args.py (monorepo, first-party); overlaid from the fix14-era tree",
       "class": "A",
       "status": "committed"
@@ -1355,7 +1355,7 @@
       "id": "gate.check-kc-gates.py",
       "category": "gate",
       "path": "tools/check-kc-gates.py",
-      "sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
+      "sha256": "3108011a7eb645d502b7e559aa118591f602c7c370213a6542a2332427efdf4b",
       "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
       "class": "A",
       "status": "committed",
@@ -1391,13 +1391,13 @@
     "PIANO_DATA_PERSIST": "2",
     "PIANO_INSTALLED_SEED": "8ce07faaa6b6f7c5345dbca91708f6748a06d1fad0f068b6080dd36945c8f967",
     "PIANO_SEED": "out/base/8ce07faaa6b6f7c5/scratch-data.img (pinned base)",
-    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418…); candidate-r2: f42a11ee…",
+    "PIANO_TRUST": "fix14: base + bundle CDHash module (0c8fc418\u2026); candidate-r2: f42a11ee\u2026",
     "PIANO_DATA_STORE_RELAYOUT": "not used by fix14-21g; candidate-r2 set it but macos branch ignores it",
     "PIANO_FW_ADDON": "1",
-    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219…)",
+    "PIANO_SENSOR_PACK": "out/sensors/piano-sensors.pack (6c441219\u2026)",
     "PIANO_K27_TREE": "out/k273/k27-tree (Debian)",
     "UNIXNU_RESEARCH": "unixnu-research",
-    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d…)"
+    "PIANO_MKBOOTIMG": "tools/mkbootimg.py (37d84b3d\u2026)"
   },
   "check_roots": {
     "local_default": ".",
@@ -1754,8 +1754,8 @@
     },
     {
       "path": "tooling/firmware/build-fd.sh",
-      "old_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
-      "new_sha256": "362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba",
+      "old_sha256": "362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba",
+      "new_sha256": "5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2003,7 +2003,7 @@
     {
       "path": "tooling/k27/build-native-ufs.sh",
       "old_sha256": "548016851bd47c81768b5bf535a34d42de5fc0f3e04b218ff4c58ed6d3675ad1",
-      "new_sha256": "198da789d6ddc42b095a6d1ab1a36f6fdd28967473d6ea3df3f7f2c8808c8421",
+      "new_sha256": "210147b2cbd09557162c2c19d3a8dac39aa245096a104994f720d9ef62a30b94",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2186,8 +2186,8 @@
     },
     {
       "path": "tools/check-kc-gates.py",
-      "old_sha256": "8932e70dfd6163eb8d7a9f44b98fe5ad141826bd78a1aa6d436a635333708d9e",
-      "new_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
+      "old_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
+      "new_sha256": "3108011a7eb645d502b7e559aa118591f602c7c370213a6542a2332427efdf4b",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2258,24 +2258,24 @@
     },
     {
       "path": "firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch",
-      "old_sha256": "1b8e50da63aaa94b8eafe7ba8ae691b7f49fcdf3a1c5ac9fa26cf1370b6a476e",
-      "new_sha256": "f4653e277ed292bf762f3044c32ac74ecc0a647f4bcc3e49dea323a2904f4263",
+      "old_sha256": "f4653e277ed292bf762f3044c32ac74ecc0a647f4bcc3e49dea323a2904f4263",
+      "new_sha256": "455e4571edeb6b238fd75b5febbd10474dc5d5a181a047066b938612f9205bb0",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/adt/check-ram-window.py",
-      "old_sha256": "518e8df98c05f7f42af4ddc724b300688e4f2d93abc154d65d651d5258ce0b93",
-      "new_sha256": "83a9c9135c7bc5cf21c13fb33e6168c2ce1204d4a954c69dedf3d72602dd9bfa",
+      "old_sha256": "83a9c9135c7bc5cf21c13fb33e6168c2ce1204d4a954c69dedf3d72602dd9bfa",
+      "new_sha256": "a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/adt/make-piano-adt.py",
-      "old_sha256": "a99fef6cb718c19c9bf15a35be7daf2e515fe6e23039055ce0e2fbab300f53d9",
-      "new_sha256": "255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11",
+      "old_sha256": "255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11",
+      "new_sha256": "2fcb56f08071977620bf59e3551f346a791b39eda8d556f7d096f67d1e139f8e",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2330,8 +2330,8 @@
     },
     {
       "path": "firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch",
-      "old_sha256": null,
-      "new_sha256": "6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68",
+      "old_sha256": "6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68",
+      "new_sha256": "8d030cbcc3b2468588e3aed079442b3b4c44e8ad15b153142f9dfa624002288f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2523,7 +2523,7 @@
     {
       "path": "k27/patches/k273/README.md",
       "old_sha256": "f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828",
-      "new_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
+      "new_sha256": "04dfe95c68e78dfcd104b39799f3f72be3b2354c3f19e5c6eb023492c7c90a41",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2746,16 +2746,16 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
-      "old_sha256": "ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647",
-      "new_sha256": "82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122",
+      "old_sha256": "82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122",
+      "new_sha256": "53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.h",
-      "old_sha256": "ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09",
-      "new_sha256": "baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244",
+      "old_sha256": "baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244",
+      "new_sha256": "8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2770,7 +2770,7 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/tests/test_pagedvm.cpp",
-      "old_sha256": "544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f",
+      "old_sha256": "86d6b0214172fd22cd952dce1e9e832c5949d25bf56391ad8dbd734f7ed91c75",
       "new_sha256": "ad910da0250d9e3fc1e586908a3c41f3b9374cdbbde10994bee04ca707f44047",
       "source": "public-main",
       "class": "A",
@@ -2778,7 +2778,7 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/tests/test_userclient.cpp",
-      "old_sha256": "70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041",
+      "old_sha256": "e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c",
       "new_sha256": "d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409",
       "source": "public-main",
       "class": "A",
@@ -2786,8 +2786,8 @@
     },
     {
       "path": "drivers/PianoA830/board/PianoA830.cpp",
-      "old_sha256": "611290d34fc8c098b78de14de5e3584115a6a9fb9529ff233e6d0d5b6aa95f58",
-      "new_sha256": "59e695948606c7d059505f31595ad336730adf1d180545ddd47340e9233c61da",
+      "old_sha256": "59e695948606c7d059505f31595ad336730adf1d180545ddd47340e9233c61da",
+      "new_sha256": "1350c10da214eeef41e9991829beae181b44b7eab46ec99f04b544ca57904b97",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2802,7 +2802,7 @@
     },
     {
       "path": "k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch",
-      "old_sha256": "c95fb4fd3f0b8778befad1df490960502e2a7521388d563d6ca953405c364c95",
+      "old_sha256": null,
       "new_sha256": "cf8af12a6b250a51fa52f3717a6e3d8f8a6471551f9525c02d631e9a76ce394b",
       "source": "public-main",
       "class": "A",
@@ -2810,7 +2810,7 @@
     },
     {
       "path": "k27/patches/k273/0020-vm-desktop-sizing-and-kva-bounded-compressor.patch",
-      "old_sha256": "8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c",
+      "old_sha256": null,
       "new_sha256": "d5d540e0b90171846933f535efdeb29d06482d3c366ec2d5294c905be5588855",
       "source": "public-main",
       "class": "A",
@@ -2826,8 +2826,96 @@
     },
     {
       "path": "tools/tests/test_vm_kva_policy.py",
-      "old_sha256": "e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8",
+      "old_sha256": null,
       "new_sha256": "af901b32766ad917a570517e614f1311f8bfb29f746a9c4e18d6c04cb5d61299",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoMemory.cpp",
+      "old_sha256": "55ede4e995533934792b637c25202f2b2150624e7242af78345a456be9a3f2f2",
+      "new_sha256": "2ecfd888c044a28351314a11ad7ed34a574f3967753d71961d8174908fd1f74a",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoPagedLine.h",
+      "old_sha256": "42aeb5424750e3284b4ec774c23a1c4af7cc4a9c50b9617c74b60d398fd76869",
+      "new_sha256": "2b3cbbba4369250bded8dfc4ee5a3acc51dd3fad75cd05ae3fd097b87cc5eb61",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/tests/test_vm_paged2m.cpp",
+      "old_sha256": "5d2a75e1a54d026ae7a2e7cd8d0ce2fa2eb2e52066bfbc7084430dc552bd34cf",
+      "new_sha256": "0c00c7e3fdab3167962ef5928f67f98176f3a06ef909710cea90920eff9778d9",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c",
+      "old_sha256": "53092e697657a1ac46a1ecf6773a03d6626377d90c1c259c65d35bc3dd9f5903",
+      "new_sha256": "74c049ca58ce5789328ff367c3e3aa6986b8a69ca80b83743c62b6f5117ee49d",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.h",
+      "old_sha256": "465cbb77b85694b9a21c9379a25a09d9003f7e843c5767e8cb5b80a78c66197e",
+      "new_sha256": "a94f9903a8f82cd6dea5ff479365d3792a612304896aa7c77381ced8d6b3340f",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCamera/PianoCamera.cpp",
+      "old_sha256": "ca62978512bd7c9ec8c7383ab3e16a529c84866c4b6e7b32cbdc3f5c2cea756f",
+      "new_sha256": "a4606bde7c2a0d37200d535e826b35bcef63bfeb6b49209cca354dbb1b2dc988",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
+      "old_sha256": "31e3026c4f8e48cf6a5e2a3049f9a0dd0e96c77911801bfb412c07aed2ce771f",
+      "new_sha256": "2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0021-vm-adopt-outside-dram-and-excluded-region1-holes.patch",
+      "old_sha256": null,
+      "new_sha256": "bfffae805c8ec4ee7c3a3301248c137d54cf5320537d29ae33698ba7f6ef4e92",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/adt_extra_ram.py",
+      "old_sha256": "0ffbd797dc59790824d7014d9b59c61a95c08bc36d5ceff61f5f7cc9f0616a02",
+      "new_sha256": "622b70f758ca49efa21b0e2217996cbc3e7b7db20125c178e901d3cdfdd3234c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_gpu_camera_memory_invariants.py",
+      "old_sha256": null,
+      "new_sha256": "65f52c8e287d415bfb3dbe0d210a1151fd8352815123cc45a4cca38a6cb7df45",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_memory_adoption_geometry.py",
+      "old_sha256": "589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908",
+      "new_sha256": "44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536",
       "source": "public-main",
       "class": "A",
       "status": "committed"
