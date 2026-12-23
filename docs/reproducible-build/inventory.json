@@ -2074,8 +2074,8 @@
     },
     {
       "path": "tooling/k273/prepare-k27-tree.sh",
-      "old_sha256": "fbc316d70618b568214f10ff580a9596b3b55b499dd814d0b1b03980c9144030",
-      "new_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
+      "old_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
+      "new_sha256": "f410296d07cb4e8c74f19c90ef33dff4219da79b052f56883240ada978e08aa5",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828",
-      "new_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
+      "old_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
+      "new_sha256": "a661f151c0635b473211c8d9e059a0c97b446e051bc726af3a4909b7b2a9e02a",
       "source": "public-main",
       "class": "A",
       "status": "committed"

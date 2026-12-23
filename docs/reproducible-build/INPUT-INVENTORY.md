@@ -673,3 +673,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `docs/BUILD-GUIDE.md`: `0d1db20fc73fd7834bf7245e559911e99c1699d6b8b008889f81b5565b73e068` -> `018ebd6f3feef14683e2d852f875677cbf9691116f8296a5c5acad9831709178` (Class A, `committed`)
 - `docs/kb/runbooks/linux-clean-room-build.md`: `1b053571996de21f765fa884d4cad1aa07acc5222bb1a7056206724a2dfa4e86` -> `6d843517e49c0f1a803160d53e878caf72c7bc12fa6cb0fa2dbf5e5a2fcb6aa7` (Class A, `committed`)
 - `tools/tests/test_linux_zero_mac_install.py`: `ff6854842b82901be1be139b828195f975c12080ff78ffb71fe53bde0790a835` -> `886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab` (Class A, `committed`)
+
+### 2026-12-24 Line A 204 Live XNU Zero-Drift Sync
+- `tooling/k273/prepare-k27-tree.sh`: `77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02` -> `f410296d07cb4e8c74f19c90ef33dff4219da79b052f56883240ada978e08aa5` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4` -> `a661f151c0635b473211c8d9e059a0c97b446e051bc726af3a4909b7b2a9e02a` (Class A, `committed`)
