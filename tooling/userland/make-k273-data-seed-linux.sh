@@ -5,6 +5,7 @@ set -euo pipefail
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin:$PATH"
 
 P="${PIANO_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+export PIANO_REPO_ROOT="$P"
 R="${UNIXNU_RESEARCH:-$P/unixnu-research}"
 
 OS_DMG=${1:-$P/out/inputs/k273/26C5035r/141-22233-021.dmg}

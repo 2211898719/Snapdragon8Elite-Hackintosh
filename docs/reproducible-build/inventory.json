@@ -2010,8 +2010,8 @@
     },
     {
       "path": "tooling/k27/stage-piano-gpu-firmware.py",
-      "old_sha256": "f4db5ac51b5bd53d937a8cfd68e4ee596c7c19ca7d4f0961d16ed416c8fbdb0b",
-      "new_sha256": "eb4ecc11601811d168891a3024089967ce0fd93d1fefb7863e3485b02d66f78f",
+      "old_sha256": "eb4ecc11601811d168891a3024089967ce0fd93d1fefb7863e3485b02d66f78f",
+      "new_sha256": "a3ee1a90dd559ef0d106bfba8d50b85afd62d18bf061806742dc4c584192f024",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2074,8 +2074,8 @@
     },
     {
       "path": "tooling/k273/prepare-k27-tree.sh",
-      "old_sha256": "fbc316d70618b568214f10ff580a9596b3b55b499dd814d0b1b03980c9144030",
-      "new_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
+      "old_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
+      "new_sha256": "6837dbe17276a822b4652eae01517bda3ba3ecd4200d88e6bc58f005568d8140",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2170,8 +2170,8 @@
     },
     {
       "path": "tooling/userland/make-k273-data-seed-linux.sh",
-      "old_sha256": "506e02529492dd13296dcf08fed2503f0f2afdd7615246f87e11aaf8f8f33893",
-      "new_sha256": "89ca0556e11ebc7fe8e8998b63703b8266ac78c390d21c82d51a059a47a886c2",
+      "old_sha256": "89ca0556e11ebc7fe8e8998b63703b8266ac78c390d21c82d51a059a47a886c2",
+      "new_sha256": "efe2f71e9a14e082ea57b2e856a1c613614d20ed29e98d2bb52b24a8e93dff56",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2322,8 +2322,8 @@
     },
     {
       "path": "firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch",
-      "old_sha256": null,
-      "new_sha256": "6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68",
+      "old_sha256": "6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68",
+      "new_sha256": "8d030cbcc3b2468588e3aed079442b3b4c44e8ad15b153142f9dfa624002288f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2538,8 +2538,8 @@
     },
     {
       "path": "k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch",
-      "old_sha256": null,
-      "new_sha256": "2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90",
+      "old_sha256": "2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90",
+      "new_sha256": "e4ca0e73c30174af0ecb537ecb9bc8e01b0c6aa72c9316b9b52ea6a83d0d0ada",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2682,8 +2682,8 @@
     },
     {
       "path": "docs/zh-CN/build-and-install.md",
-      "old_sha256": "4ff8b12b61c4bb5b893f4bb5542f283d9aa4d03177c9d0ff502c8ee0d43069b6",
-      "new_sha256": "273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323",
+      "old_sha256": "273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323",
+      "new_sha256": "8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3026,8 +3026,8 @@
     },
     {
       "path": "tooling/linux/install-host-deps.sh",
-      "old_sha256": null,
-      "new_sha256": "31a906ab5cffb2ea75e7cc516b01a69ab7e43c452766e6b25f3aa1e427b5462a",
+      "old_sha256": "31a906ab5cffb2ea75e7cc516b01a69ab7e43c452766e6b25f3aa1e427b5462a",
+      "new_sha256": "42b175ceb9c78f5d041c599886e601137cb1ba3b4dd606604a02833ede857d0e",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3098,8 +3098,8 @@
     },
     {
       "path": "tooling/repro/volume-manifest.py",
-      "old_sha256": "24f464fc65ad085c4044038a34446083dfb9fcd4af54cb48353a505f6c7f202a",
-      "new_sha256": "03d8e0462d876d759d00f2896160785acb897cc506fa6ce9fc9a35ed5991951b",
+      "old_sha256": "03d8e0462d876d759d00f2896160785acb897cc506fa6ce9fc9a35ed5991951b",
+      "new_sha256": "2ec9394adb03bbd7414a5ebd7e427fae8243ceaaa54e9b03763e1e1485818fd6",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3130,8 +3130,8 @@
     },
     {
       "path": "tools/tests/test_linux_zero_mac_install.py",
-      "old_sha256": "ff6854842b82901be1be139b828195f975c12080ff78ffb71fe53bde0790a835",
-      "new_sha256": "886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab",
+      "old_sha256": "886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab",
+      "new_sha256": "004c56627417c22de7d31742adf5dd782f6b9b6582fb4c63f72ced480877c27e",
       "source": "public-main",
       "class": "A",
       "status": "committed"

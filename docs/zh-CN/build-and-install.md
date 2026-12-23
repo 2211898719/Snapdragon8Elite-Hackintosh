@@ -89,7 +89,7 @@ sudo apt-get install -y \
   device-tree-compiler dosfstools mtools parted gdisk \
   7zip zstd fuse3 dkms \
   git curl wget rsync patch tcsh unifdef perl pkg-config \
-  xz-utils bzip2 cpio util-linux kmod \
+  xz-utils bzip2 cpio util-linux kmod pahole libelf-dev bc \
   python3 python3-dev python3-pefile python3-yaml python3-mako \
   python3-requests python3-cryptography \
   "linux-headers-$(uname -r)"
@@ -129,7 +129,7 @@ sudo install -m 0755 apfsprogs/apfsck/apfsck /usr/local/sbin/apfsck
 ```bash
 ARCH=$(uname -m)
 case "$ARCH" in aarch64|arm64) IPSW_ARCH=arm64 ;; x86_64|amd64) IPSW_ARCH=x86_64 ;; esac
-IPSW_URL=$(python3 -c "import json,urllib.request; rel=json.loads(urllib.request.urlopen('https://api.github.com/repos/blacktop/ipsw/releases/latest').read()); print(next(a['browser_download_url'] for a in rel['assets'] if 'linux_${IPSW_ARCH}.tar.gz' in a['name'] and 'extras' not in a['name']))")
+IPSW_URL=$(python3 -c "import json,urllib.request; rel=json.loads(urllib.request.urlopen('https://api.github.com/repos/blacktop/ipsw/releases/latest').read()); print(next(a['browser_download_url'] for a in rel['assets'] if a['name'].startswith('ipsw_') and 'linux_${IPSW_ARCH}.tar.gz' in a['name'] and 'extras' not in a['name']))")
 curl -fsSL "$IPSW_URL" -o /tmp/ipsw.tar.gz
 sudo mkdir -p /opt/unixnu-linux/bin
 sudo tar -xzf /tmp/ipsw.tar.gz -C /opt/unixnu-linux/bin ipsw
@@ -261,10 +261,11 @@ python3 tooling/repro/fetch-ipsw.py --check --inputs "$K273_INPUTS"
 ### 第 2 步：暂存本机平板 GPU 固件并生成匹配的固件钉
 
 ```bash
-# 指向从自己平板 vendor_a/odm_a 提取的固件目录（OS3.0.303 / OS4.0.5 均通过 --auto-pins 自动适配）
+# --source 可直接指向 /usr/lib/firmware 或从自己平板 vendor_a/odm_a 提取的固件目录
+# （--generate-pins 先按 --source 下实际找到的镜像实算 4 文件钉并写入 --pins-file，再由 --auto-pins 完成暂存；OS3.0.303 / OS4.0.5 均自动适配）
 python3 tooling/k27/stage-piano-gpu-firmware.py \
   --source /path/to/your/tablet-gpu-firmware \
-  --auto-pins --profile custom --pins-file out/firmware/gpu-pins.json
+  --generate-pins --auto-pins --profile custom --pins-file out/firmware/gpu-pins.json
 export PIANO_GPU_FW_PROFILE=custom
 export PIANO_GPU_PINS_FILE="$PWD/out/firmware/gpu-pins.json"
 ```

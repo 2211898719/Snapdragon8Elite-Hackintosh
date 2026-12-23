@@ -19,7 +19,7 @@ image bytes. What they do give is the exact same file tree.
         3. On Linux `apfs-dkms` (when `content_digest` is not yet pinned and every walked
            entry has BSD flags == 0), verify exact `entries`, exact `counts`, exact
            `file_bytes`, exact group key set, and exact SHA-256 match on every deterministic
-           zero-flag group (including `sbin/fsck`, `sbin/mount`, `sbin/mount.real`).
+           zero-flag group (including `sbin/fsck`, `sbin/mount`).
 
 One line per entry, sorted by path (relative to the volume root, never following links):
   d MODE UID GID FLAGS PATH            directory
@@ -52,9 +52,6 @@ GROUP_DEPTH = 3
 ZERO_FLAG_GROUPS = (
     'Applications',
     'Library',
-    'System/Library/Caches',
-    'System/Volumes/Data',
-    'System/Volumes/Hardware',
     'Users',
     'Volumes',
     'cores',
@@ -66,9 +63,7 @@ ZERO_FLAG_GROUPS = (
     'private/var',
     'sbin/fsck',
     'sbin/mount',
-    'sbin/mount.real',
     'tmp',
-    'usr/local',
     'var',
 )
 

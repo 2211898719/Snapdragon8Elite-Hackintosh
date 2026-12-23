@@ -673,3 +673,13 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `docs/BUILD-GUIDE.md`: `0d1db20fc73fd7834bf7245e559911e99c1699d6b8b008889f81b5565b73e068` -> `018ebd6f3feef14683e2d852f875677cbf9691116f8296a5c5acad9831709178` (Class A, `committed`)
 - `docs/kb/runbooks/linux-clean-room-build.md`: `1b053571996de21f765fa884d4cad1aa07acc5222bb1a7056206724a2dfa4e86` -> `6d843517e49c0f1a803160d53e878caf72c7bc12fa6cb0fa2dbf5e5a2fcb6aa7` (Class A, `committed`)
 - `tools/tests/test_linux_zero_mac_install.py`: `ff6854842b82901be1be139b828195f975c12080ff78ffb71fe53bde0790a835` -> `886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab` (Class A, `committed`)
+### 2026-12-24 Clean-Clone Ubuntu 26.04 Blocker Fixes Sync
+- `tooling/linux/install-host-deps.sh`: `31a906ab5cffb2ea75e7cc516b01a69ab7e43c452766e6b25f3aa1e427b5462a` -> `42b175ceb9c78f5d041c599886e601137cb1ba3b4dd606604a02833ede857d0e` (Class A, `committed`)
+- `tooling/repro/volume-manifest.py`: `03d8e0462d876d759d00f2896160785acb897cc506fa6ce9fc9a35ed5991951b` -> `2ec9394adb03bbd7414a5ebd7e427fae8243ceaaa54e9b03763e1e1485818fd6` (Class A, `committed`)
+- `tooling/userland/make-k273-data-seed-linux.sh`: `89ca0556e11ebc7fe8e8998b63703b8266ac78c390d21c82d51a059a47a886c2` -> `efe2f71e9a14e082ea57b2e856a1c613614d20ed29e98d2bb52b24a8e93dff56` (Class A, `committed`)
+- `k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch`: `2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90` -> `e4ca0e73c30174af0ecb537ecb9bc8e01b0c6aa72c9316b9b52ea6a83d0d0ada` (Class A, `committed`)
+- `tooling/k273/prepare-k27-tree.sh`: `77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02` -> `6837dbe17276a822b4652eae01517bda3ba3ecd4200d88e6bc58f005568d8140` (Class A, `committed`)
+- `tooling/k27/stage-piano-gpu-firmware.py`: `eb4ecc11601811d168891a3024089967ce0fd93d1fefb7863e3485b02d66f78f` -> `a3ee1a90dd559ef0d106bfba8d50b85afd62d18bf061806742dc4c584192f024` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323` -> `8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5` (Class A, `committed`)
+- `tools/tests/test_linux_zero_mac_install.py`: `886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab` -> `004c56627417c22de7d31742adf5dd782f6b9b6582fb4c63f72ced480877c27e` (Class A, `committed`)
+- `firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch`: `6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68` -> `8d030cbcc3b2468588e3aed079442b3b4c44e8ad15b153142f9dfa624002288f` (Class A, `committed`)

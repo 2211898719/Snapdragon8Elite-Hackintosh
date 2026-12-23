@@ -65,6 +65,9 @@ APT_PACKAGES=(
   cpio
   util-linux
   kmod
+  pahole
+  libelf-dev
+  bc
   python3
   python3-dev
   python3-pefile
@@ -246,7 +249,7 @@ check_host() {
   if [ -d "${MACOS_SDK:-$TOOLCHAIN/sdks/MacOSX26.1.sdk}" ] || [ -d "$TOOLCHAIN/sdks/MacOSX.sdk" ]; then
     pass "MacOSX SDK present under ${MACOS_SDK:-$TOOLCHAIN/sdks}"
   else
-    warn "MacOSX SDK not yet extracted — run tooling/linux/extract-macos-sdk.py <CLT.pkg> --out $TOOLCHAIN/sdks"
+    warn "MacOSX SDK not yet extracted — run tooling/linux/extract-macos-sdk.py --fetch-apple-cdn --out $TOOLCHAIN/sdks"
   fi
 
   echo "== summary: $fails FAIL, $warns WARN =="
@@ -277,7 +280,7 @@ with urllib.request.urlopen(req, timeout=30) as resp:
     rel = json.loads(resp.read().decode())
 for asset in rel.get('assets', []):
     name = asset.get('name', '')
-    if f'linux_{arch}.tar.gz' in name and 'extras' not in name:
+    if name.startswith('ipsw_') and f'linux_{arch}.tar.gz' in name and 'extras' not in name:
         print(asset['browser_download_url'])
         sys.exit(0)
 raise SystemExit(f'no linux_{arch}.tar.gz asset in blacktop/ipsw latest release')

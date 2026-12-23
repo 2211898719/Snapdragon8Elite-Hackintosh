@@ -425,6 +425,170 @@ class TestFetchAppleCdnSdk(unittest.TestCase):
             self.assertNotIn('--fetch-apple-cdn', proc.stdout)
 
 
+class TestCleanCloneBlockerFixes(unittest.TestCase):
+    """Offline regression guards for the clean-clone build-chain blocker fixes."""
+
+    def _read(self, rel):
+        return (REPO / rel).read_text()
+
+    def test_install_host_deps_packages_ipsw_filter_and_sdk_warn(self):
+        txt = self._read('tooling/linux/install-host-deps.sh')
+        block = txt.split('APT_PACKAGES=(')[1].split('\n)')[0]
+        pkgs = [ln.strip() for ln in block.splitlines()]
+        for pkg in ('pahole', 'libelf-dev', 'bc'):
+            self.assertIn(pkg, pkgs)
+        self.assertIn("if name.startswith('ipsw_') and f'linux_{arch}.tar.gz' in name and 'extras' not in name:", txt)
+        self.assertIn('extract-macos-sdk.py --fetch-apple-cdn --out $TOOLCHAIN/sdks', txt)
+        self.assertNotIn('<CLT.pkg>', txt)
+        zh = self._read('docs/zh-CN/build-and-install.md')
+        self.assertIn('util-linux kmod pahole libelf-dev bc', zh)
+        self.assertIn("a['name'].startswith('ipsw_') and 'linux_${IPSW_ARCH}.tar.gz' in a['name']", zh)
+
+    def test_volume_manifest_zero_flag_groups_exclude_sip_flagged(self):
+        vm = load_mod('volume_manifest_fixes', 'tooling/repro/volume-manifest.py')
+        expected = {'Applications', 'Library', 'Users', 'Volumes', 'cores', 'etc', 'opt', 'pkg',
+                    'private/etc', 'private/tmp', 'private/var', 'sbin/fsck', 'sbin/mount', 'tmp', 'var'}
+        self.assertEqual(set(vm.ZERO_FLAG_GROUPS), expected)
+        for gone in ('System/Library/Caches', 'System/Volumes/Data', 'System/Volumes/Hardware',
+                     'sbin/mount.real', 'usr/local'):
+            self.assertNotIn(gone, vm.ZERO_FLAG_GROUPS)
+        self.assertNotIn('sbin/mount.real', vm.__doc__)
+
+    def test_data_seed_exports_piano_repo_root(self):
+        lines = self._read('tooling/userland/make-k273-data-seed-linux.sh').splitlines()
+        idx = [i for i, ln in enumerate(lines) if ln.startswith('P="${PIANO_REPO_ROOT:-')]
+        self.assertEqual(len(idx), 1)
+        self.assertEqual(lines[idx[0] + 1], 'export PIANO_REPO_ROOT="$P"')
+
+    def test_0078_patch_clean_upstream_sandbox_skip_no_piano_ck(self):
+        txt = self._read('k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch')
+        self.assertNotIn('piano_ck', txt)
+        self.assertIn('@@ -1668,8 +1898,14 @@ mac_vnode_check_open(vfs_context_t ctx, struct vnode *vp, int acc_mode)', txt)
+        self.assertIn('@@ -1716,6 +1952,11 @@ mac_vnode_check_readdir(vfs_context_t ctx, struct vnode *dvp)', txt)
+        self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_open, cred, vp, mac_vnode_label(vp), acc_mode);', txt)
+        self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_access, cred, vp, mac_vnode_label(vp), mask);', txt)
+        self.assertIn('\t\tMAC_CHECK_SKIP_SANDBOX(vnode_check_readdir, cred, dvp, mac_vnode_label(dvp));', txt)
+
+    def test_prepare_k27_tree_identity_flags_and_obj_reset(self):
+        txt = self._read('tooling/k273/prepare-k27-tree.sh')
+        self.assertIn('GIT_COMMIT_ID=(-c user.name="piano-build" -c user.email="build@localhost")', txt)
+        self.assertEqual(txt.count('"${GIT_COMMIT_ID[@]}" commit -q -m'), 2)
+        self.assertIn('FRESH_CLONE=0', txt)
+        self.assertIn('PATCHES_APPLIED=0', txt)
+        self.assertEqual(txt.count('PATCHES_APPLIED=1;'), 2)
+        self.assertIn('kernel-k27-0066-native.macho', txt)
+        self.assertIn('TAG=0066', txt)
+        rm_idx = txt.index('rm -rf "$T/out/x12377/build/xnu/k27-native-obj"')
+        build_idx = txt.index('./build-k27-piano.sh')
+        self.assertLess(rm_idx, build_idx)
+        clone_block = txt.split('if [ ! -d "$T" ]; then')[1].split('\nfi')[0]
+        self.assertIn('FRESH_CLONE=1', clone_block)
+
+    def _run_stage(self, mod, argv):
+        old = sys.argv
+        sys.argv = ['stage-piano-gpu-firmware.py'] + argv
+        try:
+            with redirect_stdout(io.StringIO()) as buf:
+                mod.main()
+        finally:
+            sys.argv = old
+        return buf.getvalue()
+
+    def test_generate_pins_writes_template_schema_and_fails_on_missing(self):
+        mod = load_mod('stage_piano_gpu_firmware_fixes', 'tooling/k27/stage-piano-gpu-firmware.py')
+        template = json.loads((REPO / 'drivers/PianoA830/board/piano-gpu-firmware.json').read_text())['firmware']['files']
+        self.assertEqual(len(template), 4)
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'fw'
+            (src / 'qcom').mkdir(parents=True)
+            payloads = {}
+            for name, entry in template.items():
+                # gmu/sqe/aqe sit at the template's own qcom/<name> source; the ZAP template source
+                # (a deep vendor path) is absent here, so the qcom/<name> fallback tier must win.
+                rel = entry['source'] if name != 'gen80000_zap.mbn' else f'qcom/{name}'
+                data = f'{name}-payload'.encode()
+                (src / rel).write_bytes(data)
+                payloads[name] = (rel, data)
+            pins_out = Path(td) / 'nested' / 'gpu-pins.json'
+            out = self._run_stage(mod, ['--source', str(src), '--generate-pins', '--pins-file', str(pins_out)])
+            self.assertIn('--generate-pins wrote', out)
+            self.assertTrue(pins_out.is_file())  # parent dirs auto-created
+            files = json.loads(pins_out.read_text())['firmware']['files']
+            self.assertEqual(set(files), set(template))
+            for name, entry in files.items():
+                rel, data = payloads[name]
+                self.assertEqual(entry['source'], rel)
+                self.assertEqual(entry['bytes'], len(data))
+                self.assertEqual(entry['sha256'], hashlib.sha256(data).hexdigest())
+                self.assertEqual(entry['symbol'], template[name]['symbol'])
+                self.assertEqual(entry['header'], template[name]['header'])
+            # The bare-name tier also wins when qcom/<name> is absent.
+            src2 = Path(td) / 'fw2'
+            src2.mkdir()
+            for name in template:
+                (src2 / name).write_bytes(b'bare')
+            pins2 = Path(td) / 'pins2.json'
+            self._run_stage(mod, ['--source', str(src2), '--generate-pins', '--pins-file', str(pins2)])
+            files2 = json.loads(pins2.read_text())['firmware']['files']
+            self.assertTrue(all(files2[n]['source'] == n for n in template))
+            # A missing image fails closed with the stage prefix.
+            src3 = Path(td) / 'empty'
+            src3.mkdir()
+            with self.assertRaises(SystemExit) as ctx:
+                self._run_stage(mod, ['--source', str(src3), '--generate-pins', '--pins-file', str(Path(td) / 'x.json')])
+            self.assertIn('gen80000_gmu.bin', str(ctx.exception))
+            # --generate-pins without --pins-file is a usage error.
+            with self.assertRaises(SystemExit):
+                self._run_stage(mod, ['--source', str(src), '--generate-pins'])
+            # A custom profile is allowed with --generate-pins + --pins-file alone.
+            pins3 = Path(td) / 'pins3.json'
+            self._run_stage(mod, ['--source', str(src), '--generate-pins', '--profile', 'custom', '--pins-file', str(pins3)])
+            self.assertTrue(pins3.is_file())
+            # The original gate still holds: a custom profile without generate/auto is refused.
+            with self.assertRaises(SystemExit):
+                self._run_stage(mod, ['--profile', 'custom'])
+
+    def test_generate_pins_with_auto_pins_stages_via_generated_file(self):
+        mod = load_mod('stage_piano_gpu_firmware_autopins', 'tooling/k27/stage-piano-gpu-firmware.py')
+        template = json.loads((REPO / 'drivers/PianoA830/board/piano-gpu-firmware.json').read_text())['firmware']['files']
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'fw'
+            (src / 'qcom').mkdir(parents=True)
+            for name, entry in template.items():
+                rel = entry['source'] if name != 'gen80000_zap.mbn' else f'qcom/{name}'
+                (src / rel).write_bytes(f'{name}-payload'.encode())
+            out_root = Path(td) / 'out'
+            pins_out = Path(td) / 'gpu-pins.json'
+            old_out = mod.OUT
+            mod.OUT = out_root
+            try:
+                out = self._run_stage(mod, ['--source', str(src), '--generate-pins', '--auto-pins',
+                                            '--profile', 'custom', '--pins-file', str(pins_out)])
+            finally:
+                mod.OUT = old_out
+            self.assertIn('--auto-pins custom: 4 pinned images staged', out)
+            gen = out_root / 'gen'
+            header = (gen / 'PianoGpuFirmwarePins.h').read_text()
+            self.assertIn('PIANO_GPU_FW_GMU_SHA256', header)
+            self.assertIn('PIANO_GPU_FW_ZAP_SHA256', header)
+            c_src = (gen / 'PianoA830Firmware.c').read_text()
+            self.assertIn('.incbin', c_src)
+            gmu = out_root / 'firmware' / 'gen80000_gmu.bin'
+            self.assertEqual(gmu.read_bytes(), b'gen80000_gmu.bin-payload')
+            report = json.loads((out_root / 'firmware-report.json').read_text())
+            self.assertEqual(report['gen80000_gmu.bin']['sha256'],
+                             hashlib.sha256(b'gen80000_gmu.bin-payload').hexdigest())
+
+    def test_0004_darwinboot_patch_two_space_context_and_trailing_newline(self):
+        raw = (REPO / 'firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch').read_bytes()
+        self.assertTrue(raw.endswith(b'\n'), '0004 patch must end with a trailing newline')
+        self.assertNotIn(b'\x00', raw)
+        for_line = [ln for ln in raw.decode('utf-8').split('\n') if 'for(' in ln]
+        self.assertEqual(len(for_line), 2)
+        for ln in for_line:
+            self.assertTrue(ln.startswith('  for('), f'context line must carry two-space indent: {ln!r}')
+
+
 class TestGptLayout(unittest.TestCase):
     LINUX_GUID = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
     WIN_BASIC_GUID = gpt_mod.MICROSOFT_BASIC_DATA_GUID
