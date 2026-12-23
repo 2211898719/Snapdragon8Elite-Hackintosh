@@ -26412,6 +26412,15 @@ static inline void nm_v2_tex_ensure_pod(NMV2Texture *tex) {
         sForceSysmem = (env != nullptr && env[0] == '1');
     });
     rp.render_mode = sForceSysmem ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;
+    NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload renderpass-mode: mode=%u forceSysmem=%d w=%lu h=%lu colors=%lu",
+                                            (unsigned)rp.render_mode, (int)sForceSysmem, (unsigned long)desc.renderTargetWidth, (unsigned long)desc.renderTargetHeight,
+                                            (unsigned long)desc.renderPassColorAttachmentCount));
+    NM_V2_TRACE_UPLOAD_CALL(for (NSUInteger _nmTrAtt = 0u; _nmTrAtt < desc.renderPassColorAttachmentCount && _nmTrAtt < 8u; ++_nmTrAtt) {
+        MTLRenderPassColorAttachmentDescriptor *_nmTrAttDesc = desc.colorAttachments[_nmTrAtt];
+        nm_v2_oslog_err("trace-upload renderpass-attachment: idx=%lu fmt=%u cls=%s", (unsigned long)_nmTrAtt,
+                        (unsigned)_nmTrAttDesc.texture.pixelFormat,
+                        _nmTrAttDesc.texture ? object_getClassName(_nmTrAttDesc.texture) : "nil");
+    });
     rp.sample_count = 1;
     uint32_t passSampleCount = 0;
     uint32_t passApiSampleCount = 0;
@@ -28251,6 +28260,14 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
        destinationSlice:(NSUInteger)destinationSlice
        destinationLevel:(NSUInteger)destinationLevel
       destinationOrigin:(MTLOrigin)destinationOrigin {
+    NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromTexture entry: src=%s dst=%s dstFmt=%u dstLayout=%u srcSlice=%lu srcLevel=%lu dstSlice=%lu dstLevel=%lu origin=(%u,%u,%u) size=(w=%lu,h=%lu,d=%lu)",
+                                            sourceTexture ? object_getClassName(sourceTexture) : "nil",
+                                            destinationTexture ? object_getClassName(destinationTexture) : "nil",
+                                            (unsigned)(nm_v2_as_texture(destinationTexture) ? nm_v2_as_texture(destinationTexture)->_nmPixelFormat : 0u),
+                                            (unsigned)(nm_v2_as_texture(destinationTexture) ? nm_v2_as_texture(destinationTexture)->_layout : 0u),
+                                            (unsigned long)sourceSlice, (unsigned long)sourceLevel, (unsigned long)destinationSlice, (unsigned long)destinationLevel,
+                                            (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y, (unsigned)destinationOrigin.z,
+                                            (unsigned long)sourceSize.width, (unsigned long)sourceSize.height, (unsigned long)sourceSize.depth));
     if (![sourceTexture isKindOfClass:[NMV2Texture class]] ||
         ![destinationTexture isKindOfClass:[NMV2Texture class]] ||
         !_cmdBuf || !_cmdBuf->_batch || sourceSize.width == 0 || sourceSize.height == 0 ||
@@ -28907,26 +28924,48 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
       destinationLevel:(NSUInteger)destinationLevel
      destinationOrigin:(MTLOrigin)destinationOrigin
                options:(MTLBlitOption)options {
+    NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture entry: src=%s dstFmt=%u dstLayout=%u off=%lu bpr=%lu size=(w=%lu,h=%lu,d=%lu) level=%lu options=%lu cbBatch=%d",
+                                            sourceBuffer ? object_getClassName(sourceBuffer) : "nil",
+                                            (unsigned)(nm_v2_as_texture(destinationTexture) ? nm_v2_as_texture(destinationTexture)->_nmPixelFormat : 0u),
+                                            (unsigned)(nm_v2_as_texture(destinationTexture) ? nm_v2_as_texture(destinationTexture)->_layout : 0u),
+                                            (unsigned long)sourceOffset, (unsigned long)sourceBytesPerRow, (unsigned long)sourceSize.width,
+                                            (unsigned long)sourceSize.height, (unsigned long)sourceSize.depth, (unsigned long)destinationLevel,
+                                            (unsigned long)options, (int)(_cmdBuf && _cmdBuf->_batch)));
+    if (sourceSize.width == 0 || sourceSize.height == 0 || sourceSize.depth == 0) {
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture zero-size no-op: size=(w=%lu,h=%lu,d=%lu)",
+                                                (unsigned long)sourceSize.width, (unsigned long)sourceSize.height, (unsigned long)sourceSize.depth));
+        return;
+    }
     if (![sourceBuffer isKindOfClass:[NMV2Buffer class]] ||
         ![destinationTexture isKindOfClass:[NMV2Texture class]] ||
-        !_cmdBuf || !_cmdBuf->_batch || sourceSize.width == 0 || sourceSize.height == 0 ||
-        sourceSize.depth == 0) {
-        if (options != MTLBlitOptionNone && _cmdBuf) {
+        !_cmdBuf || !_cmdBuf->_batch) {
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture contract refusal: src=%s dst=%s cb=%d batch=%d",
+                                                sourceBuffer ? object_getClassName(sourceBuffer) : "nil",
+                                                destinationTexture ? object_getClassName(destinationTexture) : "nil", (int)(_cmdBuf != nullptr),
+                                                (int)(_cmdBuf && _cmdBuf->_batch)));
+        if (_cmdBuf) {
             NMV2_LOCK(_cmdBuf) {
-                _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
-                                                @"copyFromBuffer:toTexture: non-default MTLBlitOption is unsupported");
+                _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG,
+                                                @"copyFromBuffer:toTexture: source/destination not native or command batch unavailable");
             }
         }
         return;
     }
     NMV2Buffer *s = (NMV2Buffer *)sourceBuffer;
     NMV2Texture *d = (NMV2Texture *)destinationTexture;
-    if (s->_res.token_id == 0 || d->_res.token_id == 0) return;
+    if (s->_res.token_id == 0 || d->_res.token_id == 0) {
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture token0: srcTok=%llu dstTok=%llu cpu=%d",
+                                                (unsigned long long)s->_res.token_id, (unsigned long long)d->_res.token_id,
+                                                (int)(s->_res.cpu_ptr != nullptr)));
+        return;
+    }
     if (d->_isImmutableGpuRo) {
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG,
                                             @"copyFromBuffer:toTexture: cannot write immutable read-only destination texture");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture immutable-dest: layout=%u cpu=%d",
+                                                (unsigned)d->_layout, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     if (d->_desc && d->_desc.sampleCount > 1) {
@@ -28934,6 +28973,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                             @"copyFromBuffer:toTexture: MSAA textures are unsupported");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture msaa: samples=%lu cpu=%d",
+                                                (unsigned long)d->_desc.sampleCount, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint16_t fmt = d->_nmPixelFormat ? d->_nmPixelFormat : nm_v2_map_mtl_pixel_format((uint64_t)d->_desc.pixelFormat);
@@ -28945,6 +28986,9 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             NMV2_LOCK(_cmdBuf) {
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: PVRTC decode target invalid");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture pvrtc-target: level=%lu slice=%lu srcCpu=%d dstCpu=%d",
+                                                    (unsigned long)destinationLevel, (unsigned long)destinationSlice, (int)(s->_res.cpu_ptr != nullptr),
+                                                    (int)(d->_res.cpu_ptr != nullptr)));
             return;
         }
         const BOOL is2bpp = nm_v2_pvrtc_is_2bpp(d->_pvrtcRequestedFormat);
@@ -28959,6 +29003,9 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             NMV2_LOCK(_cmdBuf) {
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: PVRTC source out of bounds");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture pvrtc-bounds: off=%llu need=%llu size=%llu cpu=%d",
+                                                    (unsigned long long)sourceOffset, (unsigned long long)srcBytesNeeded, (unsigned long long)s->_res.size_bytes,
+                                                    (int)(s->_res.cpu_ptr != nullptr)));
             return;
         }
         [_cmdBuf->_retainedObjects addObject:s];
@@ -28973,6 +29020,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             (void)selfLeaseId;
             if (!st || !st->_dev || !s->_res.cpu_ptr || !d->_res.cpu_ptr) {
                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred PVRTC decode unavailable");
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture pvrtc-defer: st=%d srcCpu=%d dstCpu=%d",
+                                                        (int)(st != nullptr), (int)(s->_res.cpu_ptr != nullptr), (int)(d->_res.cpu_ptr != nullptr)));
                 return NO;
             }
             (void)nm_v2_resource_prepare_cpu_read(st->_dev, s->_res.token_id, s->_res.token_generation,
@@ -29020,6 +29069,10 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                             @"copyFromBuffer:toTexture: combined Depth32Float_Stencil8 requires TILE6_3 level 0 with DepthFromDepthStencil or StencilFromDepthStencil");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture ds-combined: fmt=%u layout=%u level=%lu slice=%lu z=%u depth=%lu options=%lu cpu=%d",
+                                                (unsigned)fmt, (unsigned)d->_layout, (unsigned long)destinationLevel, (unsigned long)destinationSlice,
+                                                (unsigned)destinationOrigin.z, (unsigned long)sourceSize.depth, (unsigned long)options,
+                                                (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     if (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT) {
@@ -29028,6 +29081,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                                 @"copyFromBuffer:toTexture: unsupported MTLBlitOption for depth texture");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture depth-options: fmt=%u options=%lu cpu=%d",
+                                                    (unsigned)fmt, (unsigned long)options, (int)(s->_res.cpu_ptr != nullptr)));
             return;
         }
     } else if (fmt == NM_FMT_STENCIL8) {
@@ -29036,6 +29091,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                                 @"copyFromBuffer:toTexture: unsupported MTLBlitOption for stencil texture");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture stencil-options: fmt=%u options=%lu cpu=%d",
+                                                    (unsigned)fmt, (unsigned long)options, (int)(s->_res.cpu_ptr != nullptr)));
             return;
         }
     } else if (options != MTLBlitOptionNone) {
@@ -29043,6 +29100,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                             @"copyFromBuffer:toTexture: non-default MTLBlitOption is unsupported");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture options-nondefault: fmt=%u options=%lu cpu=%d",
+                                                (unsigned)fmt, (unsigned long)options, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint32_t bw = nm_v2_block_width(fmt);
@@ -29052,12 +29111,17 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"copyFromBuffer:toTexture: unsupported pixelFormat");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture fmt-unknown: fmt=%u cpu=%d",
+                                                (unsigned)fmt, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     if ((bw > 1u && (destinationOrigin.x % bw) != 0u) || (bh > 1u && (destinationOrigin.y % bh) != 0u)) {
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: BC destination origin must be 4x4 aligned");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture bc-origin: rem=(%u,%u) blk=(%u,%u) origin=(%u,%u) cpu=%d",
+                                                (unsigned)(destinationOrigin.x % bw), (unsigned)(destinationOrigin.y % bh), (unsigned)bw, (unsigned)bh,
+                                                (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     uint64_t mipOff = 0;
@@ -29072,6 +29136,9 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                                 @"copyFromBuffer:toTexture: non-zero mip/slice/3D on tiled/UBWC texture unsupported");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture tiled-level: layout=%u level=%lu slice=%lu z=%u depth=%lu cpu=%d",
+                                                    (unsigned)d->_layout, (unsigned long)destinationLevel, (unsigned long)destinationSlice, (unsigned)destinationOrigin.z,
+                                                    (unsigned long)sourceSize.depth, (int)(s->_res.cpu_ptr != nullptr)));
             return;
         }
         mipOff = allowTiledSlice ? ((uint64_t)destinationSlice * (uint64_t)d->_layerSizeBytes) : 0ULL;
@@ -29080,6 +29147,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                 _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG,
                                                 @"copyFromBuffer:toTexture: tiled slice offset out of range");
             }
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture tiled-slice-oob: mipOff=%llu size=%llu cpu=%d",
+                                                    (unsigned long long)mipOff, (unsigned long long)d->_res.size_bytes, (int)(s->_res.cpu_ptr != nullptr)));
             return;
         }
         texPitch = d->_bytesPerRow;
@@ -29090,6 +29159,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: mip level or slice out of range");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture mip-resolve: level=%lu slice=%lu cpu=%d",
+                                                (unsigned long)destinationLevel, (unsigned long)destinationSlice, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const NSUInteger ld = (d->_desc && d->_desc.textureType == MTLTextureType3D)
@@ -29101,6 +29172,10 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: destination rect out of bounds");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture rect-bounds: origin=(%u,%u,%u) size=(w=%lu,h=%lu,d=%lu) mip=(%lu,%lu) cpu=%d",
+                                                (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y, (unsigned)destinationOrigin.z,
+                                                (unsigned long)sourceSize.width, (unsigned long)sourceSize.height, (unsigned long)sourceSize.depth,
+                                                (unsigned long)lw, (unsigned long)lh, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint64_t copyBx = ((uint64_t)sourceSize.width + (uint64_t)bw - 1ULL) / (uint64_t)bw;
@@ -29113,6 +29188,9 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: invalid sourceBytesPerRow or offset");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture bpr: effBpr=%llu rowBytes=%llu off=%llu len=%llu cpu=%d",
+                                                (unsigned long long)effBpr, (unsigned long long)rowBytes, (unsigned long long)sourceOffset,
+                                                (unsigned long long)s->_length, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint64_t sliceSpan = (copyBy > 1)
@@ -29125,6 +29203,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: invalid sourceBytesPerImage");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture bpi: effBpi=%llu sliceSpan=%llu cpu=%d",
+                                                (unsigned long long)effBpi, (unsigned long long)sliceSpan, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint64_t totalSrcSpan = (sourceSize.depth > 1)
@@ -29134,6 +29214,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"copyFromBuffer:toTexture: source buffer range out of bounds");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture src-span: span=%llu avail=%llu cpu=%d",
+                                                (unsigned long long)totalSrcSpan, (unsigned long long)(s->_length - sourceOffset), (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint64_t texSliceStride = [d _sliceStrideForMipLevel:destinationLevel pitch:texPitch height:lh];
@@ -29170,7 +29252,11 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         std::vector<NMV2CmdPhysAccess> acc;
         nm_v2_append_buffer_subrange_access(acc, s, (uint64_t)sourceOffset, totalSrcSpan, NO);
         nm_v2_append_texture_accesses(acc, d, YES);
-        if (![_cmdBuf _recordCommandAccesses:acc allowSplit:YES outDidSplit:nullptr]) return;
+        if (![_cmdBuf _recordCommandAccesses:acc allowSplit:YES outDidSplit:nullptr]) {
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture gpu-accesses: cpu=%d",
+                                                    (int)(s->_res.cpu_ptr != nullptr)));
+            return;
+        }
         for (NSUInteger z = 0; z < sourceSize.depth; ++z) {
             const uint64_t zSrcOff = (uint64_t)sourceOffset + (uint64_t)z * effBpi;
             const uint64_t zTexOff = mipOff + (uint64_t)(destinationOrigin.z + z) * texSliceStride;
@@ -29196,6 +29282,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                 NMV2_LOCK(_cmdBuf) {
                     _cmdBuf->_error = nm_make_error(rc, @"nm_v2_batch_blit_copy_buffer_to_texture failed");
                 }
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture blit-rc: rc=%d z=%lu cpu=%d",
+                                                        (int)rc, (unsigned long)z, (int)(s->_res.cpu_ptr != nullptr)));
                 return;
             }
         }
@@ -29208,6 +29296,10 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                             @"unaligned copyFromBuffer:toTexture: requires CPU-mapped source buffer");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture cpu-required: rem=(%llu,%llu,%llu,%llu) cpu=%d",
+                                                (unsigned long long)((s->_res.gpu_va + sourceOffset) & 63ULL), (unsigned long long)(effBpr & 63ULL),
+                                                (unsigned long long)((d->_res.gpu_va + mipOff + (uint64_t)destinationOrigin.z * texSliceStride) & 63ULL),
+                                                (unsigned long long)((uint64_t)texPitch & 63ULL), (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
 
@@ -29224,6 +29316,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                     _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG,
                                                     @"copyFromBuffer:toTexture: destination range exceeds backing view");
                 }
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture dst-range: lastDstOff=%llu size=%llu cpu=%d",
+                                                        (unsigned long long)lastDstOff, (unsigned long long)d->_res.size_bytes, (int)(s->_res.cpu_ptr != nullptr)));
                 return;
             }
         }
@@ -29242,6 +29336,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             NMV2IoSurfaceShadowRoot *dSr = d->_iosurfaceShadowRoot;
             if (!st || !st->_dev || !s->_res.cpu_ptr || (!dSr && !d->_res.cpu_ptr)) {
                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred buffer->texture unavailable");
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture defer-src: st=%d srcCpu=%d dstCpu=%d dstSr=%d",
+                                                        (int)(st != nullptr), (int)(s->_res.cpu_ptr != nullptr), (int)(d->_res.cpu_ptr != nullptr), (int)(dSr != nullptr)));
                 return NO;
             }
             std::vector<NMV2PhysRange> allRanges;
@@ -29273,6 +29369,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                                                               outHasAlias:nullptr];
             if (prepRc != NM_V2_OK) {
                 if (outErr) *outErr = nm_make_error(prepRc, @"prepare_cpu_read failed on copyFromBuffer:toTexture:");
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture defer-prep: rc=%d cpu=%d",
+                                                        (int)prepRc, (int)(s->_res.cpu_ptr != nullptr)));
                 return NO;
             }
             IOSurfaceRef sSurf = s->_iosurface;
@@ -29281,6 +29379,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             if (!nm_v2_lock_iosurface_pair(sSurf, dSurf, &lockPair)) {
                 [st _endDirectCpuCacheScope:cpuScope writeRanges:{} writeExtraTokens:{}];
                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"IOSurfaceLock failed on copyFromBuffer:toTexture:");
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture defer-lock: srcIos=%d dstIos=%d cpu=%d",
+                                                        (int)(s->_iosurface != nullptr), (int)(dSurf != nullptr), (int)(s->_res.cpu_ptr != nullptr)));
                 return NO;
             }
             BOOL copyOk = NO;
@@ -29330,6 +29430,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             if (!copyOk) {
                 [st _endDirectCpuCacheScope:cpuScope writeRanges:{} writeExtraTokens:{}];
                 if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"copyFromBuffer:toTexture: row copy failed or out of bounds");
+                NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture defer-copy: cpu=%d",
+                                                        (int)(s->_res.cpu_ptr != nullptr)));
                 return NO;
             }
             if (dSr) {
@@ -29354,6 +29456,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
                                             @"unaligned copyFromBuffer:toTexture: on read-only or 3D non-CPU-mapped texture is unsupported");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-gate: gpuRo=%d depth=%lu z=%u cpu=%d",
+                                                (int)d->_gpuReadOnly, (unsigned long)sourceSize.depth, (unsigned)destinationOrigin.z, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     const uint64_t stagePitch = (rowBytes + 63ULL) & ~63ULL;
@@ -29364,6 +29468,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(NM_V2_ERR_BACKEND, @"failed to allocate staging BO for buffer->texture copy");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-alloc: stage=%d stageCpu=%d cpu=%d",
+                                                (int)(stage != nullptr), (stage ? (int)(stage->_res.cpu_ptr != nullptr) : 0), (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     [_cmdBuf->_retainedObjects addObject:stage];
@@ -29378,6 +29484,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                                               block:^BOOL(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr) {
         if (!st || !st->_dev || !s->_res.cpu_ptr || !stage->_res.cpu_ptr) {
             if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"deferred staging pack unavailable");
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-defer: st=%d srcCpu=%d stageCpu=%d",
+                                                    (int)(st != nullptr), (int)(s->_res.cpu_ptr != nullptr), (stage ? (int)(stage->_res.cpu_ptr != nullptr) : 0)));
             return NO;
         }
         std::vector<NMV2PhysRange> srcRanges;
@@ -29394,11 +29502,15 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
                                                           outHasAlias:nullptr];
         if (prepRc != NM_V2_OK) {
             if (outErr) *outErr = nm_make_error(prepRc, @"prepare_cpu_read failed on deferred staging pack");
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-prep: rc=%d cpu=%d",
+                                                    (int)prepRc, (int)(s->_res.cpu_ptr != nullptr)));
             return NO;
         }
         if (s->_iosurface && IOSurfaceLock(s->_iosurface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess) {
             [st _endDirectCpuCacheScope:cpuScope writeRanges:{} writeExtraTokens:{}];
             if (outErr) *outErr = nm_make_error(NM_V2_ERR_BACKEND, @"IOSurfaceLock(RO) failed on deferred staging pack");
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-lock: srcIos=%d cpu=%d",
+                                                    (int)(s->_iosurface != nullptr), (int)(s->_res.cpu_ptr != nullptr)));
             return NO;
         }
         const uint8_t *srcBase = (const uint8_t *)s->_res.cpu_ptr + sourceOffset;
@@ -29417,7 +29529,11 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
     {
         std::vector<NMV2CmdPhysAccess> dAcc;
         nm_v2_append_texture_accesses(dAcc, d, YES);
-        if (![_cmdBuf _recordCommandAccesses:dAcc allowSplit:YES outDidSplit:nullptr]) return;
+        if (![_cmdBuf _recordCommandAccesses:dAcc allowSplit:YES outDidSplit:nullptr]) {
+            NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-accesses: cpu=%d",
+                                                    (int)(s->_res.cpu_ptr != nullptr)));
+            return;
+        }
     }
     const int32_t rc = nm_v2_batch_blit_copy_buffer_to_texture(
         _cmdBuf->_batch,
@@ -29431,6 +29547,8 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
         NMV2_LOCK(_cmdBuf) {
             _cmdBuf->_error = nm_make_error(rc, @"staged nm_v2_batch_blit_copy_buffer_to_texture failed");
         }
+        NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload copyFromBuffer:toTexture staged-blit-rc: rc=%d cpu=%d",
+                                                (int)rc, (int)(s->_res.cpu_ptr != nullptr)));
         return;
     }
     _cmdBuf->_hasGpuCommands = YES;
