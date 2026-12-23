@@ -340,6 +340,23 @@ ALLOW_HIGH_JOBS=1 JOBS="$JOBS" AUTO_FETCH_MESA=1 \
 export BUNDLE_CDHASH="$(cat metal-v2/build-bundle/NativeAdrenoMetalV2.cdhash)"
 ```
 
+### 第 5.4 步：全量一致用户态一键暂存（PianoStatus + 蓝牙 Path 1 + 灵动岛）
+
+```bash
+# 一键完成：构建 PianoStatus.app -> 从 systemos.img 只读挂载提取原始 bluetoothd / MenuBarAgent（Git 仓外临时目录，退出自动清理）
+# -> 纯 Linux 交叉编译 + 4K 签名蓝牙运行时（build-runtime.py）与灵动岛运行时（build-di-runtime.py，双 slice CDHash）
+# -> stage.py 全量暂存（含 NativeAdrenoMetalV2.bundle），输出 out/userland/full-parity/{scratch-data.img, kernel.macho.trustcache}
+bash tooling/linux/stage-full-parity-linux.sh
+# 调试：--dry-run 预览 / --skip-bt / --skip-di / --skip-status（默认三者全开）
+```
+
+> `build-all-linux.sh` 默认在 `image` 前自动执行该步（`parity` 步），并经 `PIANO_SEED`/`PIANO_TRUST` 把暂存结果交给镜像步骤
+> （`build-native-image.sh` 文档化的覆盖入口）。平板 macOS 上安装时 `install.sh` 还会自动为 `/Library/GPUBundles` 根
+> `chown -R root:wheel` + `chflags -R restricted`（XNU 0078 `native_macos_gpu_bundle_vnode_allowed` 要求沙盒进程能 mmap
+> GPU bundle；纯 Linux `apfs.ko` 写不了该 BSD 标志，`--check` 会报告缺失）。
+> BOE/CSOT 触摸屏需要本机触控校准：`PIANO_TOUCH_CALIBRATION`（`kexts` 步依次查环境变量 -> `~/.config/piano/env` ->
+> `/usr/share/piano-thp/calibration.json` -> `out/firmware/unit-*-calibration.json`，缺失时打印提取命令警告）。
+
 ### 第 6 步：将 Metal V2 + 用户态写入 Seed、链接 KC、注入三码并打包 120 Hz RAM 镜像
 
 ```bash
@@ -403,6 +420,10 @@ python3 tooling/bootimg/build-ram-images.py \
   --out out/ram
 ```
 
+> `build-all-linux.sh` 的 `image` 步在 `PIANO_RAM_GB=24` 时自动传 `PIANO_EXTRA_RAM=1`（映射为 `build-ram-images.py
+> --extra-ram`：21 GiB 窗口的共享 extra-RAM 预留占位），并在仓库根存在 `private/bluetooth-address` 时自动传
+> `PIANO_BT_ADDRESS_FILE=private/bluetooth-address`；手动流程按需自行加 `--extra-ram` 与该文件。
+
 ### 第 7 步：上机前强制 6/6 二进制硬门禁（全部 PASS 才允许启动）
 
 ```bash
@@ -458,7 +479,47 @@ fastboot boot boot-piano-macos-ram-A-bundled.img
 
 ---
 
-## 八、首次开机验收清单（平板端 Terminal）
+## 八、将 macOS 接入纯 UniXNU ESP 多系统菜单（与 HyperOS / Linux 共存）
+
+> 不必每次 `fastboot boot`：把 27.3 载荷部署到平板 ESP 的 `EFI/UniXNU/`，由我们打过补丁的 UniXNU UEFI FD
+> （`firmware/patches/unixnu/0003-UniXNULib-piano-boot-flag-menu-actions.patch`）原生菜单在
+> **macOS / HyperOS / Linux / Fastboot** 之间直启切换。
+
+### 8.1 一键部署（纯 Python、零第三方依赖、安全幂等）
+
+```bash
+# 前提：第 5.4 步全量一致暂存（out/userland/full-parity）与第 6 步 KC/ADT 已构建
+python3 tooling/linux/deploy-esp-multiboot.py \
+  --esp-mount /boot/efi \
+  --kc out/k273/kc-k273-native.bin \
+  --adt out/adt/piano.adt \
+  --trust out/userland/full-parity/kernel.macho.trustcache \
+  --seed out/userland/full-parity/scratch-data.img \
+  --firmware-dir out/firmware \
+  --root-part "$K273_ROOT_PART" \
+  --data-store-lba 123456789        # 可选：本机 Data 存储 LBA（省略则 data-persist=0 易失安全）
+# 可选：--keep-prev（上一版载荷备份到 Payloads/previous/ 并加 macos-prev 回滚项）、--logo-bmp <bmp>、
+#       --linux-kernel/--linux-dtb/--linux-root（或自动探测 ESP 内 Linux-yz/vmlinuz + .dtb）、--dry-run 预览
+```
+
+### 8.2 部署器保证
+
+- 绝不触碰 `EFI/Microsoft`、`EFI/systemd`、`EFI/ubuntu`、`EFI/debian`、`loader/`（所有写入限定在 `EFI/UniXNU/` 下）；
+- 写 `unixnu.toml` 前自动备份为 `unixnu.toml.bak-<时间戳>`；
+- 每个载荷（`kernel.macho`/`.adt`/`.trustcache`/`scratch-data.img`/固件）都原子临时文件写入 + SHA-256 回读校验；
+- 生成的 `EFI/UniXNU/unixnu.toml`：`[boot] timeout = 5`、`default = "macos"`、`connect_all = true`；`[ui]` 横屏启动图
+  （`title = "Xiaomi Pad 8 Pro"`）；`[kits] autoload = false`；条目 `macos`（默认）、可选 `macos-prev` 回滚、
+  `android`（HyperOS）、可选 `linux`、`fastboot`（Reboot to Bootloader）；
+- 不写入任何三码、MAC、序列号或个人 LBA（存储 LBA 只能经 `--data-store-lba` 显式给出）。
+
+### 8.3 菜单动作与引导标志
+
+`android` 条目经 FD 的 PianoBootFlag 菜单动作写 SID 0 SDAM 0x7100 偏移 0x49 引导标志（一次性进 HyperOS，重启后回落
+macOS 默认）；组合 boot_a 的选择器在 UEFI 之前消费该标志。音量下键直通 ABL fastboot（FD 内建，无需菜单条目）。
+
+---
+
+## 九、首次开机验收清单（平板端 Terminal）
 
 > 平板端不要执行未装 CLT 的 `/usr/bin/python3` / `clang` stub，使用系统自带 `ioreg`、`nvram`、`sysctl`、`ifconfig`：
 
@@ -480,7 +541,7 @@ ioreg -l | grep -E 'NativeAdrenoMetalV2|PianoBluetooth' | head -n 10
 
 ---
 
-## 九、常见问题速查
+## 十、常见问题速查
 
 | 现象 | 常见原因 | 处理方式 |
 | --- | --- | --- |

@@ -673,3 +673,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `docs/BUILD-GUIDE.md`: `0d1db20fc73fd7834bf7245e559911e99c1699d6b8b008889f81b5565b73e068` -> `018ebd6f3feef14683e2d852f875677cbf9691116f8296a5c5acad9831709178` (Class A, `committed`)
 - `docs/kb/runbooks/linux-clean-room-build.md`: `1b053571996de21f765fa884d4cad1aa07acc5222bb1a7056206724a2dfa4e86` -> `6d843517e49c0f1a803160d53e878caf72c7bc12fa6cb0fa2dbf5e5a2fcb6aa7` (Class A, `committed`)
 - `tools/tests/test_linux_zero_mac_install.py`: `ff6854842b82901be1be139b828195f975c12080ff78ffb71fe53bde0790a835` -> `886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab` (Class A, `committed`)
+### 2026-12-24 Full-Parity Userland Staging & UniXNU ESP Multiboot Sync
+- `tooling/userland/stage.py`: `51cd1e64fc2fca333af501a3b9eaeefc5cba7094df82cdf96b01d2b396436eb2` -> `a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae` (Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `2df5c84fb0b33be88cce449a83373342f9dc4b894d1b43951da91fa6250d25b9` -> `67e5df27c74cebe6deace84658535ad95410d714414a441e14a65fd9f10dcda6` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323` -> `1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd` (Class A, `committed`)

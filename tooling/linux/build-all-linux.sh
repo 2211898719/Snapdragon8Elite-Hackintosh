@@ -13,6 +13,7 @@
 #   fd         Build UEFI FD (tooling/firmware/build-fd.sh)
 #   kexts      Build all native kexts (tooling/ci/build-kexts.sh)
 #   metal      Build & 4K-sign NativeAdrenoMetalV2.bundle (metal-v2/build-bundle-f1-a830-debian.sh)
+#   parity     Full-parity userland: PianoStatus.app + Bluetooth Path 1 + Dynamic Island staged (stage-full-parity-linux.sh)
 #   image      Stage userland+Metal V2, link KC, inject 3-code ADT, pack 120 Hz RAM image
 #   gates      Run all 6 binary hard gates (tools/check-kc-gates.py)
 #
@@ -28,6 +29,7 @@
 #   REMOVE_AEA         1 (default) removes .aea archives once decrypted plain DMG matches pin
 #   PIANO_RAM_GB       Target tablet RAM tier: 24 (default), 16, or 12
 #   PIANO_DATA_PERSIST 0 (default, volatile safe first boot) or 2 (persistent)
+#   PIANO_TOUCH_CALIBRATION  this unit's touch calibration JSON (the kexts step auto-detects it; BOE/CSOT screens need it)
 #   SUDO               sudo command prefix for APFS mount steps (default: sudo)
 set -euo pipefail
 
@@ -63,6 +65,7 @@ if [ -z "${MACOS_SDK:-}" ]; then
   fi
 fi
 K273_ROOT_PART=${K273_ROOT_PART:-macos}
+PARITY_OUT=${PARITY_OUT:-$D/out/userland/full-parity}
 REMOVE_AEA=${REMOVE_AEA:-1}
 PIANO_RAM_GB=${PIANO_RAM_GB:-24}
 PIANO_DATA_PERSIST=${PIANO_DATA_PERSIST:-0}
@@ -179,8 +182,45 @@ step_fd() {
   run env "JOBS=$JOBS" bash tooling/firmware/build-fd.sh
 }
 
+# piano_touch_calibration: PIANO_TOUCH_CALIBRATION from the environment, ~/.config/piano/env, /usr/share/piano-thp/
+# calibration.json or out/firmware/unit-*-calibration.json; warns with the extraction command when none is found, so
+# BOE/CSOT touch screens stay calibrated in the built image.
+piano_touch_calibration() {
+  local found cand
+  if [ -n "${PIANO_TOUCH_CALIBRATION:-}" ]; then
+    found=$PIANO_TOUCH_CALIBRATION
+  elif [ -f "${HOME:-}/.config/piano/env" ]; then
+    found=$(sed -n 's/^[[:space:]]*PIANO_TOUCH_CALIBRATION=//p' "${HOME:-}/.config/piano/env" | tail -n1)
+    found=${found%\"}; found=${found#\"}; found=${found%\'}; found=${found#\'}
+  fi
+  if [ -z "$found" ] && [ -f /usr/share/piano-thp/calibration.json ]; then
+    found=/usr/share/piano-thp/calibration.json
+  fi
+  if [ -z "$found" ]; then
+    for cand in "$D"/out/firmware/unit-*-calibration.json; do
+      [ -f "$cand" ] && { found=$cand; break; }
+    done
+  fi
+  if [ -n "$found" ]; then
+    if [ -f "$found" ]; then
+      echo "ok: touch calibration $found"
+      export PIANO_TOUCH_CALIBRATION=$found
+    else
+      echo "warning: PIANO_TOUCH_CALIBRATION points at a missing file: $found" >&2
+    fi
+  else
+    cat >&2 <<'CALIB'
+warning: no touch calibration file found (BOE/CSOT panels need this unit's own):
+  extract it from the tablet, then export PIANO_TOUCH_CALIBRATION=<file>, e.g.
+    adb root && adb pull /vendor/etc/calibration.json "$HOME/.config/piano/calibration.json"
+  or place it at /usr/share/piano-thp/calibration.json or out/firmware/unit-<panel>-calibration.json
+CALIB
+  fi
+}
+
 step_kexts() {
   say "kexts (native drivers)"
+  piano_touch_calibration
   run env "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
     "WORK=$D/out/ci" "OUT=$D/out/ci/out" "MACOS_SDK=$MACOS_SDK" \
     bash tooling/ci/build-kexts.sh
@@ -192,17 +232,35 @@ step_metal() {
     bash metal-v2/build-bundle-f1-a830-debian.sh
 }
 
+step_parity() {
+  say "parity (full-parity userland: PianoStatus.app + Bluetooth Path 1 + Dynamic Island)"
+  local args=()
+  [ "$DRY_RUN" = 1 ] && args+=(--dry-run)
+  run env "K273_INPUTS=$I" "MACOS_SDK=$MACOS_SDK" \
+    bash tooling/linux/stage-full-parity-linux.sh ${args[@]+"${args[@]}"}
+}
+
 step_image() {
   say "image (120 Hz RAM image, RAM=${PIANO_RAM_GB}G window=${RAM_WINDOW}, persist=${PIANO_DATA_PERSIST})"
-  run env \
-    "K273_INPUTS=$I" \
-    "K273_ROOT_PART=$K273_ROOT_PART" \
-    "PIANO_RAM_WINDOW=$RAM_WINDOW" \
-    "PIANO_DATA_PERSIST=$PIANO_DATA_PERSIST" \
-    "PIANO_FW_ADDON=1" \
-    "PIANO_PROFILE=${PIANO_PROFILE:-configs/profiles/piano-120hz-v2.toml}" \
-    "PIANO_METAL_V2_BUNDLE=$D/metal-v2/build-bundle/NativeAdrenoMetalV2.bundle" \
-    bash tooling/k273/build-k273-image.sh
+  local image_env=(
+    "K273_INPUTS=$I"
+    "K273_ROOT_PART=$K273_ROOT_PART"
+    "PIANO_RAM_WINDOW=$RAM_WINDOW"
+    "PIANO_DATA_PERSIST=$PIANO_DATA_PERSIST"
+    "PIANO_FW_ADDON=1"
+    "PIANO_PROFILE=${PIANO_PROFILE:-configs/profiles/piano-120hz-v2.toml}"
+    "PIANO_METAL_V2_BUNDLE=$D/metal-v2/build-bundle/NativeAdrenoMetalV2.bundle"
+  )
+  [ "$PIANO_RAM_GB" = 24 ] && image_env+=("PIANO_EXTRA_RAM=1")
+  if [ -f "$D/private/bluetooth-address" ]; then
+    image_env+=("PIANO_BT_ADDRESS_FILE=$D/private/bluetooth-address")
+  fi
+  # The parity step's staged seed/trust (when present) is what the image takes (build-native-image.sh's documented
+  # PIANO_SEED/PIANO_TRUST override): it carries the full-parity userland (BT Path 1 + Dynamic Island + PianoStatus).
+  if [ -f "$PARITY_OUT/scratch-data.img" ] && [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
+    image_env+=("PIANO_SEED=$PARITY_OUT/scratch-data.img" "PIANO_TRUST=$PARITY_OUT/kernel.macho.trustcache")
+  fi
+  run env "${image_env[@]}" bash tooling/k273/build-k273-image.sh
 }
 
 step_gates() {
@@ -230,12 +288,12 @@ fi
 
 if [ "${#STEPS[@]}" -eq 0 ]; then
   # kernel runs before systemos/seed/root so k27-tree (overlay/systemos-shims, apfs-volumes.py) is always present on clean hosts
-  STEPS=(host sdk inputs kernel systemos seed root fd kexts metal image gates)
+  STEPS=(host sdk inputs kernel systemos seed root fd kexts metal parity image gates)
 fi
 
 for s in "${STEPS[@]}"; do
   case "$s" in
-    host|sdk|inputs|systemos|seed|root|kernel|fd|kexts|metal|image|gates)
+    host|sdk|inputs|systemos|seed|root|kernel|fd|kexts|metal|parity|image|gates)
       "step_$s" ;;
     *)
       echo "build-all-linux.sh: unknown step: $s" >&2
