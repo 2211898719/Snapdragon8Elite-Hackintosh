@@ -188,6 +188,31 @@ class TestSync204Patches(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, "bash -n failed: %s" % proc.stderr)
 
+    def test_0078_open_hunk_aligned_to_post0028(self):
+        # k27/0078's mac_vnode_check_open hunk must lead with the piano_ck structure
+        # 0028 produces — not the stale `cred = vfs_context_ucred(ctx);` context line
+        # that made git apply reject it — and its context must be a subset of 0028's
+        # open-hunk b-side so the 0028 -> 0078 order applies with zero fuzz / zero diff.
+        p78 = REPO / "k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch"
+        p28 = K273 / "0028-mac-cloudkit-homed-sandbox-and-exec-cryptex-path.patch"
+        m = re.search(r"(?ms)^@@ -\d+,\d+ \+\d+,\d+ @@ mac_vnode_check_open\(.*?(?=^@@ |\Z)",
+                      p78.read_text())
+        self.assertIsNotNone(m, "0078 mac_vnode_check_open hunk not found")
+        body = [l for l in m.group(0).split("\n")[1:] if l and not l.startswith("\\")]
+        ctx = [l[1:] for l in body if l.startswith(" ")]
+        self.assertTrue(ctx, "no context lines in 0078 open hunk")
+        self.assertEqual(ctx[0], "\tif (!mac_cred_check_enforce(cred)) {",
+                         "open hunk must lead with the piano_ck guard, not `cred = ...`")
+        self.assertNotIn("\tcred = vfs_context_ucred(ctx);", ctx,
+                         "stale cred context line still present")
+        self.assertIn("\t\t\t    piano_ck_is_sandbox_policy(mpc) &&", ctx,
+                         "trailing post-0028 context line missing")
+        m28 = re.search(r"(?ms)^@@ -1899,8 \+2420,24 @@.*?(?=^@@ |\Z)", p28.read_text())
+        self.assertIsNotNone(m28, "0028 open hunk not found")
+        lines28 = set(l[1:] for l in m28.group(0).split("\n") if l[:1] in (" ", "+"))
+        for c in ctx:
+            self.assertIn(c, lines28, "0078 open-hunk context not in 0028 b-side: %r" % c)
+
 
 if __name__ == "__main__":
     unittest.main()

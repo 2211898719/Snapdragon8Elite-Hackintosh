@@ -2538,8 +2538,8 @@
     },
     {
       "path": "k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch",
-      "old_sha256": null,
-      "new_sha256": "2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90",
+      "old_sha256": "2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90",
+      "new_sha256": "ed61214c492d89a30befed9fe0eb07c631de5a748b8672efa7cb3294b0bd5523",
       "source": "public-main",
       "class": "A",
       "status": "committed"

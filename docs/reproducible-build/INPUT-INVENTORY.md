@@ -677,3 +677,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 Line A 204 Live XNU Zero-Drift Sync
 - `tooling/k273/prepare-k27-tree.sh`: `77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02` -> `f410296d07cb4e8c74f19c90ef33dff4219da79b052f56883240ada978e08aa5` (Class A, `committed`)
 - `k27/patches/k273/README.md`: `8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4` -> `a661f151c0635b473211c8d9e059a0c97b446e051bc726af3a4909b7b2a9e02a` (Class A, `committed`)
+
+### 2026-12-24 Line A diff==0 Residual Closure (0078 open-hunk alignment)
+- `k27/patches/k27/0078-k27-macos-gpu-bundles-sandbox-map.patch`: `2eebe3466651a50c9e553a5bec2af366371d937c2ea843d196c52aa40bd2ad90` -> `ed61214c492d89a30befed9fe0eb07c631de5a748b8672efa7cb3294b0bd5523` (Class A, `committed`)
