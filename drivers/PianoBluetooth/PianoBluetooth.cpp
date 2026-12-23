@@ -1404,6 +1404,11 @@ void PianoBluetooth::pump()
     setProperty("piano-bt-lerdy", (unsigned long long)qbt_bt_lerdy, 32);
     setProperty("piano-bt-vsc-count", fShim->vscCount, 64);
     setProperty("piano-bt-h4-le-pb-fixed", fShim->leAclPbFixed, 64);
+    setProperty("piano-bt-multiadv-created", fShim->multiAdvCreated, 64);
+    setProperty("piano-bt-multiadv-enabled", fShim->multiAdvEnabled, 64);
+    setProperty("piano-bt-multiadv-airdrop-tx", fShim->multiAdvAirDropTx, 64);
+    setProperty("piano-bt-legacy-adv-commits", fShim->legacyAdvCommits, 64);
+    setProperty("piano-bt-legacy-adv-errors", fShim->legacyAdvErrors, 64);
     fUartIrq.publish(this);
     setProperty("piano-bt-h4-backpressure", p.backpressurePolls, 64);
     const auto &framing = fRxDecoder.stats();
