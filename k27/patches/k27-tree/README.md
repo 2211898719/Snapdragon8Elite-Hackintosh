@@ -11,11 +11,11 @@ tooling/k27/fetch-k27-tree.sh DEST      # clone upstream at the pin, git am patc
 | | |
 | --- | --- |
 | Upstream | `https://github.com/Droid-VM/macOS-DroidVM.git`, commit `abcbc18f4791b9cd4a3b2a52c92ef8382435376d` (2026-11-07, "patches/xnu-12377 0045-0049: third-party arm64 apps ...", on its `main`) |
-| Result | git tree `6c19789c5bae08ee24f99eeb0a89ba15c05a7fcc` (`unixnu.lock` `[pin."k27"]` `tree`; `fetch-k27-tree.sh` refuses another) |
+| Result | git tree `5b65418d8360b5f56ff19c146a83b95fd567f096` (`unixnu.lock` `[pin."k27"]` `tree`; `fetch-k27-tree.sh` refuses another) |
 | 0001 | build entry points (`build-k27-piano.sh`, `build-metal-plugin-piano.sh`, `scripts/piano-frontend-patch.py`), `k27/kc-build27-piano.py`, `k27/build-native-display-piano.sh`, the KC keep list, overlay edits (DroidVMDisplay, NativeAdrenoMetalPlugin), `overlay-piano/`, droidvm-audio 0004, droidvm-video 0013-0017, `patches/xnu-12377` 0050-0052 |
 | 0002 | the native variant (`K27_VARIANT=native`, `XNU_VM_GUEST=0`), `patches/xnu-12377` 0053-0054 (the same diffs as `patches/k27/0053-0054`) |
 | 0003 | Linux cross-toolchain support in `build-k27-piano.sh` (`UNIXNU_TOOLCHAIN`, `libcc_kext.a`, optional `KDKROOT`, `K27_HEADERS_ONLY`, and bootstrap pass before `ArmDTPlatform`/`ArmCpu`) |
-| 0004 | the KC keep list gains the piano input/security kexts: AppleTopCaseHIDEventDriver, AppleTopCaseDriverV2, AppleUSBTopCaseDriver, AppleActuatorDriver, AppleHIDKeyboard, AppleBluetoothMultitouch, IOBluetoothHIDDriver, AppleCredentialManager, FairPlayIOKit (appended after 0001's ` com.apple.driver.driverkit.serial` line; none present before) | piano-macos clean-clone audit, appended to `configs/kc-keep.txt`; verified on a fetched tree (base `abcbc18` + 0001-0004 = the pinned tree) |
+| 0004 | the KC keep list de-spaces 0001's ` com.apple.driver.driverkit.serial` line (a stray leading space) and gains the seven root piano input/security kexts: AppleCredentialManager, AppleTopCaseDriverV2, AppleTopCaseHIDEventDriver, AppleActuatorDriver, AppleBluetoothMultitouch, IOBluetoothHIDDriver, FairPlayIOKit (AppleUSBTopCaseDriver and AppleHIDKeyboard come in through kc-build.py's dependency closure, so they are not listed) | piano-macos clean-clone audit, re-cut against `configs/kc-keep.txt`; verified on a fetched tree (base `abcbc18` + 0001-0004 = the pinned tree) |
 
 ## Provenance
 

@@ -324,22 +324,25 @@ class TestRunnerPlatformGuards(unittest.TestCase):
 
 
 class TestK273Patch0022TrustCacheChain(unittest.TestCase):
-    """0022 gives TrustCacheMutableRuntime the secondaryLoadableTCHead field the
-    27.3 AMFI expects; prepare-k27-tree.sh applies patches/k273 by glob, so the
-    file only needs to parse and carry the field after loadableTCHead."""
+    """0022 adds the 27.3 secondary loadable trust-cache chain to Types.h: the
+    kTCQueryTypeSecondaryLoadable query type and the secondaryLoadableTCHead field
+    after loadableTCHead; prepare-k27-tree.sh applies patches/k273 by glob, so the
+    file only needs to parse and carry both."""
 
     PATCH = REPO / "k27" / "patches" / "k273" / "0022-trustcache-secondary-loadable-chain.patch"
     README = REPO / "k27" / "patches" / "k273" / "README.md"
 
-    def test_patch_parses_and_carries_the_field(self):
+    def test_patch_parses_and_carries_the_chain(self):
         self.assertTrue(self.PATCH.is_file())
         text = self.PATCH.read_text()
         self.assertIn("diff --git a/EXTERNAL_HEADERS/TrustCache/Types.h "
                       "b/EXTERNAL_HEADERS/TrustCache/Types.h", text)
-        self.assertRegex(text, r"(?m)^@@ -293,5 \+293,8 @@")
+        self.assertRegex(text, r"(?m)^@@ -249,6 \+249,9 @@")
+        self.assertRegex(text, r"(?m)^@@ -294,6 \+297,8 @@")
         added = [ln for ln in text.splitlines()
                  if ln.startswith("+") and not ln.startswith("+++")]
-        self.assertEqual(len(added), 3, added)
+        self.assertEqual(len(added), 5, added)
+        self.assertIn("+    kTCQueryTypeSecondaryLoadable = 0x03,", text)
         self.assertIn(" TrustCache_t *loadableTCHead;", text)
         self.assertIn("+    TrustCache_t *secondaryLoadableTCHead;", text)
         self.assertGreater(text.index("+    TrustCache_t *secondaryLoadableTCHead;"),

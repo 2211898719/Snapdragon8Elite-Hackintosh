@@ -707,3 +707,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `e6a9c87a45d638ed6562eb2d8d06e202748f3abf02b7ba2a295db3c35d7ddd1c` -> `2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223` (Class A, `committed`)
 - `tools/tests/test_linux_clean_clone_build.py`: `e7762628b06b9df5f32db359fbd5f226657d80019a96f2000f273f9defcff241` -> `36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a` (Class A, `committed`)
 - `tools/tests/test_profile_and_userland.py`: `54952e3664fceac4ad7e6a9122094dbd5ca7056df0f39704bbfd0de6f0ce0579` -> `6e639b8bfd3d8999b21d3ccbc2c7b33918969ff1560dd5bc9eda8c5a9b3b8348` (Class A, `committed`)
+### 2026-12-24 TrustCache Secondary-Chain And KC-Keep Re-Cut Sync
+- `configs/unixnu.lock`: `904849b6a9fe1306e4605502ff5f339531029538c15130f8f483435fabc8657d` -> `8da524912699baa42eb87964687f2830d4f4bbfa89eed611bbd3afbb5916efe1` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716` -> `d29c2c7658affbe903003c452048e42f500429efb1b5f6a251e51db81ded67c2` (Class A, `committed`)
+- `tools/tests/test_linux_bootstrap_and_ci.py`: `2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223` -> `7b22a81b24e49a393efe0ce5f8c1668a0e327104f479af2f6ba12fc3caddfb5f` (Class A, `committed`)
+- `tools/tests/test_linux_clean_clone_build.py`: `36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a` -> `d61a596f3ccc7f4dfc37c9e15dffbdb0a603fa90a24bdb7d83109bae4e619285` (Class A, `committed`)

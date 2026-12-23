@@ -1570,8 +1570,8 @@
     },
     {
       "path": "configs/unixnu.lock",
-      "old_sha256": "14092589576238da471a684da59f16f02bfa78beaed9a173533f956578d07eec",
-      "new_sha256": "904849b6a9fe1306e4605502ff5f339531029538c15130f8f483435fabc8657d",
+      "old_sha256": "904849b6a9fe1306e4605502ff5f339531029538c15130f8f483435fabc8657d",
+      "new_sha256": "8da524912699baa42eb87964687f2830d4f4bbfa89eed611bbd3afbb5916efe1",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
-      "new_sha256": "76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716",
+      "old_sha256": "76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716",
+      "new_sha256": "d29c2c7658affbe903003c452048e42f500429efb1b5f6a251e51db81ded67c2",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2578,8 +2578,8 @@
     },
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
-      "old_sha256": "e7762628b06b9df5f32db359fbd5f226657d80019a96f2000f273f9defcff241",
-      "new_sha256": "36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a",
+      "old_sha256": "36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a",
+      "new_sha256": "d61a596f3ccc7f4dfc37c9e15dffbdb0a603fa90a24bdb7d83109bae4e619285",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2661,8 +2661,8 @@
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": "e6a9c87a45d638ed6562eb2d8d06e202748f3abf02b7ba2a295db3c35d7ddd1c",
-      "new_sha256": "2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223"
+      "old_sha256": "2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223",
+      "new_sha256": "7b22a81b24e49a393efe0ce5f8c1668a0e327104f479af2f6ba12fc3caddfb5f"
     },
     {
       "path": "tooling/k27/build-native-kext.py",
