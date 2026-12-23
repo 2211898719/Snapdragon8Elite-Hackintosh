@@ -79,6 +79,11 @@ ADOPTED_RUNS = (
     (REGION1_END, REGION2_END),
 )
 
+ADOPTED_MAX_RUNS = 17
+EXCLUDED_MAX_RUNS = 16
+LEGACY_WINDOW_MAX = 0x540000000
+BLOCK_ALIGN = 0x200000
+
 EFI_RESERVED = 0
 EFI_LOADER_CODE = 1
 EFI_LOADER_DATA = 2
@@ -97,6 +102,94 @@ def check_reserve_fits(window_base, top_of_kernel_data, window_size, first_hole_
     """Mirror of DarwinMemCheckReserveFits."""
     return (top_of_kernel_data > window_base and
             top_of_kernel_data + excluded_reserve(window_size) <= first_hole_base)
+
+
+def plan_adopted_window(regions, kernel_block_offset, requested_window, boot_used_bytes,
+                        max_runs=ADOPTED_MAX_RUNS, max_holes=EXCLUDED_MAX_RUNS):
+    """Pure mirror of DarwinMemPlanAdoptedWindow. Returns
+    (runs, holes, window_base, window_size) or None fail-closed."""
+    if not regions or max_runs == 0 or max_holes == 0:
+        return None
+    if kernel_block_offset >= BLOCK_ALIGN or (kernel_block_offset & 0xfff) != 0:
+        return None
+    if (requested_window <= LEGACY_WINDOW_MAX or requested_window > WINDOW_22G or
+            (requested_window & (BLOCK_ALIGN - 1)) != 0):
+        return None
+    if boot_used_bytes == 0 or boot_used_bytes > requested_window:
+        return None
+    window_base = REGION1_BASE + kernel_block_offset
+    max_window_end = min(window_base + requested_window, REGION2_END)
+    if max_window_end <= window_base:
+        return None
+    for base, size, _, _ in regions:
+        if size == 0 or base > (1 << 64) - 1 - size:
+            return None
+    runs = []
+    cursor = window_base
+    while cursor < max_window_end:
+        conv = False
+        blocked = False
+        nxt = max_window_end
+        for base, size, rtype, attr in regions:
+            rend = base + size
+            if rend <= cursor or base >= max_window_end:
+                continue
+            if base > cursor:
+                nxt = min(nxt, base)
+                continue
+            nxt = min(nxt, rend)
+            if rtype == EFI_CONVENTIONAL and not (attr & EFI_RUNTIME_ATTR):
+                conv = True
+            else:
+                blocked = True
+        if conv and not blocked:
+            seg_s = (cursor + 0xfff) & ~0xfff
+            seg_e = nxt & ~0xfff
+            if seg_s < seg_e:
+                if runs and runs[-1][1] == seg_s:
+                    runs[-1] = (runs[-1][0], seg_e)
+                elif len(runs) < max_runs:
+                    runs.append((seg_s, seg_e))
+                else:
+                    return None
+        if nxt <= cursor:
+            return None
+        cursor = nxt
+    if not runs or runs[0][0] != window_base or runs[-1][1] <= window_base:
+        return None
+    avail_span = (runs[-1][1] - window_base) & ~(BLOCK_ALIGN - 1)
+    wsize = requested_window if avail_span >= requested_window else avail_span
+    if wsize <= LEGACY_WINDOW_MAX:
+        return None
+    wend = window_base + wsize
+    while runs and runs[-1][0] >= wend:
+        runs.pop()
+    if not runs:
+        return None
+    if runs[-1][1] > wend:
+        runs[-1] = (runs[-1][0], wend)
+    first_hole = runs[0][1] if len(runs) > 1 else min(runs[0][1], wend)
+    if boot_used_bytes > wend - window_base:
+        return None
+    if not check_reserve_fits(window_base, window_base + boot_used_bytes, wsize, first_hole):
+        return None
+    holes = []
+    total_excluded = 0
+    for i in range(len(runs) - 1):
+        gap = runs[i + 1][0] - runs[i][1]
+        if len(holes) >= max_holes:
+            return None
+        holes.append((runs[i][1], gap))
+        total_excluded += gap
+    if runs[-1][1] < wend:
+        gap = wend - runs[-1][1]
+        if len(holes) >= max_holes:
+            return None
+        holes.append((runs[-1][1], gap))
+        total_excluded += gap
+    if total_excluded >= wsize or (wsize - total_excluded) <= LEGACY_WINDOW_MAX:
+        return None
+    return runs, holes, window_base, wsize
 
 
 def reclaimable(type_, attr):
@@ -360,12 +453,140 @@ class TestBlacklistMirror(unittest.TestCase):
         text = PATCH_0005.read_text()
         pairs = parse_pairs_from_patch(text, "DarwinPianoRegion0Blacklist[8]")
         self.assertEqual(pairs, list(BLACKLIST))
-        holes = parse_pairs_from_patch(text, "DarwinPianoRegion1Holes[3]")
-        self.assertEqual(holes, list(HOLES))
+        self.assertNotIn("DarwinPianoRegion1Holes", text)
+        self.assertNotIn("DarwinPianoAdoptedRuns", text)
+        self.assertIn("DarwinMemPlanAdoptedWindow", text)
         banks = parse_pairs_from_patch(text, "DarwinPianoDramBanks[3]")
         self.assertEqual(banks, list(BANKS))
         pil = parse_pairs_from_patch(text, "DarwinPianoPilCandidates[2]")
         self.assertEqual(pil, list(PIL))
+
+
+class TestDynamicAdoptedWindow(unittest.TestCase):
+    OS405_MAP = (
+        (0x880000000, 754 * MiB, EFI_CONVENTIONAL, 0),
+        (0x8b0000000, 20 * MiB, EFI_CONVENTIONAL, 0),
+        (0x8b1800000, 28 * MiB, EFI_CONVENTIONAL, 0),
+        (0x8c0000000, 21 * GiB, EFI_CONVENTIONAL, 0),
+    )
+    LEGACY_3HOLE_MAP = (
+        (0x880000000, 0x2f6fd000, EFI_CONVENTIONAL, 0),
+        (0x8b0000000, 0x5500000, EFI_CONVENTIONAL, 0),
+        (0x8b5700000, 0x1e00000, EFI_CONVENTIONAL, 0),
+        (0x8c0000000, 21 * GiB, EFI_CONVENTIONAL, 0),
+    )
+
+    def test_os405_live_layout(self):
+        plan = plan_adopted_window(self.OS405_MAP, 0, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, wbase, wsize = plan
+        self.assertEqual(wbase, REGION1_BASE)
+        self.assertEqual(wsize, 0x57fe00000)
+        self.assertEqual(len(runs), 4)
+        self.assertEqual(holes, [
+            (0x8af200000, 14 * MiB),
+            (0x8b1400000, 4 * MiB),
+            (0x8b3400000, 204 * MiB),
+        ])
+        excluded = sum(sz for _, sz in holes)
+        self.assertEqual(excluded, 222 * MiB)
+        main_net = wsize - excluded
+        self.assertAlmostEqual(main_net / GiB, 21.78, delta=0.01)
+        self.assertAlmostEqual((main_net + 948 * MiB + MiB // 2) / GiB, 22.71, delta=0.01)
+        self.assertAlmostEqual((main_net + 1292 * MiB + MiB // 2) / GiB, 23.04, delta=0.01)
+
+    def test_legacy_three_hole_layout(self):
+        plan = plan_adopted_window(self.LEGACY_3HOLE_MAP, 0, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, _, wsize = plan
+        self.assertEqual(len(runs), 4)
+        self.assertEqual(holes, [(b, e - b) for b, e in HOLES])
+        self.assertEqual(sum(sz for _, sz in holes), 0x9603000)
+        self.assertEqual(wsize, 0x57fe00000)
+
+    def test_zero_hole_full_22g(self):
+        plan = plan_adopted_window(
+            ((REGION1_BASE, WINDOW_22G, EFI_CONVENTIONAL, 0),),
+            0, WINDOW_22G, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, wbase, wsize = plan
+        self.assertEqual(runs, [(REGION1_BASE, REGION2_END)])
+        self.assertEqual(holes, [])
+        self.assertEqual(wbase, REGION1_BASE)
+        self.assertEqual(wsize, WINDOW_22G)
+
+    def test_nonzero_kernel_offset_clamps_region2_end(self):
+        plan = plan_adopted_window(self.OS405_MAP, 0x4000, WINDOW_22G, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, wbase, wsize = plan
+        self.assertEqual(wbase, REGION1_BASE + 0x4000)
+        self.assertEqual(wsize, 0x57fe00000)
+        self.assertEqual(runs[0][0], REGION1_BASE + 0x4000)
+        self.assertEqual(runs[-1][1], wbase + wsize)
+        self.assertEqual(len(holes), 3)
+
+    def test_fragmented_200_adjacent_merge(self):
+        frags = tuple((REGION1_BASE + i * MiB, MiB, EFI_CONVENTIONAL, 0) for i in range(200))
+        rest = (
+            (REGION1_BASE + 200 * MiB, 554 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8b0000000, 20 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8b1800000, 28 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8c0000000, 21 * GiB, EFI_CONVENTIONAL, 0),
+        )
+        plan = plan_adopted_window(frags + rest, 0, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, _, _ = plan
+        self.assertEqual(len(runs), 4)
+        self.assertEqual(runs[0], (REGION1_BASE, 0x8af200000))
+        self.assertEqual(len(holes), 3)
+
+    def test_top_of_dram_reserved_trim(self):
+        trimmed = (
+            (0x880000000, 754 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8b0000000, 20 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8b1800000, 28 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8c0000000, 21 * GiB - 6 * MiB, EFI_CONVENTIONAL, 0),
+            (0xdffa00000, 6 * MiB, EFI_RESERVED, 0),
+        )
+        plan = plan_adopted_window(trimmed, 0, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        _, holes, _, wsize = plan
+        self.assertEqual(wsize, WINDOW_22G - 6 * MiB)
+        self.assertEqual(len(holes), 3)
+
+    def test_fail_closed_edge_cases(self):
+        # >16 holes fails closed
+        many = [(REGION1_BASE, 700 * MiB, EFI_CONVENTIONAL, 0)]
+        for i in range(16):
+            many.append((0x8b0000000 + i * 2 * MiB, MiB, EFI_CONVENTIONAL, 0))
+        many.append((0x8c0000000, 21 * GiB, EFI_CONVENTIONAL, 0))
+        self.assertIsNone(plan_adopted_window(tuple(many), 0, 0x57fe00000, 0x10000000))
+
+        # reserve does not fit (first hole at +400 MiB, boot_used 100 MiB + 352 MiB reserve)
+        tight = (
+            (REGION1_BASE, 400 * MiB, EFI_CONVENTIONAL, 0),
+            (0x8c0000000, 21 * GiB, EFI_CONVENTIONAL, 0),
+        )
+        self.assertIsNone(plan_adopted_window(tight, 0, 0x57fe00000, 100 * MiB))
+
+        # net usable <= 21 GiB fails closed (1.25 GiB hole inside 22 GiB window)
+        huge_hole = (
+            (REGION1_BASE, 768 * MiB, EFI_CONVENTIONAL, 0),
+            (0x900000000, 20 * GiB, EFI_CONVENTIONAL, 0),
+        )
+        self.assertIsNone(plan_adopted_window(huge_hole, 0, 0x57fe00000, 0x10000000))
+
+        # overlapping reserved or runtime descriptor punches a hole
+        overlap = (
+            (REGION1_BASE, WINDOW_22G, EFI_CONVENTIONAL, 0),
+            (0x8af200000, 14 * MiB, EFI_RESERVED, 0),
+            (0x8c1000000, 2 * MiB, EFI_CONVENTIONAL, EFI_RUNTIME_ATTR),
+        )
+        plan = plan_adopted_window(overlap, 0, 0x57fe00000, 0x10000000)
+        self.assertIsNotNone(plan)
+        runs, holes, _, _ = plan
+        self.assertEqual(len(runs), 3)
+        self.assertEqual(holes, [(0x8af200000, 14 * MiB), (0x8c1000000, 2 * MiB)])
 
 
 class TestHolesAndReserve(unittest.TestCase):
@@ -571,10 +792,8 @@ class TestWbwWcExclusion(unittest.TestCase):
     def test_fail_path_releases_runs_not_holes(self):
         text = PATCH_0005.read_text()
         self.assertIn("if (AdoptedCount != 0) {", text)
-        self.assertIn("AdoptedRuns[Index].end - AdoptedRuns[Index].base", text)
-        # the holes were never allocated: the adopted Fail path never frees
-        # DarwinPianoRegion1Holes
-        self.assertNotIn("FreePages (DarwinPianoRegion1Holes", text)
+        self.assertIn("mAdoptedRuns[Index].end - mAdoptedRuns[Index].base", text)
+        self.assertNotIn("FreePages (mAdoptedHoles", text)
 
 
 class TestPatch0021Completeness(unittest.TestCase):
@@ -604,10 +823,12 @@ class TestPatch0021Completeness(unittest.TestCase):
         self.assertIn("pmap_first_pnum = (ppnum_t)atop(first_dram_pa);", text)
 
     def test_0005_darwinboot_c_safety_invariants(self):
-        # Guard against regressions in DarwinBoot.c FDT parsing, alignment, and mode isolation.
+        # Guard against regressions in DarwinBoot.c FDT parsing, dynamic window planning, and mode isolation.
         text = PATCH_0005.read_text()
         self.assertIn("0xb1b621d5", text)
         self.assertNotIn("0x7ba3f02d", text)
+        self.assertIn(".VendorTable;", text)
+        self.assertNotIn(".Table;", text)
         self.assertIn('CompareMem (name, "memory", 6) == 0', text)
         self.assertIn('CompareMem (Fdt + name_start, "reserved-memory", 15) == 0', text)
         self.assertIn("#define DARWIN_ABL_FDT_MAX    (4u * 1024u * 1024u)", text)
@@ -617,9 +838,27 @@ class TestPatch0021Completeness(unittest.TestCase):
         self.assertIn("if (size == 0 || addr > MAX_UINT64 - size) { return FALSE; }", text)
         self.assertIn("depth == 1 && DarwinFdtNameIsMemory", text)
         self.assertIn("Kernel.Base & (BLOCK_SIZE - 1)", text)
-        self.assertIn("RunEnd (Map, MapSize, Stride,", text)
+        self.assertIn("DarwinMemPlanAdoptedWindow", text)
+        self.assertIn("STATIC DARWIN_MEM_RANGE  mAdoptedRuns[DARWIN_ADOPTED_MAX_RUNS];", text)
+        self.assertIn("STATIC DARWIN_MEM_PAIR   mAdoptedHoles[DARWIN_EXCLUDED_MAX_RUNS];", text)
+        self.assertNotIn("DarwinPianoAdoptedRuns", text)
+        self.assertNotIn("DarwinMapIsConventional", text)
         self.assertGreaterEqual(text.count("if (AdoptedWindow)"), 2)
         self.assertIn("STATIC DARWIN_EFI_REGION mAblRegions[DARWIN_ABL_MAP_MAX];", text)
+
+    def test_0004_and_22g_tooling_caps(self):
+        p0004 = (DEVICE / "firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch").read_text()
+        self.assertNotIn("No newline at end of file", p0004)
+        self.assertIn("  for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);++i)", p0004)
+        unixnu0002 = (DEVICE / "firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch").read_text()
+        self.assertIn("min(0x580000000, dram_size)", unixnu0002)
+        build_fd = (DEVICE / "tooling/firmware/build-fd.sh").read_text()
+        self.assertIn("#define DARWIN_WINDOW_MAX   0x580000000ULL", build_fd)
+        boot_args = load_module("boot_args_geo", DEVICE / "tooling/adt/boot_args.py")
+        self.assertIn("piano-mem-mode", boot_args.KEEP)
+        self.assertIn("piano-outside-pil", boot_args.KEEP)
+        smmu_c = (DEVICE / "drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c").read_text()
+        self.assertIn("if(x->tables_new)--x->tables_new;give_back(", smmu_c)
 
     def test_zero_internal_labels(self):
         for path in (PATCH_0021, PATCH_0005):

@@ -248,7 +248,7 @@ static void give_back(Commit *x,volatile uint64_t *table,uint64_t physical,unsig
     if(level<3)for(unsigned i=0;i<512;++i)if(table[i]) {
         if(is_l2_block(s,level,table[i]))continue;
         volatile uint64_t *child=table_at(s,table[i]);
-        if(child)give_back(x,child,table[i]&PA_MASK,level+1);
+        if(child) {if(x->tables_new)--x->tables_new;give_back(x,child,table[i]&PA_MASK,level+1);}
     }
     count_drop(s,level);reservation_push_front(x->r,physical,table);
 }

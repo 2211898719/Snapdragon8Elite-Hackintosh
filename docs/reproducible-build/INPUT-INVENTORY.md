@@ -608,3 +608,12 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/check-kc-gates.py`: `04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d` -> `3108011a7eb645d502b7e559aa118591f602c7c370213a6542a2332427efdf4b` (Class A, `committed`)
 - `tools/tests/test_gpu_camera_memory_invariants.py`: `None` -> `65f52c8e287d415bfb3dbe0d210a1151fd8352815123cc45a4cca38a6cb7df45` (Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `None` -> `589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908` (Class A, `committed`)
+
+### 2026-12-23 Dynamic UEFI Region1 Adopted Window Planner & 22 GiB Tooling/SMMU Alignment Sync
+- `drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c`: `53092e697657a1ac46a1ecf6773a03d6626377d90c1c259c65d35bc3dd9f5903` -> `74c049ca58ce5789328ff367c3e3aa6986b8a69ca80b83743c62b6f5117ee49d` (Class A, `committed`)
+- `firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch`: `6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68` -> `8d030cbcc3b2468588e3aed079442b3b4c44e8ad15b153142f9dfa624002288f` (Class A, `committed`)
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `31e3026c4f8e48cf6a5e2a3049f9a0dd0e96c77911801bfb412c07aed2ce771f` -> `2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36` (Class A, `committed`)
+- `firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch`: `f4653e277ed292bf762f3044c32ac74ecc0a647f4bcc3e49dea323a2904f4263` -> `455e4571edeb6b238fd75b5febbd10474dc5d5a181a047066b938612f9205bb0` (Class A, `committed`)
+- `tooling/adt/boot_args.py`: `577d546b4aa90d13e393fb24dbd8742339d9a4cac7a18357c1ce17451caa5320` -> `e81fcdd2c5cd8c877d27254ea97e68bc32ded732c6d0b5c91ec8f63a3106cb89` (Class A, `committed`)
+- `tooling/firmware/build-fd.sh`: `362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba` -> `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908` -> `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` (Class A, `committed`)
