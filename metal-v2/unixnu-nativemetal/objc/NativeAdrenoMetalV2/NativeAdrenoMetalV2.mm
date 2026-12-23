@@ -26412,15 +26412,16 @@ static inline void nm_v2_tex_ensure_pod(NMV2Texture *tex) {
         sForceSysmem = (env != nullptr && env[0] == '1');
     });
     rp.render_mode = sForceSysmem ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;
-    NM_V2_TRACE_UPLOAD_CALL(nm_v2_oslog_err("trace-upload renderpass-mode: mode=%u forceSysmem=%d w=%lu h=%lu colors=%lu",
-                                            (unsigned)rp.render_mode, (int)sForceSysmem, (unsigned long)desc.renderTargetWidth, (unsigned long)desc.renderTargetHeight,
-                                            (unsigned long)desc.renderPassColorAttachmentCount));
-    NM_V2_TRACE_UPLOAD_CALL(for (NSUInteger _nmTrAtt = 0u; _nmTrAtt < desc.renderPassColorAttachmentCount && _nmTrAtt < 8u; ++_nmTrAtt) {
-        MTLRenderPassColorAttachmentDescriptor *_nmTrAttDesc = desc.colorAttachments[_nmTrAtt];
-        nm_v2_oslog_err("trace-upload renderpass-attachment: idx=%lu fmt=%u cls=%s", (unsigned long)_nmTrAtt,
-                        (unsigned)_nmTrAttDesc.texture.pixelFormat,
-                        _nmTrAttDesc.texture ? object_getClassName(_nmTrAttDesc.texture) : "nil");
-    });
+    if (__builtin_expect(nm_v2_trace_upload_enabled(), 0) && rp.render_mode == NM_RENDER_MODE_SYSMEM) {
+        static std::atomic<uint32_t> sNmV2TraceSysmemCount{0u};
+        if (sNmV2TraceSysmemCount.fetch_add(1u, std::memory_order_relaxed) < 32u) {
+            id<MTLTexture> _nmAtt0 = desc.colorAttachments[0].texture;
+            nm_v2_oslog_err("trace-upload renderpass-sysmem: force=%d w=%lu h=%lu att0Fmt=%u att0Cls=%s",
+                            (int)sForceSysmem, (unsigned long)desc.renderTargetWidth, (unsigned long)desc.renderTargetHeight,
+                            (unsigned)(_nmAtt0 ? _nmAtt0.pixelFormat : 0u),
+                            _nmAtt0 ? object_getClassName(_nmAtt0) : "nil");
+        }
+    }
     rp.sample_count = 1;
     uint32_t passSampleCount = 0;
     uint32_t passApiSampleCount = 0;
