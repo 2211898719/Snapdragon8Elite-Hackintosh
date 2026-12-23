@@ -23,6 +23,9 @@ DRIVER_SOURCE = REPO / "drivers" / "NativeUfs" / "NativeUfs.cpp"
 SMMU_HEADER = REPO / "drivers" / "NativeUfs" / "SmmuTakeover.h"
 COMMANDS_HEADER = REPO / "drivers" / "NativeUfs" / "RootCommands.h"
 BOOT_ARGS_TOOL = REPO / "tooling" / "adt" / "boot_args.py"
+ASYNC_QUEUE_HEADER = REPO / "drivers" / "NativeUfs" / "UfsAsyncQueue.h"
+CPU_QOS_HEADER = REPO / "drivers" / "NativeUfs" / "UfsCpuQos.h"
+RESET_HEADER = REPO / "drivers" / "NativeUfs" / "UfsReset.h"
 
 
 class UfsBuildGateTest(unittest.TestCase):
@@ -55,7 +58,7 @@ class UfsBuildGateTest(unittest.TestCase):
             "hostWrite (0x24, 0)",
             "armcpu_spi_attach",
             "__atomic_store_n (&gIrqMode, true, __ATOMIC_RELEASE)",
-            "hostWrite (0x24, 1)",
+            "hostWrite (0x24, kUfsIrqEnableMask)",
         ]
         positions = []
         for marker in markers:
@@ -109,6 +112,31 @@ class UfsBuildGateTest(unittest.TestCase):
             self.assertIn(marker, body)
             positions.append(body.index(marker))
         self.assertEqual(positions, sorted(positions))
+
+    def test_native_ufs_async_engine_contracts(self):
+        # The three new headers exist and carry the engine's pinned contracts.
+        self.assertTrue(ASYNC_QUEUE_HEADER.exists())
+        self.assertTrue(CPU_QOS_HEADER.exists())
+        self.assertTrue(RESET_HEADER.exists())
+        queue = ASYNC_QUEUE_HEADER.read_text()
+        qos = CPU_QOS_HEADER.read_text()
+        reset = RESET_HEADER.read_text()
+        self.assertIn("kUfsIrqEnableMask = kUfsIrqUtrcs | kUfsIrqFatal", queue)
+        self.assertIn("kUfsRequeueMax = 5", queue)
+        self.assertIn("kUfsCpuQosLimitUs = 44U", qos)
+        self.assertIn("kUfsCpuQosLingerUs = 10000U", qos)
+        self.assertIn("namespace ufs_reset", reset)
+        self.assertIn("kHostResets = 5", reset)
+        # The driver: the SMMU fault circuit breaker, the cancel-wait teardown, the five async store exports and
+        # the 150 ms auto-hibernate default.
+        source = DRIVER_SOURCE.read_text()
+        self.assertIn("kSmmuS2crFault", source)
+        self.assertIn("thread_call_cancel_wait", source)
+        for export in ("native_ufs_store_read_async", "native_ufs_store_write_async",
+                       "native_ufs_store_sync_async", "native_ufs_store_register_ready_cb",
+                       "native_ufs_store_register_power_cb"):
+            self.assertIn(export, source)
+        self.assertIn("uint32_t ahitMs = 150;", source)
 
 
 if __name__ == "__main__":

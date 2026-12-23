@@ -242,3 +242,19 @@ static void assertQuarantined ()
   assert (m.writes == oldWrites && m.releases == oldReleases);
   assert (!memcmp (old.data (), memory, sizeof (memory)));
 }
+
+// The async engine and power hooks (RootCommands.h and RootPower.h declare them; the driver defines the real
+// ones): empty here, so the harness's poll path and the suspend/resume run exactly as before -- hostInterruptMode
+// is false throughout, and the hooks are never reached.
+static bool hostAsyncSubmitDirect (const UfsSlot &, uint64_t) { return false; }
+static bool hostAsyncWaitDirect (const UfsSlot &, uint64_t, uint32_t *, IOReturn *, bool *) { return false; }
+static void hostCpuQosBegin () {}
+static void hostCpuQosEnd () {}
+static bool hostAsyncStoreSubmit (const UfsSlot &, uint8_t, bool, uint64_t, uint32_t, unsigned, const void *,
+                                  void (*) (void *, int, bool), void *) { return false; }
+static bool hostPowerStoreSuspend () { return true; }
+static void hostPowerStoreResume () {}
+static void hostCpuQosQuiesce () {}
+static void hostCpuQosResume () {}
+static void hostManualHibern8Notify (bool) {}
+static void hostRestoreWriteBooster () {}

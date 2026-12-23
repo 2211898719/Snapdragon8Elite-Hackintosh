@@ -52,8 +52,10 @@ committed**. Special cases:
   `b47e0383…` (different revision); `inventory.json` pinned
   `e269513c…`, then `3e04e65e…` (the write max-IO limits are published
   alongside the read limits), then `bcdd375e…` (the GIC SPI 297
-  completion interrupt replaces the poll-only build), now `83fb6b5d…` (the
-  stage-1 coherent SMMU stream replaces the bypass-only stream setup). Restoring the
+  completion interrupt replaces the poll-only build), then `83fb6b5d…` (the
+  stage-1 coherent SMMU stream replaces the bypass-only stream setup), now `28359221…` (the
+  31+1 slot SDB async engine, the CPU QoS hold, the 150 ms auto-hibernate timer and the
+  clean-room reset with its SMMU fault circuit breaker). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).
