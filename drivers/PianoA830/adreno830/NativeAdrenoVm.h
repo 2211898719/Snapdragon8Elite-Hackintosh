@@ -143,6 +143,7 @@ struct NativeAdrenoVmPagedStats {
     uint64_t l2_blocks=0,l2_blocks_peak=0,l2_splits=0;
     /* Stage B.5 (r9.16): huge2m admission figures for the pt4 row (why l2b may stay 0 on a real tablet). */
     uint64_t huge2m_en=0,huge2m_try=0,huge2m_ok=0,huge2m_fallback=0,huge2m_quar=0,huge2m_skip_wc=0,huge2m_skip_size=0,huge2m_live_bytes=0;
+    uint64_t unique_mapped=0,non_render_wired=0,l2_promotions=0;
 };
 /* Coherence level (ARCHITECTURE 4.14.1, 3.6 pagani-gpu-coherent): 0 every GPU mapping non-cacheable; 1 GPU-read-only imports
  * write-back inner-shareable (needs V9a); 2 also GPU-written imports and own BOs a client maps write-back (CachedCoherent, needs

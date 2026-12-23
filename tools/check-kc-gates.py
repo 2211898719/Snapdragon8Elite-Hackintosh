@@ -394,6 +394,19 @@ def gate6a_adt_boot_properties(adt):
         problems.append("/chosen:root-matching missing or without IOMedia")
     if not props.get(("/chosen", "piano-boot-args-ram")):
         problems.append("/chosen:piano-boot-args-ram missing or empty")
+    # The darwinboot adoption placeholders (optional; when present they must be the
+    # exact zero-filled sizes; adopted mode requires the excluded one).
+    for _name, _size in (("darwinboot-memory-excluded", 256), ("darwinboot-memory-outside", 1024),
+                         ("darwinboot-dram-banks", 256)):
+        _value = props.get(("/chosen", _name))
+        if _value is not None and (len(_value) != _size or _value != bytes(_size)):
+            problems.append(f"/chosen:{_name} must be a zero-filled {_size}-byte placeholder")
+    _boot_args = props.get(("/chosen", "piano-boot-args-ram"))
+    if _boot_args and b"piano-mem-mode=adopted" in _boot_args:
+        _excluded = props.get(("/chosen", "darwinboot-memory-excluded"))
+        if _excluded is None or len(_excluded) != 256:
+            problems.append("piano-mem-mode=adopted requires /chosen:darwinboot-memory-excluded"
+                           " to be a 256-byte placeholder")
     nvram = props.get(("/chosen", "nvram-proxy-data"))
     if nvram is not None:
         if len(nvram) != 65536 or nvram[:4] != b"3VVN":

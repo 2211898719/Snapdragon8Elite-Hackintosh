@@ -1,0 +1,1423 @@
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index 2aa4caa..e5af6fd 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -17,6 +17,7 @@
+ #include "PackedRamdisk.h"
+ #include "WindowSize.h"
+ #include "ExtraRam.h"
++#include "MemoryAdoption.h"
+ 
+ #define WINDOW_SIZE  SIZE_256MB
+ #define BLOCK_SIZE   SIZE_2MB
+@@ -271,7 +272,7 @@ ParseKernel (CONST UINT8 *Data, UINTN Size, KERNEL *Kernel)
+ 
+ STATIC
+ BOOLEAN
+-AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExtraOffset)
++AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExtraOffset, UINTN *ExcludedOffset, UINTN *OutsideOffset, UINTN *DramBanksOffset)
+ {
+   UINT32 Properties;
+   UINT32 Children;
+@@ -284,6 +285,9 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+   UINTN  PolicyCandidate;
+   UINTN  MemoryCandidate;
+   UINTN  ExtraCandidate;
++  UINTN  ExcludedCandidate;
++  UINTN  OutsideCandidate;
++  UINTN  DramBanksCandidate;
+   CONST UINT8 *Name;
+   UINTN  NameLength;
+ 
+@@ -295,6 +299,9 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+   PolicyCandidate = MAX_UINTN;
+   MemoryCandidate = MAX_UINTN;
+   ExtraCandidate = MAX_UINTN;
++  ExcludedCandidate = MAX_UINTN;
++  OutsideCandidate = MAX_UINTN;
++  DramBanksCandidate = MAX_UINTN;
+   if ((Depth > 64) || (Size - *Offset < 8)) { return FALSE; }
+   Properties = U32 (Data + *Offset);
+   Children = U32 (Data + *Offset + 4);
+@@ -340,6 +347,18 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+       if ((ExtraCandidate != MAX_UINTN) || (Length != DARWIN_EXTRA_RAM_PROP_BYTES)) { return FALSE; }
+       ExtraCandidate = *Offset;
+     }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-excluded") == 0) {
++      if ((ExcludedCandidate != MAX_UINTN) || (Length != DARWIN_EXCLUDED_PROP_BYTES)) { return FALSE; }
++      ExcludedCandidate = *Offset;
++    }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-outside") == 0) {
++      if ((OutsideCandidate != MAX_UINTN) || (Length != DARWIN_OUTSIDE_PROP_BYTES)) { return FALSE; }
++      OutsideCandidate = *Offset;
++    }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-dram-banks") == 0) {
++      if ((DramBanksCandidate != MAX_UINTN) || (Length != DARWIN_DRAM_BANKS_PROP_BYTES)) { return FALSE; }
++      DramBanksCandidate = *Offset;
++    }
+     *Offset += Length;
+     if (ALIGN_VALUE (*Offset, 4) > Size) { return FALSE; }
+     *Offset = ALIGN_VALUE (*Offset, 4);
+@@ -373,9 +392,21 @@ AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN Parent
+     if ((Path != 1) || (*ExtraOffset != MAX_UINTN)) { return FALSE; }
+     *ExtraOffset = ExtraCandidate;
+   }
++  if (ExcludedCandidate != MAX_UINTN) {
++    if ((Path != 1) || (*ExcludedOffset != MAX_UINTN)) { return FALSE; }
++    *ExcludedOffset = ExcludedCandidate;
++  }
++  if (OutsideCandidate != MAX_UINTN) {
++    if ((Path != 1) || (*OutsideOffset != MAX_UINTN)) { return FALSE; }
++    *OutsideOffset = OutsideCandidate;
++  }
++  if (DramBanksCandidate != MAX_UINTN) {
++    if ((Path != 1) || (*DramBanksOffset != MAX_UINTN)) { return FALSE; }
++    *DramBanksOffset = DramBanksCandidate;
++  }
+   if (Children > (Size - *Offset) / 8) { return FALSE; }
+   for (Index = 0; Index < Children; Index++) {
+-    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExtraOffset)) { return FALSE; }
++    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExtraOffset, ExcludedOffset, OutsideOffset, DramBanksOffset)) { return FALSE; }
+   }
+   return TRUE;
+ }
+@@ -543,6 +574,254 @@ DiagDraw (CONST CHAR16 *Text, UINTN Row)
+   }
+ }
+ 
++//
++// The live ABL device tree in the UEFI configuration table: its /memory and
++// /reserved-memory bound what region0 memory the kernel may adopt. Fixed
++// arrays only -- after EBS there is no allocator. An absent or unparseable
++// table leaves the lists invalid and the outside placeholder zero.
++//
++STATIC CONST EFI_GUID gFdtTableGuid = {
++  0xb1b621d5, 0xf19c, 0x41a5,
++  { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 }
++};
++
++#define DARWIN_ABL_FDT_MAX    (4u * 1024u * 1024u)
++#define DARWIN_ABL_MAX_RANGES 128u
++#define DARWIN_ABL_MAX_DEPTH   16u
++#define DARWIN_ABL_MAP_MAX    1024u
++
++typedef struct {
++  DARWIN_MEM_RANGE ranges[DARWIN_ABL_MAX_RANGES];
++  UINTN count;
++  BOOLEAN valid;
++} DARWIN_ABL_LIST;
++
++// File-scope adoption scratch: the final-map snapshot and the two ABL lists
++// outgrow the boot path's stack (1024 descriptors plus two lists).
++STATIC DARWIN_EFI_REGION mAblRegions[DARWIN_ABL_MAP_MAX];
++STATIC DARWIN_ABL_LIST   mAblMemory;
++STATIC DARWIN_ABL_LIST   mAblReserved;
++
++STATIC UINT32 DarwinFdtBe32 (CONST UINT8 *p) {
++  return ((UINT32)p[0] << 24) | ((UINT32)p[1] << 16) | ((UINT32)p[2] << 8) | (UINT32)p[3];
++}
++
++STATIC UINT64 DarwinFdtBe64 (CONST UINT8 *p) {
++  return ((UINT64)DarwinFdtBe32 (p) << 32) | DarwinFdtBe32 (p + 4);
++}
++
++STATIC BOOLEAN DarwinFdtNameIsMemory (CONST UINT8 *name, UINTN len) {
++  return len >= 6 && CompareMem (name, "memory", 6) == 0 && (len == 6 || name[6] == '@');
++}
++
++// One reg property: 2 address cells + 2 size cells per entry (the board's
++// DTB); an odd length or an overflow rejects.
++STATIC BOOLEAN DarwinFdtAddReg (CONST UINT8 *Fdt, UINTN DataOff, UINTN DataLen, DARWIN_ABL_LIST *List) {
++  UINTN offset;
++  if (DataLen == 0 || (DataLen % 16) != 0) { return FALSE; }
++  for (offset = 0; offset < DataLen; offset += 16) {
++    UINT64 base = DarwinFdtBe64 (Fdt + DataOff + offset);
++    UINT64 size = DarwinFdtBe64 (Fdt + DataOff + offset + 8);
++    if (size == 0 || base > MAX_UINT64 - size) { return FALSE; }
++    if (List->count >= DARWIN_ABL_MAX_RANGES) { return FALSE; }
++    List->ranges[List->count].base = base;
++    List->ranges[List->count].end = base + size;
++    List->count++;
++  }
++  return TRUE;
++}
++
++// Walk the FDT: the /memreserve/ block first, then the structure block for
++// the memory nodes' reg and the reserved-memory children's reg. An unknown
++// token, an odd cell count, an empty reserve, a missing FDT_END or an
++// overflow rejects the whole FDT (fail closed: the placeholders stay zero).
++STATIC BOOLEAN DarwinAblParseFdt (CONST UINT8 *Fdt, DARWIN_ABL_LIST *Memory, DARWIN_ABL_LIST *Reserved) {
++  UINT32 totalsize, off_struct, off_strings, off_rsvmap, size_strings, size_struct;
++  UINT32 pos, end;
++  UINTN depth;
++  UINTN roles[DARWIN_ABL_MAX_DEPTH];
++  BOOLEAN saw_end;
++  Memory->count = 0;
++  Memory->valid = FALSE;
++  Reserved->count = 0;
++  Reserved->valid = FALSE;
++  if (Fdt == NULL || DarwinFdtBe32 (Fdt) != 0xd00dfeedu) { return FALSE; }
++  totalsize = DarwinFdtBe32 (Fdt + 4);
++  off_struct = DarwinFdtBe32 (Fdt + 8);
++  off_strings = DarwinFdtBe32 (Fdt + 12);
++  off_rsvmap = DarwinFdtBe32 (Fdt + 16);
++  size_strings = DarwinFdtBe32 (Fdt + 32);
++  size_struct = DarwinFdtBe32 (Fdt + 36);
++  if (totalsize < 40 || totalsize > DARWIN_ABL_FDT_MAX) { return FALSE; }
++  if ((off_struct & 3) != 0 || (off_rsvmap & 7) != 0) { return FALSE; }
++  if (off_struct > totalsize || size_struct > totalsize - off_struct) { return FALSE; }
++  if (off_strings > totalsize || size_strings > totalsize - off_strings) { return FALSE; }
++  if (off_rsvmap > totalsize) { return FALSE; }
++
++  for (pos = off_rsvmap; ; pos += 16) {
++    UINT64 addr, size;
++    if (pos + 16 > totalsize) { return FALSE; }
++    addr = DarwinFdtBe64 (Fdt + pos);
++    size = DarwinFdtBe64 (Fdt + pos + 8);
++    if (addr == 0 && size == 0) { break; }
++    if (size == 0 || addr > MAX_UINT64 - size) { return FALSE; }
++    if (Reserved->count >= DARWIN_ABL_MAX_RANGES) { return FALSE; }
++    Reserved->ranges[Reserved->count].base = addr;
++    Reserved->ranges[Reserved->count].end = addr + size;
++    Reserved->count++;
++  }
++
++  depth = 0;
++  saw_end = FALSE;
++  pos = off_struct;
++  end = off_struct + size_struct;
++  while (pos < end) {
++    UINT32 tag;
++    if (end - pos < 4) { return FALSE; }
++    tag = DarwinFdtBe32 (Fdt + pos);
++    pos += 4;
++    if (tag == 0x9) { saw_end = TRUE; break; }              // FDT_END
++    if (tag == 0x1) {                                      // FDT_BEGIN_NODE
++      UINTN name_start = pos;
++      UINTN name_len;
++      if (depth >= DARWIN_ABL_MAX_DEPTH) { return FALSE; }
++      while (pos < end && Fdt[pos] != 0) { pos++; }
++      if (pos >= end) { return FALSE; }
++      name_len = pos - name_start;
++      roles[depth] = 0;
++      if (depth == 1 && name_len == 15 && CompareMem (Fdt + name_start, "reserved-memory", 15) == 0) {
++        roles[depth] = 3;                                  // the reserved-memory directory
++      } else if (depth >= 2 && roles[depth - 1] == 3) {
++        roles[depth] = 2;                                  // a reserved-memory child
++      } else if (depth == 1 && DarwinFdtNameIsMemory (Fdt + name_start, name_len)) {
++        roles[depth] = 1;                                  // a memory node
++      }
++      pos = name_start + ((name_len + 4) & ~3u);
++      depth++;
++      continue;
++    }
++    if (tag == 0x3) {                                      // FDT_PROP
++      UINT32 len, nameoff;
++      if (end - pos < 8) { return FALSE; }
++      len = DarwinFdtBe32 (Fdt + pos);
++      nameoff = DarwinFdtBe32 (Fdt + pos + 4);
++      pos += 8;
++      if (len > end - pos) { return FALSE; }
++      if (nameoff >= size_strings) { return FALSE; }
++      if (off_strings + nameoff + 4 <= totalsize &&
++          Fdt[off_strings + nameoff] == 'r' && Fdt[off_strings + nameoff + 1] == 'e' &&
++          Fdt[off_strings + nameoff + 2] == 'g' && Fdt[off_strings + nameoff + 3] == 0) {
++        if (depth >= 1) {
++          if (roles[depth - 1] == 1) {
++            if (!DarwinFdtAddReg (Fdt, pos, len, Memory)) { return FALSE; }
++          } else if (roles[depth - 1] == 2) {
++            if (!DarwinFdtAddReg (Fdt, pos, len, Reserved)) { return FALSE; }
++          }
++        }
++      }
++      pos += (len + 3) & ~3u;
++      continue;
++    }
++    if (tag == 0x2) {                                      // FDT_END_NODE
++      if (depth == 0) { return FALSE; }
++      depth--;
++      continue;
++    }
++    if (tag == 0x4) { continue; }                          // FDT_NOP
++    return FALSE;                                          // unknown token: fail closed
++  }
++  if (!saw_end) { return FALSE; }
++  Memory->valid = TRUE;
++  Reserved->valid = TRUE;
++  return TRUE;
++}
++
++STATIC CONST UINT8 *DarwinLocateFdt (VOID) {
++  UINTN index;
++  if (gST == NULL) { return NULL; }
++  for (index = 0; index < gST->NumberOfTableEntries; index++) {
++    if (CompareGuid (&gST->ConfigurationTable[index].VendorGuid, &gFdtTableGuid)) {
++      return (CONST UINT8 *)gST->ConfigurationTable[index].Table;
++    }
++  }
++  return NULL;
++}
++
++// Is [Base, End) wholly conventional memory in the map? (Segment walk: a gap
++// or a non-conventional entry answers no.)
++STATIC BOOLEAN DarwinMapIsConventional (EFI_MEMORY_DESCRIPTOR *Map, UINTN MapSize, UINTN Stride,
++                                        UINT64 Base, UINT64 End) {
++  UINT64 cursor = Base;
++  UINTN index;
++  while (cursor < End) {
++    BOOLEAN present = FALSE;
++    UINT64 next = End;
++    for (index = 0; index + Stride <= MapSize; index += Stride) {
++      EFI_MEMORY_DESCRIPTOR *Run = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + index);
++      UINT64 start, end;
++      if (Run->Type != EfiConventionalMemory || Run->NumberOfPages == 0) { continue; }
++      start = Run->PhysicalStart;
++      end = start + ((UINT64)Run->NumberOfPages << EFI_PAGE_SHIFT);
++      if (end <= cursor) { continue; }
++      if (start >= End) { if (start < next) { next = start; } continue; }
++      if (start > cursor) { if (start < next) { next = start; } continue; }
++      present = TRUE;
++      if (end < next) { next = end; }
++    }
++    if (!present || next <= cursor) { return FALSE; }
++    cursor = next;
++  }
++  return TRUE;
++}
++
++// Publish the three adoption properties into the in-window ADT copy: the
++// region1 holes as excluded ranges, the 4-way fail-closed region0
++// intersection as outside runs (zero when the ABL table is unusable), and
++// the board's DDR banks. Zero heap; the final map is the one taken before
++// EBS.
++STATIC VOID DarwinPublishAdoption (UINT64 TreeAddress, VOID *Map, UINTN MapSize, UINTN Stride,
++                                   CONST CHAR8 *CommandLine,
++                                   UINTN ExcludedOffset, UINTN OutsideOffset, UINTN DramBanksOffset,
++                                   DARWIN_ABL_LIST *AblMemory, DARWIN_ABL_LIST *AblReserved) {
++  DARWIN_MEM_PAIR holes[3];
++  UINTN region_count = 0;
++  UINTN index;
++  unsigned i;
++
++  if (ExcludedOffset != MAX_UINTN) {
++    for (i = 0; i < 3; i++) {
++      holes[i].base = DarwinPianoRegion1Holes[i].base;
++      holes[i].size = DarwinPianoRegion1Holes[i].end - DarwinPianoRegion1Holes[i].base;
++    }
++    DarwinMemEncodePairs (holes, 3, DARWIN_EXCLUDED_MAX_RUNS,
++                          (UINT8 *)(UINTN)(TreeAddress + ExcludedOffset));
++  }
++  if (DramBanksOffset != MAX_UINTN) {
++    DarwinMemEncodePairs (DarwinPianoDramBanks, 3, DARWIN_DRAM_BANKS_MAX,
++                          (UINT8 *)(UINTN)(TreeAddress + DramBanksOffset));
++  }
++  if (OutsideOffset == MAX_UINTN) { return; }
++  if (!AblMemory->valid || !AblReserved->valid) { return; }   // keep the placeholder zero
++  for (index = 0; index + Stride <= MapSize; index += Stride) {
++    EFI_MEMORY_DESCRIPTOR *Run = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + index);
++    UINT64 start, end;
++    if (Run->NumberOfPages == 0) { continue; }
++    start = Run->PhysicalStart;
++    end = start + ((UINT64)Run->NumberOfPages << EFI_PAGE_SHIFT);
++    if (end <= DARWIN_REGION0_BASE || start >= DARWIN_REGION0_END) { continue; }
++    if (region_count >= DARWIN_ABL_MAP_MAX) { return; }       // fail closed: too many entries
++    mAblRegions[region_count].base = start;
++    mAblRegions[region_count].size = end - start;
++    mAblRegions[region_count].type = Run->Type;
++    mAblRegions[region_count].attr = Run->Attribute;
++    region_count++;
++  }
++  DarwinMemFinalizeOutside (AblMemory->ranges, (unsigned)AblMemory->count,
++                            AblReserved->ranges, (unsigned)AblReserved->count,
++                            DarwinOutsidePilEnabled (CommandLine),
++                            mAblRegions, (unsigned)region_count,
++                            (UINT8 *)(UINTN)(TreeAddress + OutsideOffset), DARWIN_OUTSIDE_MAX_RUNS);
++}
+ STATIC
+ EFI_STATUS
+ AllocateWindow (KERNEL *Kernel, UINT64 *WindowSizeInOut, EFI_PHYSICAL_ADDRESS *Address)
+@@ -680,6 +959,12 @@ Boot (
+   UINTN                           ExtraCount;
+   UINTN                           ExtraIndex;
+   UINT8                           ExtraProp[DARWIN_EXTRA_RAM_PROP_BYTES];
++  UINTN                           ExcludedOffset;
++  UINTN                           OutsideOffset;
++  UINTN                           DramBanksOffset;
++  BOOLEAN                         AdoptedWindow;
++  DARWIN_MEM_RANGE                 AdoptedRuns[4];
++  UINTN                           AdoptedCount;
+   UINT64                          PolicyAddress;
+   DARWIN_BOOT_ARGS                *Args;
+   EFI_MEMORY_DESCRIPTOR           *Map;
+@@ -747,15 +1032,37 @@ Boot (
+   AddonOffset = MAX_UINTN;
+   PolicyOffset = MAX_UINTN;
+   ExtraOffset = MAX_UINTN;
++  ExcludedOffset = MAX_UINTN;
++  OutsideOffset = MAX_UINTN;
++  DramBanksOffset = MAX_UINTN;
++  AdoptedWindow = FALSE;
++  AdoptedCount = 0;
++  ZeroMem (&mAblMemory, sizeof (mAblMemory));
++  ZeroMem (&mAblReserved, sizeof (mAblReserved));
+   WindowSize = 0;
+   KeepPacked = FALSE;
+-  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExtraOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExtraOffset, &ExcludedOffset, &OutsideOffset, &DramBanksOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   // the placeholder must be all zero bytes (DarwinBoot fills it)
+   if (ExtraOffset != MAX_UINTN) {
+     for (ExtraIndex = 0; ExtraIndex < DARWIN_EXTRA_RAM_PROP_BYTES; ExtraIndex++) {
+       if (((UINT8 *)Tree)[ExtraOffset + ExtraIndex] != 0) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+     }
+   }
++  if (ExcludedOffset != MAX_UINTN) {
++    for (ExtraIndex = 0; ExtraIndex < DARWIN_EXCLUDED_PROP_BYTES; ExtraIndex++) {
++      if (((UINT8 *)Tree)[ExcludedOffset + ExtraIndex] != 0) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++    }
++  }
++  if (OutsideOffset != MAX_UINTN) {
++    for (ExtraIndex = 0; ExtraIndex < DARWIN_OUTSIDE_PROP_BYTES; ExtraIndex++) {
++      if (((UINT8 *)Tree)[OutsideOffset + ExtraIndex] != 0) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++    }
++  }
++  if (DramBanksOffset != MAX_UINTN) {
++    for (ExtraIndex = 0; ExtraIndex < DARWIN_DRAM_BANKS_PROP_BYTES; ExtraIndex++) {
++      if (((UINT8 *)Tree)[DramBanksOffset + ExtraIndex] != 0) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++    }
++  }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
+   if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
+@@ -819,10 +1126,109 @@ Boot (
+   }
+   Status = ReadBootVideo (Video);
+   if (EFI_ERROR (Status)) { goto Fail; }
+-  Status = AllocateWindow (&Kernel, &WindowSize, &Address);
+-  if (EFI_ERROR (Status)) { goto Fail; }
+-  // With a placeholder, reserve whole region1 slabs for GPU and qualify the region0 allow-list.
+-  if (ExtraOffset != MAX_UINTN) {
++  //
++  // The 22 GiB adopted window (piano-mem-mode=adopted with the placeholder and
++  // a request above the legacy 21 GiB bound): the four conventional sub-runs
++  // around region1's three holes. Any step failing releases what was taken and
++  // falls back to the legacy single-run window.
++  //
++  if (DarwinMemModeAdopted (CommandLine) && (ExcludedOffset != MAX_UINTN) && (WindowSize > 0x540000000ULL)) {
++    EFI_PHYSICAL_ADDRESS RunBase;
++    UINTN RunIndex;
++    UINT64 Run0Start = ALIGN_VALUE (DarwinPianoAdoptedRuns[0].base, BLOCK_SIZE) + (Kernel.Base & (BLOCK_SIZE - 1));
++    UINT64 AdoptedWindowSize = 0;
++    DARWIN_MEM_RANGE TargetRuns[4];
++    Status = GetMap (&Map, &Capacity, &MapSize, &Key, &Stride);
++    if (EFI_ERROR (Status)) {
++      Print (L"DARWINBOOT: adopted window refused: GetMemoryMap %r\n", Status);
++    } else if (Run0Start >= DarwinPianoAdoptedRuns[0].end) {
++      Status = EFI_BAD_BUFFER_SIZE;
++    } else {
++      UINT64 Run3End = RunEnd (Map, MapSize, Stride,
++                               DarwinPianoAdoptedRuns[3].base,
++                               DarwinPianoAdoptedRuns[3].base);
++      if (Run3End > DarwinPianoAdoptedRuns[3].end) { Run3End = DarwinPianoAdoptedRuns[3].end; }
++      if (Run3End > Run0Start) {
++        UINT64 AvailWindow = (Run3End - Run0Start) & ~(BLOCK_SIZE - 1);
++        AdoptedWindowSize = (AvailWindow >= WindowSize) ? WindowSize : AvailWindow;
++      }
++      if (AdoptedWindowSize <= 0x540000000ULL) {
++        Print (L"DARWINBOOT: adopted window top-of-DRAM too small (avail 0x%lx)\n", AdoptedWindowSize);
++        Status = EFI_UNSUPPORTED;
++      } else {
++        TargetRuns[0].base = Run0Start;
++        TargetRuns[0].end = DarwinPianoAdoptedRuns[0].end;
++        TargetRuns[1] = DarwinPianoAdoptedRuns[1];
++        TargetRuns[2] = DarwinPianoAdoptedRuns[2];
++        TargetRuns[3].base = DarwinPianoAdoptedRuns[3].base;
++        TargetRuns[3].end = Run0Start + AdoptedWindowSize;
++        for (RunIndex = 0; RunIndex < 4; RunIndex++) {
++          if (!DarwinMapIsConventional (Map, MapSize, Stride,
++                                        TargetRuns[RunIndex].base,
++                                        TargetRuns[RunIndex].end)) {
++            Print (L"DARWINBOOT: adopted window run 0x%lx is not conventional\n",
++                   TargetRuns[RunIndex].base);
++            Status = EFI_UNSUPPORTED;
++            break;
++          }
++          RunBase = TargetRuns[RunIndex].base;
++          Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode,
++                                       (UINTN)((TargetRuns[RunIndex].end -
++                                                TargetRuns[RunIndex].base) >> EFI_PAGE_SHIFT),
++                                       &RunBase);
++          if (EFI_ERROR (Status)) {
++            Print (L"DARWINBOOT: adopted window run 0x%lx refused: %r\n",
++                   TargetRuns[RunIndex].base, Status);
++            break;
++          }
++          AdoptedRuns[RunIndex] = TargetRuns[RunIndex];
++          AdoptedCount = RunIndex + 1;
++        }
++      }
++      if (!EFI_ERROR (Status) && (AdoptedCount == 4)) {
++        // The kernel's boot allocations must stay clear of the first hole by
++        // the whole reserve (XNU's ARM_VM_EXCLUDED_RESERVE).
++        UINT64 ProjTree, ProjRamdisk, ProjTrust, ProjAddon, ProjPolicy, ProjUsed, ProjBytes;
++        Address = AdoptedRuns[0].base;
++        ProjTree = ALIGN_VALUE (Address + Kernel.End - Kernel.Base, SIZE_16KB) + EFI_PAGE_SIZE;
++        ProjRamdisk = ALIGN_VALUE (ProjTree + TreeSize, EFI_PAGE_SIZE);
++        ProjBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
++        ProjTrust = ProjRamdisk + ProjBytes;
++        ProjAddon = ALIGN_VALUE (ProjTrust + TrustCacheSize, SIZE_16KB);
++        ProjPolicy = ALIGN_VALUE (ProjAddon + AddonSize, SIZE_16KB);
++        ProjUsed = ALIGN_VALUE (ProjPolicy + PolicySize, SIZE_16KB) - Address;
++        if (DarwinMemCheckReserveFits (Address, Address + ProjUsed, AdoptedWindowSize,
++                                       DarwinPianoRegion1Holes[0].base)) {
++          WindowSize = AdoptedWindowSize;
++          AdoptedWindow = TRUE;
++          Print (L"DARWINBOOT: adopted window 0x%lx..0x%lx (0x%lx bytes, 4 runs around 3 region1 holes)\n",
++                 AdoptedRuns[0].base, AdoptedRuns[3].end, WindowSize);
++        } else {
++          Print (L"DARWINBOOT: adopted window reserve does not fit (used %lu, first hole 0x%lx)\n",
++                 (UINT64)ProjUsed, DarwinPianoRegion1Holes[0].base);
++          Status = EFI_BAD_BUFFER_SIZE;
++        }
++      }
++    }
++    if (!AdoptedWindow) {
++      // Release what was taken and fall back to the legacy single-run window.
++      for (RunIndex = 0; RunIndex < AdoptedCount; RunIndex++) {
++        gBS->FreePages (AdoptedRuns[RunIndex].base,
++                        EFI_SIZE_TO_PAGES (AdoptedRuns[RunIndex].end - AdoptedRuns[RunIndex].base));
++      }
++      AdoptedCount = 0;
++      Address = 0;
++      Status = EFI_SUCCESS;
++    }
++  }
++  if (!AdoptedWindow) {
++    Status = AllocateWindow (&Kernel, &WindowSize, &Address);
++    if (EFI_ERROR (Status)) { goto Fail; }
++  }
++// With a placeholder, reserve whole region1 slabs for GPU and qualify the region0 allow-list.
++// The adopted window maps region1 through the kernel's aperture: a WC slab there would
++// double-map it, so the placeholder is forced to all zero.
++  if (ExtraOffset != MAX_UINTN && !AdoptedWindow) {
+     unsigned Dropped = 0;
+     UINTN Stage = ExtraRamStage (CommandLine);
+     Status = GetMap (&Map, &Capacity, &MapSize, &Key, &Stride);
+@@ -885,6 +1291,9 @@ Boot (
+            DarwinExtraRamTotal (ExtraRuns, (unsigned)ExtraCount) >> 20, Address);
+     DarwinExtraRamEncode (ExtraRuns, (unsigned)ExtraCount, ExtraProp);
+   }
++  else if (ExtraOffset != MAX_UINTN) {
++    ZeroMem (ExtraProp, sizeof (ExtraProp));
++  }
+   ArgsAddress = ALIGN_VALUE (Address + Kernel.End - Kernel.Base, SIZE_16KB);
+   TreeAddress = ArgsAddress + EFI_PAGE_SIZE;
+   RamdiskAddress = ALIGN_VALUE (TreeAddress + TreeSize, EFI_PAGE_SIZE);
+@@ -974,6 +1383,18 @@ Boot (
+           READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
++  //
++  // The live ABL device tree bounds what region0 memory may be adopted: parse
++  // it into fixed arrays now (post-EBS there is no allocator). An absent or
++  // unparseable table leaves the outside placeholder zero.
++  //
++  if (AdoptedWindow) {
++    CONST UINT8 *Fdt = DarwinLocateFdt ();
++    if (Fdt != NULL) {
++      DarwinAblParseFdt (Fdt, &mAblMemory, &mAblReserved);
++    }
++  }
++
+   for (Attempt = 0; Attempt < 3; Attempt++) {
+     MapSize = Capacity;
+     Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+@@ -983,6 +1404,11 @@ Boot (
+     }
+     Status = gBS->ExitBootServices (mImage, Key);
+     if (!EFI_ERROR (Status)) {
++      if (AdoptedWindow) {
++        DarwinPublishAdoption (TreeAddress, Map, MapSize, Stride, CommandLine,
++                               ExcludedOffset, OutsideOffset, DramBanksOffset,
++                               &mAblMemory, &mAblReserved);
++      }
+       DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
+       CpuDeadLoop ();
+     }
+@@ -999,7 +1425,16 @@ Fail:
+   if (Policies != NULL) { FreePool (Policies); }
+   if (TreePath != NULL) { FreePool (TreePath); }
+   if (Map != NULL) { FreePool (Map); }
+-  if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (WindowSize)); }
++  if (AdoptedCount != 0) {
++    // The adopted window's sub-runs, each released; the three holes were
++    // never allocated and are never released.
++    for (Index = 0; Index < AdoptedCount; Index++) {
++      gBS->FreePages (AdoptedRuns[Index].base,
++                      EFI_SIZE_TO_PAGES (AdoptedRuns[Index].end - AdoptedRuns[Index].base));
++    }
++  } else if (Address != 0) {
++    gBS->FreePages (Address, EFI_SIZE_TO_PAGES (WindowSize));
++  }
+   for (ExtraIndex = 0; ExtraIndex < ExtraCount; ExtraIndex++) {
+     if (ExtraAllocated[ExtraIndex]) { gBS->FreePages (ExtraRuns[ExtraIndex].base, EFI_SIZE_TO_PAGES (ExtraRuns[ExtraIndex].size)); }
+   }
+diff --git a/DarwinBootPkg/Driver/MemoryAdoption.h b/DarwinBootPkg/Driver/MemoryAdoption.h
+new file mode 100644
+index 0000000..7922417
+--- /dev/null
++++ b/DarwinBootPkg/Driver/MemoryAdoption.h
+@@ -0,0 +1,483 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#ifndef DARWINBOOT_MEMORY_ADOPTION_H
++#define DARWINBOOT_MEMORY_ADOPTION_H
++
++// The 22 GiB adopted window and the memory the loader publishes around it.
++// Pure data and pure functions -- no UEFI, no heap -- so Test/memory-adoption.c
++// checks the geometry with a plain C compiler and DarwinBoot.c calls the same
++// code at boot.
++//
++// Three optional /chosen properties, each an all-zero placeholder the loader
++// fills (a pair of size zero is an unused slot; an absent property is an old
++// single-window board). All little-endian (u64 base, u64 size) pairs:
++//   darwinboot-memory-excluded   256 B   ranges inside the window that are not
++//                                         memory (region1's three holes)
++//   darwinboot-memory-outside   1024 B   runs of DRAM outside the window that
++//                                         the kernel may adopt page by page
++//   darwinboot-dram-banks        256 B   the board's DDR banks
++
++#define DARWIN_EXCLUDED_MAX_RUNS      16u
++#define DARWIN_EXCLUDED_PROP_BYTES    256u
++#define DARWIN_OUTSIDE_MAX_RUNS       64u
++#define DARWIN_OUTSIDE_PROP_BYTES     1024u
++#define DARWIN_DRAM_BANKS_MAX         16u
++#define DARWIN_DRAM_BANKS_PROP_BYTES  256u
++
++// The regions of the 24 GiB SM8750 board.
++#define DARWIN_REGION0_BASE   0x80000000ULL
++#define DARWIN_REGION0_END    0x100000000ULL
++#define DARWIN_REGION1_BASE   0x880000000ULL
++#define DARWIN_REGION1_END    0x8c0000000ULL
++#define DARWIN_REGION2_END    0xe00000000ULL
++
++// One [base, end) range.
++typedef struct {
++  unsigned long long base, end;
++} DARWIN_MEM_RANGE;
++
++// One (base, size) property pair.
++typedef struct {
++  unsigned long long base, size;
++} DARWIN_MEM_PAIR;
++
++// One entry of the firmware's final memory map, reduced to what the adoption
++// check needs (DarwinBoot.c copies the descriptors into these before EBS).
++typedef struct {
++  unsigned long long base, size;
++  unsigned type;                     // EFI_MEMORY_TYPE
++  unsigned long long attr;           // EFI_MEMORY_ATTRIBUTE
++} DARWIN_EFI_REGION;
++
++// Region1's three hard-coded holes: none is 2 MiB aligned, so the adopted
++// window is allocated around them and XNU excludes them (its physmap slide
++// splits the L2 block into 4 KiB L3 PTEs across each boundary).
++static const DARWIN_MEM_RANGE DarwinPianoRegion1Holes[3] = {
++  {0x8af6fd000ULL, 0x8b0000000ULL},  // 9.01 MiB
++  {0x8b5500000ULL, 0x8b5700000ULL},  // 2.00 MiB
++  {0x8b7500000ULL, 0x8c0000000ULL}   // 139.00 MiB
++};
++
++// The four conventional sub-runs the adopted 22 GiB window is built from:
++// region1 less its three holes, then region2. Ascending and disjoint; they
++// mirror ExtraRam.h's region1 spans.
++static const DARWIN_MEM_RANGE DarwinPianoAdoptedRuns[4] = {
++  {DARWIN_REGION1_BASE, 0x8af6fd000ULL},
++  {0x8b0000000ULL, 0x8b5500000ULL},
++  {0x8b5700000ULL, 0x8b7500000ULL},
++  {DARWIN_REGION1_END, DARWIN_REGION2_END}
++};
++
++// Region0's static black list: the boot artifacts and firmware carves the
++// board never adopts. Ascending, disjoint, and each entry ends at or before
++// the next begins. Entry 4's upper bound is locked to 0xbd980000: it seals
++// the 320 KiB overlap with the DXE_Heap start at 0xbd930000.
++static const DARWIN_MEM_RANGE DarwinPianoRegion0Blacklist[8] = {
++  {0x80000000ULL, 0x89e00000ULL},    // Gunyah / AOP / SMEM / QDSS / dsm
++  {0x9b000000ULL, 0x9ee00000ULL},    // subsystem carves: ipa/zap/camera/video/cvp/cdsp/soccp
++  {0xa3400000ULL, 0xa7000000ULL},    // ramoops + Display_Demura
++  {0xb8000000ULL, 0xbd980000ULL},    // xbl_ramdump + ADSP/SLPI (DXE_Heap overlap sealed)
++  {0xd4e00000ULL, 0xd4f00000ULL},    // hwfence
++  {0xd7f00000ULL, 0xd8000000ULL},    // Piano_Log
++  {0xd8000000ULL, 0xe3800000ULL},    // tz_merged + the 177 MiB undeclared hole
++  {0xf3800000ULL, 0x100000000ULL}    // trust_ui_vm/oem_vm/splash/llcc_lpi
++};
++
++// The board's three DDR banks (base, size): 2 GiB + 6 GiB + 16 GiB = 24 GiB.
++static const DARWIN_MEM_PAIR DarwinPianoDramBanks[3] = {
++  {0x80000000ULL, 0x80000000ULL},
++  {0x880000000ULL, 0x180000000ULL},
++  {0xa00000000ULL, 0x400000000ULL}
++};
++
++// The opt-in PIL-reserved whitelist (piano-outside-pil=1): adopted only when
++// the ABL names them, the black list misses them, and the final map is full
++// EfiReservedMemoryType without EFI_MEMORY_RUNTIME. They fill the gaps the
++// black list leaves between entry 1 and 2 (modem) and between 2 and 3
++// (pil-tail).
++static const DARWIN_MEM_PAIR DarwinPianoPilCandidates[2] = {
++  {0x89e00000ULL, 0x11200000ULL},    // modem, 274 MiB
++  {0x9ee00000ULL, 0x4600000ULL}      // pil-tail, 70 MiB
++};
++
++// EFI memory types and attributes the adoption check knows.
++#define DARWIN_EFI_RESERVED_MEMORY_TYPE   0u
++#define DARWIN_EFI_LOADER_CODE            1u
++#define DARWIN_EFI_LOADER_DATA            2u
++#define DARWIN_EFI_BOOT_SERVICES_CODE     3u
++#define DARWIN_EFI_BOOT_SERVICES_DATA     4u
++#define DARWIN_EFI_CONVENTIONAL_MEMORY    7u
++#define DARWIN_EFI_MEMORY_RUNTIME         0x8000000000000000ULL
++
++static inline int DarwinMemKeyMatches(const char *s, const char *key, unsigned long long keylen) {
++  unsigned long long i;
++  for (i = 0; i < keylen; i++) {
++    if (s[i] != key[i]) { return 0; }
++  }
++  return 1;
++}
++
++// piano-mem-mode=: the last occurrence wins; only the effective value
++// "adopted" turns the 22 GiB adopted window on. The default and "legacy21g"
++// return 0.
++static inline int DarwinMemModeAdopted(const char *cmdline) {
++  static const char Key[] = "piano-mem-mode=";
++  static const char Adopted[] = "adopted";
++  const unsigned long long KeyLen = sizeof(Key) - 1;
++  const unsigned long long ValLen = sizeof(Adopted) - 1;
++  int adopted = 0;
++  if (cmdline == NULL) { return 0; }
++  for (const char *p = cmdline; *p != '\0'; ) {
++    while (*p == ' ') { p++; }
++    const char *tok = p;
++    while (*p != '\0' && *p != ' ') { p++; }
++    const unsigned long long toklen = (unsigned long long)(p - tok);
++    if (toklen <= KeyLen || !DarwinMemKeyMatches(tok, Key, KeyLen)) { continue; }
++    const unsigned long long vlen = toklen - KeyLen;
++    adopted = 0;
++    if (vlen == ValLen) {
++      unsigned long long i;
++      int eq = 1;
++      for (i = 0; i < ValLen; i++) {
++        if (tok[KeyLen + i] != Adopted[i]) { eq = 0; break; }
++      }
++      adopted = eq ? 1 : 0;
++    }
++  }
++  return adopted;
++}
++
++// piano-outside-pil=: the default is 0; any nonzero value returns 1. The last
++// occurrence wins.
++static inline int DarwinOutsidePilEnabled(const char *cmdline) {
++  static const char Key[] = "piano-outside-pil=";
++  const unsigned long long KeyLen = sizeof(Key) - 1;
++  int enabled = 0;
++  if (cmdline == NULL) { return 0; }
++  for (const char *p = cmdline; *p != '\0'; ) {
++    while (*p == ' ') { p++; }
++    const char *tok = p;
++    while (*p != '\0' && *p != ' ') { p++; }
++    const unsigned long long toklen = (unsigned long long)(p - tok);
++    if (toklen <= KeyLen || !DarwinMemKeyMatches(tok, Key, KeyLen)) { continue; }
++    unsigned long long value = 0;
++    int digits = 0;
++    unsigned long long i;
++    for (i = KeyLen; i < toklen; i++) {
++      if (tok[i] < '0' || tok[i] > '9') { break; }
++      digits = 1;
++      if (value < 1000000ULL) { value = value * 10ULL + (unsigned long long)(tok[i] - '0'); }
++    }
++    enabled = (digits && value != 0) ? 1 : 0;
++  }
++  return enabled;
++}
++
++// XNU's ARM_VM_EXCLUDED_RESERVE: the loader keeps this much behind the kernel
++// image free of excluded ranges (the span's 1/64, at least 32 MiB).
++static inline unsigned long long DarwinMemExcludedReserve(unsigned long long window_size) {
++  const unsigned long long floor = 32ULL * 1024 * 1024;
++  const unsigned long long reserve = window_size / 64;
++  return reserve > floor ? reserve : floor;
++}
++
++// The kernel's boot allocations end above the window base and stay clear of
++// the first excluded range by the whole reserve.
++static inline int DarwinMemCheckReserveFits(unsigned long long window_base,
++                                            unsigned long long top_of_kernel_data,
++                                            unsigned long long window_size,
++                                            unsigned long long first_hole_base) {
++  return top_of_kernel_data > window_base &&
++         top_of_kernel_data + DarwinMemExcludedReserve(window_size) <= first_hole_base;
++}
++
++// A post-EBS memory map entry the adoption may take: conventional memory or
++// the boot services' leftovers. EFI_MEMORY_RUNTIME disqualifies even those;
++// everything else (reserved, runtime services, ACPI, unusable, ...) is the
++// firmware's and stays out.
++static inline int DarwinMemReclaimableEfiType(unsigned type, unsigned long long attr) {
++  if (attr & DARWIN_EFI_MEMORY_RUNTIME) { return 0; }
++  switch (type) {
++    case DARWIN_EFI_CONVENTIONAL_MEMORY:
++    case DARWIN_EFI_BOOT_SERVICES_CODE:
++    case DARWIN_EFI_BOOT_SERVICES_DATA:
++    case DARWIN_EFI_LOADER_CODE:
++    case DARWIN_EFI_LOADER_DATA:
++      return 1;
++    default:
++      return 0;
++  }
++}
++
++static inline void DarwinMemPut(unsigned char *out, unsigned long long value, unsigned bytes) {
++  unsigned i;
++  for (i = 0; i < bytes; i++) { out[i] = (unsigned char)(value >> (8 * i)); }
++}
++
++// Little-endian (u64 base, u64 size) pairs into out (max_pairs * 16 bytes),
++// zeroing the tail: an all-zero pair is an unused slot.
++static inline void DarwinMemEncodePairs(const DARWIN_MEM_PAIR *pairs, unsigned count,
++                                        unsigned max_pairs, unsigned char *out) {
++  unsigned i;
++  unsigned long long bytes;
++  for (bytes = 0; bytes < (unsigned long long)max_pairs * 16ULL; bytes++) { out[bytes] = 0; }
++  for (i = 0; i < count && i < max_pairs; i++) {
++    unsigned char *record = out + 16ULL * i;
++    DarwinMemPut(record, pairs[i].base, 8);
++    DarwinMemPut(record + 8, pairs[i].size, 8);
++  }
++}
++
++// Is [base, end) wholly inside the union of the ranges?
++static inline int DarwinMemCovered(const DARWIN_MEM_RANGE *ranges, unsigned count,
++                                   unsigned long long base, unsigned long long end) {
++  unsigned long long cursor = base;
++  while (cursor < end) {
++    int found = 0;
++    unsigned long long next = cursor;
++    unsigned i;
++    for (i = 0; i < count; i++) {
++      const DARWIN_MEM_RANGE *r = &ranges[i];
++      if (r->end <= cursor || r->base >= end) { continue; }
++      found = 1;
++      if (r->end > next) { next = r->end; }
++    }
++    if (!found || next <= cursor) { return 0; }
++    cursor = next < end ? next : end;
++  }
++  return 1;
++}
++
++// Does [base, end) overlap any of the ranges?
++static inline int DarwinMemOverlaps(const DARWIN_MEM_RANGE *ranges, unsigned count,
++                                    unsigned long long base, unsigned long long end) {
++  unsigned i;
++  for (i = 0; i < count; i++) {
++    if (ranges[i].base < end && base < ranges[i].end) { return 1; }
++  }
++  return 0;
++}
++
++// Subtract [base, end) from a candidate list in place (splitting what it
++// touches; FALSE on overflow -- the count is left untouched).
++static inline int DarwinMemSubtract(DARWIN_MEM_RANGE *cand, unsigned *count, unsigned max,
++                                    unsigned long long base, unsigned long long end) {
++  unsigned write = 0;
++  unsigned i;
++  for (i = 0; i < *count; i++) {
++    DARWIN_MEM_RANGE piece = cand[i];
++    if (piece.end <= base || piece.base >= end) {
++      if (write >= max) { return 0; }
++      cand[write++] = piece;
++      continue;
++    }
++    if (piece.base < base) {
++      if (write >= max) { return 0; }
++      cand[write].base = piece.base;
++      cand[write].end = base;
++      write++;
++    }
++    if (piece.end > end) {
++      if (write >= max) { return 0; }
++      cand[write].base = end;
++      cand[write].end = piece.end;
++      write++;
++    }
++  }
++  *count = write;
++  return 1;
++}
++
++static inline void DarwinMemSortRanges(DARWIN_MEM_RANGE *r, unsigned n) {
++  unsigned i, j;
++  for (i = 1; i < n; i++) {
++    DARWIN_MEM_RANGE key = r[i];
++    for (j = i; j > 0 && r[j - 1].base > key.base; j--) { r[j] = r[j - 1]; }
++    r[j] = key;
++  }
++}
++
++// Sort, 4 KiB-align (base up, end down), and merge touching or overlapping
++// pieces into (base, size) pairs; FALSE on overflow (the caller fails
++// closed). The pieces are expected pre-aligned by the caller's construction.
++static inline int DarwinMemMergePairs(const DARWIN_MEM_RANGE *sorted, unsigned count,
++                                      DARWIN_MEM_PAIR *out, unsigned max) {
++  unsigned n = 0;
++  unsigned i;
++  for (i = 0; i < count; i++) {
++    unsigned long long base = (sorted[i].base + 0xfffULL) & ~0xfffULL;
++    unsigned long long end = sorted[i].end & ~0xfffULL;
++    if (base >= end) { continue; }
++    if (n > 0 && base <= out[n - 1].base + out[n - 1].size) {
++      unsigned long long prev_end = out[n - 1].base + out[n - 1].size;
++      out[n - 1].size = (end > prev_end ? end : prev_end) - out[n - 1].base;
++      continue;
++    }
++    if (n >= max) { return 0; }
++    out[n].base = base;
++    out[n].size = end - base;
++    n++;
++  }
++  return n;
++}
++
++// The 4-way fail-closed intersection of the adoptable region0 memory:
++//   [DARWIN_REGION0_BASE, DARWIN_REGION0_END)
++//   ∩ the ABL device tree's /memory
++//   ∖ the ABL device tree's /reserved-memory (and its /memreserve/ block)
++//   ∖ DarwinPianoRegion0Blacklist (the boot artifacts)
++//   ∩ the final memory map's post-EBS reclaimable entries
++// A page is adopted only when the board, the ABL and the final map all grant
++// it; an empty /memory yields zero runs. Pieces are 4 KiB aligned and
++// merged; at most max_pairs (base, size) pairs are little-endian encoded
++// into out (the caller's DARWIN_OUTSIDE_PROP_BYTES buffer), the tail zeroed.
++// On overflow nothing is written and 0 is returned. allow_pil adds the two
++// PIL-reserved candidates when the ABL names them, the black list misses
++// them, and the final map is full EfiReservedMemoryType without
++// EFI_MEMORY_RUNTIME. Zero heap, in place, after EBS.
++static inline unsigned
++DarwinMemFinalizeOutside(const DARWIN_MEM_RANGE *abl_memory, unsigned abl_memory_count,
++                         const DARWIN_MEM_RANGE *abl_reserved, unsigned abl_reserved_count,
++                         int allow_pil,
++                         const DARWIN_EFI_REGION *map, unsigned map_count,
++                         unsigned char *out, unsigned max_pairs) {
++  DARWIN_MEM_RANGE cand[DARWIN_OUTSIDE_MAX_RUNS * 2];
++  DARWIN_MEM_RANGE sorted[DARWIN_OUTSIDE_MAX_RUNS * 2];
++  DARWIN_MEM_RANGE pil[DARWIN_OUTSIDE_MAX_RUNS];
++  DARWIN_MEM_PAIR pairs[DARWIN_OUTSIDE_MAX_RUNS];
++  unsigned count = 0;
++  unsigned pil_n = 0;
++  unsigned i, m;
++  unsigned long long cursor, limit;
++
++  if (max_pairs > DARWIN_OUTSIDE_MAX_RUNS) { max_pairs = DARWIN_OUTSIDE_MAX_RUNS; }
++  if (abl_memory_count == 0) { goto zero; }            // fail closed: no ABL memory
++
++  // Envelope: region0 ∩ ABL /memory, then minus ABL reserved, then minus the
++  // black list. Each step fails closed on overflow.
++  for (i = 0; i < abl_memory_count; i++) {
++    unsigned long long lo = abl_memory[i].base > DARWIN_REGION0_BASE ? abl_memory[i].base : DARWIN_REGION0_BASE;
++    unsigned long long hi = abl_memory[i].end < DARWIN_REGION0_END ? abl_memory[i].end : DARWIN_REGION0_END;
++    if (lo >= hi) { continue; }
++    if (count >= DARWIN_OUTSIDE_MAX_RUNS * 2) { goto zero; }
++    cand[count].base = lo;
++    cand[count].end = hi;
++    count++;
++  }
++  for (i = 0; i < abl_reserved_count; i++) {
++    if (!DarwinMemSubtract(cand, &count, DARWIN_OUTSIDE_MAX_RUNS * 2,
++                           abl_reserved[i].base, abl_reserved[i].end)) { goto zero; }
++  }
++  {
++    const unsigned black_count = (unsigned)(sizeof(DarwinPianoRegion0Blacklist) / sizeof(DarwinPianoRegion0Blacklist[0]));
++    for (i = 0; i < black_count; i++) {
++      if (!DarwinMemSubtract(cand, &count, DARWIN_OUTSIDE_MAX_RUNS * 2,
++                             DarwinPianoRegion0Blacklist[i].base, DarwinPianoRegion0Blacklist[i].end)) { goto zero; }
++    }
++  }
++
++  // The opt-in PIL candidates: ABL-named, black-list-free, and fully covered
++  // by non-runtime EfiReservedMemoryType entries only. The validated ones join
++  // the sorted set whole after the walk below; the reclaimable map check
++  // applies to the conventional envelope pieces only.
++  if (allow_pil) {
++    const unsigned pil_count = (unsigned)(sizeof(DarwinPianoPilCandidates) / sizeof(DarwinPianoPilCandidates[0]));
++    for (i = 0; i < pil_count; i++) {
++      unsigned long long base = DarwinPianoPilCandidates[i].base;
++      unsigned long long end = base + DarwinPianoPilCandidates[i].size;
++      int ok = DarwinMemCovered(abl_memory, abl_memory_count, base, end) &&
++               !DarwinMemOverlaps(DarwinPianoRegion0Blacklist,
++                                  (unsigned)(sizeof(DarwinPianoRegion0Blacklist) / sizeof(DarwinPianoRegion0Blacklist[0])),
++                                  base, end);
++      if (ok) {
++        // Full coverage by reserved, non-runtime entries only.
++        cursor = base;
++        while (cursor < end && ok) {
++          int present = 0;
++          unsigned long long next = end;
++          for (m = 0; m < map_count; m++) {
++            const DARWIN_EFI_REGION *d = &map[m];
++            unsigned long long start, dend;
++            if (d->size == 0) { continue; }
++            start = d->base;
++            dend = start + d->size;
++            if (dend <= cursor || start >= end) { continue; }
++            if (start > cursor) { if (start < next) { next = start; } continue; }
++            present = 1;
++            if (d->type != DARWIN_EFI_RESERVED_MEMORY_TYPE || (d->attr & DARWIN_EFI_MEMORY_RUNTIME)) { ok = 0; break; }
++            if (dend < next) { next = dend; }
++          }
++          if (!ok) { break; }
++          if (!present || next <= cursor) { ok = 0; break; }   // a gap: not fully reserved
++          cursor = next;
++        }
++      }
++      if (ok && pil_n < DARWIN_OUTSIDE_MAX_RUNS) {
++        pil[pil_n].base = base;
++        pil[pil_n].end = end;
++        pil_n++;
++      } else if (ok) {
++        goto zero;
++      }
++    }
++  }
++
++  // Map check on the envelope pieces, segment by segment: a segment is kept
++  // when the final map covers it wholly with reclaimable entries.
++  {
++    unsigned keep = 0;
++    for (i = 0; i < count; i++) {
++      cursor = cand[i].base;
++      limit = cand[i].end;
++      while (cursor < limit) {
++        int present = 0, held = 0;
++        unsigned long long next = limit;
++        for (m = 0; m < map_count; m++) {
++          const DARWIN_EFI_REGION *d = &map[m];
++          unsigned long long start, dend;
++          if (d->size == 0) { continue; }
++          start = d->base;
++          dend = start + d->size;
++          if (dend <= cursor) { continue; }
++          if (start >= limit) { if (start < next) { next = start; } continue; }
++          if (start > cursor) { if (start < next) { next = start; } continue; }
++          present = 1;
++          if (!DarwinMemReclaimableEfiType(d->type, d->attr)) { held = 1; }
++          if (dend < next) { next = dend; }
++        }
++        if (present && !held) {
++          if (keep > 0 && sorted[keep - 1].end == cursor) {
++            sorted[keep - 1].end = next;
++          } else if (keep < DARWIN_OUTSIDE_MAX_RUNS * 2) {
++            sorted[keep].base = cursor;
++            sorted[keep].end = next;
++            keep++;
++          } else {
++            goto zero;
++          }
++        }
++        if (next <= cursor) { next = cursor + 1; }
++        cursor = next;
++      }
++    }
++    if (pil_n > 0) {
++      if (keep + pil_n > DARWIN_OUTSIDE_MAX_RUNS * 2) { goto zero; }
++      for (i = 0; i < pil_n; i++) {
++        sorted[keep].base = pil[i].base;
++        sorted[keep].end = pil[i].end;
++        keep++;
++      }
++    }
++    DarwinMemSortRanges(sorted, keep);
++    {
++      unsigned merged = DarwinMemMergePairs(sorted, keep, pairs, max_pairs);
++      if (merged == 0 && keep != 0) { goto zero; }
++      DarwinMemEncodePairs(pairs, merged, max_pairs, out);
++      return merged;
++    }
++  }
++
++zero:
++  DarwinMemEncodePairs(pairs, 0, max_pairs, out);
++  return 0;
++}
++#endif
+\ No newline at end of file
+diff --git a/DarwinBootPkg/Driver/WindowSize.h b/DarwinBootPkg/Driver/WindowSize.h
+index 40725cc..044b74e 100644
+--- a/DarwinBootPkg/Driver/WindowSize.h
++++ b/DarwinBootPkg/Driver/WindowSize.h
+@@ -3,9 +3,10 @@
+ #define DARWINBOOT_WINDOW_SIZE_H
+ // Allocation still requires one real conventional-memory run. This is a
+ // parser bound, never a declaration of available RAM.
+-// 21 GiB: the largest hole-free DRAM run of a 24 GiB SM8750 board
+-// (0x8c0000000..0xe00000000); XNU uses 20 GiB within 4K KVA budget.
+-#define DARWIN_WINDOW_MAX   0x540000000ULL
++// 22 GiB: the adopted window of a 24 GiB SM8750 board (0x880000000..0xe00000000,
++// around region1's three holes; piano-mem-mode=adopted). The legacy path still
++// takes one run up to 21 GiB. XNU uses 20 GiB within 4K KVA budget.
++#define DARWIN_WINDOW_MAX   0x580000000ULL
+ // A request above this may shrink to the largest run when no run holds it
+ // whole (UEFI's own allocations at the top of DRAM), never below it: the
+ // window every board ran with before the bound was raised.
+diff --git a/Test/memory-adoption.c b/Test/memory-adoption.c
+new file mode 100644
+index 0000000..7584a63
+--- /dev/null
++++ b/Test/memory-adoption.c
+@@ -0,0 +1,330 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "../DarwinBootPkg/Driver/MemoryAdoption.h"
++
++#define MiB 0x100000ULL
++#define GiB 0x40000000ULL
++#define WINDOW_22G 0x580000000ULL          // DARWIN_WINDOW_MAX after this patch
++#define HALF_MiB (MiB / 2)
++
++static unsigned long long le64(const unsigned char *p) {
++  unsigned long long v = 0;
++  unsigned i;
++  for (i = 0; i < 8; i++) { v |= (unsigned long long)p[i] << (8 * i); }
++  return v;
++}
++
++static DARWIN_MEM_PAIR read_pair(const unsigned char *out, unsigned i) {
++  DARWIN_MEM_PAIR p;
++  p.base = le64(out + 16ULL * i);
++  p.size = le64(out + 16ULL * i + 8);
++  return p;
++}
++
++static unsigned long long pair_total_from_out(const unsigned char *out, unsigned count) {
++  unsigned long long total = 0;
++  unsigned i;
++  for (i = 0; i < count; i++) { total += read_pair(out, i).size; }
++  return total;
++}
++
++// The board's region0 as the ABL names it: the whole 2 GiB bank is memory.
++static const DARWIN_MEM_RANGE AblMemory[] = {
++  {DARWIN_REGION0_BASE, DARWIN_REGION0_END}
++};
++
++// The final map over region0: conventional only over the four fragments the
++// black list leaves, EfiReservedMemoryType over the two PIL candidates (the
++// black list itself is subtracted before the map check and needs no entry).
++static const DARWIN_EFI_REGION TestMap[] = {
++  {0xa7000000ULL, 0x11000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++  {0xbd980000ULL, 0x17480000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++  {0xd4f00000ULL, 0x3000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++  {0xe3800000ULL, 0x10000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++  {0x89e00000ULL, 0x11200000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, 0},
++  {0x9ee00000ULL, 0x4600000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, 0}
++};
++
++#define TESTMAP_COUNT ((unsigned)(sizeof(TestMap) / sizeof(TestMap[0])))
++
++static void testBlacklist(void) {
++  const unsigned n = (unsigned)(sizeof(DarwinPianoRegion0Blacklist) / sizeof(DarwinPianoRegion0Blacklist[0]));
++  unsigned i;
++  assert(n == 8);
++  for (i = 0; i < n; i++) {
++    const DARWIN_MEM_RANGE *r = &DarwinPianoRegion0Blacklist[i];
++    assert(r->base >= DARWIN_REGION0_BASE && r->end <= DARWIN_REGION0_END);
++    assert(r->base < r->end);
++    assert((r->base & 0xfffULL) == 0 && (r->end & 0xfffULL) == 0);
++    if (i > 0) {
++      assert(DarwinPianoRegion0Blacklist[i - 1].end <= r->base);   // ascending, disjoint
++    }
++  }
++  // The ADSP boundary: entry 4's upper bound is locked to 0xbd980000, sealing
++  // the 320 KiB overlap with the DXE_Heap start at 0xbd930000.
++  assert(DarwinPianoRegion0Blacklist[3].base == 0xb8000000ULL);
++  assert(DarwinPianoRegion0Blacklist[3].end == 0xbd980000ULL);
++  assert(0xbd930000ULL >= DarwinPianoRegion0Blacklist[3].base);
++  assert(0xbd980000ULL <= DarwinPianoRegion0Blacklist[3].end);
++  assert(0xbd980000ULL - 0xbd930000ULL == 0x50000ULL);            // 320 KiB
++}
++
++static void testHoles(void) {
++  const unsigned n = (unsigned)(sizeof(DarwinPianoRegion1Holes) / sizeof(DarwinPianoRegion1Holes[0]));
++  unsigned long long total = 0;
++  unsigned i;
++  assert(n == 3);
++  assert(DarwinPianoRegion1Holes[0].base == 0x8af6fd000ULL);
++  assert(DarwinPianoRegion1Holes[0].end - DarwinPianoRegion1Holes[0].base == 0x903000ULL);    // 9.01 MiB
++  assert(DarwinPianoRegion1Holes[1].end - DarwinPianoRegion1Holes[1].base == 0x200000ULL);    // 2.00 MiB
++  assert(DarwinPianoRegion1Holes[2].end - DarwinPianoRegion1Holes[2].base == 0x8b00000ULL);   // 139.00 MiB
++  for (i = 0; i < n; i++) {
++    const DARWIN_MEM_RANGE *r = &DarwinPianoRegion1Holes[i];
++    assert(r->base >= DARWIN_REGION1_BASE && r->end <= DARWIN_REGION1_END);
++    assert((r->base & 0xfffULL) == 0);                        // 4 KiB aligned
++    assert((r->base & 0x1fffffULL) != 0 || (r->end & 0x1fffffULL) != 0);   // not 2 MiB aligned
++    total += r->end - r->base;
++  }
++  // The first hole clears the window base by 758.988 MiB, more than the
++  // 22 GiB window's 352 MiB reserve.
++  assert(DarwinPianoRegion1Holes[0].base - DARWIN_REGION1_BASE == 0x2f6fd000ULL);
++  assert(DarwinMemExcludedReserve(WINDOW_22G) == 352 * MiB);
++  assert(DarwinPianoRegion1Holes[0].base - DARWIN_REGION1_BASE > DarwinMemExcludedReserve(WINDOW_22G));
++  // The adopted runs are region1 less the holes, then region2: together they
++  // span the whole window once the holes are added back.
++  assert(sizeof(DarwinPianoAdoptedRuns) / sizeof(DarwinPianoAdoptedRuns[0]) == 4);
++  assert(DarwinPianoAdoptedRuns[0].base == DARWIN_REGION1_BASE);
++  assert(DarwinPianoAdoptedRuns[0].end == DarwinPianoRegion1Holes[0].base);
++  assert(DarwinPianoAdoptedRuns[3].base == DARWIN_REGION1_END);
++  assert(DarwinPianoAdoptedRuns[3].end == DARWIN_REGION2_END);
++  {
++    unsigned long long runs = 0, holes = 0;
++    unsigned j;
++    for (j = 0; j < 4; j++) { runs += DarwinPianoAdoptedRuns[j].end - DarwinPianoAdoptedRuns[j].base; }
++    for (j = 0; j < n; j++) { holes += DarwinPianoRegion1Holes[j].end - DarwinPianoRegion1Holes[j].base; }
++    assert(runs + holes == DARWIN_REGION2_END - DARWIN_REGION1_BASE);
++  }
++}
++
++static void testReserve(void) {
++  // XNU's ARM_VM_EXCLUDED_RESERVE: the span's 1/64, at least 32 MiB.
++  assert(DarwinMemExcludedReserve(WINDOW_22G) == 352 * MiB);
++  assert(DarwinMemExcludedReserve(0x540000000ULL) == 336 * MiB);   // 21 GiB
++  assert(DarwinMemExcludedReserve(0x10000000ULL) == 32 * MiB);     // the floor
++  assert(DarwinMemCheckReserveFits(DARWIN_REGION1_BASE, DARWIN_REGION1_BASE + 0x10000000ULL,
++                                   WINDOW_22G, DarwinPianoRegion1Holes[0].base));
++  assert(!DarwinMemCheckReserveFits(DARWIN_REGION1_BASE, DARWIN_REGION1_BASE,
++                                    WINDOW_22G, DarwinPianoRegion1Holes[0].base));
++  assert(!DarwinMemCheckReserveFits(DARWIN_REGION1_BASE,
++                                    DarwinPianoRegion1Holes[0].base - DarwinMemExcludedReserve(WINDOW_22G) + 1,
++                                    WINDOW_22G, DarwinPianoRegion1Holes[0].base));
++}
++
++static void testReclaimable(void) {
++  assert(DarwinMemReclaimableEfiType(DARWIN_EFI_CONVENTIONAL_MEMORY, 0));
++  assert(DarwinMemReclaimableEfiType(DARWIN_EFI_BOOT_SERVICES_CODE, 0));
++  assert(DarwinMemReclaimableEfiType(DARWIN_EFI_BOOT_SERVICES_DATA, 0));
++  assert(DarwinMemReclaimableEfiType(DARWIN_EFI_LOADER_CODE, 0));
++  assert(DarwinMemReclaimableEfiType(DARWIN_EFI_LOADER_DATA, 0));
++  assert(!DarwinMemReclaimableEfiType(DARWIN_EFI_RESERVED_MEMORY_TYPE, 0));
++  assert(!DarwinMemReclaimableEfiType(5, 0));                     // runtime services code
++  assert(!DarwinMemReclaimableEfiType(6, 0));                     // runtime services data
++  assert(!DarwinMemReclaimableEfiType(8, 0));                     // unusable
++  assert(!DarwinMemReclaimableEfiType(9, 0));                     // ACPI reclaim
++  assert(!DarwinMemReclaimableEfiType(DARWIN_EFI_CONVENTIONAL_MEMORY, DARWIN_EFI_MEMORY_RUNTIME));
++  assert(!DarwinMemReclaimableEfiType(DARWIN_EFI_BOOT_SERVICES_DATA, DARWIN_EFI_MEMORY_RUNTIME));
++}
++
++static void testMode(void) {
++  assert(!DarwinMemModeAdopted(NULL));
++  assert(!DarwinMemModeAdopted(""));
++  assert(!DarwinMemModeAdopted("piano-mem-mode=legacy21g"));
++  assert(!DarwinMemModeAdopted("piano-mem-mode=adoptedx"));
++  assert(DarwinMemModeAdopted("piano-mem-mode=adopted"));
++  assert(DarwinMemModeAdopted("-v piano-mem-mode=adopted console=com5"));
++  assert(!DarwinMemModeAdopted("piano-mem-mode=adopted piano-mem-mode=legacy21g"));
++  assert(DarwinMemModeAdopted("piano-mem-mode=legacy21g piano-mem-mode=adopted"));
++  assert(!DarwinOutsidePilEnabled(NULL));
++  assert(!DarwinOutsidePilEnabled(""));
++  assert(!DarwinOutsidePilEnabled("piano-outside-pil=0"));
++  assert(!DarwinOutsidePilEnabled("piano-outside-pil=abc"));
++  assert(DarwinOutsidePilEnabled("piano-outside-pil=1"));
++  assert(DarwinOutsidePilEnabled("piano-outside-pil=2"));
++  assert(DarwinOutsidePilEnabled("x piano-outside-pil=0 y piano-outside-pil=1"));
++}
++
++static void testFinalizeOutside(void) {
++  unsigned char out[DARWIN_OUTSIDE_PROP_BYTES];
++  unsigned count;
++  unsigned i;
++
++  // Default: the four conventional fragments, 948.5 MiB; the two PIL
++  // candidates stay out (EfiReservedMemoryType is not reclaimable).
++  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 0, TestMap, TESTMAP_COUNT,
++                                   out, DARWIN_OUTSIDE_MAX_RUNS);
++  assert(count == 4);
++  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB);
++  assert(read_pair(out, 0).base == 0xa7000000ULL && read_pair(out, 0).size == 0x11000000ULL);
++  assert(read_pair(out, 1).base == 0xbd980000ULL && read_pair(out, 1).size == 0x17480000ULL);
++  assert(read_pair(out, 2).base == 0xd4f00000ULL && read_pair(out, 2).size == 0x3000000ULL);
++  assert(read_pair(out, 3).base == 0xe3800000ULL && read_pair(out, 3).size == 0x10000000ULL);
++  // The DXE_Heap overlap window 0xbd930000..0xbd980000 is sealed: no pair
++  // touches it.
++  for (i = 0; i < count; i++) {
++    DARWIN_MEM_PAIR p = read_pair(out, i);
++    assert(p.base + p.size <= 0xbd930000ULL || p.base >= 0xbd980000ULL);
++  }
++
++  // piano-outside-pil=1: modem (274 MiB) + pil-tail (70 MiB) join, 1292.5 MiB.
++  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 1, TestMap, TESTMAP_COUNT,
++                                   out, DARWIN_OUTSIDE_MAX_RUNS);
++  assert(count == 6);
++  assert(pair_total_from_out(out, count) == 1292 * MiB + HALF_MiB);
++  assert(read_pair(out, 0).base == 0x89e00000ULL && read_pair(out, 0).size == 0x11200000ULL);
++  assert(read_pair(out, 1).base == 0x9ee00000ULL && read_pair(out, 1).size == 0x4600000ULL);
++
++  // Missing FDT (/memory empty): fail closed, zero runs, zeroed buffer.
++  memset(out, 0xa5, sizeof(out));
++  count = DarwinMemFinalizeOutside(NULL, 0, NULL, 0, 1, TestMap, TESTMAP_COUNT,
++                                   out, DARWIN_OUTSIDE_MAX_RUNS);
++  assert(count == 0);
++  for (i = 0; i < sizeof(out); i++) { assert(out[i] == 0); }
++
++  // EFI_MEMORY_RUNTIME disqualifies even conventional memory.
++  {
++    const DARWIN_EFI_REGION runtime_map[] = {
++      {0xa7000000ULL, 0x11000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, DARWIN_EFI_MEMORY_RUNTIME},
++      {0xbd980000ULL, 0x17480000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++      {0xd4f00000ULL, 0x3000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++      {0xe3800000ULL, 0x10000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0}
++    };
++    count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 0, runtime_map,
++                                     (unsigned)(sizeof(runtime_map) / sizeof(runtime_map[0])),
++                                     out, DARWIN_OUTSIDE_MAX_RUNS);
++    assert(count == 3);
++    assert(pair_total_from_out(out, count) == 676 * MiB + HALF_MiB);
++  }
++
++  // ABL /reserved-memory subtracts before the map check.
++  {
++    const DARWIN_MEM_RANGE reserved[] = {
++      {0xe3800000ULL, 0xf3800000ULL}
++    };
++    count = DarwinMemFinalizeOutside(AblMemory, 1, reserved, 1, 0, TestMap, TESTMAP_COUNT,
++                                     out, DARWIN_OUTSIDE_MAX_RUNS);
++    assert(count == 3);
++    assert(pair_total_from_out(out, count) == 692 * MiB + HALF_MiB);   // 948.5 - 256
++  }
++}
++
++static void testEncodePairs(void) {
++  unsigned char out[64];
++  unsigned i;
++  const DARWIN_MEM_PAIR pairs[] = {
++    {0x80000000ULL, 0x80000000ULL},
++    {0x880000000ULL, 0x180000000ULL}
++  };
++  memset(out, 0xa5, sizeof(out));
++  DarwinMemEncodePairs(pairs, 2, 4, out);
++  // 0x80000000 little-endian: 00 00 00 80 00 00 00 00.
++  assert(out[0] == 0x00 && out[1] == 0x00 && out[2] == 0x00 && out[3] == 0x80);
++  assert(out[4] == 0x00 && out[5] == 0x00 && out[6] == 0x00 && out[7] == 0x00);
++  assert(out[8] == 0x00 && out[9] == 0x00 && out[10] == 0x00 && out[11] == 0x80);
++  assert(out[12] == 0x00 && out[13] == 0x00 && out[14] == 0x00 && out[15] == 0x00);
++  // 0x880000000 little-endian: 00 00 00 08 00 00 00 00.
++  assert(out[16] == 0x00 && out[17] == 0x00 && out[18] == 0x00 && out[19] == 0x08);
++  assert(out[20] == 0x00 && out[21] == 0x00 && out[22] == 0x00 && out[23] == 0x00);
++  // 0x180000000 little-endian: 00 00 00 01 00 00 00 00.
++  assert(out[24] == 0x00 && out[25] == 0x00 && out[26] == 0x00 && out[27] == 0x01);
++  assert(out[28] == 0x00 && out[29] == 0x00 && out[30] == 0x00 && out[31] == 0x00);
++  for (i = 32; i < sizeof(out); i++) { assert(out[i] == 0); }             // tail zeroed
++}
++
++static void testBanks(void) {
++  const unsigned n = (unsigned)(sizeof(DarwinPianoDramBanks) / sizeof(DarwinPianoDramBanks[0]));
++  unsigned long long total = 0;
++  unsigned i;
++  assert(n == 3);
++  assert(DarwinPianoDramBanks[0].base == 0x80000000ULL && DarwinPianoDramBanks[0].size == 0x80000000ULL);
++  assert(DarwinPianoDramBanks[1].base == 0x880000000ULL && DarwinPianoDramBanks[1].size == 0x180000000ULL);
++  assert(DarwinPianoDramBanks[2].base == 0xa00000000ULL && DarwinPianoDramBanks[2].size == 0x400000000ULL);
++  for (i = 0; i < n; i++) { total += DarwinPianoDramBanks[i].size; }
++  assert(total == 24 * GiB);
++}
++
++// Out-of-order EFI_MEMORY_RUNTIME sub-segment: a runtime sub-entry listed
++// before the covering reserved entry. The atomic-shrink walk rejects the
++// modem candidate whole and keeps the clean pil-tail candidate.
++static void testPilOutOfOrderRuntime(void) {
++  unsigned char out[DARWIN_OUTSIDE_PROP_BYTES];
++  unsigned count;
++  unsigned i;
++  int saw_pil_tail = 0;
++  const DARWIN_EFI_REGION map[] = {
++    {0x8a200000ULL, 0x200000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, DARWIN_EFI_MEMORY_RUNTIME},
++    {0x89e00000ULL, 0x11200000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, 0},
++    {0x9ee00000ULL, 0x4600000ULL, DARWIN_EFI_RESERVED_MEMORY_TYPE, 0},
++    {0xa7000000ULL, 0x11000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++    {0xbd980000ULL, 0x17480000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++    {0xd4f00000ULL, 0x3000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0},
++    {0xe3800000ULL, 0x10000000ULL, DARWIN_EFI_CONVENTIONAL_MEMORY, 0}
++  };
++  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 1, map,
++                                   (unsigned)(sizeof(map) / sizeof(map[0])),
++                                   out, DARWIN_OUTSIDE_MAX_RUNS);
++  assert(count == 5);
++  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB + 70 * MiB);
++  for (i = 0; i < count; i++) {
++    DARWIN_MEM_PAIR p = read_pair(out, i);
++    assert(p.base != 0x89e00000ULL);                       // modem excised
++    if (p.base == 0x9ee00000ULL && p.size == 0x4600000ULL) { saw_pil_tail = 1; }
++  }
++  assert(saw_pil_tail);                                    // pil-tail kept
++}
++
++// Fragmented final map: 272 adjacent 1 MiB conventional descriptors tile the
++// first fragment (the DXE_Heap fragmentation shape). The online merge keeps
++// one pair and the sorted table small; without it the 128-entry cap zeroes.
++static void testFragmentedMapMerge(void) {
++  unsigned char out[DARWIN_OUTSIDE_PROP_BYTES];
++  unsigned count;
++  unsigned i;
++  unsigned n = 0;
++  DARWIN_EFI_REGION map[275];
++  for (i = 0; i < 272; i++) {
++    map[n].base = 0xa7000000ULL + (i << 20);
++    map[n].size = 0x100000ULL;
++    map[n].type = DARWIN_EFI_CONVENTIONAL_MEMORY;
++    map[n].attr = 0;
++    n++;
++  }
++  map[n].base = 0xbd980000ULL; map[n].size = 0x17480000ULL;
++  map[n].type = DARWIN_EFI_CONVENTIONAL_MEMORY; map[n].attr = 0; n++;
++  map[n].base = 0xd4f00000ULL; map[n].size = 0x3000000ULL;
++  map[n].type = DARWIN_EFI_CONVENTIONAL_MEMORY; map[n].attr = 0; n++;
++  map[n].base = 0xe3800000ULL; map[n].size = 0x10000000ULL;
++  map[n].type = DARWIN_EFI_CONVENTIONAL_MEMORY; map[n].attr = 0; n++;
++  count = DarwinMemFinalizeOutside(AblMemory, 1, NULL, 0, 0, map, n,
++                                   out, DARWIN_OUTSIDE_MAX_RUNS);
++  assert(n == 275);
++  assert(count == 4);
++  assert(read_pair(out, 0).base == 0xa7000000ULL && read_pair(out, 0).size == 0x11000000ULL);
++  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB);
++}
++
++int main(void) {
++  testBlacklist();
++  testHoles();
++  testReserve();
++  testReclaimable();
++  testMode();
++  testFinalizeOutside();
++  testPilOutOfOrderRuntime();
++  testFragmentedMapMerge();
++  testEncodePairs();
++  testBanks();
++  printf("memory-adoption: all checks passed\n");
++  return 0;
++}
+\ No newline at end of file
+diff --git a/Test/window-size.c b/Test/window-size.c
+index a70bd0d..f833ceb 100644
+--- a/Test/window-size.c
++++ b/Test/window-size.c
+@@ -2,8 +2,8 @@
+ #include <assert.h>
+ #include "../DarwinBootPkg/Driver/WindowSize.h"
+ int main(void) {
+- const unsigned long long yes[]={0x10000000ULL,0xe0000000ULL,0x100000000ULL,0x130000000ULL,0x200000000ULL,0x33fe00000ULL,0x340000000ULL,0x23fe00000ULL,0x53fe00000ULL,0x540000000ULL};
+- const unsigned long long no[]={0,0xfffffffULL,0x10000001ULL,0x130001000ULL,0x540200000ULL,0x33fe01000ULL,~0ULL};
++ const unsigned long long yes[]={0x10000000ULL,0xe0000000ULL,0x100000000ULL,0x130000000ULL,0x200000000ULL,0x33fe00000ULL,0x340000000ULL,0x23fe00000ULL,0x53fe00000ULL,0x540000000ULL,0x57fe00000ULL,0x580000000ULL};
++ const unsigned long long no[]={0,0xfffffffULL,0x10000001ULL,0x130001000ULL,0x540200000ULL,0x580200000ULL,0x33fe01000ULL,~0ULL};
+  for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);++i)assert(DarwinWindowSizeValid(yes[i]));
+  for(unsigned i=0;i<sizeof(no)/sizeof(no[0]);++i)assert(!DarwinWindowSizeValid(no[i]));
+  // A request that fits is taken as it is.
