@@ -1578,8 +1578,8 @@
     },
     {
       "path": "docs/BUILD-GUIDE.md",
-      "old_sha256": "b14e6fd190bba587c4093f6607db8265adbb1f235f71437723ac40109007eac6",
-      "new_sha256": "d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6",
+      "old_sha256": "d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6",
+      "new_sha256": "a9e9e7a58f274f06ade843e6d0380003e2dd4e5bbc62edac22fe12ccb64c2c3d",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2570,8 +2570,8 @@
     },
     {
       "path": "tools/tests/test_identity_and_en0.py",
-      "old_sha256": null,
-      "new_sha256": "d85adb721ae35db39fe41ac4326eae8eac9cd35758bafed52747e56912b9b90a",
+      "old_sha256": "d85adb721ae35db39fe41ac4326eae8eac9cd35758bafed52747e56912b9b90a",
+      "new_sha256": "a8c102a44b8ea834a64c158ade076e7e53f8d76fd192fc9e052e13ee8c6e65b3",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2661,21 +2661,45 @@
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": null,
-      "new_sha256": "12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7"
+      "old_sha256": "a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6",
+      "new_sha256": "ce23dc40d4079fc8e0a354d42e16a9404f43bec91d0c749d6c232fa9cc9974c8"
     },
     {
       "path": "tools/tests/test_linux_bootstrap_and_ci.py",
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": null,
-      "new_sha256": "83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6"
+      "old_sha256": "83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6",
+      "new_sha256": "cac7c4c301d34bb5992a39084eed74e80f4c4be5747ea3f94db81c54cfd8cd4c"
     },
     {
       "path": "tooling/k27/build-native-kext.py",
       "old_sha256": "3ed3231a067d673f7f4ab3cdcecc244b13f32d233b0f7639348b1aebe843a4f2",
       "new_sha256": "39b66c3e224e404ba68324088ba17bb8a61791933d04e93492f96bb0c1b3be16",
+      "source": "feat/linux-build-and-ci",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/gen-identity.py",
+      "old_sha256": "34972c5ac14c3788d975700a2589e3c1854028aca755e4123635f266b46af63f",
+      "new_sha256": "2b14a158c8c9134bc95d1a029a8b4b897e117c348aea1b481d868e0e845b29d4",
+      "source": "feat/linux-build-and-ci",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/zh-CN/build-and-install.md",
+      "old_sha256": null,
+      "new_sha256": "e86f45944715756747ceef99ae027fa45de1f096d6a3ddc8abcdae55f636b14a",
+      "source": "feat/linux-build-and-ci",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "README.md",
+      "old_sha256": "9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5",
+      "new_sha256": "35c15b6d5da744b2051059ff19cf319bd61380ac74de7b12628a0e469cfcaa69",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"

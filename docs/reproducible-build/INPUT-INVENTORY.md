@@ -361,12 +361,13 @@ Chain (evidence: `docs/data-store.md` §9, `docs/data-store.md` §7,
    from an IPSW** — the install was made once, offline, and its Data
    volume extracted as `out/inputs/scratch-data.img`. This is the
    largest open-source gap in this chain (see §13.4).
-2. **Staging** — `tooling/k27/stage-soft-metal.py` (macOS-only: mounts
-   the APFS volume read-write) copies the input seed, puts the Metal
-   plugin into `/Library/GPUBundles` (IOGPU's first search directory;
-   `/Library` is a firmlink into Data), edits the boot job, and
-   prepends a trust module. `tooling/userland/stage.py` stages the
-   userland files the same way, with `--gpu-bundle` as one more unit.
+2. **Staging** — current pure-Linux path uses
+   `tooling/userland/make-k273-data-seed-linux.sh` (`mkapfs` + `apfs-dkms`) and
+   `tooling/userland/stage.py --gpu-bundle` to put the Metal plugin into
+   `/Library/GPUBundles` (IOGPU's first search directory; `/Library` is a
+   firmlink into Data), update the boot job, and prepend a trust module.
+   (Historical note: `tooling/k27/stage-soft-metal.py` was the legacy macOS-only
+   staging helper prior to Linux `apfs-dkms` support.)
 3. **Pinning** — `tooling/persist/base-seed.py pin --seed --trust`
    records the pair in `out/persistent/installed.json` / `base-seed.json`.
    The seed identity is SHA-256 over `SHNGSEED2`, the logical size,
@@ -441,8 +442,10 @@ IPSW→input-seed extraction script.
    Data-volume extraction were one-off manual steps; a first-time
    teammate cannot reproduce `out/inputs/scratch-data.img` from the
    repo alone.
-2. **APFS staging is macOS-only (MEDIUM).** Seed-mode staging mounts
-   APFS on a Mac; only the `--live` layer path runs on Debian.
+2. **APFS seed staging on Linux (RESOLVED).** Superseded by
+   `tooling/userland/make-k273-data-seed-linux.sh` (`mkapfs` + `apfs-dkms`) and
+   `tooling/userland/stage.py`; macOS is no longer required for Data seed
+   creation or staging (only legacy `stage-soft-metal.py` still requires macOS).
 3. **candidate-r2 layer invocation unrecorded (MEDIUM).** Whether
    candidate-r2/fix14-21g used `--layer` or a restaged seed is not
    in the current checkout's records.
@@ -545,6 +548,17 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/bootstrap-k27-linux.sh`: `null` -> `0dd8a82e1b6a0808a037a24ed1642fdf9666445ac5ff7994a7a0b7925d9b6dc4` (Class A, `committed`)
 - `container/Containerfile`: `null` -> `1fcc03fc94c46c48dedf4fb47a3eda8cd4c76ee1ebca29afde395a14f202d80c` (Class A, `committed`)
 - `.github/workflows/build-container.yml`: `null` -> `2ba237de218a06066c1b6f1fb1290488fb5195ccc5606fb6b193bf9924bbdbc4` (Class A, `committed`)
-- `.github/workflows/build-artifacts.yml`: `null` -> `12014ff34070b284dc4bc7f319715702ffdf3bc4cfc4115d4a12efcbda72c2b7` (Class A, `committed`)
+- `.github/workflows/build-artifacts.yml`: `null` -> `a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6` (Class A, `committed`)
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `null` -> `83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6` (Class A, `committed`)
 | `tooling/k27/build-native-kext.py` | `3ed3231a067d` | `39b66c3e224e` | `feat/linux-build-and-ci` | A | committed |
+
+- `.github/workflows/build-artifacts.yml`: `a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6` -> `ce23dc40d4079fc8e0a354d42e16a9404f43bec91d0c749d6c232fa9cc9974c8` (Class A, `committed`) — prebuilt/bottle/cached Metal V2 macOS deps with arm64e lld smoke check
+- `tools/tests/test_linux_bootstrap_and_ci.py`: `83c3d701a73b0bb5acb296e8e3cd70650d89d9768d57f06ac225dc3568f155b6` -> `cac7c4c301d34bb5992a39084eed74e80f4c4be5747ea3f94db81c54cfd8cd4c` (Class A, `committed`) — prebuilt/bottle/cached Metal V2 macOS deps with arm64e lld smoke check
+
+
+### 2026-12-23 Linux Build & Install Guide + Build-Time 3-Code CLI Sync
+- `tools/gen-identity.py`: `34972c5ac14c3788d975700a2589e3c1854028aca755e4123635f266b46af63f` -> `2b14a158c8c9134bc95d1a029a8b4b897e117c348aea1b481d868e0e845b29d4` (Class A, `committed`)
+- `tools/tests/test_identity_and_en0.py`: `d85adb721ae35db39fe41ac4326eae8eac9cd35758bafed52747e56912b9b90a` -> `a8c102a44b8ea834a64c158ade076e7e53f8d76fd192fc9e052e13ee8c6e65b3` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `None` -> `7efb0e1d4b217550826c546036144173b70812e60b238844aaa51d62b2ecdff3` (Class A, `committed`)
+- `docs/BUILD-GUIDE.md`: `d38e8622b22da8cbe141ebd2eeb508cf923e2d7f9850f43aca38cfde82eeb5e6` -> `e8537e825f72e85dc7ed6cae22e0b16fe61a90716764d349ef517a5e303dcd80` (Class A, `committed`)
+- `README.md`: `9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5` -> `35c15b6d5da744b2051059ff19cf319bd61380ac74de7b12628a0e469cfcaa69` (Class A, `committed`)
