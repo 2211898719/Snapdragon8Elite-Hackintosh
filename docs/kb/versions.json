@@ -23,9 +23,9 @@
       "commit": "34c4f77"
     },
     {
-      "tag": "v0.7.1-rc",
+      "tag": "v0.7.1",
       "date": "2026-12-23",
-      "summary": "Development cycle: display fence/backlight, audio I2C and decoder fixes in progress; userland distribution, GPU YCbCr/ANGLE work, and Bluetooth bring-up observability planned.",
+      "summary": "Release: PR #6 display/audio/video/thermal fixes + BitI2c parity, out-of-box PianoStatus & bindfs dynamic-island overlay, A830 YCbCr/STAT/descriptor & upload trace updates, SC8541 live-ibus floor guard + UCSI connector-event grace, Bluetooth cold-boot KeepAlive + IRQ UART + MultiAdv-to-Legacy AirDrop bridge, pure-Linux build docs & GitHub Actions Linux kernel CI.",
       "snapshot": "v0.7.1-20261223"
     }
   ]

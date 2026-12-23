@@ -4,7 +4,7 @@
 |---|---|
 | ID | POWER-002 |
 | Subsystem | PianoPower (SC8541 charge pump) |
-| Status | open |
+| Status | resolved |
 | Target | 26C5035r on SM8750, SC8541 pump on the Type-C bus |
 | Affected Files | drivers/PianoPower/ChargePumpSession.c (busocp), drivers/PianoPower/tests/cp_session_host.cpp |
 

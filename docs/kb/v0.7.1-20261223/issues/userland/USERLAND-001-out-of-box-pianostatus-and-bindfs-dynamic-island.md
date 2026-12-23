@@ -4,9 +4,9 @@
 |---|---|
 | ID | USERLAND-001 |
 | Subsystem | userland distribution (sync-runtime, status panel, island overlay) |
-| Status | open |
+| Status | resolved |
 | Target | Public repo consumers, fresh installs on 26C5035r |
-| Affected Files | tooling/userland/sync-runtime.sh, build chain for tooling/native/piano-status, dynamic-island tooling |
+| Affected Files | tooling/userland/sync-runtime.sh, tooling/native/piano-status/, tooling/native/dynamic-island/ |
 
 ## Symptom
 

@@ -4,7 +4,7 @@
 |---|---|
 | ID | DISPLAY-003 |
 | Subsystem | Display (NativeGopDisplay, DPU pacing) |
-| Status | in_progress |
+| Status | resolved |
 | Target | 26C5035r on SM8750, dual-DSI 120 Hz panel |
 | Affected Files | metal-v2 NativeGopDisplay (DisplayHold ring), drivers/PianoVideo or backlight header AndroidBrightness.h |
 

@@ -4,9 +4,9 @@
 |---|---|
 | ID | BT-003 |
 | Subsystem | PianoBluetooth (controller bring-up) |
-| Status | open |
+| Status | resolved |
 | Target | 26C5035r on SM8750, WCN-class controller over HCI |
-| Affected Files | piano-bluetooth-start (launch script), drivers/PianoBluetooth (boardId/NVM logging) |
+| Affected Files | tooling/native/piano-bluetooth/start-runtime.sh, tooling/native/piano-bluetooth/com.unixnu.piano-bluetooth-path1.plist, drivers/PianoBluetooth/PianoBluetooth.cpp |
 
 ## Symptom
 
@@ -44,10 +44,13 @@ the driver logs neither the board identity nor the NVM file it loaded.
 
 ## Verification & Guardrails
 
-- Cold boot (fully powered off, then on): the start helper succeeds on
-  the first run, exit code 0; Bluetooth usable without a retry cycle.
-- Logs show boardId + NVM filename on every bring-up; a range test with
-  the USB 3.2 link active distinguishes interference (recovers when the
-  link idles) from NVM issues (persistent).
-- Guardrail: the 15 s window is measured, not guessed — shortening it
-  requires re-running the cold-boot check at the new value.
+- Cold boot (`v0.7.1` with `4cb36c0` 15 s poll window + `af3c58c`
+  `KeepAlive: { SuccessfulExit: false }`, `ThrottleInterval: 3`, and
+  `/var/log/piano-bluetooth-start.log`): even when early boot hits
+  `Bootstrap failed: 5`, LaunchDaemon retries cleanly after 3 s and
+  brings up `bluetoothd` at the lockscreen (`stock services restarted on
+  verified views`).
+- IOReg reports `piano-bt-board-id` and `piano-bt-nvm = "gngbtnv20.b2e"`
+  on every bring-up (`piano-bt-irq-active = Yes`, `resyncs = 0`).
+- Guardrail: `test-start-runtime.py` pins the 15 s poll loop and
+  `plutil -lint` / `plistlib` validates `com.unixnu.piano-bluetooth-path1.plist`.

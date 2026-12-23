@@ -4,9 +4,9 @@
 |---|---|
 | ID | GPU-004 |
 | Subsystem | NativeAdrenoMetalV2 (GPU user-space driver) |
-| Status | open |
+| Status | resolved |
 | Target | Adreno 830 on SM8750, WindowServer compositing path |
-| Affected Files | metal-v2 (bundle), reference upstream: deanu/NativeMetal-A830 perf-v0.14.1 @ 79a78a9, UniXNU/NativeMetal PR #95/#96 |
+| Affected Files | drivers/PianoA830/, metal-v2/unixnu-nativemetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm, metal-v2/unixnu-nativemetal/cpp/pm4-a830/src/descriptors_a830.cpp |
 
 ## Symptom
 

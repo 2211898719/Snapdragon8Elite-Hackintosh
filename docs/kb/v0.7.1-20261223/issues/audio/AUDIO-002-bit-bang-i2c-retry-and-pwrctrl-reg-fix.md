@@ -4,9 +4,9 @@
 |---|---|
 | ID | AUDIO-002 |
 | Subsystem | PianoAudio (bit-bang I2C amp control) |
-| Status | in_progress |
+| Status | resolved |
 | Target | 26C5035r on SM8750, fs19xx amp over bit-bang I2C |
-| Affected Files | drivers/PianoAudio BitI2c.h, drivers/PianoAudio/AudioBoard.cpp |
+| Affected Files | drivers/PianoAudio/BitI2c.h, drivers/PianoAudio/Fs19xx.h, drivers/PianoAudio/AudioBoard.cpp, drivers/PianoAudio/tests/timing_host.c |
 
 ## Symptom
 

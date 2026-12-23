@@ -39,22 +39,16 @@ references only; everything compiled is first-party.
 
 ## In progress
 
-- v0.7.0 is tagged and pushed (release commit `34c4f77`, snapshot
-  `v0.7.0-20261222`); the project is now in the v0.7.1 development
-  cycle (snapshot `v0.7.1-20261223`). Registered cycle tickets:
-  - DISPLAY-003 — empty `DisplayHold` fence + full-range backlight
-    (in_progress)
-  - AUDIO-002 — bit-bang I2C retry + PWRCTRL register fix (in_progress)
-  - VIDEO-001 — H.264 pocType 1/avcC + thermal tick floor (in_progress)
-  - USERLAND-001 — out-of-box PianoStatus + bindfs island overlay (open)
-  - GPU-004 — A830 YCbCr/parallel shader/WS recovery port (open)
-  - GPU-005 — Electron/ANGLE partial rendering in QQ (open)
-  - BT-003 — cold-boot start window + NVM observability (open)
-  - POWER-002 — SC8541 busocp live-ibus floor guard (open)
-- Public-repo CI: GitHub Actions Linux clean-room kernel build and the
-  macOS Metal V2 bundle job — tracked as BUILD-002
-  (`v0.7.0-20261222/issues/build/BUILD-002-github-actions-linux-kernel-ci.md`);
-  proceeding on a dedicated CI branch, not blocking mainline releases.
+- **v0.7.1** is released and tagged (snapshot `v0.7.1-20261223`), closing
+  `BUILD-002`, `DISPLAY-003`, `AUDIO-002`, `VIDEO-001`, `USERLAND-001`,
+  `GPU-004`, `BT-003`, `BT-004`, `POWER-002`, and `POWER-003`.
+- Carried forward to the next cycle (`v0.7.2`):
+  - **GPU-005** — Electron/ANGLE partial rendering in QQ 7.0.6
+    (`in_progress`; `NM_V2_TRACE_UPLOAD=1` `stderr` trace channel landed
+    in `v0.7.1` to capture sandboxed Chromium GPU traces).
+  - Community PR #7 (`DMA4` hardware cursor anti-flicker/anti-stutter)
+    and specialist tracks (Hexagon NPU, USB-Host/DP 4.0, AirDrop
+    throughput, CPU/GPU tuning, charging/sleep tuning).
 
 ## Issue knowledge base
 

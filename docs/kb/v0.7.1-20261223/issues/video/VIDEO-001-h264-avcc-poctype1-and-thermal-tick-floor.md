@@ -4,7 +4,7 @@
 |---|---|
 | ID | VIDEO-001 |
 | Subsystem | PianoVideo (hardware decode path) |
-| Status | in_progress |
+| Status | resolved |
 | Target | 26C5035r on SM8750, short-video and live-stream apps |
 | Affected Files | drivers/PianoVideo PianoVideoAVC.h, vt_contract_host.cpp, PianoThermal.cpp |
 
