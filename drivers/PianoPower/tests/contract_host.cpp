@@ -155,7 +155,9 @@ static void invalidation() {
     assert(piano_contract_receive(&p.c,p.now,notify,24)==1);
     p.cciConnector=1;
     assert(p.step()==2);
-    assert(!p.c.valid && !p.c.status_valid && !p.c.notify_pending && p.c.generation==gen+1 && !p.c.pdos && !p.c.ma);
+    // A no-change connector event keeps the snapshot: the Status stage compares, the reverify grace bounds the suspension.
+    assert(p.c.valid && p.c.status_valid && !p.c.notify_pending && p.c.generation==gen && p.c.pdos && p.c.ma);
+    assert(piano_contract_fresh(&p.c, p.now) && !piano_contract_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
     assert(p.c.stage==PianoContractStatus);
     p.snapshots=0; p.complete(); assert(p.c.valid && p.connectorAcks==1);
     piano_contract_link(&p.c,0); assert(!p.c.valid && !p.c.status_valid && !p.c.pdos);
@@ -254,7 +256,9 @@ static void invalidation() {
     piano_contract_refresh(&activeConnector.c); assert(activeConnector.step()==1);
     assert(piano_contract_receive(&activeConnector.c,activeConnector.now,notify,24)==1);
     activeConnector.cciConnector=1; assert(activeConnector.step()==2);
-    assert(!activeConnector.c.valid && !activeConnector.c.notify_pending && activeConnector.c.generation==activeGen+1);
+    // The same no-change event mid-GET: the snapshot survives within the grace.
+    assert(activeConnector.c.valid && !activeConnector.c.notify_pending && activeConnector.c.generation==activeGen);
+    assert(piano_contract_fresh(&activeConnector.c, activeConnector.now) && !piano_contract_fresh(&activeConnector.c, activeConnector.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
     Ppm notifyError; notifyError.complete();
     assert(piano_contract_receive(&notifyError.c,notifyError.now,notify,24)==1);
     notifyError.ucsiError=true; assert(notifyError.step()==-1);
@@ -306,6 +310,24 @@ static void invalidation() {
     }
     assert(sawFirst && sawSecond);
     assert(!transient.c.valid && transient.c.last_error==PIANO_CONTRACT_CHANGED);
+
+    // ④ A no-change connector notification (NOTIFY + CCI for this connector,
+    // status/rdo identical) stays fresh through the whole Status->Pdos->Verify->
+    // Ack->Commit cycle; the cycle end clears the event and the grace stamp.
+    Ppm noChange; noChange.complete(); assert(noChange.c.valid);
+    auto noChangeSeq=noChange.c.seq, noChangeGen=noChange.c.generation;
+    assert(piano_contract_receive(&noChange.c,noChange.now,notify,24)==1);
+    noChange.cciConnector=1;
+    bool sawVerify=false, sawAck=false;
+    unsigned noChangeGuard=0;
+    while(noChangeGuard++<100 && noChange.c.seq==noChangeSeq) {
+        assert(noChange.step()>=0);
+        if(noChange.c.stage==PianoContractVerify) { assert(piano_contract_fresh(&noChange.c,noChange.now)); sawVerify=true; }
+        if(noChange.c.stage==PianoContractAck) { assert(piano_contract_fresh(&noChange.c,noChange.now)); sawAck=true; }
+    }
+    assert(sawVerify && sawAck);
+    assert(noChange.c.seq==noChangeSeq+1 && noChange.c.generation==noChangeGen && noChange.c.valid && noChange.c.status_valid);
+    assert(!noChange.c.connector_event && !noChange.c.notify_ms);
 }
 static void asynchronousNonPd() {
     const unsigned modes[]={1,2,4,5};
@@ -328,7 +350,7 @@ static void asynchronousNonPd() {
         assert(piano_contract_status_fresh(&p.c, p.now) && !piano_contract_status_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
         p.cciConnector=1; p.snapshots=0;
         for(unsigned i=0;i<100 && p.c.seq==seq+1;++i) assert(p.step()>=0);
-        assert(p.c.seq==seq+2 && p.c.generation==gen+1 && !p.c.pd && p.c.status_valid);
+        assert(p.c.seq==seq+2 && p.c.generation==gen && !p.c.pd && p.c.status_valid);
         assert(p.connectorAcks==1 && piano_contract_status_fresh(&p.c,p.now));
     }
     Ppm retry; retry.step(); retry.step(); retry.ucsiError=true; assert(retry.step()==-1);
