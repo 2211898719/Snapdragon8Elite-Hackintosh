@@ -13,6 +13,10 @@ Pure Python stdlib, read-only (never writes to any block device or partition tab
 Usage:
   tooling/linux/gpt-layout.py --device /dev/sda [--partition macos] [--root-bytes N] [--seed-pages N]
   tooling/linux/gpt-layout.py --gpt-file lun0-gpt.bin [--lba-bytes 4096] [--json | --shell-env]
+  tooling/linux/gpt-layout.py --device /dev/sda --partition macos --auto-data --shell-env
+      (--auto-data: plan the persistent Data volume from the actual target-partition
+       capacity; --data-gib N: manual GiB override, bounds-checked; both add PIANO_DATA_*
+       plan outputs and override --seed-pages)
 """
 from __future__ import annotations
 
@@ -32,6 +36,16 @@ PERSIST_PAGE_BYTES = 4096
 # tooling/persist/common.py RESERVE_BLOCKS = 1024 * 256 (at 4096-byte LBAs).
 RESERVE_BYTES = 1024 << 20
 DEFAULT_SEED_PAGES = 3145728  # 12 GiB sparse Data seed (3,145,728 * 4 KiB)
+
+GIB_BYTES = 1 << 30
+# --auto-data / --data-gib planning reserves: the root.img footprint (real root.img is
+# ~23.5 GiB; 26 GiB is a safe integer default, or the caller's --root-bytes) plus a tail
+# reserve covering the 1 GiB NativeUfs log window with 1 GiB of margin. Below MIN_DATA_GIB
+# the planner fails closed (a 40 GiB partition is the documented minimum: 26+12+2).
+DEFAULT_DATA_ROOT_GIB = 26
+DEFAULT_DATA_TAIL_RESERVE_GIB = 2
+MIN_DATA_GIB = 12
+SEED_PAGES_PER_GIB = 256 * 1024  # 4 KiB pages per GiB (PIANO_DATA_SEED_PAGES = gib * 256 * 1024)
 
 MICROSOFT_BASIC_DATA_GUID = 'EBD0A0A2-B9E5-4433-87C0-68B6B72699C7'
 MICROSOFT_RESERVED_GUID = 'E3C9E316-0B5C-4DB8-817D-F92DF00215AE'
@@ -220,6 +234,8 @@ def plan_macos_layout(
     root_bytes: int | None = None,
     seed_pages: int = DEFAULT_SEED_PAGES,
     device_path: Path | None = None,
+    auto_data: bool = False,
+    data_gib: int | None = None,
 ) -> dict:
     """Select target macOS partition, guard protected partitions, and compute root + data_store_lba plan."""
     lba_bytes = gpt['lba_bytes']
@@ -267,6 +283,34 @@ def plan_macos_layout(
                 f'REFUSED: target partition {target["name"]!r} overlaps partition #{p["number"]} ({p["name"]!r})'
             )
 
+    if auto_data or data_gib is not None:
+        root_eff = root_bytes if root_bytes is not None else DEFAULT_DATA_ROOT_GIB * GIB_BYTES
+        tail_bytes = DEFAULT_DATA_TAIL_RESERVE_GIB * GIB_BYTES
+        avail_gib = (target['size_bytes'] - root_eff - tail_bytes) // GIB_BYTES
+        if data_gib is not None:
+            if data_gib < MIN_DATA_GIB:
+                raise SystemExit(
+                    f'FAIL: --data-gib {data_gib} is below the {MIN_DATA_GIB} GiB minimum '
+                    f'for a persistent Data store'
+                )
+            if data_gib > avail_gib:
+                raise SystemExit(
+                    f'FAIL: --data-gib {data_gib} exceeds the {avail_gib} GiB available on '
+                    f'partition {target["name"]!r} ({target["size_bytes"]} B) after reserving '
+                    f'root ({root_eff} B) + tail ({tail_bytes} B)'
+                )
+            gib = data_gib
+        else:
+            if avail_gib < MIN_DATA_GIB:
+                raise SystemExit(
+                    f'FAIL: --auto-data on partition {target["name"]!r} '
+                    f'({target["size_bytes"]} B): only {avail_gib} GiB available after reserving '
+                    f'root ({root_eff} B) + tail ({tail_bytes} B); a persistent Data store needs '
+                    f'>= {MIN_DATA_GIB} GiB'
+                )
+            gib = avail_gib
+        seed_pages = gib * SEED_PAGES_PER_GIB
+
     reserve_blocks = RESERVE_BYTES // lba_bytes
     store_blocks = persist_store_blocks(seed_pages, lba_bytes)
     data_store_lba = target['last_lba'] + 1 - reserve_blocks - store_blocks
@@ -306,7 +350,7 @@ def plan_macos_layout(
         capacity_tier = f'{total_gb:.0f}GB'
 
     dev_nodes = partition_device_node(device_path, target['number'], target['name'])
-    return {
+    plan = {
         'capacity_tier': capacity_tier,
         'lba_bytes': lba_bytes,
         'total_blocks': gpt['total_blocks'],
@@ -332,6 +376,13 @@ def plan_macos_layout(
         'boot_args_fragment': f'native-ufs-root-part={target["name"]} data-store-lba={data_store_lba}',
         'protected_partitions': protected,
     }
+    if auto_data or data_gib is not None:
+        plan['PIANO_DATA_GIB'] = gib
+        plan['PIANO_DATA_SIZE_MIB'] = gib * 1024
+        plan['PIANO_DATA_SEED_PAGES'] = seed_pages
+        plan['PIANO_DATA_STORE_LBA'] = plan['data_store_lba']
+        plan['PIANO_MACOS_PART_LAST'] = plan['partition_last_lba']
+    return plan
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -347,6 +398,13 @@ def main(argv: list[str] | None = None) -> int:
                     help='Size of root.img in bytes (checks capacity and non-overlap with data_store_lba)')
     ap.add_argument('--seed-pages', type=int, default=DEFAULT_SEED_PAGES,
                     help=f'Data seed logical pages of 4 KiB (default: {DEFAULT_SEED_PAGES} = 12 GiB)')
+    ap.add_argument('--auto-data', action='store_true',
+                    help='plan the persistent Data volume from the actual target-partition '
+                         'capacity (largest safe integer GiB; overrides --seed-pages; fails '
+                         'closed below 12 GiB)')
+    ap.add_argument('--data-gib', type=int, default=None, metavar='N',
+                    help='manual Data-volume size in GiB (override; still bounds-checked '
+                         'against the partition capacity)')
     fmt = ap.add_mutually_exclusive_group()
     fmt.add_argument('--json', action='store_true', help='Output JSON (default)')
     fmt.add_argument('--shell-env', action='store_true', help='Output shell VAR=VALUE lines for eval')
@@ -363,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
         root_bytes=args.root_bytes,
         seed_pages=args.seed_pages,
         device_path=args.device,
+        auto_data=args.auto_data,
+        data_gib=args.data_gib,
     )
 
     if args.shell_env:
@@ -378,6 +438,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f'GPT_BY_PARTLABEL={plan["device_nodes"]["by_partlabel"]}')
         if plan['device_nodes']['partition_node']:
             print(f'GPT_PARTITION_NODE={plan["device_nodes"]["partition_node"]}')
+        if 'PIANO_DATA_GIB' in plan:
+            print(f'PIANO_DATA_GIB={plan["PIANO_DATA_GIB"]}')
+            print(f'PIANO_DATA_SIZE_MIB={plan["PIANO_DATA_SIZE_MIB"]}')
+            print(f'PIANO_DATA_SEED_PAGES={plan["PIANO_DATA_SEED_PAGES"]}')
+            print(f'PIANO_DATA_STORE_LBA={plan["PIANO_DATA_STORE_LBA"]}')
+            print(f'PIANO_MACOS_PART_LAST={plan["PIANO_MACOS_PART_LAST"]}')
     else:
         print(json.dumps(plan, indent=2))
     return 0

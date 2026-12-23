@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae",
+      "sha256": "54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -2682,8 +2682,8 @@
     },
     {
       "path": "docs/zh-CN/build-and-install.md",
-      "old_sha256": "273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323",
-      "new_sha256": "1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd",
+      "old_sha256": "1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd",
+      "new_sha256": "11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3018,8 +3018,8 @@
     },
     {
       "path": "tooling/linux/gpt-layout.py",
-      "old_sha256": null,
-      "new_sha256": "dc72429551cf8b443bb9e95cc580cba19d4cc083dfd7eb9c4abb4b04ecdf3689",
+      "old_sha256": "dc72429551cf8b443bb9e95cc580cba19d4cc083dfd7eb9c4abb4b04ecdf3689",
+      "new_sha256": "77292f753af2521d187274aa5e6a242b782b7af6f139d67bfd9613efc0f7fdb4",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3106,8 +3106,8 @@
     },
     {
       "path": "tooling/userland/stage.py",
-      "old_sha256": "51cd1e64fc2fca333af501a3b9eaeefc5cba7094df82cdf96b01d2b396436eb2",
-      "new_sha256": "a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae",
+      "old_sha256": "a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae",
+      "new_sha256": "54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554",
       "source": "public-main",
       "class": "A",
       "status": "committed"

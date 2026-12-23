@@ -677,3 +677,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/userland/stage.py`: `51cd1e64fc2fca333af501a3b9eaeefc5cba7094df82cdf96b01d2b396436eb2` -> `a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae` (Class A, `committed`)
 - `tooling/linux/build-all-linux.sh`: `2df5c84fb0b33be88cce449a83373342f9dc4b894d1b43951da91fa6250d25b9` -> `67e5df27c74cebe6deace84658535ad95410d714414a441e14a65fd9f10dcda6` (Class A, `committed`)
 - `docs/zh-CN/build-and-install.md`: `273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323` -> `1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd` (Class A, `committed`)
+### 2026-12-24 Adaptive Data Planning, Stage-CLI Fix & Tutorial Guide Sync
+- `tooling/userland/stage.py`: `a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae` -> `54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554` (Class A, `committed`)
+- `tooling/linux/gpt-layout.py`: `dc72429551cf8b443bb9e95cc580cba19d4cc083dfd7eb9c4abb4b04ecdf3689` -> `77292f753af2521d187274aa5e6a242b782b7af6f139d67bfd9613efc0f7fdb4` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd` -> `11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5` (Class A, `committed`)

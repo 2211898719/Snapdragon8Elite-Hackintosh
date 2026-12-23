@@ -1571,9 +1571,7 @@ def main():
                    help='a built PianoStatus.app as one more unit (/Applications/PianoStatus.app), its Mach-O trusted '
                         '(default: $PIANO_STATUS_APP when set)')
     a = p.parse_args()
-    plan = add_piano_status_app(add_dynamic_island_runtime(
-        add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle),
-                                                                   a.hal_bundle))), a.piano_status_app))
+    plan = add_piano_status_app(add_dynamic_island_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle)))), a.piano_status_app)
     if a.plan:
         show_plan(plan)
     elif a.live:

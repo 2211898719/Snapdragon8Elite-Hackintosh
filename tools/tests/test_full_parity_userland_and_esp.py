@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+import zlib
+from contextlib import redirect_stdout
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +22,9 @@ INSTALL_SH = ROOT / 'tooling/userland/install.sh'
 BUILD_RUNTIME = ROOT / 'tooling/native/piano-bluetooth/build-runtime.py'
 DEPLOY_ESP = ROOT / 'tooling/linux/deploy-esp-multiboot.py'
 DI_PLIST = ROOT / 'tooling/native/piano-bluetooth/com.unixnu.piano-dynamic-island.plist'
+GPT_LAYOUT = ROOT / 'tooling/linux/gpt-layout.py'
+STAGE_PY = ROOT / 'tooling/userland/stage.py'
+BUILD_AND_INSTALL_DOC = ROOT / 'docs/zh-CN/build-and-install.md'
 
 
 def load_module(name, path):
@@ -31,6 +38,7 @@ stage = load_module('stage_full_parity_under_test', ROOT / 'tooling/userland/sta
 build_runtime = load_module('piano_bt_build_runtime_under_test', BUILD_RUNTIME)
 deploy = load_module('deploy_esp_under_test', DEPLOY_ESP)
 trust_helpers = load_module('trust_helpers_under_test', ROOT / 'tooling/k27/trust_helpers.py')
+gpt_layout = load_module('gpt_layout_under_test', GPT_LAYOUT)
 
 
 def git_head():
@@ -610,3 +618,177 @@ class InstallShGpuRestrictTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+LINUX_FS_GUID = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+
+
+def build_gpt(parts: list[tuple[int, str, int, int, str]], total_blocks: int, lba_bytes: int = 4096) -> bytes:
+    """A synthetic primary GPT (header + 128-entry table, CRC-verified by the parser under test)."""
+    entries = bytearray(128 * 128)
+    for num, name, first, last, type_guid in parts:
+        e = bytearray(128)
+        e[0:16] = uuid.UUID(type_guid).bytes_le
+        e[16:32] = uuid.uuid4().bytes_le
+        struct.pack_into('<QQQ', e, 32, first, last, 0)
+        enc = name.encode('utf-16-le')
+        e[56:56 + len(enc)] = enc
+        entries[128 * (num - 1):128 * num] = e
+    hdr = bytearray(92)
+    hdr[0:8] = b'EFI PART'
+    struct.pack_into('<IIII', hdr, 8, 0x00010000, 92, 0, 0)
+    struct.pack_into('<QQQQ', hdr, 24, 1, total_blocks - 1, 6, total_blocks - 6)
+    hdr[56:72] = uuid.uuid4().bytes_le
+    struct.pack_into('<QIII', hdr, 72, 2, 128, 128, zlib.crc32(entries) & 0xFFFFFFFF)
+    struct.pack_into('<I', hdr, 16, zlib.crc32(hdr) & 0xFFFFFFFF)
+    buf = bytearray(max(6 * lba_bytes, 2 * lba_bytes + len(entries)))
+    buf[lba_bytes:lba_bytes + 92] = hdr
+    buf[2 * lba_bytes:2 * lba_bytes + len(entries)] = entries
+    return bytes(buf)
+
+
+def macos_gpt(gib: int, lba_bytes: int = 4096):
+    """A GPT whose only partition is `macos` of exactly `gib` GiB; returns (blob, first_lba, last_lba)."""
+    blocks = gib * (1 << 30) // lba_bytes
+    first = 24
+    last = first + blocks - 1
+    return build_gpt([(1, 'macos', first, last, LINUX_FS_GUID)], last + 8, lba_bytes=lba_bytes), first, last
+
+
+class GptLayoutAutoDataTests(unittest.TestCase):
+    def run_main(self, gib, *flags):
+        blob, _, last = macos_gpt(gib)
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td) / 'gpt.bin'
+            fixture.write_bytes(blob)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = gpt_layout.main(['--gpt-file', str(fixture), '--partition', 'macos', *flags])
+        self.assertEqual(rc, 0)
+        return buf.getvalue(), last
+
+    @staticmethod
+    def parse_env(raw):
+        env = {}
+        for line in raw.splitlines():
+            if '=' in line:
+                key, value = line.split('=', 1)
+                env[key] = value
+        return env
+
+    def run_exit(self, gib, *flags):
+        blob, _, _ = macos_gpt(gib)
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td) / 'gpt.bin'
+            fixture.write_bytes(blob)
+            with redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    gpt_layout.main(['--gpt-file', str(fixture), '--partition', 'macos', *flags])
+        return str(ctx.exception)
+
+    def assert_plan(self, env, gib, last):
+        self.assertEqual(env['PIANO_DATA_GIB'], str(gib))
+        self.assertEqual(env['PIANO_DATA_SIZE_MIB'], str(gib * 1024))
+        self.assertEqual(env['PIANO_DATA_SEED_PAGES'], str(gib * 256 * 1024))
+        lba = int(env['PIANO_DATA_STORE_LBA'])
+        self.assertGreater(lba, 0)
+        self.assertEqual(lba, int(env['GPT_DATA_STORE_LBA']))
+        self.assertEqual(env['PIANO_MACOS_PART_LAST'], str(last))
+        self.assertEqual(env['GPT_PARTITION_LAST_LBA'], str(last))
+
+    def test_auto_data_capacity_table_sizes(self):
+        # 50 / 265 / 717 GiB are the tutorial capacity-table `macos` partitions; 561 GiB is the
+        # owner's real-device `macos` partition (561.5 GiB window in INPUT-INVENTORY.md). The
+        # planner reserves 26 GiB root + 2 GiB tail, so avail = gib - 28.
+        for gib, want in ((50, 22), (265, 237), (561, 533), (717, 689)):
+            with self.subTest(gib=gib):
+                raw, last = self.run_main(gib, '--auto-data', '--shell-env')
+                self.assert_plan(self.parse_env(raw), want, last)
+
+    def test_auto_data_fail_closed_below_40g_partition(self):
+        # 26 + 12 + 2 = 40 GiB is the documented minimum partition; below it the planner fails closed.
+        message = self.run_exit(39, '--auto-data', '--shell-env')
+        self.assertIn('12 GiB', message)
+
+    def test_auto_data_boundary_40g_partition_gives_12g(self):
+        raw, _ = self.run_main(40, '--auto-data', '--shell-env')
+        self.assertEqual(self.parse_env(raw)['PIANO_DATA_GIB'], '12')
+
+    def test_data_gib_override_and_fail_closed_bounds(self):
+        raw, _ = self.run_main(717, '--data-gib', '100', '--shell-env')
+        env = self.parse_env(raw)
+        self.assertEqual(env['PIANO_DATA_GIB'], '100')
+        self.assertEqual(env['PIANO_DATA_SIZE_MIB'], '102400')
+        self.assertIn('below the 12 GiB minimum',
+                      self.run_exit(717, '--data-gib', '5', '--shell-env'))
+        self.assertIn('exceeds the 689 GiB',
+                      self.run_exit(717, '--data-gib', '690', '--shell-env'))
+        raw, _ = self.run_main(717, '--data-gib', '689', '--shell-env')  # exact maximum accepted
+        self.assertEqual(self.parse_env(raw)['PIANO_DATA_GIB'], '689')
+
+    def test_root_bytes_override_is_honored(self):
+        # the real root.img size (25,231,884,288 B = 25.2 GB) replaces the 26 GiB default reserve
+        root_bytes = 25_231_884_288
+        expected = (717 * (1 << 30) - root_bytes - 2 * (1 << 30)) // (1 << 30)
+        self.assertEqual(expected, 691)
+        raw, _ = self.run_main(717, '--root-bytes', str(root_bytes), '--auto-data', '--shell-env')
+        self.assertEqual(self.parse_env(raw)['PIANO_DATA_GIB'], '691')
+
+    def test_backward_compatible_without_planning_flags(self):
+        raw, _ = self.run_main(717, '--shell-env')
+        self.assertIn('GPT_PARTITION=macos', raw)
+        self.assertNotIn('PIANO_', raw)
+        blob, _, _ = macos_gpt(50)
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td) / 'gpt.bin'
+            fixture.write_bytes(blob)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = gpt_layout.main(['--gpt-file', str(fixture), '--partition', 'macos', '--json'])
+        self.assertEqual(rc, 0)
+        plan = json.loads(buf.getvalue())
+        self.assertEqual(plan['partition'], 'macos')
+        self.assertFalse(any(key.startswith('PIANO_') for key in plan))
+
+    def test_json_mode_carries_piano_keys_when_planning(self):
+        blob, _, _ = macos_gpt(265)
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td) / 'gpt.bin'
+            fixture.write_bytes(blob)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = gpt_layout.main(['--gpt-file', str(fixture), '--partition', 'macos',
+                                      '--auto-data', '--json'])
+        self.assertEqual(rc, 0)
+        plan = json.loads(buf.getvalue())
+        self.assertEqual(plan['PIANO_DATA_GIB'], 237)
+        self.assertEqual(plan['PIANO_DATA_SIZE_MIB'], 237 * 1024)
+        self.assertEqual(plan['PIANO_DATA_SEED_PAGES'], 237 * 256 * 1024)
+        self.assertEqual(plan['PIANO_DATA_STORE_LBA'], plan['data_store_lba'])
+        self.assertEqual(plan['PIANO_MACOS_PART_LAST'], plan['partition_last_lba'])
+
+
+class StageCliPlanTests(unittest.TestCase):
+    def test_bare_plan_cli_exits_zero(self):
+        # Regression for the paren misplacement that sent a.piano_status_app into
+        # add_dynamic_island_runtime() (one positional param), killing every CLI call.
+        proc = subprocess.run([sys.executable, str(STAGE_PY), '--plan'],
+                              capture_output=True, text=True, cwd=str(ROOT))
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertNotIn('TypeError', proc.stdout + proc.stderr)
+
+
+class BuildAndInstallDocsTests(unittest.TestCase):
+    def test_forbidden_legacy_paths_absent(self):
+        text = BUILD_AND_INSTALL_DOC.read_text()
+        self.assertNotIn('out/ram-images/', text)
+        self.assertNotIn('--from-root', text)
+        self.assertNotIn('piano-multiboot', text.lower())
+        self.assertNotIn('SKI-NIGHT', text)
+
+    def test_required_adaptive_and_esp_content_present(self):
+        text = BUILD_AND_INSTALL_DOC.read_text()
+        self.assertIn('--auto-data', text)
+        self.assertIn('PIANO_TOUCH_CALIBRATION', text)
+        self.assertIn('deploy-esp-multiboot.py', text)
+        self.assertIn('第 8 章', text)
