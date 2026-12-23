@@ -4,7 +4,7 @@
 #
 # Replaces the legacy macOS-only tooling/repro/fetch-and-build.sh with a 100% glibc-Linux pipeline:
 #   host       Verify Linux host packages, apfs-dkms, mkapfs, ipsw, lzfse, /opt/unixnu-linux
-#   sdk        Verify or extract MacOSX*.sdk from a user-supplied CLT .pkg (CLT_PKG=...)
+#   sdk        Verify or extract MacOSX*.sdk (default: zero-Apple-ID --fetch-apple-cdn from Apple's public CDN; CLT_PKG=... for an offline local package)
 #   inputs     Fetch pinned 27.3 IPSW members, decrypt AEA via `ipsw fw aea`, decompress KC via `lzfse`
 #   systemos   Build SystemOS APFS window via make-systemos-linux.sh (10240 MiB default)
 #   seed       Build independent Data seed via make-k273-data-seed-linux.sh
@@ -23,8 +23,8 @@
 #   K273_INPUTS        IPSW & rootfs working directory (default: out/inputs/k273)
 #   K273_ROOT_PART     Target GPT partition label (default: macos; also supports linux_data)
 #   GPT_DEVICE         Block device for dynamic GPT geometry (optional, e.g. /dev/sda)
-#   CLT_PKG            Path to Apple Command Line Tools .pkg (for `sdk` step)
-#   MACOS_SDK          Path to extracted MacOSX*.sdk (default: /opt/unixnu-linux/sdks/MacOSX26.1.sdk)
+#   CLT_PKG            Optional offline Apple Command Line Tools .pkg for the `sdk` step (default: zero-Apple-ID --fetch-apple-cdn CDN fetch)
+#   MACOS_SDK          Path to MacOSX*.sdk (default: auto-detect $TOOLCHAIN/sdks/MacOSX.sdk, else MacOSX26.1.sdk when present)
 #   REMOVE_AEA         1 (default) removes .aea archives once decrypted plain DMG matches pin
 #   PIANO_RAM_GB       Target tablet RAM tier: 24 (default), 16, or 12
 #   PIANO_DATA_PERSIST 0 (default, volatile safe first boot) or 2 (persistent)
@@ -53,7 +53,15 @@ M=$I/26C5035r
 R=$I/root
 TOOLCHAIN=${UNIXNU_TOOLCHAIN:-/opt/unixnu-linux}
 RESEARCH=${UNIXNU_RESEARCH:-$D/unixnu-research}
-MACOS_SDK=${MACOS_SDK:-$TOOLCHAIN/sdks/MacOSX26.1.sdk}
+if [ -z "${MACOS_SDK:-}" ]; then
+  if [ -d "$TOOLCHAIN/sdks/MacOSX.sdk" ]; then
+    MACOS_SDK="$TOOLCHAIN/sdks/MacOSX.sdk"
+  elif [ -d "$TOOLCHAIN/sdks/MacOSX26.1.sdk" ]; then
+    MACOS_SDK="$TOOLCHAIN/sdks/MacOSX26.1.sdk"
+  else
+    MACOS_SDK="$TOOLCHAIN/sdks/MacOSX.sdk"
+  fi
+fi
 K273_ROOT_PART=${K273_ROOT_PART:-macos}
 REMOVE_AEA=${REMOVE_AEA:-1}
 PIANO_RAM_GB=${PIANO_RAM_GB:-24}
@@ -97,11 +105,8 @@ step_sdk() {
   fi
   if [ -n "${CLT_PKG:-}" ]; then
     run python3 -I tooling/linux/extract-macos-sdk.py "$CLT_PKG" --out "$(dirname "$MACOS_SDK")"
-  elif [ "$DRY_RUN" = 1 ]; then
-    echo "would run: python3 -I tooling/linux/extract-macos-sdk.py <CLT.pkg> --out $(dirname "$MACOS_SDK")"
   else
-    echo "Error: MACOS_SDK not found at $MACOS_SDK. Set CLT_PKG=/path/to/Command_Line_Tools.pkg or extract it first." >&2
-    exit 1
+    run python3 -I tooling/linux/extract-macos-sdk.py --fetch-apple-cdn --out "$(dirname "$MACOS_SDK")"
   fi
 }
 

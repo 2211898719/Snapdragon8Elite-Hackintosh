@@ -8,8 +8,8 @@ fresh clone on the Debian Linux build host, with zero macOS tooling.
 - Debian/Ubuntu build host provisioned via `sudo bash tooling/linux/install-host-deps.sh`
   (clang + `ld64.lld`, `/opt/unixnu-linux` with `ld64-956.6` & `lzfse`, `ipsw`,
   `apfs-dkms` + `apfsprogs` `/sbin/mkapfs`, Rust nightly + `rust-src`, Python 3).
-- A `MacOSX.sdk` extracted purely on Linux via `7z x` + `tooling/linux/extract-macos-sdk.py`
-  (exported as `MACOS_SDK`), plus the firmware-addon assets selected by `PIANO_FW_ADDON=1`.
+- A `MacOSX.sdk` extracted purely on Linux via `tooling/linux/extract-macos-sdk.py --fetch-apple-cdn`
+  (zero Apple ID, zero `7z`; exported as `MACOS_SDK`), plus the firmware-addon assets selected by `PIANO_FW_ADDON=1`.
 - The tablet on the same LAN or USB for `fastboot boot`.
 - Verify readiness with `bash tooling/linux/install-host-deps.sh --check` and
   `bash tools/doctor.sh --mode build`.

@@ -666,3 +666,10 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/pool/rehearse-capture-archive.sh`: `8b0c0881cf5146c346fac2dc3d7dc3b04c46cc154390d5896a4168d905b767aa` -> `DELETED` (legacy macOS-only host script removed)
 - `tooling/repro/check-host.sh`: `426ab60f15d21ee76bcef422d39b44ca96959d577b370258a3d54dd46d777409` -> `DELETED` (legacy macOS-only host script removed)
 - `tooling/repro/fetch-and-build.sh`: `e3ac43a00c9ff279bbe5fb39d6653dae9009e6f8f56b612f4e618bfbeb6ca4bb` -> `DELETED` (legacy macOS-only host script removed)
+### 2026-12-23 Linux Zero-Apple-ID MacOSX.sdk CDN Fetch Sync
+- `tooling/linux/extract-macos-sdk.py`: `4545aebbd1178a62f41ae4e4cd3d1aba2d75508382f8ca537ba38c7720da916e` -> `e9a17de8f8f9b74ab3bdab636a8c35d141f369f97d4168288378c3d55916b477` (Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `5e8db4bc4fc18df87a15a004073d8fa1153280d5353b7064d00a84481b80b2e1` -> `2df5c84fb0b33be88cce449a83373342f9dc4b894d1b43951da91fa6250d25b9` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `4ff8b12b61c4bb5b893f4bb5542f283d9aa4d03177c9d0ff502c8ee0d43069b6` -> `273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323` (Class A, `committed`)
+- `docs/BUILD-GUIDE.md`: `0d1db20fc73fd7834bf7245e559911e99c1699d6b8b008889f81b5565b73e068` -> `018ebd6f3feef14683e2d852f875677cbf9691116f8296a5c5acad9831709178` (Class A, `committed`)
+- `docs/kb/runbooks/linux-clean-room-build.md`: `1b053571996de21f765fa884d4cad1aa07acc5222bb1a7056206724a2dfa4e86` -> `6d843517e49c0f1a803160d53e878caf72c7bc12fa6cb0fa2dbf5e5a2fcb6aa7` (Class A, `committed`)
+- `tools/tests/test_linux_zero_mac_install.py`: `ff6854842b82901be1be139b828195f975c12080ff78ffb71fe53bde0790a835` -> `886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab` (Class A, `committed`)

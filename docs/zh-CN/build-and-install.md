@@ -34,7 +34,7 @@
 | 专有输入 | 获取方式 | 所需磁盘空间 |
 | --- | --- | --- |
 | **macOS 27.3（`26C5035r`）IPSW 成员** | 本仓 `tooling/repro/fetch-ipsw.py` 自动从 Apple 官方 CDN 按需拉取并逐项校验 SHA-256（约 13.3 GB，无需整包下载 27.2 GB） | 峰值约 45 GB（加 `--remove-aea` 清理 `.aea` 后最终约 26 GB） |
-| **Apple Command Line Tools `.dmg` / `.pkg`**（含 `MacOSX26.1.sdk` 或 `MacOSX15.x.sdk`） | 免费 Apple ID 登录 `developer.apple.com/download/all/` 下载 `Command Line Tools for Xcode` `.dmg`，随后在 Linux 上用 `7z x` + `extract-macos-sdk.py` 提取 | 约 1.5 GB |
+| **`MacOSX.sdk`（Apple Command Line Tools SDK）** | `tooling/linux/extract-macos-sdk.py --fetch-apple-cdn` 从 Apple 官方公开 Software Update CDN 免登录自动拉取并提取（约 62 MB，零 Apple ID、零登录、零 `7z`）；离线兜底：本地 `Command_Line_Tools_for_Xcode_*.pkg`（`CLT_PKG=...`） | 约 62 MB |
 | **自己平板的 GPU / Wi-Fi / BT / 音频 / VPU 固件** | 在平板 Debian 或 Android Root 下从本机 `vendor_a` / `odm_a` 提取，或从官方同版本 OTA 线刷包提取 | 约 100 MB |
 
 ---
@@ -154,7 +154,7 @@ sudo python3 unixnu-research/UniXNU/scripts/linux/setup-toolchain.py /opt/unixnu
 | `/opt/unixnu-linux/llvm/bin/clang` | 带 `__builtin_xnu_type_summary` 补丁的 XNU Clang 交叉编译器 |
 | `/opt/unixnu-linux/CommandLineTools/usr/bin/{ld,libtool,lipo,mig,xnu-host-cc,otool,nm,ar}` | `cctools` `ld64-956.6` 与 XNU 宿主工具 |
 | `/opt/unixnu-linux/XcodeDefault.xctoolchain/usr/bin/iig` | DriverKit/IOKit 接口生成器 |
-| `/opt/unixnu-linux/sdks/MacOSX26.1.sdk` | 下一步纯 Linux 提取的 `MacOSX.sdk` |
+| `/opt/unixnu-linux/sdks/MacOSX.sdk` | 下一步纯 Linux 提取的 `MacOSX.sdk`（软链指向最新 `MacOSX26.x.sdk`） |
 
 #### 3.5 安装 Rust `nightly` + `rust-src`（编译 Metal V2 必需）
 
@@ -178,12 +178,22 @@ bash tools/doctor.sh --mode build
 
 ---
 
-## 四、纯 Linux 提取 `MacOSX.sdk`（零 Mac）
+## 四、纯 Linux 提取 `MacOSX.sdk`（零 Mac、零 Apple ID）
 
-从 Apple Developer 下载 `Command_Line_Tools_for_Xcode_*.dmg` 到 Linux 宿主机后，**先用 `7z x` 拆出里面的 `.pkg`**，再用本仓纯 Python 工具提取 `MacOSX*.sdk`：
+**主流程（零 Apple ID、零登录、零 `7z`）**：一行命令从 Apple 官方公开 Software Update CDN（`swscan.apple.com` → `swcdn.apple.com`）免登录自动拉取最新 CLTools SDK 包（约 62 MB）并提取：
 
 ```bash
-# 1. 用 7zip 拆开 Apple 官方 .dmg 得到 "Command Line Tools.pkg"
+sudo python3 tooling/linux/extract-macos-sdk.py --fetch-apple-cdn --out /opt/unixnu-linux/sdks
+
+# 确认 SDK 路径并导出（MacOSX.sdk 软链自动指向最新提取的 MacOSX26.x.sdk）
+ls -la /opt/unixnu-linux/sdks
+export MACOS_SDK="/opt/unixnu-linux/sdks/MacOSX.sdk"
+```
+
+**离线兜底（可选）**：手头已有离线下载的 `Command_Line_Tools_for_Xcode_*.pkg`（或 `developer.apple.com` 的 `.dmg` 先经 `7z x` 拆包）时，可完全离线提取：
+
+```bash
+# 1.（仅 .dmg 需先拆包）用 7zip 拆开 Apple 官方 .dmg 得到 "Command Line Tools.pkg"
 mkdir -p /tmp/clt-extract
 7z x ~/Downloads/Command_Line_Tools_for_Xcode_*.dmg -o/tmp/clt-extract
 

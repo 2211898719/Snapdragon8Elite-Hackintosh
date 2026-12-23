@@ -3,7 +3,8 @@
 """Pure-Python unit tests for the pure-Linux zero-Mac install & build toolchain:
 
   - tooling/linux/extract-macos-sdk.py (synthetic XAR + pbzx + odc CPIO, recursive <file>,
-    per-stream NULLcanary hardlinks, symlinks, .dmg fail-fast hint)
+    per-stream NULLcanary hardlinks, symlinks, .dmg fail-fast hint, zero-Apple-ID
+    --fetch-apple-cdn sucatalog selection with malicious-URL rejection)
   - tooling/linux/gpt-layout.py (256 GB / 512 GB / 1 TB 4096B & 512B LBA GPTs, dynamic macos
     vs linux_data selection, Android/misc/windows hard refusal, PersistOverlay store_blocks parity)
   - tooling/k273/decrypt-aea.py (pure-Linux `ipsw fw aea` same-FS staging, sha256 check, --remove)
@@ -264,6 +265,164 @@ class TestExtractMacosSdk(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 sdk_mod.main([str(dmg), '--out', str(Path(td) / 'out')])
             self.assertIn('7z x', str(ctx.exception))
+
+
+class TestFetchAppleCdnSdk(unittest.TestCase):
+    """Zero-Apple-ID Apple Software Update CDN fetch: selection, rejection, and CLI wiring."""
+
+    @staticmethod
+    def _product(post_date: str, url: str, size: int) -> dict:
+        return {'PostDate': post_date, 'Packages': [{'URL': url, 'Size': size}]}
+
+    def test_is_allowed_apple_url_strict_https_and_apple_hosts_only(self):
+        self.assertTrue(sdk_mod._is_allowed_apple_url(
+            'https://swscan.apple.com/content/catalogs/others/index-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz'))
+        self.assertTrue(sdk_mod._is_allowed_apple_url('https://swcdn.apple.com/content/downloads/33/33333/CLTools_macOSNMOS_SDK.pkg'))
+        self.assertTrue(sdk_mod._is_allowed_apple_url('https://apple.com/x'))
+        self.assertFalse(sdk_mod._is_allowed_apple_url('http://swscan.apple.com/x'))
+        self.assertFalse(sdk_mod._is_allowed_apple_url('ftp://swcdn.apple.com/x'))
+        self.assertFalse(sdk_mod._is_allowed_apple_url('https://apple.com.evil.example/x'))
+        self.assertFalse(sdk_mod._is_allowed_apple_url('https://swcdn.apple.com.attacker.net/x'))
+        self.assertFalse(sdk_mod._is_allowed_apple_url('https:///x'))
+
+    def test_select_prefers_nmos_tier_and_newest_postdate_within_tier(self):
+        catalog = {'Products': {
+            '031-NMOS-OLD': self._product('2025-06-01T00:00:00Z',
+                                          'https://swcdn.apple.com/content/downloads/11/11111/CLTools_macOSNMOS_SDK.pkg', 1001),
+            '031-NMOS-NEW': self._product('2026-11-20T00:00:00Z',
+                                          'https://swcdn.apple.com/content/downloads/33/33333/CLTools_macOSNMOS_SDK.pkg', 2002),
+            '031-LMOS-NEWEST': self._product('2026-12-20T00:00:00Z',
+                                             'https://swcdn.apple.com/content/downloads/55/55555/CLTools_macOSLMOS_SDK.pkg', 3003),
+        }}
+        sel = sdk_mod.select_apple_cdn_sdk_pkg(catalog)
+        self.assertEqual(sel['product_id'], '031-NMOS-NEW')
+        self.assertEqual(sel['filename'], 'CLTools_macOSNMOS_SDK.pkg')
+        self.assertEqual(sel['size'], 2002)
+        self.assertEqual(sel['post_date'], '2026-11-20T00:00:00Z')
+        self.assertEqual(sel['url'], 'https://swcdn.apple.com/content/downloads/33/33333/CLTools_macOSNMOS_SDK.pkg')
+
+        lmos_only = {'Products': {'031-LMOS-ONLY': self._product(
+            '2026-12-01T00:00:00Z',
+            'https://swcdn.apple.com/content/downloads/77/77777/CLTools_macOSLMOS_SDK.pkg', 4004)}}
+        sel = sdk_mod.select_apple_cdn_sdk_pkg(lmos_only)
+        self.assertEqual(sel['product_id'], '031-LMOS-ONLY')
+        self.assertEqual(sel['filename'], 'CLTools_macOSLMOS_SDK.pkg')
+
+    def test_select_rejects_non_apple_urls_and_keeps_glob_fallback(self):
+        evil = {'Products': {'031-EVIL': {'PostDate': '2026-12-01T00:00:00Z', 'Packages': [
+            {'URL': 'https://swcdn.apple.com.evil.example/CLTools_macOSNMOS_SDK.pkg', 'Size': 1},
+            {'URL': 'https://attacker.net/CLTools_macOSNMOS_SDK.pkg', 'Size': 1},
+        ]}}}
+        with self.assertRaises(SystemExit):
+            sdk_mod.select_apple_cdn_sdk_pkg(evil)
+
+        mixed = {'Products': {'031-MIXED': {'PostDate': '2026-12-01T00:00:00Z', 'Packages': [
+            {'URL': 'https://apple.com.evil.example/CLTools_macOSNMOS_SDK.pkg', 'Size': 1},
+            {'URL': 'https://swcdn.apple.com/content/downloads/99/99999/CLTools_macOSNMOS_SDK.pkg', 'Size': 5},
+        ]}}}
+        sel = sdk_mod.select_apple_cdn_sdk_pkg(mixed)
+        self.assertEqual(sel['url'], 'https://swcdn.apple.com/content/downloads/99/99999/CLTools_macOSNMOS_SDK.pkg')
+
+        legacy = {'Products': {'031-LEGACY': self._product(
+            '2026-10-01T00:00:00Z',
+            'https://swcdn.apple.com/content/downloads/88/88888/CLTools_SDK_macOS26.pkg', 6006)}}
+        sel = sdk_mod.select_apple_cdn_sdk_pkg(legacy)
+        self.assertEqual(sel['filename'], 'CLTools_SDK_macOS26.pkg')
+
+    def test_fetch_apple_cdn_dry_run_json_outputs_selected_without_download(self):
+        catalog = {'Products': {'031-NEW': self._product(
+            '2026-12-20T00:00:00Z',
+            'https://swcdn.apple.com/content/downloads/33/33333/CLTools_macOSNMOS_SDK.pkg', 2002)}}
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'sdks'
+            orig = sdk_mod.fetch_apple_sucatalog
+            sdk_mod.fetch_apple_sucatalog = lambda *a, **k: catalog
+            try:
+                with redirect_stdout(io.StringIO()) as buf:
+                    rc = sdk_mod.main(['--fetch-apple-cdn', '--dry-run', '--json', '--out', str(out)])
+            finally:
+                sdk_mod.fetch_apple_sucatalog = orig
+            self.assertEqual(rc, 0)
+            data = json.loads(buf.getvalue())
+            self.assertTrue(data['dry_run'])
+            self.assertTrue(data['fetch_apple_cdn'])
+            self.assertEqual(data['selected']['product_id'], '031-NEW')
+            self.assertEqual(data['selected']['filename'], 'CLTools_macOSNMOS_SDK.pkg')
+            self.assertEqual(data['selected']['size'], 2002)
+            self.assertFalse(out.exists())
+
+    def test_fetch_apple_cdn_full_flow_extracts_and_repoints_macos_sdk_symlink(self):
+        cpio = b''.join([
+            odc_entry('./Library/Developer/CommandLineTools/SDKs/MacOSX26.1.sdk', 0o040755),
+            odc_entry('./Library/Developer/CommandLineTools/SDKs/MacOSX26.1.sdk/SDKSettings.json', 0o100644, b'{"Version":"26.1"}\n'),
+            odc_entry('./Library/Developer/CommandLineTools/SDKs/MacOSX26.1.sdk/usr/include', 0o040755),
+            odc_entry('./Library/Developer/CommandLineTools/SDKs/MacOSX26.1.sdk/usr/include/foo.h', 0o100644, b'#define FOO 1\n'),
+            odc_entry('TRAILER!!!', 0, b''),
+        ])
+        xar_bytes = build_xar([('CLTools_SDK_macOS26.pkg', 'Payload', build_pbzx(cpio))])
+        catalog = {'Products': {'031-NEW': self._product(
+            '2026-12-20T00:00:00Z',
+            'https://swcdn.apple.com/content/downloads/33/33333/CLTools_macOSNMOS_SDK.pkg', len(xar_bytes))}}
+
+        def fake_download(info, dest, timeout=120):
+            self.assertEqual(info['filename'], 'CLTools_macOSNMOS_SDK.pkg')
+            Path(dest).write_bytes(xar_bytes)
+            return Path(dest)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'sdks'
+            out.mkdir()
+            # A stale MacOSX.sdk symlink must be re-pointed at the freshly extracted SDK.
+            os.symlink('MacOSX99.9.sdk', out / 'MacOSX.sdk')
+            orig_fetch = sdk_mod.fetch_apple_sucatalog
+            orig_download = sdk_mod.download_sdk_pkg
+            sdk_mod.fetch_apple_sucatalog = lambda *a, **k: catalog
+            sdk_mod.download_sdk_pkg = fake_download
+            try:
+                with redirect_stdout(io.StringIO()) as buf:
+                    rc = sdk_mod.main(['--fetch-apple-cdn', '--out', str(out)])
+            finally:
+                sdk_mod.fetch_apple_sucatalog = orig_fetch
+                sdk_mod.download_sdk_pkg = orig_download
+            self.assertEqual(rc, 0)
+            self.assertIn('PASS: extracted MacOSX26.1.sdk', buf.getvalue())
+            self.assertEqual((out / 'MacOSX26.1.sdk/usr/include/foo.h').read_text(), '#define FOO 1\n')
+            self.assertTrue((out / 'MacOSX.sdk').is_symlink())
+            self.assertEqual(os.readlink(out / 'MacOSX.sdk'), 'MacOSX26.1.sdk')
+
+    def test_cli_requires_exactly_one_input_mode(self):
+        with self.assertRaises(SystemExit) as ctx:
+            sdk_mod.main(['--out', '/tmp/unused-sdk-out'])
+        self.assertIn('exactly one input', str(ctx.exception))
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / 'x.pkg'
+            pkg.write_bytes(b'x')
+            with self.assertRaises(SystemExit) as ctx:
+                sdk_mod.main([str(pkg), '--fetch-apple-cdn', '--out', str(Path(td) / 'out')])
+            self.assertIn('exactly one input', str(ctx.exception))
+
+    def test_catalog_url_must_be_apple_https_before_any_download(self):
+        with self.assertRaises(SystemExit) as ctx:
+            sdk_mod.main(['--fetch-apple-cdn', '--catalog-url', 'https://catalog.evil.example/x.sucatalog.gz',
+                          '--out', '/tmp/unused-sdk-out'])
+        self.assertIn('apple.com', str(ctx.exception))
+
+    def test_build_all_linux_dry_run_sdk_uses_fetch_apple_cdn_without_clt_pkg(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = {k: v for k, v in os.environ.items() if k not in ('CLT_PKG', 'MACOS_SDK')}
+            env['UNIXNU_TOOLCHAIN'] = td
+            proc = subprocess.run(['bash', str(REPO / 'tooling/linux/build-all-linux.sh'), '--dry-run', 'sdk'],
+                                  capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+            self.assertIn('would run: python3 -I tooling/linux/extract-macos-sdk.py --fetch-apple-cdn', proc.stdout)
+            self.assertNotIn('Error: MACOS_SDK not found', proc.stdout)
+
+            env_clt = dict(env, CLT_PKG='/tmp/fake-clt.pkg')
+            proc = subprocess.run(['bash', str(REPO / 'tooling/linux/build-all-linux.sh'), '--dry-run', 'sdk'],
+                                  capture_output=True, text=True, env=env_clt, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+            self.assertIn('would run: python3 -I tooling/linux/extract-macos-sdk.py /tmp/fake-clt.pkg --out', proc.stdout)
+            self.assertNotIn('--fetch-apple-cdn', proc.stdout)
 
 
 class TestGptLayout(unittest.TestCase):

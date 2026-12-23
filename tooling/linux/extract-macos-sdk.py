@@ -1,28 +1,33 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Pure-Python glibc-Linux extractor for Apple MacOSX*.sdk from Command Line Tools .pkg (zero macOS / zero Xcode).
+"""Pure-Python glibc-Linux extractor for Apple MacOSX*.sdk from Command Line Tools .pkg (zero macOS / zero Xcode / zero Apple ID).
+
+Preferred path — zero Apple ID, zero login, zero 7z: fetch the newest CLTools SDK package
+straight from Apple's public Software Update CDN (swscan.apple.com -> swcdn.apple.com):
+
+  tooling/linux/extract-macos-sdk.py --fetch-apple-cdn --out /opt/unixnu-linux/sdks [--dry-run] [--json]
+
+Offline fallback — a locally saved Command_Line_Tools_for_Xcode_*.pkg works identically. If you
+instead downloaded the Command_Line_Tools_for_Xcode_*.dmg from developer.apple.com, first extract
+the inner .pkg on Linux with 7zip:
+  7z x Command_Line_Tools_for_Xcode_*.dmg
+  tooling/linux/extract-macos-sdk.py "Command Line Tools/Command Line Tools.pkg" --out /opt/unixnu-linux/sdks
 
 Reads a flat Apple installer .pkg (XAR archive) containing one or more pbzx-compressed
 odc-format CPIO payloads (e.g., CLTools_SDK_macOS15.pkg/Payload or CLTools_SDK_macOS26.pkg/Payload),
 decompresses XZ/raw pbzx chunks in parallel using Python's stdlib lzma module, resolves
 Apple's NULLcanary hardlink convention per CPIO stream, and writes MacOSX*.sdk to --out.
-
-Usage:
-  tooling/linux/extract-macos-sdk.py <Command_Line_Tools.pkg> --out /opt/unixnu-linux/sdks [--dry-run] [--jobs N]
-
-If you downloaded a Command_Line_Tools_for_Xcode_*.dmg from developer.apple.com, first extract
-the inner .pkg on Linux with 7zip:
-  7z x Command_Line_Tools_for_Xcode_*.dmg
-  tooling/linux/extract-macos-sdk.py "Command Line Tools/Command Line Tools.pkg" --out /opt/unixnu-linux/sdks
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import gzip
 import io
 import json
 import lzma
 import os
+import plistlib
 import posixpath
 import shutil
 import stat
@@ -30,8 +35,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 XAR_MAGIC = b'xar!'
@@ -43,6 +51,154 @@ S_IFMT = 0o170000
 S_IFDIR = 0o040000
 S_IFREG = 0o100000
 S_IFLNK = 0o120000
+
+# Apple public Software Update CDN: the merged sucatalog and its CLTools SDK packages
+# need no Apple ID and no login (swscan.apple.com serves the catalog, swcdn.apple.com
+# serves the packages).
+APPLE_SUCATALOG_URL = 'https://swscan.apple.com/content/catalogs/others/index-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.gz'
+APPLE_SDK_PKG_NAMES = ('CLTools_macOSNMOS_SDK.pkg', 'CLTools_macOSLMOS_SDK.pkg')
+
+
+def _is_allowed_apple_url(url: str) -> bool:
+    """Strictly allow only https URLs whose host is apple.com or a *.apple.com subdomain."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != 'https' or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    return host == 'apple.com' or host.endswith('.apple.com')
+
+
+def _post_date_sort_key(value) -> tuple:
+    """Sortable PostDate key: parsed datetimes (newest wins) rank above unparsed text."""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return (1, dt)
+    text = '' if value is None else str(value)
+    try:
+        dt = datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
+    except ValueError:
+        return (0, text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (1, dt)
+
+
+def _catalog_pkg_entries(product: dict):
+    """Yield (url, size) pairs from one sucatalog Products entry's package list."""
+    packages = product.get('Packages') or []
+    if not isinstance(packages, list):
+        return
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            continue
+        url = pkg.get('URL')
+        if not isinstance(url, str) or not url:
+            continue
+        try:
+            size = int(pkg.get('Size') or 0)
+        except (TypeError, ValueError):
+            size = 0
+        yield url, size
+
+
+def select_apple_cdn_sdk_pkg(catalog: dict, pkg_names: tuple[str, ...] = APPLE_SDK_PKG_NAMES) -> dict:
+    """Pick the newest CLTools SDK package from a parsed Apple sucatalog.
+
+    Exact filenames win in pkg_names priority order (NMOS before LMOS); the
+    CLTools_SDK_macOS*.pkg glob is the fallback tier. Within one tier the newest
+    PostDate wins (ties broken by product id). Only https URLs on apple.com or
+    *.apple.com are accepted, so a hostile or redirected catalog cannot steer the
+    download off-Apple.
+    """
+    products = catalog.get('Products') or {}
+    if not isinstance(products, dict):
+        raise SystemExit('Apple sucatalog has no Products mapping')
+
+    def best_in_tier(name):
+        best = None
+        best_key = None
+        for pid, product in products.items():
+            if not isinstance(product, dict):
+                continue
+            post_key = _post_date_sort_key(product.get('PostDate'))
+            for url, size in _catalog_pkg_entries(product):
+                if not _is_allowed_apple_url(url):
+                    continue
+                filename = posixpath.basename(urllib.parse.urlsplit(url).path)
+                if name is not None:
+                    if filename != name:
+                        continue
+                elif not (filename.startswith('CLTools_SDK_macOS') and filename.endswith('.pkg')):
+                    continue
+                key = (post_key, str(pid))
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best = {
+                        'product_id': str(pid),
+                        'post_date': str(product.get('PostDate') or ''),
+                        'size': size,
+                        'filename': filename,
+                        'url': url,
+                    }
+        return best
+
+    for name in pkg_names:
+        best = best_in_tier(name)
+        if best is not None:
+            return best
+    best = best_in_tier(None)
+    if best is not None:
+        return best
+    raise SystemExit(
+        'no CLTools SDK package found in the Apple Software Update catalog '
+        f'(looked for {", ".join(pkg_names)} and CLTools_SDK_macOS*.pkg)'
+    )
+
+
+def fetch_apple_sucatalog(catalog_url: str = APPLE_SUCATALOG_URL, timeout: int = 30) -> dict:
+    """Download and parse an Apple Software Update sucatalog (gzip or raw plist), zero Apple ID."""
+    if not _is_allowed_apple_url(catalog_url):
+        raise SystemExit(f'catalog URL must be an https URL on apple.com: {catalog_url}')
+    with urllib.request.urlopen(catalog_url, timeout=timeout) as resp:
+        raw = resp.read()
+    if raw[:2] == b'\x1f\x8b':
+        raw = gzip.decompress(raw)
+    try:
+        catalog = plistlib.loads(raw)
+    except Exception as exc:
+        raise SystemExit(f'{catalog_url}: cannot parse sucatalog plist: {exc}')
+    if not isinstance(catalog, dict):
+        raise SystemExit(f'{catalog_url}: sucatalog root is not a plist mapping')
+    return catalog
+
+
+def download_sdk_pkg(info: dict, dest: Path, timeout: int = 120) -> Path:
+    """Stream an Apple CDN package to dest, enforcing the catalog size when it is known."""
+    url = info['url']
+    if not _is_allowed_apple_url(url):
+        raise SystemExit(f'refusing to download from a non-Apple URL: {url}')
+    filename = info.get('filename') or posixpath.basename(urllib.parse.urlsplit(url).path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    expected = int(info.get('size') or 0)
+    written = 0
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp, dest.open('wb') as out:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                written += len(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    if expected > 0 and written != expected:
+        dest.unlink(missing_ok=True)
+        raise SystemExit(f'{filename}: downloaded {written} bytes but the catalog says {expected}')
+    return dest
 
 
 def parse_xar_toc(pkg_path: Path) -> tuple[int, ET.Element]:
@@ -397,7 +553,13 @@ def unwrap_dmg_to_pkg(dmg_path: Path, work_dir: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('input', type=Path, help='Apple Command Line Tools .pkg (or .dmg with --from-dmg)')
+    ap.add_argument('input', type=Path, nargs='?',
+                    help='Apple Command Line Tools .pkg (or .dmg with --from-dmg); omit when using --fetch-apple-cdn')
+    ap.add_argument('--fetch-apple-cdn', action='store_true',
+                    help='Fetch the newest CLTools SDK package from Apple\'s public Software Update CDN '
+                         '(swscan.apple.com -> swcdn.apple.com), zero Apple ID, then extract it')
+    ap.add_argument('--catalog-url', default=APPLE_SUCATALOG_URL,
+                    help='Apple Software Update sucatalog URL (default: the official merged catalog)')
     ap.add_argument('--out', type=Path, default=Path('/opt/unixnu-linux/sdks'),
                     help='Output directory where MacOSX*.sdk will be written (default: /opt/unixnu-linux/sdks)')
     ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 4, 8),
@@ -409,20 +571,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--json', action='store_true', help='Print machine-readable JSON summary')
     args = ap.parse_args(argv)
 
-    inp = args.input
-    if not inp.is_file():
-        raise SystemExit(f'{inp}: file not found')
-
-    if inp.suffix.lower() == '.dmg' and not args.from_dmg:
+    if bool(args.input) == bool(args.fetch_apple_cdn):
         raise SystemExit(
-            f'{inp}: input is a .dmg, not a flat .pkg.\n'
-            f'Unpack it first on Linux with 7zip:\n'
-            f'  7z x "{inp}"\n'
-            f'or re-run this script with --from-dmg.'
+            'pass exactly one input: a local Command Line Tools .pkg/.dmg path, or --fetch-apple-cdn'
         )
 
     with tempfile.TemporaryDirectory(prefix='extract-sdk-') as tmp:
-        pkg = unwrap_dmg_to_pkg(inp, Path(tmp)) if (args.from_dmg and inp.suffix.lower() == '.dmg') else inp
+        if args.fetch_apple_cdn:
+            catalog = fetch_apple_sucatalog(args.catalog_url)
+            selected = select_apple_cdn_sdk_pkg(catalog)
+            if args.dry_run:
+                summary = {'out': str(args.out), 'dry_run': True, 'fetch_apple_cdn': True, 'selected': selected}
+                if args.json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    print(f'Apple Software Update CDN: {selected["filename"]} '
+                          f'({selected["size"]} bytes, product {selected["product_id"]}, posted {selected["post_date"]})')
+                    print(f'  url: {selected["url"]}')
+                    print(f'dry run: would download and extract MacOSX*.sdk into {args.out}')
+                return 0
+            pkg = download_sdk_pkg(selected, Path(tmp) / selected['filename'])
+        else:
+            inp = args.input
+            if not inp.is_file():
+                raise SystemExit(f'{inp}: file not found')
+            if inp.suffix.lower() == '.dmg' and not args.from_dmg:
+                raise SystemExit(
+                    f'{inp}: input is a .dmg, not a flat .pkg.\n'
+                    f'Unpack it first on Linux with 7zip:\n'
+                    f'  7z x "{inp}"\n'
+                    f'or re-run this script with --from-dmg.'
+                )
+            pkg = unwrap_dmg_to_pkg(inp, Path(tmp)) if (args.from_dmg and inp.suffix.lower() == '.dmg') else inp
         heap_offset, toc = parse_xar_toc(pkg)
         payloads = find_sdk_payloads(toc)
         if not payloads:
@@ -454,11 +634,15 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f'{pkg}: no MacOSX*.sdk files found in {len(payloads)} payload(s)')
         verified = verify_extracted_sdks(args.out, total['sdks'])
 
-        # Ensure a canonical MacOSX.sdk symlink points to the newest real versioned SDK if absent
+        # Keep a canonical MacOSX.sdk symlink pointed at the newest real versioned SDK:
+        # create when absent, re-point when it already is a symlink (e.g. a newer CLTools
+        # SDK was extracted over an older one).
         real_sdks = [v for v in verified if v['symlink'] is None and v['name'] != 'MacOSX.sdk']
         link_path = args.out / 'MacOSX.sdk'
-        if real_sdks and not link_path.exists() and not link_path.is_symlink():
+        if real_sdks and (not link_path.exists() or link_path.is_symlink()):
             newest = sorted(real_sdks, key=lambda v: v['name'])[-1]['name']
+            if link_path.is_symlink() or link_path.exists():
+                link_path.unlink()
             os.symlink(newest, link_path)
 
         summary = {
