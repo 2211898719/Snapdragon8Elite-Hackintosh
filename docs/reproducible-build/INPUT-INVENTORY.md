@@ -617,3 +617,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/adt/boot_args.py`: `577d546b4aa90d13e393fb24dbd8742339d9a4cac7a18357c1ce17451caa5320` -> `e81fcdd2c5cd8c877d27254ea97e68bc32ded732c6d0b5c91ec8f63a3106cb89` (Class A, `committed`)
 - `tooling/firmware/build-fd.sh`: `362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba` -> `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` (Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908` -> `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` (Class A, `committed`)
+
+### 2026-12-24 DarwinBoot Per-Run Post-EBS Cache Flush (Skip Excluded Holes) & MemorySizeActual Sync
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36` -> `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` -> `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` (Class A, `committed`)
