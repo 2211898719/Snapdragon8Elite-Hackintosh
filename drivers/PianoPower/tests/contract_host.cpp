@@ -147,7 +147,7 @@ static void invalidation() {
     assert(piano_contract_receive(&p.c,p.now,notify,24)==1);
     auto previousSeq=p.c.seq; auto previousUpdated=p.c.updated_ms; auto previousWrites=p.writes;
     assert(p.c.valid && p.c.status_valid && p.c.notify_pending && p.c.generation==gen && p.c.pdos && p.c.ma);
-    assert(piano_contract_fresh(&p.c, p.now) && !piano_contract_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
+    assert(!piano_contract_fresh(&p.c, p.now));
     assert(p.step()==2); // delayed final ACK_COMPLETE notification: CCI only, no new GET/ACK
     assert(p.c.valid && !p.c.notify_pending && p.c.stage==PianoContractIdle);
     assert(p.c.generation==gen && p.c.seq==previousSeq && p.c.updated_ms==previousUpdated && p.writes==previousWrites);
@@ -233,7 +233,7 @@ static void invalidation() {
     assert(piano_contract_receive(&active.c,active.now,notify,24)==1);
     auto activeNotifyMs=active.c.notify_ms;
     assert(active.c.notify_pending && active.c.stage==PianoContractStatus && active.c.command==activeCommand);
-    assert(active.c.valid && piano_contract_fresh(&active.c, active.now) && !piano_contract_fresh(&active.c, active.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
+    assert(active.c.valid && !piano_contract_fresh(&active.c, active.now));
     assert(active.c.seq==activeSeq && active.c.generation==activeGen && active.c.updated_ms==activeUpdated);
     assert(active.step()==2); // next non-BUSY CCI resolves notification mid-GET
     assert(!active.c.notify_pending && active.c.stage==PianoContractAck && active.c.valid);
@@ -276,7 +276,7 @@ static void invalidation() {
     assert(piano_contract_receive(&notifyBusy.c,notifyBusy.now,notify,24)==1);
     notifyBusy.busy=true; notifyBusy.cciConnector=127; notifyBusy.shortPayload=true; notifyBusy.ucsiError=true;
     assert(notifyBusy.step()==1 && notifyBusy.c.notify_pending && notifyBusy.c.generation==previousGeneration);
-    assert(piano_contract_fresh(&notifyBusy.c, notifyBusy.now) && !piano_contract_fresh(&notifyBusy.c, notifyBusy.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1)); // fresh within the 500ms reverify grace; past notify_ms + PIANO_CONTRACT_REVERIFY_MS it lapses
+    assert(!piano_contract_fresh(&notifyBusy.c, notifyBusy.now));
     assert(!piano_contract_next(&notifyBusy.c,notifyBusy.c.notify_ms+5000,request));
     assert(notifyBusy.c.last_error==PIANO_CONTRACT_TIMEOUT && !notifyBusy.c.valid);
     Ppm busy; busy.step(); busy.step(); busy.step(); busy.busy=true; busy.step();
@@ -347,7 +347,7 @@ static void asynchronousNonPd() {
         uint8_t notify[24]={}; piano_contract_put32(notify,PIANO_CONTRACT_OWNER);
         piano_contract_put32(notify+8,PIANO_CONTRACT_NOTIFY);
         assert(piano_contract_receive(&p.c,p.now,notify,24)==1);
-        assert(piano_contract_status_fresh(&p.c, p.now) && !piano_contract_status_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
+        assert(!piano_contract_status_fresh(&p.c, p.now));
         p.cciConnector=1; p.snapshots=0;
         for(unsigned i=0;i<100 && p.c.seq==seq+1;++i) assert(p.step()>=0);
         assert(p.c.seq==seq+2 && p.c.generation==gen && !p.c.pd && p.c.status_valid);
