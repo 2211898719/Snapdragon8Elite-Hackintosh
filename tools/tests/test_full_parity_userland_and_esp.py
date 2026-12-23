@@ -25,6 +25,9 @@ DI_PLIST = ROOT / 'tooling/native/piano-bluetooth/com.unixnu.piano-dynamic-islan
 GPT_LAYOUT = ROOT / 'tooling/linux/gpt-layout.py'
 STAGE_PY = ROOT / 'tooling/userland/stage.py'
 BUILD_AND_INSTALL_DOC = ROOT / 'docs/zh-CN/build-and-install.md'
+CAMERA_BUILDER = ROOT / 'tooling/camera/extension/build-linux-camera.py'
+PATCH_SYSEXTD = ROOT / 'tooling/camera/extension/patch_sysextd_macos27.py'
+CAMERA_SYSEXTD_PLIST = ROOT / 'tooling/camera/extension/com.unixnu.piano-camera-sysextd.plist'
 
 
 def load_module(name, path):
@@ -39,6 +42,8 @@ build_runtime = load_module('piano_bt_build_runtime_under_test', BUILD_RUNTIME)
 deploy = load_module('deploy_esp_under_test', DEPLOY_ESP)
 trust_helpers = load_module('trust_helpers_under_test', ROOT / 'tooling/k27/trust_helpers.py')
 gpt_layout = load_module('gpt_layout_under_test', GPT_LAYOUT)
+camera_builder = load_module('camera_builder_under_test', CAMERA_BUILDER)
+patch_sysextd_mod = load_module('patch_sysextd_under_test', PATCH_SYSEXTD)
 
 
 def git_head():
@@ -178,6 +183,70 @@ def dynamic_island_root(tmp, head):
               'inputs': {}}
     (root / 'report.json').write_text(json.dumps(report))
     return root, cdhashes
+
+
+def camera_linux_root(tmp, head):
+    """A complete PIANO_CAMERA_LINUX_RUNTIME tree: both camera app bundles (synthetic signed executables),
+    the re-pinned sysextd overlay + its manifest, the mount helper, the start hook, the job and its report."""
+    root = tmp / 'camera-runtime'
+    ext = 'com.unixnu.PianoCamera.Extension'
+    execs = {'Contents/MacOS/PianoCamera', 'Contents/MacOS/PianoCameraCapture',
+             f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/MacOS/{ext}'}
+    bundles = {
+        'PianoCamera.app': ['Contents/Info.plist', 'Contents/MacOS/PianoCamera',
+                            'Contents/_CodeSignature/CodeResources',
+                            f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/Info.plist',
+                            f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/MacOS/{ext}',
+                            f'Contents/Library/SystemExtensions/{ext}.systemextension/Contents/_CodeSignature/CodeResources'],
+        'PianoCameraCapture.app': ['Contents/Info.plist', 'Contents/MacOS/PianoCameraCapture',
+                                   'Contents/_CodeSignature/CodeResources'],
+    }
+    names = {}
+    seed = 11
+    for bundle, rels in bundles.items():
+        for rel in rels:
+            path = root / bundle / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if rel in execs:
+                seed += 1
+                path.write_bytes(build_signed_macho(seed)[0])
+                path.chmod(0o755)
+            else:
+                path.write_bytes(b'<synthetic/>')
+                path.chmod(0o644)
+            names[(root / bundle / rel).relative_to(root).as_posix()] = path
+    sysextd = root / 'camera-sysextd/Helpers/sysextd'
+    sysextd.parent.mkdir(parents=True)
+    sysextd.write_bytes(build_signed_macho(77)[0])
+    sysextd.chmod(0o755)
+    names['camera-sysextd/Helpers/sysextd'] = sysextd
+    manifest = root / 'camera-sysextd/sysextd.sha256'
+    manifest.write_text(hashlib.sha256(sysextd.read_bytes()).hexdigest() + '  Helpers/sysextd\n')
+    manifest.chmod(0o400)
+    names['camera-sysextd/sysextd.sha256'] = manifest
+    mount = root / 'libexec/piano-camera-sysextd-mount'
+    mount.parent.mkdir(parents=True)
+    mount.write_bytes(build_signed_macho(88)[0])
+    mount.chmod(0o755)
+    names['libexec/piano-camera-sysextd-mount'] = mount
+    start = root / 'libexec/piano-camera-sysextd-start'
+    start.write_bytes(b'#!/bin/bash\nexit 0\n')
+    start.chmod(0o755)
+    names['libexec/piano-camera-sysextd-start'] = start
+    job = root / 'plists/com.unixnu.piano-camera-sysextd.plist'
+    job.parent.mkdir(parents=True)
+    job.write_bytes(CAMERA_SYSEXTD_PLIST.read_bytes())
+    job.chmod(0o644)
+    names['plists/com.unixnu.piano-camera-sysextd.plist'] = job
+    files = {}
+    for name, path in names.items():
+        cd = trust_helpers.cdhash(path)
+        files[name] = {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                       'cdhash': cd.hex() if cd else None}
+    report = {'format': 1, 'build': '26C5035r', 'source_commit': head,
+              'sysextd_input_sha256': '0' * 64, 'files': files}
+    (root / 'report.json').write_text(json.dumps(report))
+    return root
 
 
 class DynamicIslandRuntimeTests(unittest.TestCase):
@@ -777,6 +846,16 @@ class StageCliPlanTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
         self.assertNotIn('TypeError', proc.stdout + proc.stderr)
 
+    def test_plan_cli_with_camera_runtime_env_exits_zero(self):
+        tmp = tempfile.TemporaryDirectory(prefix='camera-env-plan-')
+        self.addCleanup(tmp.cleanup)
+        root = camera_linux_root(Path(tmp.name), git_head())
+        proc = subprocess.run([sys.executable, str(STAGE_PY), '--plan'],
+                              capture_output=True, text=True, cwd=str(ROOT),
+                              env={**os.environ, 'PIANO_CAMERA_LINUX_RUNTIME': str(root)})
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        self.assertNotIn('TypeError', proc.stdout + proc.stderr)
+
 
 class BuildAndInstallDocsTests(unittest.TestCase):
     def test_forbidden_legacy_paths_absent(self):
@@ -792,3 +871,166 @@ class BuildAndInstallDocsTests(unittest.TestCase):
         self.assertIn('PIANO_TOUCH_CALIBRATION', text)
         self.assertIn('deploy-esp-multiboot.py', text)
         self.assertIn('第 8 章', text)
+
+    def test_camera_default_content_present(self):
+        text = BUILD_AND_INSTALL_DOC.read_text()
+        self.assertIn('camera-sysextd', text)
+        self.assertIn('PianoCamera.app', text)
+        self.assertIn('Photo Booth', text)
+        self.assertIn('QuickTime', text)
+
+
+class PatchSysextdTests(unittest.TestCase):
+    def test_short_input_rejected(self):
+        with self.assertRaises(ValueError):
+            patch_sysextd_mod.parse_macho_segments(b'\xcf\xfa\xed\xfe')
+
+    def test_non_arm64e_rejected(self):
+        header = struct.pack('<8I', 0xFEEDFACF, 0x0100000C, 0x00000000, 2, 0, 0, 0, 0)
+        with self.assertRaises(ValueError) as caught:
+            patch_sysextd_mod.parse_macho_segments(header)
+        self.assertIn('Expected thin arm64e', str(caught.exception))
+
+    def test_uuid_mismatch_rejected(self):
+        header = struct.pack('<8I', 0xFEEDFACF, 0x0100000C, 0x80000002, 2, 0, 0, 0, 0)
+        with self.assertRaises(ValueError) as caught:
+            patch_sysextd_mod.parse_macho_segments(header)
+        self.assertIn('UUID mismatch', str(caught.exception))
+
+    def test_wrong_sha_rejected(self):
+        tmp = tempfile.TemporaryDirectory(prefix='patch-sysextd-')
+        self.addCleanup(tmp.cleanup)
+        src = Path(tmp.name) / 'sysextd'
+        src.write_bytes(b'not the stock binary')
+        with self.assertRaises(SystemExit) as caught:
+            patch_sysextd_mod.patch_sysextd(src, Path(tmp.name) / 'out')
+        self.assertIn('Input SHA-256 mismatch', str(caught.exception))
+
+
+class CameraBuilderTests(unittest.TestCase):
+    def test_no_personal_build_paths(self):
+        text = CAMERA_BUILDER.read_text()
+        self.assertNotIn('/home' + '/piano', text)  # parts so the literal itself does not trip the privacy scan
+        self.assertEqual(camera_builder.DEFAULT_SIGN4K, ROOT / 'tooling/k27/sign_macho_4k.py')
+        self.assertIn(camera_builder.DEFAULT_BIN_DIR, (ROOT / 'metal-v2/bin', Path('/opt/unixnu-linux/bin')))
+
+    def test_sdk_probe_order(self):
+        tmp = tempfile.TemporaryDirectory(prefix='sdk-probe-')
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.dict(os.environ, {'MACOS_SDK': tmp.name}):
+            self.assertEqual(camera_builder._default_sdk(), Path(tmp.name))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(camera_builder._default_sdk(), Path('/opt/unixnu-linux/sdks/MacOSX.sdk'))
+
+
+class CameraLinuxRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='camera-runtime-test-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.head = git_head()
+
+    def add(self, root):
+        with mock.patch.dict(os.environ, {'PIANO_CAMERA_LINUX_RUNTIME': str(root)}):
+            plan = {'units': []}
+            return stage.add_camera_linux_runtime(plan), plan
+
+    def test_unit_and_destinations(self):
+        root = camera_linux_root(self.base, self.head)
+        _, plan = self.add(root)
+        unit = next(u for u in plan['units'] if u['name'] == 'piano-camera-sysextd')
+        self.assertTrue(unit['on'] and unit['default_on'] and unit['pinned'])
+        got = {f['dest']: (f['mode'], f['trust'], f['kind']) for f in unit['files']}
+        self.assertEqual(got, {
+            '/private/var/piano/camera-sysextd/Helpers/sysextd': ('0755', True, 'file'),
+            '/private/var/piano/camera-sysextd/sysextd.sha256': ('0400', False, 'file'),
+            '/usr/local/libexec/piano-camera-sysextd-mount': ('0755', True, 'file'),
+            '/usr/local/libexec/piano-camera-sysextd-start': ('0755', False, 'file'),
+            '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist': ('0644', False, 'daemon'),
+            '/Applications/PianoCamera.app/Contents/Info.plist': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera': ('0755', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/Info.plist': ('0644', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/MacOS/com.unixnu.PianoCamera.Extension': ('0755', True, 'file'),
+            '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/_CodeSignature/CodeResources': ('0644', True, 'file'),
+            '/Applications/PianoCameraCapture.app/Contents/Info.plist': ('0644', False, 'file'),
+            '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture': ('0755', False, 'file'),
+            '/Applications/PianoCameraCapture.app/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
+        })
+        self.assertEqual(stage.dest_kind('/private/var/piano/camera-sysextd/Helpers/sysextd'), 'file')
+
+    def test_inactive_when_env_unset(self):
+        root = camera_linux_root(self.base, self.head)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('PIANO_CAMERA_LINUX_RUNTIME', None)
+            plan = {'units': []}
+            stage.add_camera_linux_runtime(plan)
+        self.assertEqual(plan['units'], [])
+
+    def test_git_checkout_refused(self):
+        with mock.patch.dict(os.environ, {'PIANO_CAMERA_LINUX_RUNTIME': str(ROOT)}):
+            with self.assertRaises(SystemExit) as caught:
+                stage.add_camera_linux_runtime({'units': []})
+        self.assertIn('outside every Git checkout', str(caught.exception))
+
+    def test_provenance_refused(self):
+        root = camera_linux_root(self.base, 'f' * 40)
+        with self.assertRaises(SystemExit) as caught:
+            self.add(root)
+        self.assertIn('provenance differs', str(caught.exception))
+
+    def test_changed_file_refused(self):
+        root = camera_linux_root(self.base, self.head)
+        manifest = root / 'camera-sysextd/sysextd.sha256'
+        manifest.chmod(0o644)
+        manifest.write_bytes(b'0' * 64 + b'  Helpers/sysextd\n')
+        with self.assertRaises(SystemExit) as caught:
+            self.add(root)
+        self.assertIn('file missing or changed', str(caught.exception))
+
+    def test_symlink_refused(self):
+        root = camera_linux_root(self.base, self.head)
+        target = root / 'PianoCamera.app/Contents/MacOS/PianoCamera'
+        target.unlink()
+        target.symlink_to('/etc/hosts')
+        with self.assertRaises(SystemExit) as caught:
+            self.add(root)
+        self.assertIn('file missing or changed', str(caught.exception))
+
+    def test_unknown_key_refused(self):
+        root = camera_linux_root(self.base, self.head)
+        extra = root / 'extras/thing'
+        extra.parent.mkdir()
+        extra.write_bytes(b'x')
+        report_path = root / 'report.json'
+        report = json.loads(report_path.read_text())
+        report['files']['extras/thing'] = {'sha256': hashlib.sha256(b'x').hexdigest(), 'cdhash': None}
+        report_path.write_text(json.dumps(report))
+        with self.assertRaises(SystemExit) as caught:
+            self.add(root)
+        self.assertIn('no destination', str(caught.exception))
+
+    def test_trustcache_cdhashes(self):
+        root = camera_linux_root(self.base, self.head)
+        _, plan = self.add(root)
+        unit = next(u for u in plan['units'] if u['name'] == 'piano-camera-sysextd')
+        report = json.loads((root / 'report.json').read_text())
+        macho_seen = 0
+        for name, record in report['files'].items():
+            path = root / name
+            cd = trust_helpers.cdhash(path)
+            if cd is not None:
+                macho_seen += 1
+                self.assertEqual(record['cdhash'], cd.hex())
+            else:
+                self.assertIsNone(record['cdhash'])
+        self.assertGreaterEqual(macho_seen, 5)
+        trusted = {f['dest'] for f in unit['files'] if f['trust']}
+        for dest in ('/private/var/piano/camera-sysextd/Helpers/sysextd',
+                     '/usr/local/libexec/piano-camera-sysextd-mount',
+                     '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera'):
+            self.assertIn(dest, trusted)
+        for dest in ('/usr/local/libexec/piano-camera-sysextd-start',
+                     '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist',
+                     '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture'):
+            self.assertNotIn(dest, trusted)

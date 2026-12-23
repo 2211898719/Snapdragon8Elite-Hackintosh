@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# Full-parity userland staging on pure Linux, in ONE command: PianoStatus.app + Bluetooth Path 1 + Dynamic Island,
+# Full-parity userland staging on pure Linux, in ONE command: PianoStatus.app + Bluetooth Path 1 + Dynamic Island + camera,
 # staged into the Data seed together with the GPU bundle — what tooling/linux/build-all-linux.sh's `parity` step runs
 # (and what the manual flow of docs/zh-CN/build-and-install.md does by hand).
 #
-#   tooling/linux/stage-full-parity-linux.sh [--dry-run] [--skip-bt] [--skip-di] [--skip-status]
+#   tooling/linux/stage-full-parity-linux.sh [--dry-run] [--skip-bt] [--skip-di] [--skip-status] [--skip-camera]
 #                                            [--systemos-mount DIR] [--seed PATH] [--trust PATH] [--out DIR]
 #
-# Steps: build PianoStatus.app -> extract the original bluetoothd + MenuBarAgent from the SystemOS image (read-only
+# Steps: build PianoStatus.app -> extract the original bluetoothd + MenuBarAgent + sysextd from the SystemOS image (read-only
 # apfs mount, or a pre-mounted --systemos-mount DIR) into a scratch directory strictly outside every Git checkout ->
 # build-runtime.py (Bluetooth Path 1) -> build-di-runtime.py (Dynamic Island, reusing the BT runtime's mount helper)
-# -> stage.py with PIANO_BT_RUNTIME / PIANO_DI_RUNTIME / PIANO_STATUS_APP, --gpu-bundle, --seed, --trust, --out.
-# All three parts are ON by default; the --skip-* flags exist for debugging.
+# -> build-linux-camera.py --with-tools --sysextd (camera apps + the re-pinned sysextd overlay, zero Apple developer certs)
+# -> stage.py with PIANO_BT_RUNTIME / PIANO_DI_RUNTIME / PIANO_CAMERA_LINUX_RUNTIME / PIANO_STATUS_APP, --gpu-bundle, --seed, --trust, --out.
+# All four parts are ON by default; the --skip-* flags exist for debugging.
 #
 # Environment:
 #   K273_INPUTS        IPSW & root working directory (default: out/inputs/k273)
@@ -30,6 +31,7 @@ DRY_RUN=0
 SKIP_BT=0
 SKIP_DI=0
 SKIP_STATUS=0
+SKIP_CAMERA=0
 SYSTEMOS_MOUNT=
 SEED=
 TRUST=
@@ -40,11 +42,12 @@ while [ $# -gt 0 ]; do
     --skip-bt) SKIP_BT=1; shift ;;
     --skip-di) SKIP_DI=1; shift ;;
     --skip-status) SKIP_STATUS=1; shift ;;
+    --skip-camera) SKIP_CAMERA=1; shift ;;
     --systemos-mount) SYSTEMOS_MOUNT=${2:?--systemos-mount needs a directory}; shift 2 ;;
     --seed) SEED=${2:?--seed needs a path}; shift 2 ;;
     --trust) TRUST=${2:?--trust needs a path}; shift 2 ;;
     --out) OUT=${2:?--out needs a directory}; shift 2 ;;
-    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "stage-full-parity-linux.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -100,10 +103,13 @@ extract_originals() {
   local src_root=$1
   local bt_src="$src_root/usr/sbin/bluetoothd"
   local di_src="$src_root/System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent"
+  local camera_src="$src_root/System/Library/Frameworks/SystemExtensions.framework/Versions/A/Helpers/sysextd"
   [ -f "$bt_src" ] || { echo "error: no $bt_src in the SystemOS image" >&2; return 1; }
   [ -f "$di_src" ] || { echo "error: no $di_src in the SystemOS image" >&2; return 1; }
+  [ -f "$camera_src" ] || { echo "error: no $camera_src in the SystemOS image" >&2; return 1; }
   cp "$bt_src" "$TMP/bluetoothd"
   cp "$di_src" "$TMP/MenuBarAgent"
+  cp "$camera_src" "$TMP/sysextd"
 }
 
 if [ "$SKIP_STATUS" = 1 ]; then
@@ -115,7 +121,7 @@ fi
 
 # The Apple originals are only needed when at least one runtime is built; mount + extract just before use.
 NEED_ORIGINALS=0
-if [ "$SKIP_BT" = 0 ] || [ "$SKIP_DI" = 0 ]; then
+if [ "$SKIP_BT" = 0 ] || [ "$SKIP_DI" = 0 ] || [ "$SKIP_CAMERA" = 0 ]; then
   NEED_ORIGINALS=1
 fi
 if [ "${NEED_ORIGINALS:-0}" = 1 ]; then
@@ -125,10 +131,10 @@ if [ "${NEED_ORIGINALS:-0}" = 1 ]; then
       [ -d "$SYSTEMOS_MOUNT" ] || { echo "error: --systemos-mount $SYSTEMOS_MOUNT: not a directory" >&2; exit 1; }
       extract_originals "$SYSTEMOS_MOUNT"
     else
-      echo "would extract bluetoothd + MenuBarAgent from $SYSTEMOS_MOUNT"
+      echo "would extract bluetoothd + MenuBarAgent + sysextd from $SYSTEMOS_MOUNT"
     fi
   elif [ "$DRY_RUN" = 1 ]; then
-    echo "would mount $SYSTEMOS_IMG read-only (apfs, loop) and extract bluetoothd + MenuBarAgent"
+    echo "would mount $SYSTEMOS_IMG read-only (apfs, loop) and extract bluetoothd + MenuBarAgent + sysextd"
   else
     [ -f "$SYSTEMOS_IMG" ] || { echo "error: no $SYSTEMOS_IMG: tooling/linux/build-all-linux.sh systemos" >&2; exit 1; }
     say "systemos (read-only apfs mount of $SYSTEMOS_IMG)"
@@ -167,18 +173,30 @@ else
   DI_RUNTIME="$TMP/di/runtime"
 fi
 
+CAMERA_RUNTIME=
+if [ "$SKIP_CAMERA" = 1 ]; then
+  say "camera (skipped: --skip-camera)"
+else
+  say "camera (PianoCamera packages + sysextd overlay via build-linux-camera.py)"
+  run python3 tooling/camera/extension/build-linux-camera.py "$TMP/camera" \
+    --with-tools --sysextd "$TMP/sysextd" --sdk "$MACOS_SDK"
+  CAMERA_RUNTIME="$TMP/camera"
+fi
+
 # Persist the built runtimes beside the staging output (outside Git; stage.py re-validates them by report provenance
-# when a later re-stage names them through PIANO_BT_RUNTIME / PIANO_DI_RUNTIME).
+# when a later re-stage names them through PIANO_BT_RUNTIME / PIANO_DI_RUNTIME / PIANO_CAMERA_LINUX_RUNTIME).
 if [ "$DRY_RUN" != 1 ]; then
   mkdir -p "$OUT"
   if [ -n "$BT_RUNTIME" ]; then rm -rf "$OUT/bt-runtime"; cp -R "$BT_RUNTIME" "$OUT/bt-runtime"; fi
   if [ -n "$DI_RUNTIME" ]; then rm -rf "$OUT/di-runtime"; cp -R "$DI_RUNTIME" "$OUT/di-runtime"; fi
+  if [ -n "$CAMERA_RUNTIME" ]; then rm -rf "$OUT/camera-runtime"; cp -R "$CAMERA_RUNTIME" "$OUT/camera-runtime"; fi
 fi
 
 say "stage (stage.py: full-parity runtime + the GPU bundle into $OUT)"
 stage_env=()
 [ -n "$BT_RUNTIME" ] && stage_env+=("PIANO_BT_RUNTIME=$BT_RUNTIME")
 [ -n "$DI_RUNTIME" ] && stage_env+=("PIANO_DI_RUNTIME=$DI_RUNTIME")
+[ "$SKIP_CAMERA" = 0 ] && stage_env+=("PIANO_CAMERA_LINUX_RUNTIME=$CAMERA_RUNTIME")
 [ "$SKIP_STATUS" = 0 ] && stage_env+=("PIANO_STATUS_APP=$STATUS_APP")
 [ -n "${MACOS_SDK:-}" ] && stage_env+=("MACOS_SDK=$MACOS_SDK")
 if [ "$DRY_RUN" = 1 ]; then

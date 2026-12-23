@@ -681,3 +681,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/userland/stage.py`: `a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae` -> `54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554` (Class A, `committed`)
 - `tooling/linux/gpt-layout.py`: `dc72429551cf8b443bb9e95cc580cba19d4cc083dfd7eb9c4abb4b04ecdf3689` -> `77292f753af2521d187274aa5e6a242b782b7af6f139d67bfd9613efc0f7fdb4` (Class A, `committed`)
 - `docs/zh-CN/build-and-install.md`: `1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd` -> `11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5` (Class A, `committed`)
+### 2026-12-24 Camera Extension Merge & Zero-Cert Linux Camera Runtime Sync
+- `tooling/camera/extension/PianoCameraExtension.m`: `33fb483ec7fe5859330fa9b1c4cfb9e98ac8ea9b1609f9c051940716d40d0c4c` -> `df9360bddf9fa7b82526c895d6be99b73185a0b5af503df3909fcd475e20218c` (Class A, `committed`)
+- `tooling/userland/stage.py`: `54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554` -> `837a95e719eb145ad3d8db4ab6624a9096d8426f6aad8f61f35f60c217786513` (Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5` -> `3e7cb583d73437bce5a5939a88cc0da3db2ef45f5f11d8f9b9c4c57049d43335` (Class A, `committed`)

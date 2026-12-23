@@ -619,7 +619,7 @@ source ~/.config/piano/env
 > - `PIANO_EXTRA_RAM=1` / `--extra-ram`（将低段零散空闲 RAM 回收为 GPU Tier 专用池，所有内存规格均建议开启；24 GB 机型可获约 802 MiB GPU 池）
 > - `--bt-address-file private/bluetooth-address`（注入 `/chosen:mac-address-bluetooth0`，启用蓝牙与隔空投送）
 > - `PIANO_FW_ADDON=1`（打包完整外设与音频/视频固件附加层）
-> - `build-all-linux.sh image` 经 `parity` 步（`tooling/linux/stage-full-parity-linux.sh`）自动内置 `PianoStatus.app`、蓝牙 Path 1 运行时与灵动岛覆盖层；平板 macOS 侧 `install.sh` 自动对 `/Library/GPUBundles` 执行 `chown -R root:wheel` + `chflags -R restricted`，开机自动生效（XNU 0078 GPU bundle 沙盒放行前提）
+> - `build-all-linux.sh image` 经 `parity` 步（`tooling/linux/stage-full-parity-linux.sh`）自动内置 `PianoStatus.app`、蓝牙 Path 1 运行时、灵动岛覆盖层与前置+后置摄像头（`PianoCamera.app` + `camera-sysextd` 覆盖层，零 Apple 开发者证书）；平板 macOS 侧 `install.sh` 自动对 `/Library/GPUBundles` 执行 `chown -R root:wheel` + `chflags -R restricted`，开机自动生效（XNU 0078 GPU bundle 沙盒放行前提）
 
 #### 情况 A：24 GB / 16 GB / 12 GB 机型（标准一键打包）
 
@@ -752,6 +752,8 @@ ls -ldO /Library/GPUBundles/NativeAdrenoMetalV2.bundle
 | 磁吸键盘触摸板（MT2） | MT2 磁吸键盘触摸板多点触控与手势正常 |
 | 原生应用图标 | 原生应用图标显示正常（无白块、无破损） |
 | GPU bundle restricted 旗标 | `ls -ldO /Library/GPUBundles/NativeAdrenoMetalV2.bundle` 显示 `restricted` |
+| 前置摄像头（Photo Booth / QuickTime） | `PianoCamera.app` 与 `camera-sysextd` 覆盖层已默认打入 Data 种子（零 Apple 开发者证书）；Photo Booth 与 QuickTime 均可选择并使用前置摄像头 |
+| 后置摄像头（Photo Booth / QuickTime） | Photo Booth 与 QuickTime 均可切换并使用后置摄像头，重启后选择保持（`piano-camera-default` 自动维持前置默认） |
 
 ### 7.4 三系统日常切换与一键恢复原厂 Android
 

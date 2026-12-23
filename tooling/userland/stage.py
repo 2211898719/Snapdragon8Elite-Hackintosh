@@ -119,6 +119,10 @@ BT_DATA = frozenset(f'{BT_ROOT}/{name}' for name in ('bin/bluetoothd', 'bin/Blue
 # the re-pinned MenuBarAgent + the hash file piano-di-mount verifies (mount-di.c reads exactly 64 hex chars, no newline).
 DI_ROOT = '/private/var/piano/dynamic-island'
 DI_DATA = frozenset((f'{DI_ROOT}/MacOS/MenuBarAgent', f'{DI_ROOT}/MenuBarAgent.sha256'))
+# Only the explicit external camera Linux runtime may use these Data destinations (the same discipline as DI_DATA):
+# the re-pinned sysextd overlay + the hash file mount-sysextd.c verifies (strict '<64hex>  Helpers/sysextd\n').
+CAMERA_SYSEXTD_ROOT = '/private/var/piano/camera-sysextd'
+CAMERA_SYSEXTD_DATA = frozenset((f'{CAMERA_SYSEXTD_ROOT}/Helpers/sysextd', f'{CAMERA_SYSEXTD_ROOT}/sysextd.sha256'))
 # The signed PianoStatus.app (tooling/native/piano-status/build-piano-status.sh): the five files the piano-status agent
 # job runs (its job plist comes from configs/userland.toml, unit piano-status).
 PIANO_STATUS_BUNDLE_FILE = re.compile(r'/Applications/PianoStatus\.app/Contents/(?:Info\.plist|MacOS/PianoStatus|Resources/(?:AppIcon\.icns|(?:en|zh-Hans)\.lproj/Localizable\.strings))$')
@@ -279,7 +283,7 @@ def dest_kind(dest):
     if not WORD.fullmatch(dest) or not base or base.startswith('.') or '..' in dest.split('/'):
         return None
     return DIRS.get(parent) or ('file' if GPU_BUNDLE_FILE.fullmatch(dest) or HAL_BUNDLE_FILE.fullmatch(dest) or
-                                CAMERA_BUNDLE_FILE.fullmatch(dest) or dest in BT_DATA or dest in DI_DATA or
+                                CAMERA_BUNDLE_FILE.fullmatch(dest) or dest in BT_DATA or dest in DI_DATA or dest in CAMERA_SYSEXTD_DATA or
                                 PIANO_STATUS_BUNDLE_FILE.fullmatch(dest) else None)
 
 
@@ -533,6 +537,63 @@ def add_dynamic_island_runtime(plan):
                                         unit, problems))
     if problems:
         raise SystemExit('Dynamic Island runtime:\n  ' + '\n  '.join(problems))
+    plan['units'].append(unit)
+    return plan
+
+
+def camera_runtime_dest(name):
+    """Where one report.json key of the camera Linux runtime lands; None when the key has no destination."""
+    if name.startswith('PianoCamera.app/') or name.startswith('PianoCameraCapture.app/'):
+        return f'/Applications/{name}'
+    exact = {'camera-sysextd/Helpers/sysextd': f'{CAMERA_SYSEXTD_ROOT}/Helpers/sysextd',
+             'camera-sysextd/sysextd.sha256': f'{CAMERA_SYSEXTD_ROOT}/sysextd.sha256',
+             'libexec/piano-camera-sysextd-mount': '/usr/local/libexec/piano-camera-sysextd-mount',
+             'libexec/piano-camera-sysextd-start': '/usr/local/libexec/piano-camera-sysextd-start',
+             'plists/com.unixnu.piano-camera-sysextd.plist': '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist'}
+    return exact.get(name)
+
+
+def add_camera_linux_runtime(plan):
+    """Opt-in front/rear camera runtime built on Linux from the stock 27.3 sysextd: the signed camera apps plus
+    the re-pinned sysextd overlay; no Apple bytes enter the tree beyond the provenance-checked external input."""
+    supplied = os.environ.get('PIANO_CAMERA_LINUX_RUNTIME')
+    if not supplied:
+        return plan
+    root = Path(supplied).resolve(strict=True)
+    if root.is_relative_to(D) or any((p / '.git').exists() for p in (root, *root.parents)):
+        raise SystemExit('PIANO_CAMERA_LINUX_RUNTIME must be outside every Git checkout')
+    report = json.loads((root / 'report.json').read_text())
+    commit = sh(['git', '-C', str(D), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    if report.get('format') != 1 or report.get('build') != '26C5035r' or report.get('source_commit') != commit:
+        raise SystemExit('Camera Linux runtime source/build provenance differs; rebuild it from this commit')
+    unit = {'name': 'piano-camera-sysextd',
+            'about': 'front/rear camera apps + bindfs sysextd overlay (zero Apple developer certs)',
+            'on': True, 'default_on': True, 'planned': False, 'pinned': True, 'files': []}
+    problems = []
+    existing = {f['dest'] for u in plan['units'] for f in u['files']}
+    for name, record in sorted((report.get('files') or {}).items()):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or sha(path.read_bytes()) != record.get('sha256'):
+            raise SystemExit(f'Camera Linux runtime file missing or changed: {name}')
+        dest = camera_runtime_dest(name)
+        if dest is None:
+            raise SystemExit(f'Camera Linux runtime file has no destination: {name}')
+        if dest in existing:
+            raise SystemExit(f'Camera Linux runtime destination already staged: {dest}')
+        base = name.rpartition('/')[2]
+        if name.endswith('.sha256'):
+            mode = '0400'
+        elif name.endswith('.plist') or base in ('Info.plist', 'CodeResources'):
+            mode = '0644'
+        else:
+            mode = '0755'
+        trust = (name.startswith('PianoCamera.app/')
+                 or name in ('camera-sysextd/Helpers/sysextd', 'libexec/piano-camera-sysextd-mount'))
+        unit['files'].append(check_file({'source': str(path), 'dest': dest, 'build': 'copy',
+                                         'mode': mode, 'trust': trust,
+                                         'staged': f'files/{unit["name"]}/{name}'}, unit, problems))
+    if problems:
+        raise SystemExit('Camera Linux runtime:\n  ' + '\n  '.join(problems))
     plan['units'].append(unit)
     return plan
 
@@ -1571,7 +1632,7 @@ def main():
                    help='a built PianoStatus.app as one more unit (/Applications/PianoStatus.app), its Mach-O trusted '
                         '(default: $PIANO_STATUS_APP when set)')
     a = p.parse_args()
-    plan = add_piano_status_app(add_dynamic_island_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle)))), a.piano_status_app)
+    plan = add_piano_status_app(add_dynamic_island_runtime(add_camera_linux_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle))))), a.piano_status_app)
     if a.plan:
         show_plan(plan)
     elif a.live:

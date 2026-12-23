@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554",
+      "sha256": "837a95e719eb145ad3d8db4ab6624a9096d8426f6aad8f61f35f60c217786513",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -1730,8 +1730,8 @@
     },
     {
       "path": "tooling/camera/extension/PianoCameraExtension.m",
-      "old_sha256": "8e42b2f8d4e387346fc97a5df9af5dff6ad69abd57bd6ebbc0df72d26e8f9158",
-      "new_sha256": "33fb483ec7fe5859330fa9b1c4cfb9e98ac8ea9b1609f9c051940716d40d0c4c",
+      "old_sha256": "33fb483ec7fe5859330fa9b1c4cfb9e98ac8ea9b1609f9c051940716d40d0c4c",
+      "new_sha256": "df9360bddf9fa7b82526c895d6be99b73185a0b5af503df3909fcd475e20218c",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2682,8 +2682,8 @@
     },
     {
       "path": "docs/zh-CN/build-and-install.md",
-      "old_sha256": "1c179de8066daeaedf07cb794f3760d72f45e798aba6e0ddef5f69db340f9bcd",
-      "new_sha256": "11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5",
+      "old_sha256": "11bb99c1fb1089eed7e21ea512285f625fd44bf8706bc0ec42ce7e9651f734a5",
+      "new_sha256": "3e7cb583d73437bce5a5939a88cc0da3db2ef45f5f11d8f9b9c4c57049d43335",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3106,8 +3106,8 @@
     },
     {
       "path": "tooling/userland/stage.py",
-      "old_sha256": "a11564cab898e93b2e01dd148f624c6e0043d8f379f7349c4b634fc37c1f50ae",
-      "new_sha256": "54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554",
+      "old_sha256": "54716868a85eda621efb55826a842c0a55228e9a1eae1d2a3a9b658864b53554",
+      "new_sha256": "837a95e719eb145ad3d8db4ab6624a9096d8426f6aad8f61f35f60c217786513",
       "source": "public-main",
       "class": "A",
       "status": "committed"
