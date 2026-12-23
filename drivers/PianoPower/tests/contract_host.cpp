@@ -46,7 +46,7 @@ struct Ppm {
     unsigned count=5;
     uint16_t version=0x110;
     unsigned stage=0, reads=0, writes=0, acks=0, connectorAcks=0, snapshots=0;
-    bool busy=false, shortStatus=false, changeOnVerify=false;
+    bool busy=false, shortStatus=false, changeOnVerify=false, transientOnVerify=false;
     bool transportError=false, ucsiError=false, echoControl=false, shortPayload=false, missingPdoFeature=false;
     uint64_t staleControl=0;
     unsigned completionDelay=0, pendingPolls=0;
@@ -92,7 +92,7 @@ struct Ppm {
                 if(cmd==6) { cci|=16u<<8; msg[0]=4; msg[4]=uint8_t(connectorCount); msg[5]=missingPdoFeature?0:16; }
                 else if(cmd==0x12) {
                     cci|=(shortStatus?8u:9u)<<8;
-                    piano_contract_put32(msg,status);
+                    piano_contract_put32(msg,transientOnVerify&&c.stage==PianoContractVerify ? status|(1u<<24) : status);
                     piano_contract_put32(msg+4,changeOnVerify&&c.stage==PianoContractVerify ? fixedRdo(1,500) : rdo);
                 } else if(cmd==0x10) {
                     unsigned offset=(control>>24)&255;
@@ -147,7 +147,7 @@ static void invalidation() {
     assert(piano_contract_receive(&p.c,p.now,notify,24)==1);
     auto previousSeq=p.c.seq; auto previousUpdated=p.c.updated_ms; auto previousWrites=p.writes;
     assert(p.c.valid && p.c.status_valid && p.c.notify_pending && p.c.generation==gen && p.c.pdos && p.c.ma);
-    assert(!piano_contract_fresh(&p.c,p.now));
+    assert(piano_contract_fresh(&p.c, p.now) && !piano_contract_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
     assert(p.step()==2); // delayed final ACK_COMPLETE notification: CCI only, no new GET/ACK
     assert(p.c.valid && !p.c.notify_pending && p.c.stage==PianoContractIdle);
     assert(p.c.generation==gen && p.c.seq==previousSeq && p.c.updated_ms==previousUpdated && p.writes==previousWrites);
@@ -196,11 +196,20 @@ static void invalidation() {
     assert(feature.c.last_error==PIANO_CONTRACT_RDO); // status is useful, PD authority remains withheld
     Ppm count; count.connectorCount=2; count.complete();
     assert(count.c.cap_connectors==2 && count.c.valid && count.c.status_valid);
-    Ppm connector; connector.cciConnector=2; assert(connector.step()==-1);
-    assert(connector.c.last_error==PIANO_CONTRACT_CCI && !connector.c.valid && !connector.acks);
+    // An unrelated port's CCI event (connector 2, not this contract's connector 1) is
+    // ignored, not failed: the probe advances and no CCI error is raised.
+    Ppm connector; connector.cciConnector=2; assert(connector.step()>=0);
+    assert(connector.c.last_error!=PIANO_CONTRACT_CCI && !connector.c.quarantined);
+    // Mid-flow the same: the status GET proceeds instead of failing.
     Ppm connectorChange; connectorChange.step(); connectorChange.step(); connectorChange.cciConnector=2;
-    assert(connectorChange.step()==-1);
-    assert(connectorChange.c.last_error==PIANO_CONTRACT_CCI && !connectorChange.c.valid && !connectorChange.acks);
+    assert(connectorChange.step()>=0);
+    assert(connectorChange.c.last_error!=PIANO_CONTRACT_CCI && !connectorChange.c.quarantined);
+    // An already-valid contract is not invalidated by an unrelated port event.
+    Ppm connectorKeep; connectorKeep.complete(); assert(connectorKeep.c.valid);
+    auto keepGen=connectorKeep.c.generation; auto keepSeq=connectorKeep.c.seq;
+    piano_contract_refresh(&connectorKeep.c); connectorKeep.cciConnector=2;
+    for(unsigned i=0;i<100 && connectorKeep.c.seq==keepSeq;++i) assert(connectorKeep.step()>=0);
+    assert(connectorKeep.c.valid && connectorKeep.c.generation==keepGen && connectorKeep.c.last_error!=PIANO_CONTRACT_CCI);
     Ppm notifyCommand; notifyCommand.step(); notifyCommand.step();
     auto initialGeneration=notifyCommand.c.generation;
     assert(piano_contract_receive(&notifyCommand.c,notifyCommand.now,notify,24)==1);
@@ -222,7 +231,7 @@ static void invalidation() {
     assert(piano_contract_receive(&active.c,active.now,notify,24)==1);
     auto activeNotifyMs=active.c.notify_ms;
     assert(active.c.notify_pending && active.c.stage==PianoContractStatus && active.c.command==activeCommand);
-    assert(active.c.valid && !piano_contract_fresh(&active.c,active.now));
+    assert(active.c.valid && piano_contract_fresh(&active.c, active.now) && !piano_contract_fresh(&active.c, active.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
     assert(active.c.seq==activeSeq && active.c.generation==activeGen && active.c.updated_ms==activeUpdated);
     assert(active.step()==2); // next non-BUSY CCI resolves notification mid-GET
     assert(!active.c.notify_pending && active.c.stage==PianoContractAck && active.c.valid);
@@ -263,13 +272,40 @@ static void invalidation() {
     assert(piano_contract_receive(&notifyBusy.c,notifyBusy.now,notify,24)==1);
     notifyBusy.busy=true; notifyBusy.cciConnector=127; notifyBusy.shortPayload=true; notifyBusy.ucsiError=true;
     assert(notifyBusy.step()==1 && notifyBusy.c.notify_pending && notifyBusy.c.generation==previousGeneration);
-    assert(!piano_contract_fresh(&notifyBusy.c,notifyBusy.now)); // BUSY makes all remaining CCI fields non-authoritative
+    assert(piano_contract_fresh(&notifyBusy.c, notifyBusy.now) && !piano_contract_fresh(&notifyBusy.c, notifyBusy.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1)); // fresh within the 500ms reverify grace; past notify_ms + PIANO_CONTRACT_REVERIFY_MS it lapses
     assert(!piano_contract_next(&notifyBusy.c,notifyBusy.c.notify_ms+5000,request));
     assert(notifyBusy.c.last_error==PIANO_CONTRACT_TIMEOUT && !notifyBusy.c.valid);
     Ppm busy; busy.step(); busy.step(); busy.step(); busy.busy=true; busy.step();
     assert(busy.c.wire==2);
     assert(!piano_contract_next(&busy.c,busy.now+6000,request));
     assert(busy.c.quarantined && busy.c.last_error==PIANO_CONTRACT_TIMEOUT);
+
+    // ② A Stage 3 substantive change invalidates immediately even right after a
+    // notification: the reverify grace does not shield a real detach or RDO change.
+    Ppm detach; detach.complete(); assert(detach.c.valid);
+    assert(piano_contract_receive(&detach.c,detach.now,notify,24)==1);   // notify_pending=1, notify_ms=detach.now
+    detach.status=0;   // the next Status read reports connected=0
+    piano_contract_refresh(&detach.c);
+    for(unsigned i=0;i<100 && detach.c.status_valid;++i) assert(detach.step()>=0);
+    assert(!detach.c.valid && !detach.c.status_valid &&
+           !piano_contract_fresh(&detach.c,detach.now) && !piano_contract_status_fresh(&detach.c,detach.now));
+
+    // ③ A transient high change-bit flip (rdo + role bits unchanged) retries the
+    // Status re-read up to twice without invalidating; the third exhausts and fails.
+    Ppm transient; transient.complete(); assert(transient.c.valid);
+    transient.transientOnVerify=true;
+    piano_contract_refresh(&transient.c);
+    int prevRetries=transient.c.verify_retries;
+    bool sawFirst=false, sawSecond=false;
+    unsigned guard=0;
+    while(guard++<400 && transient.c.valid) {
+        transient.step();
+        if(prevRetries==0 && transient.c.verify_retries==1) { assert(transient.c.valid); sawFirst=true; }
+        if(prevRetries==1 && transient.c.verify_retries==2) { assert(transient.c.valid); sawSecond=true; }
+        prevRetries=transient.c.verify_retries;
+    }
+    assert(sawFirst && sawSecond);
+    assert(!transient.c.valid && transient.c.last_error==PIANO_CONTRACT_CHANGED);
 }
 static void asynchronousNonPd() {
     const unsigned modes[]={1,2,4,5};
@@ -289,7 +325,7 @@ static void asynchronousNonPd() {
         uint8_t notify[24]={}; piano_contract_put32(notify,PIANO_CONTRACT_OWNER);
         piano_contract_put32(notify+8,PIANO_CONTRACT_NOTIFY);
         assert(piano_contract_receive(&p.c,p.now,notify,24)==1);
-        assert(!piano_contract_status_fresh(&p.c,p.now));
+        assert(piano_contract_status_fresh(&p.c, p.now) && !piano_contract_status_fresh(&p.c, p.c.notify_ms + PIANO_CONTRACT_REVERIFY_MS + 1));
         p.cciConnector=1; p.snapshots=0;
         for(unsigned i=0;i<100 && p.c.seq==seq+1;++i) assert(p.step()>=0);
         assert(p.c.seq==seq+2 && p.c.generation==gen+1 && !p.c.pd && p.c.status_valid);
