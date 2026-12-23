@@ -196,11 +196,20 @@ static void invalidation() {
     assert(feature.c.last_error==PIANO_CONTRACT_RDO); // status is useful, PD authority remains withheld
     Ppm count; count.connectorCount=2; count.complete();
     assert(count.c.cap_connectors==2 && count.c.valid && count.c.status_valid);
-    Ppm connector; connector.cciConnector=2; assert(connector.step()==-1);
-    assert(connector.c.last_error==PIANO_CONTRACT_CCI && !connector.c.valid && !connector.acks);
+    // An unrelated port's CCI event (connector 2, not this contract's connector 1) is
+    // ignored, not failed: the probe advances and no CCI error is raised.
+    Ppm connector; connector.cciConnector=2; assert(connector.step()>=0);
+    assert(connector.c.last_error!=PIANO_CONTRACT_CCI && !connector.c.quarantined);
+    // Mid-flow the same: the status GET proceeds instead of failing.
     Ppm connectorChange; connectorChange.step(); connectorChange.step(); connectorChange.cciConnector=2;
-    assert(connectorChange.step()==-1);
-    assert(connectorChange.c.last_error==PIANO_CONTRACT_CCI && !connectorChange.c.valid && !connectorChange.acks);
+    assert(connectorChange.step()>=0);
+    assert(connectorChange.c.last_error!=PIANO_CONTRACT_CCI && !connectorChange.c.quarantined);
+    // An already-valid contract is not invalidated by an unrelated port event.
+    Ppm connectorKeep; connectorKeep.complete(); assert(connectorKeep.c.valid);
+    auto keepGen=connectorKeep.c.generation; auto keepSeq=connectorKeep.c.seq;
+    piano_contract_refresh(&connectorKeep.c); connectorKeep.cciConnector=2;
+    for(unsigned i=0;i<100 && connectorKeep.c.seq==keepSeq;++i) assert(connectorKeep.step()>=0);
+    assert(connectorKeep.c.valid && connectorKeep.c.generation==keepGen && connectorKeep.c.last_error!=PIANO_CONTRACT_CCI);
     Ppm notifyCommand; notifyCommand.step(); notifyCommand.step();
     auto initialGeneration=notifyCommand.c.generation;
     assert(piano_contract_receive(&notifyCommand.c,notifyCommand.now,notify,24)==1);

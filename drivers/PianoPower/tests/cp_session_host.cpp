@@ -576,6 +576,28 @@ static void busocpFloor() {
   CHECK(b.d.busocp_ma == 7000);
 }
 
+// the MiPPS bus OCP margin: with MiPPS enabled the window lifts to (live + 1750) rounded
+// UP to the 250 mA register step, clamped at the 7000 mA ceiling; the default path
+// (busocpFloor above) keeps the 1000 mA margin truncated down.
+static void busocpMipps() {
+  Bench b;
+  b.c.mipps = 1;
+  CHECK(b.toCC());
+  b.ticks(200);   // let the regulation settle as happyPath does before its baseline
+  CHECK(b.s.state == PIANO_CPS_CC);
+  // freeze the model's readings (the oneExit seam) and inject the IBUS channel: 4600 mA live,
+  // above the stage target, lifts the window to (4600 + 1750) = 6350 rounded up = 6500, never back
+  b.pumpObeys = false;
+  b.d.adc.valid = (1u << PIANO_CP_ADC_IBUS) | (1u << PIANO_CP_ADC_TDIE) | (1u << PIANO_CP_ADC_VBUS);
+  b.d.adc.ibus_ma = 4600; b.d.adc.vbus_mv = 9000; b.d.adc.tdie_dc = 600;
+  for (int i = 0; i < 10 && b.d.busocp_ma != 6500; i++) b.tick(100);
+  CHECK(b.d.busocp_ma == 6500);
+  // 6400 mA live: (6400 + 1750) = 8150 clamps to the 7000 mA ceiling
+  b.d.adc.ibus_ma = 6400;
+  for (int i = 0; i < 10 && b.d.busocp_ma != 7000; i++) b.tick(100);
+  CHECK(b.d.busocp_ma == 7000);
+}
+
 int main() {
   ladder();
   gates();
@@ -594,6 +616,7 @@ int main() {
   buckHandback();
   glue();
   busocpFloor();
+  busocpMipps();
   std::printf("cp_session_host: %u checks, %u failures\n", checks, failures);
   return failures ? 1 : 0;
 }
