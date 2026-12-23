@@ -74,6 +74,17 @@ int main ()
   ah8Mmio.regs[0x20 / 4] |= 0x40;
   assert (ah8Engine.handleInterrupt () == 0 && !ah8Engine.isRecovering () && ah8Port.recoveries == 0);
 
+  // The manual-Hibern8 notice's W1C: a manual enter/exit's residual UHES / UHXS are cleared before the mask
+  // lets them raise again, so a wake's Hibern8 exit is not mistaken for an auto-hibernate error.
+  ah8Engine.reset (32);
+  ah8Port.recoveries = 0;
+  ah8Engine.setAutoHibern8 (true);
+  ah8Engine.setManualHibern8 (true);
+  ah8Mmio.regs[0x20 / 4] |= kUfsIrqHibern8;             // a manual enter/exit left UHES | UHXS set
+  ah8Engine.setManualHibern8 (false);                   // clearing the manual flag W1Cs them first
+  assert ((ah8Mmio.regs[0x20 / 4] & kUfsIrqHibern8) == 0);   // the residual bits are gone
+  assert ((ah8Mmio.regs[0x24 / 4] & kUfsIrqHibern8) != 0);   // IE is back with the Hibern8 bits enabled
+
   // ---- S2R: the runtime timer is saved and cleared for the sleep, and back on the wake --------------------
   reset ();
   hostAutoHibernateStart (150);
@@ -82,5 +93,15 @@ int main ()
   assert (hostSuspend () && gPower.ahitSaved == 0xc96 && reg (0x18) == 0);   // cleared before the link goes down
   assert (hostResume ());
   assert (reg (0x18) == 0xc96 && gPower.state == UfsPower::On);               // back as it was
+
+  // A suspend that fails after the store froze and the QoS quiesced rolls them back: the abort leaves the
+  // transport usable (state On, the queue released), not stuck -- the fatal check is the first step past them.
+  reset ();
+  hostAutoHibernateStart (150);
+  reg (0x20) |= kUfsFatalStatus;             // the controller reports a fatal error
+  m.events.clear ();
+  assert (!hostSuspend ());                   // aborted at the fatal check (after store-suspend + qos + hold)
+  assert (gPower.state == UfsPower::On && gPower.abortKind == UfsAbort::Link);
+  assert (!gHostHeld);                        // the queue hold is released by the abort
   return 0;
 }

@@ -1442,6 +1442,13 @@ static volatile uint8_t gAsyncManaged[kSlots] = {};
 // The error handler's thread: its own commands ring raw and poll (hostAsyncSubmitDirect refuses it), so the
 // reset's transfers never wait on the engine the reset is restarting.
 static thread_t gRecoverOwner = nullptr;
+// The error handler's own thread (RootCommands.h's hostIssue/hostAwait ask this): its commands ring raw and poll
+// on the reserved slot, and a single failed attempt is the handler's to weigh -- not a quarantined transport.
+static bool hostRecoverOwner (void)
+{
+  const thread_t owner = __atomic_load_n (&gRecoverOwner, __ATOMIC_ACQUIRE);
+  return owner != nullptr && owner == current_thread ();
+}
 
 static constexpr unsigned kDeliveryWorkers = 4;
 static thread_call_t gDeliveryCalls[kDeliveryWorkers] = {};
@@ -1469,16 +1476,21 @@ struct XnuUfsMmio {
 };
 static XnuUfsMmio gUfsMmio;
 
-// The engine's port: the slot state's lock (brief, also taken from the primary interrupt -- IOSimpleLock is
-// interrupt-safe), the completion status (the same cache rule as the poll port's completedOcs: the 64-byte line
+// The engine's port: the slot state's lock (brief, also taken from the primary interrupt, so it masks the local
+// CPU's interrupts while held -- the primary interrupt must not re-enter it), the completion status (the same cache rule as the poll port's completedOcs: the 64-byte line
 // invalidated first in the fallback mode, and only that line), the direct wait's wake (thread_wakeup_prim with
 // THREAD_AWAKENED: the waiter is runnable, no hop), the deferred delivery (round-robin across the workers), the
 // lazy one-shot timeout (thread_call_enter_delayed takes an absolute deadline), the timeout lock (IOLock, thread
 // context), the recovery's schedule, and the taken-back command's descriptor reset (thread context, never the
 // interrupt).
 struct XnuUfsAsyncPort {
-  void lockIrq () { IOSimpleLockLock (gIrqLock); }
-  void unlockIrq () { IOSimpleLockUnlock (gIrqLock); }
+  // The interrupt state lockIrq saved: the lock is also taken from the primary interrupt, so it must mask the
+  // local CPU's interrupts while held (IOSimpleLockLock alone only disables preemption -- SPI 297 on the same
+  // core would re-enter handleInterrupt on the held lock and deadlock). The engine takes lockIrq/unlockIrq in
+  // matched pairs, and the saved state is read back before the lock is released, so the lock serialises it.
+  IOInterruptState savedState = false;
+  void lockIrq () { savedState = IOSimpleLockLockDisableInterrupt (gIrqLock); }
+  void unlockIrq () { const IOInterruptState s = savedState; IOSimpleLockUnlockEnableInterrupt (gIrqLock, s); }
   uint64_t now () { return mach_absolute_time (); }
   uint32_t readOcs (unsigned slot)
   {
@@ -1499,11 +1511,16 @@ struct XnuUfsAsyncPort {
     __atomic_store_n (&w.done, 1, __ATOMIC_RELEASE);
     thread_wakeup_prim ((event_t) (uintptr_t) &w, TRUE, THREAD_AWAKENED);
   }
-  void scheduleDelivery (unsigned)
+  void scheduleDelivery (unsigned count)
   {
+    // Wake up to kDeliveryWorkers workers (round-robin), enough for this batch's completions; atomic so
+    // concurrent deliveries do not race the rotation index.
+    const unsigned n = count < kDeliveryWorkers ? count : kDeliveryWorkers;
+    if (!n) return;
     static unsigned next = 0;
-    thread_call_enter (gDeliveryCalls[next]);
-    next = (next + 1) % kDeliveryWorkers;
+    const unsigned base = __atomic_fetch_add (&next, n, __ATOMIC_RELAXED);
+    for (unsigned i = 0; i < n; ++i)
+      thread_call_enter (gDeliveryCalls[(base + i) % kDeliveryWorkers]);
   }
   void armTimeout (uint64_t deadline) { thread_call_enter_delayed (gTimeoutCall, deadline); }
   void cancelTimeout () { thread_call_cancel_wait (gTimeoutCall); }
@@ -1514,13 +1531,14 @@ struct XnuUfsAsyncPort {
   {
     const UfsSlot &s = ufsSlot (slot);
     if (!gUfsCoherent) {
-      cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (s.utrd) & ~uintptr_t (63)), 64);
+      if (!gListUncached)
+        cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (s.utrd) & ~uintptr_t (63)), 64);
       cacheInvalidate (s.ucd, kPrdtOffset);
     }
     *reinterpret_cast<volatile uint32_t *> (s.utrd + 8) = 0x0fU;   // OCS: invalid again
     bzero (s.ucd + kRspOffset, 512);
     if (!gUfsCoherent) {
-      cacheCivac (s.utrd, 32);
+      if (!gListUncached) cacheCivac (s.utrd, 32);
       cacheCivac (s.ucd, kPrdtOffset);
     }
   }
@@ -1570,6 +1588,8 @@ static void hostCpuQosTimer (void *param, void *ref)
 }
 static void hostCpuQosBegin (void) { ufsCpuQosBegin (gCpuQosPort, gCpuQos); }
 static void hostCpuQosEnd (void) { ufsCpuQosEnd (gCpuQosPort, gCpuQos); }
+// The engine's lazy watchdog off for the system sleep's drain; the wake's first command re-arms it.
+static void hostAsyncDisarmTimeout (void) { if (gAsyncReady) gAsyncEngine.disarmTimeout (); }
 
 // The delivery threads: the engine's ready ring drains here (thread context), so the fallback mode's cache
 // maintenance of the completions runs here, never in the interrupt.
@@ -1615,36 +1635,66 @@ static void hostStoreAsyncDone (void *ref, int status, uint32_t ocs, bool live)
   const UfsSlot slot = ufsSlot (sa->slot);
   uint32_t scsi = 0xffff;
   if (status == kUfsAsyncOk) {
-    if (!gUfsCoherent) {
-      cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (slot.utrd) & ~uintptr_t (63)), 64);
-      cacheInvalidate (slot.ucd, kRspOffset);
+    // The response's cache maintenance, in the delivery thread (never the interrupt): the coherent stream's read
+    // barrier, or the fallback's invalidate of the whole response UPIU region -- and, for a read, the payload --
+    // so the bytes read below are the device's, not stale cache lines.
+    if (gUfsCoherent) {
       ufsDmaRmb ();
+    } else {
+      if (!gListUncached)
+        cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (slot.utrd) & ~uintptr_t (63)), 64);
+      cacheInvalidate (slot.ucd, kPrdtOffset);
+      if (sa->opcode == 0x28 && sa->buffer && sa->blocks)
+        cacheInvalidate (sa->buffer, sa->blocks * 4096U);
     }
     const uint8_t *rsp = slot.ucd + kRspOffset;
-    scsi = (uint32_t (rsp[6]) << 8) | rsp[7];
-    gRootDiagnostic.scsi = scsi;
-    if ((scsi == 0x08 || scsi == 0x28) && sa->errors < kUfsRequeueMax) {
-      const UfsRetry verdict = ufsRetryVerdict (true, false, live, sa->errors, hostStoreElapsedUs (sa->startedTick));
-      if (verdict == UfsRetry::Busy) {
-        ++sa->errors;
-        uint64_t delayTicks = 0;
-        nanoseconds_to_absolutetime (uint64_t (kUfsQueueDelayMs) * 1000 * 1000, &delayTicks);
-        thread_call_enter_delayed (gRequeueCalls[sa->slot], mach_absolute_time () + delayTicks);
-        return;
+    // The response UPIU's header, as hostResponseHeader checks it for the sync path: type, task tag, LUN, the
+    // overflow / underflow and residual flags. A malformed header (or all-zero memory the device never rewrote)
+    // is a failure, not a success over a zero status.
+    const bool headerOk = rsp[0] == 0x21 && rsp[3] == static_cast<uint8_t> (slot.entry) && rsp[2] == 0 &&
+                          !(rsp[1] & 0x60) && loadBe32 (rsp + 12) == 0;
+    if (headerOk) {
+      scsi = (uint32_t (rsp[6]) << 8) | rsp[7];
+      gRootDiagnostic.scsi = scsi;
+      const unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
+      if (length) {   // the sense data, when the device returned some (a Check Condition's description)
+        const unsigned senseLength = (unsigned (rsp[32]) << 8) | rsp[33];
+        if (length >= 2 && senseLength <= length - 2) {
+          const uint8_t *sense = rsp + 34;
+          if (senseLength >= 14 && ((sense[0] & 0x7f) == 0x70 || (sense[0] & 0x7f) == 0x71))
+            gRootDiagnostic.sense = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
+          else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
+            gRootDiagnostic.sense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
+        }
+      }
+      if ((scsi == 0x08 || scsi == 0x28) && sa->errors < kUfsRequeueMax) {
+        const UfsRetry verdict = ufsRetryVerdict (true, false, live, sa->errors, hostStoreElapsedUs (sa->startedTick));
+        if (verdict == UfsRetry::Busy) {
+          ++sa->errors;
+          __atomic_and_fetch (&gOutstanding, ~slot.bit, __ATOMIC_RELEASE);   // clear before the requeue window
+          uint64_t delayTicks = 0;
+          nanoseconds_to_absolutetime (uint64_t (kUfsQueueDelayMs) * 1000 * 1000, &delayTicks);
+          thread_call_enter_delayed (gRequeueCalls[sa->slot], mach_absolute_time () + delayTicks);
+          return;
+        }
       }
     }
   } else if (status == kUfsAsyncIoError && sa->errors < kUfsRequeueMax) {
     const UfsRetry verdict = ufsRetryVerdict (false, true, live, sa->errors, hostStoreElapsedUs (sa->startedTick));
     if (verdict == UfsRetry::Again) {
       ++sa->errors;
+      __atomic_and_fetch (&gOutstanding, ~slot.bit, __ATOMIC_RELEASE);   // clear before the requeue window
       uint64_t delayTicks = 0;
       nanoseconds_to_absolutetime (uint64_t (kUfsQueueDelayMs) * 1000 * 1000, &delayTicks);
       thread_call_enter_delayed (gRequeueCalls[sa->slot], mach_absolute_time () + delayTicks);
       return;
     }
   }
+  // The final verdict: completed and the response well-formed with a zero status. The submit's QoS hold is
+  // released here (not on the requeue returns above -- the requeue re-submits, or fails and releases it there).
   const int ok = (status == kUfsAsyncOk && scsi == 0) ? 1 : 0;
   __atomic_and_fetch (&gOutstanding, ~slot.bit, __ATOMIC_RELEASE);
+  hostCpuQosEnd ();
   hostSlotGive (slot, true);
   if (sa->done) sa->done (sa->ctx, ok, live);
 }
@@ -1659,18 +1709,27 @@ static void hostStoreRequeueRun (void *param, void *ref)
   else if (sa.opcode == 0x35) timeoutUs = 10000000;
   const uint32_t direction = sa.opcode == 0x28 ? 2 : sa.opcode == 0x2a ? 1 : 0;
   const uint32_t bytes = sa.blocks * 4096;
-  if (gHost.poisoned || !gHost.ready || !hostClearUcd (s) ||
-      !hostPrepareCommand (s, direction, bytes, nullptr, sa.prds, sa.buffer, false, hostInterruptMode ())) {
+  if (gHost.poisoned || !gHost.ready || !hostClearUcd (s)) {
+    hostCpuQosEnd ();   // the submit's hold, released once (the requeue failed before re-submitting)
     hostSlotGive (s, true);
     if (sa.done) sa.done (sa.ctx, 0, false);
     return;
   }
+  // Fill the command descriptor and CDB first, then the request fields and the cache maintenance: the flush must
+  // see the bytes the descriptor wrote, or the fallback mode rings a zeroed NOP OUT.
   hostStoreDescriptor (s, sa.opcode, sa.fua, sa.lba, sa.blocks);
+  if (!hostPrepareCommand (s, direction, bytes, nullptr, sa.prds, sa.buffer, false, hostInterruptMode ())) {
+    hostCpuQosEnd ();
+    hostSlotGive (s, true);
+    if (sa.done) sa.done (sa.ctx, 0, false);
+    return;
+  }
   uint64_t deadline = 0;
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &deadline);
   __atomic_or_fetch (&gOutstanding, s.bit, __ATOMIC_RELEASE);
   if (!gAsyncEngine.submit (slot, s.entry, deadline, hostStoreAsyncDone, &sa)) {
     __atomic_and_fetch (&gOutstanding, ~s.bit, __ATOMIC_RELEASE);
+    hostCpuQosEnd ();
     hostSlotGive (s, true);
     if (sa.done) sa.done (sa.ctx, 0, false);
   }
@@ -1700,8 +1759,13 @@ static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua,
   uint64_t deadline = 0;
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, &deadline);
   __atomic_or_fetch (&gOutstanding, slot.bit, __ATOMIC_RELEASE);
+  // The CPU QoS hold for the in-flight command, taken before the ring (hostIssue's pattern) so a fast completion
+  // cannot reach its End before this Begin; a refusal puts it straight back, and a flown command's hold is
+  // released once at its final completion (hostStoreAsyncDone) or requeue failure (hostStoreRequeueRun).
+  hostCpuQosBegin ();
   if (!gAsyncEngine.submit (slot.index, slot.entry, deadline, hostStoreAsyncDone, &sa)) {
     __atomic_and_fetch (&gOutstanding, ~slot.bit, __ATOMIC_RELEASE);
+    hostCpuQosEnd ();
     return false;
   }
   return true;
@@ -1736,9 +1800,17 @@ static bool hostAsyncWaitDirect (const UfsSlot &slot, uint64_t deadline, uint32_
   if (!__atomic_load_n (&gAsyncManaged[slot.index], __ATOMIC_ACQUIRE) && !__atomic_load_n (&w.done, __ATOMIC_ACQUIRE))
     return false;   // never rung through the engine (the error handler's own command): the poll path waits it
   if (!ml_get_interrupts_enabled ()) return false;   // cannot block here: the poll path's spin handles it
+  // Once the engine owns the slot the deadline is the watchdog's, not this wait's: a managed slot is waited out to
+  // its completion (or the engine's finishRecovery wake), never dropped to the poll path at the deadline -- which
+  // would leak the QoS hold, poison the controller and leave the engine ringing a slot the caller gave back. Past
+  // the deadline a single checkTimeouts nudge covers timer jitter; the wait then continues on &w.
+  bool nudged = false;
   for (;;) {
     if (__atomic_load_n (&w.done, __ATOMIC_ACQUIRE)) break;
-    if (mach_absolute_time () >= deadline) return false;   // the engine's watchdog owns the deadline from here on
+    if (!nudged && mach_absolute_time () >= deadline) {
+      nudged = true;
+      gAsyncEngine.checkTimeouts (mach_absolute_time ());
+    }
     assert_wait_timeout ((event_t) (uintptr_t) &w, THREAD_UNINT, 100000, NSEC_PER_USEC);
     if (__atomic_load_n (&w.done, __ATOMIC_ACQUIRE)) { clear_wait (current_thread (), THREAD_AWAKENED); break; }
     thread_block (THREAD_CONTINUE_NULL);
@@ -1776,8 +1848,25 @@ struct XnuResetPort {
   }
   bool dmeSet (uint32_t attribute, uint32_t selector, uint32_t value)
   {
-    (void) attribute; (void) selector; (void) value;
-    return true;
+    // UIC DME_SET (0x02): UICCMDARG1 = (attribute << 16) | selector, ARG2 = 0, ARG3 = value. Wait the controller
+    // ready, clear the stale completion, issue the command, wait it, and check the result -- the same UIC sequence
+    // hostLinkCommand runs for DME_GET, carrying the value in ARG3.
+    if (!waitReg (0x30, 1U << 3, 1U << 3, 100)) return false;   // HCS.UCRDY (bit 3)
+    write32 (0x20, 1U << 10);                                    // clear the stale UCCS (IS bit 10)
+    write32 (0x94, (attribute << 16) | selector);
+    write32 (0x98, 0);
+    write32 (0x9c, value);
+    write32 (0x90, 0x02);                                        // DME_SET
+    if (!waitReg (0x20, 1U << 10, 1U << 10, 100)) return false;   // UCCS
+    return (read32 (0x98) & 0xff) == 0;
+  }
+  bool waitPowerMode ()
+  {
+    // The power mode switch completes with IS.UPMS (bit 4): clear it and confirm the controller settled on
+    // PWR_LOCAL (HCS.UPMCRS == 1), the same check the link command makes of a hibernate exit.
+    if (!waitReg (0x20, 1U << 4, 1U << 4, 500)) return false;
+    write32 (0x20, 1U << 4);
+    return ((read32 (0x30) >> 8) & 7U) == 1U;
   }
   bool linkStartup ()
   {
@@ -1828,7 +1917,7 @@ static void hostRecoverRun (void *param, void *ref)
   bool dmaStopped = false;
   if (!recovered) {
     bool smmuFenced = false;
-    if (gUfsCoherent && gUfsSmmuSlot != 0xffffffffU && gHost.smmu) {
+    if (gUfsSmmuSlot != 0xffffffffU && gHost.smmu) {
       uintptr_t smmu = gHost.smmu;
       const unsigned slot = gUfsSmmuSlot;
       Sm8750AppsSmmuGuard smmuGuard (0x55465330u);
@@ -1838,7 +1927,7 @@ static void hostRecoverRun (void *param, void *ref)
           write32 (smmu, offset, value);
           __asm__ volatile ("dsb sy" ::: "memory");
         };
-        write32 (smmu, 0xc00 + 4 * slot, kSmmuS2crFault);
+        writeGr (0xc00 + 4 * slot, kSmmuS2crFault);
         uint64_t deadline;
         uint32_t tlbStatus = 0;
         clock_interval_to_deadline (100, kMillisecondScale, &deadline);
@@ -1850,10 +1939,17 @@ static void hostRecoverRun (void *param, void *ref)
     gHost.poisoned = true;
   } else {
     if (gPower.ahitRuntime) {
-      hostWrite (0x18, gPower.ahitRuntime);
-      if (read32 (gHost.hc, 0x18) != gPower.ahitRuntime)
-        IOLog ("NativeUfs: recovery: AHIT %08x did not read back (%08x); auto-hibernate stays off\n", gPower.ahitRuntime,
+      const uint32_t wanted = gPower.ahitRuntime;
+      hostWrite (0x18, wanted);
+      if (read32 (gHost.hc, 0x18) != wanted) {
+        // The timer did not take back: stop auto-hibernate so the engine does not monitor Hibern8 bits the
+        // controller will not honour, and clear the runtime value the next recovery would re-write.
+        hostWrite (0x18, 0);
+        gPower.ahitRuntime = 0;
+        gAsyncEngine.setAutoHibern8 (false, true);
+        IOLog ("NativeUfs: recovery: AHIT %08x did not read back (%08x); auto-hibernate stays off\n", wanted,
                read32 (gHost.hc, 0x18));
+      }
     }
     uint32_t wb = 0;
     if (PE_parse_boot_argn ("native-ufs-wb", &wb, sizeof (wb)) && wb == 1) {
@@ -1942,7 +2038,15 @@ static void hostRestoreWriteBooster (void)
 
 static void hostInterrupt (void *)
 {
-  if (hostInterruptMode () && gAsyncReady) gAsyncEngine.handleInterrupt ();
+  if (hostInterruptMode () && gAsyncReady) {
+    // The engine owns the interrupt: it reaps completions, wakes direct waiters, schedules delivery and acks
+    // UTRCS itself, so the legacy gOutstanding scan below must not also run on the same slots (it would bump
+    // gSlotGen and wake waiters for commands the engine already completed or took back).
+    __atomic_add_fetch (&gIrqCount, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add (&native_ufs_irqs, 1, __ATOMIC_RELAXED);
+    gAsyncEngine.handleInterrupt ();
+    return;
+  }
   if (read32 (gHost.hc, 0x20) & 1) {
     write32 (gHost.hc, 0x20, 1);
     __asm__ volatile ("dsb sy" ::: "memory");
@@ -2660,7 +2764,7 @@ using NativeUfsStoreCallback = void (*)(void *ctx, int ok, bool live);
 
 extern "C" int native_ufs_store_read_async (uint64_t rel, uint32_t blocks, void *dst, NativeUfsStoreCallback cb, void *ctx)
 {
-  if (!cb || !hostInterruptMode ()) return -1;
+  if (!cb || !dst || !blocks || !hostInterruptMode ()) return -1;
   if (!gHost.ready || gHost.poisoned || gHostPanic || !gStoreRegionBlocks || rel >= gStoreRegionBlocks ||
       blocks > gStoreRegionBlocks - rel)
     return 0;
@@ -2670,8 +2774,8 @@ extern "C" int native_ufs_store_read_async (uint64_t rel, uint32_t blocks, void 
 extern "C" int native_ufs_store_write_async (uint64_t rel, uint32_t blocks, const void *src, bool fua,
                                              NativeUfsStoreCallback cb, void *ctx)
 {
-  if (!cb || !hostInterruptMode ()) return -1;
-  if (storeMode () != 2 || !gStoreRegionBlocks || !src || !blocks || rel >= gStoreRegionBlocks ||
+  if (!cb || !src || !blocks || !hostInterruptMode ()) return -1;
+  if (storeMode () != 2 || !gStoreRegionBlocks || rel >= gStoreRegionBlocks ||
       blocks > gStoreRegionBlocks - rel || !gHost.ready || gHost.poisoned || gHostPanic)
     return 0;
   return hostStoreWriteAsync (gStoreRegionFirst + rel, blocks, src, fua, cb, ctx) ? 1 : -1;
@@ -2690,9 +2794,8 @@ extern "C" int native_ufs_store_register_ready_cb (void (*cb) (void *ctx), void 
   gStoreReadyCb = cb;
   gStoreReadyCtx = ctx;
   if (gStoreGeometry.valid && gHost.ready) {
-    const auto fire = gStoreReadyCb;
-    gStoreReadyCb = nullptr;
-    fire (gStoreReadyCtx);
+    const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_ACQ_REL);   // consume once, never twice
+    if (fire) fire (gStoreReadyCtx);
   }
   return 1;
 }
@@ -4433,12 +4536,10 @@ bool NativeUfs::startRoot (IOService *provider)
   }
   gStoreGeometry = { true, layout->userdataFirst, layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
-  // The async store path's ready notice, once (the export registered it before the layout was up).
-  if (gStoreReadyCb) {
-    const auto fire = gStoreReadyCb;
-    gStoreReadyCb = nullptr;
-    fire (gStoreReadyCtx);
-  }
+  // The async store path's ready notice, once (the export registered it before the layout was up): an atomic
+  // consume so a concurrent register_ready_cb never fires it twice.
+  const auto fire = __atomic_exchange_n (&gStoreReadyCb, nullptr, __ATOMIC_ACQ_REL);
+  if (fire) fire (gStoreReadyCtx);
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
   gRootObjects = layout->objects;
   for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];

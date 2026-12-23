@@ -101,6 +101,7 @@ struct UfsSdbQueue {
   void submit (uint32_t entry) { mmio.write32 (0x58, 1U << entry); }
   uint32_t readInterruptStatus () { return mmio.read32 (0x20); }
   void ackTransferCompletion () { mmio.write32 (0x20, kUfsIrqUtrcs); }
+  void ackHibern8Status () { mmio.write32 (0x20, kUfsIrqHibern8); }   // W1C a manual enter/exit's UHES | UHXS
   void enableInterrupts (uint32_t mask = kUfsIrqEnableMask) { mmio.write32 (0x24, mask); }
   void maskInterrupts () { mmio.write32 (0x24, 0); }
   uint32_t completedMask (uint32_t outstanding) { return outstanding & ~mmio.read32 (0x58); }
@@ -214,7 +215,7 @@ class UfsAsyncEngine {
   void pushReadyLocked (const UfsAsyncCompletion &item)
   {
     const unsigned next = (readyTail + 1U) % kReadyCap;
-    if (next == readyHead) return;
+    if (next == readyHead) { ++readyDrops; return; }   // full ring: count the drop rather than lose it silently
     ready[readyTail] = item;
     readyTail = next;
   }
@@ -362,6 +363,7 @@ public:
   uint64_t recoveredCount = 0;   // ... that brought the controller back
   uint64_t requeued = 0;        // commands rung again after one
   uint64_t heldSubmits = 0;     // commands submitted while one ran
+  uint64_t readyDrops = 0;      // completions the ready ring refused (one in flight per slot never fills it)
   uint64_t devTicks = 0;
   uint64_t irq2cbTicks = 0;
   uint64_t irq2cbCount = 0;
@@ -382,6 +384,7 @@ public:
     for (unsigned i = 0; i < 32; ++i) entryToSlot[i] = -1;
     for (unsigned s = 0; s < kUfsMaxSlots; ++s) slots[s] = {};
     irqCount = completions = timeouts = fatalCount = recoveries = recoveredCount = requeued = heldSubmits = 0;
+    readyDrops = 0;
     devTicks = irq2cbTicks = irq2cbCount = 0;
   }
 
@@ -408,7 +411,12 @@ public:
   {
     port.lockIrq ();
     __atomic_store_n (&manualHibern8, on, __ATOMIC_RELEASE);
-    if (updateIe && !down && !recovering) queue.enableInterrupts (activeIrqMaskLocked ());
+    if (updateIe && !down && !recovering) {
+      // Clear the manual enter/exit's residual UHES / UHXS before the mask lets them raise again, so a wake's
+      // Hibern8 exit is not mistaken for an auto-hibernate error.
+      if (!on) queue.ackHibern8Status ();
+      queue.enableInterrupts (activeIrqMaskLocked ());
+    }
     port.unlockIrq ();
   }
 

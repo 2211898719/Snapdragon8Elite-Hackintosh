@@ -159,6 +159,12 @@ static void hostCpuQosBegin (void);
 static void hostCpuQosEnd (void);
 static bool hostAsyncStoreSubmit (const UfsSlot &slot, uint8_t opcode, bool fua, uint64_t lba, uint32_t blocks,
                                   unsigned prds, const void *buffer, void (*done) (void *ctx, int ok, bool live), void *ctx);
+// The error handler's own thread (gRecoverOwner == current_thread()): its commands ring raw and poll on the
+// reserved slot, never riding the engine the reset is restarting, and a single failed attempt is the handler's
+// to weigh (finishRecovery decides), not a quarantined transport. The system sleep's drain turns the engine's
+// lazy watchdog off.
+static bool hostRecoverOwner (void);
+static void hostAsyncDisarmTimeout (void);
 
 // hostIssue's descriptor half: the request fields, the PRDT table and the cache maintenance, with the doorbell
 // left to the caller (the async store path rings through the engine instead). `interrupt` sets the completion's
@@ -226,15 +232,23 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
     return kIOReturnBadArgument;
   if (!timeoutUs || dataBytes > (prds ? kXferMax : kDataMax) || (dataBytes & 3) ||
       (dataBytes ? (direction != 1 && direction != 2) : direction != 0)) return kIOReturnBadArgument;
+  // The error handler's own commands run on its reserved slot, ringing raw and polling: a single failed attempt
+  // is the handler's to weigh (finishRecovery decides at the end), not a quarantined transport, so they neither
+  // poison the controller nor ride the engine the reset is restarting.
+  const bool recoverOwner = hostRecoverOwner ();
   if (gHost.poisoned) return kIOReturnNotReady;
   if (read32 (gHost.hc, 0x58) & slot.bit) {
-    gHost.poisoned = true;
-    gHost.ready = false;
+    if (!recoverOwner) {
+      gHost.poisoned = true;
+      gHost.ready = false;
+    }
     return recordTransport (kIOReturnBusy, *ocs);
   }
   if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) {
-    gHost.poisoned = true;
-    gHost.ready = false;
+    if (!recoverOwner) {
+      gHost.poisoned = true;
+      gHost.ready = false;
+    }
     return recordTransport (kIOReturnIOError, *ocs);
   }
   gRootDiagnostic.command.increment ();
@@ -246,12 +260,13 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
   gRootDiagnostic.protocol = 0;
   gRootDiagnostic.residual = 0;
   gRootDiagnostic.sense = 0;
-  if (!hostPrepareCommand (slot, direction, dataBytes, prd, prds, buffer, dataSynced, hostInterruptMode ()))
+  if (!hostPrepareCommand (slot, direction, dataBytes, prd, prds, buffer, dataSynced,
+                           hostInterruptMode () && !recoverOwner))
     return kIOReturnBadArgument;
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, deadline);
-  if (hostInterruptMode ()) {
-    // The async engine rings the doorbell and its interrupt wakes the waiter (hostAwait); a refusal (the error
-    // handler's own command, a transport on its way down) falls through to the poll ring below.
+  if (hostInterruptMode () && !recoverOwner) {
+    // The async engine rings the doorbell and its interrupt wakes the waiter (hostAwait); a refusal (a
+    // transport on its way down) falls through to the poll ring below. The handler's own command rings raw.
     hostCpuQosBegin ();
     if (hostAsyncSubmitDirect (slot, *deadline)) {
       hostPerfDepth (1);
@@ -259,7 +274,7 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
     }
     hostCpuQosEnd ();
   }
-  if (!hostInterruptMode ()) hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence. With interrupts the handler does.
+  if (!hostInterruptMode () || recoverOwner) hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence. With interrupts the handler does -- except the handler's own polled command, which clears UTRCS before ringing raw.
   __atomic_or_fetch (&gOutstanding, slot.bit, __ATOMIC_RELEASE);
   hostWrite (0x58, slot.bit);
   hostPerfDepth (1);
@@ -302,10 +317,13 @@ static IOReturn hostAwait (const UfsSlot &slot, uint32_t dataBytes, uint64_t dea
     *ocs = state.ocs;
     if (end != UfsTransferEnd::Completed) {
       // No cancel/reset/retry: the controller may still own the buffer, even
-      // with DB=0. Keep it allocated and prohibit all subsequent CPU writes.
+      // with DB=0. Keep it allocated and prohibit all subsequent CPU writes. The error handler's own command is
+      // the handler's to weigh (finishRecovery decides), so a single failed attempt does not quarantine it.
       if (live) *live = true;
-      gHost.poisoned = true;
-      gHost.ready = false;
+      if (!hostRecoverOwner ()) {
+        gHost.poisoned = true;
+        gHost.ready = false;
+      }
       return recordTransport (end == UfsTransferEnd::Timeout ? kIOReturnTimeout : kIOReturnIOError, *ocs);
     }
   }
@@ -560,6 +578,9 @@ static UfsSlot hostSlotTake (bool *pooled, bool preferRead = false)
     }
     return ufsSlot (0);
   }
+  // The error handler's own commands take the reserved slot (not the business pool, not blocked by the sleep
+  // hold): the reset's transfers never wait on a pool the recovery has every slot held.
+  if (gSlotCount > 1 && hostRecoverOwner ()) return ufsSlot (gSlotCount - 1);   // *pooled stays false
   IOLockLock (gSlotLock);
   while (gHostHeld) {
     ++gHoldWaits;

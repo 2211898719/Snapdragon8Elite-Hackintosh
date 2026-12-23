@@ -122,7 +122,7 @@ int main ()
     unsigned one[1];
     assert (!pool.tryAllocBatch (29, one) && pool.freeCount () == 28);   // more than free: nothing taken
     assert (!pool.tryAllocBatch (1, one, true) && pool.freeCount () == 28);   // held: refused
-    assert (!pool.tryAlloc (true));
+    assert (pool.tryAlloc (true) == -1);
     assert (pool.free (0) && pool.free (31) == false);   // the recovery slot is not in the normal pool
   }
 
@@ -185,7 +185,7 @@ int main ()
     port.wakes.clear (); port.recoveries = 0; port.cancels = 0;
     assert (engine.submitDirect (2, 2, port.clock + 100));
     const uint64_t past = port.clock + 500;
-    assert (engine.checkTimeouts (past) >= 0);
+    assert (engine.checkTimeouts (past) == 0);
     assert (engine.isRecovering () && port.recoveries == 1 && port.cancels >= 1);
     assert (!mmio.wroteClean ());   // a timeout never writes UTRLCLR (0x78)
     assert (engine.timeouts == 1);
@@ -251,6 +251,40 @@ int main ()
     assert (!q.quiesced);
     ufsCpuQosBegin (qos, q);
     assert (qos.held && q.handle >= 0);      // a new command re-takes the hold
+  }
+
+  // ---- Several callbacks in one interrupt: the delivery count is the batch's, and the ring never drops --------
+  {
+    engine.reset (32);
+    callbacks.clear ();
+    port.deliveries = 0;
+    int a = 9, b = 10;
+    port.ocs[9] = 0;
+    port.ocs[10] = 0;
+    assert (engine.submit (9, 9, port.clock + 1000, testCallback, &a));
+    assert (engine.submit (10, 10, port.clock + 1000, testCallback, &b));
+    mmio.regs[0x58 / 4] &= ~((1U << 9) | (1U << 10));   // the controller clears both doorbells
+    mmio.regs[0x20 / 4] |= kUfsIrqUtrcs;
+    assert (engine.handleInterrupt () == 2);            // both reaped in the one interrupt
+    assert (port.deliveries == 2);                      // scheduleDelivery got the batch count (the workers share it)
+    assert (engine.readyDrops == 0);                    // the ready ring never dropped a completion
+    assert (engine.drainCompletions () == 2);
+    assert (callbacks.size () == 2 && callbacks[0].slot == 9 && callbacks[1].slot == 10);
+  }
+
+  // ---- ufsCpuQosTimer re-arm vs Quiesce: a partial linger re-arms under the lock, a quiesce suppresses it -----
+  {
+    MockQosPort qos;
+    UfsCpuQos q;
+    ufsCpuQosBegin (qos, q);
+    ufsCpuQosEnd (qos, q);                       // arms the 10 ms linger
+    qos.clock += kUfsCpuQosLingerUs / 2;          // only half the linger has elapsed
+    ufsCpuQosTimer (qos, q);                     // partial: re-arm for the remainder (the hold stays taken)
+    assert (qos.armed && qos.held);
+    ufsCpuQosQuiesce (qos, q);                   // the sleep: quiesced, hold released, timer cancelled
+    assert (q.quiesced && !qos.armed && qos.cancels >= 1);
+    ufsCpuQosTimer (qos, q);                     // fires after the quiesce: quiesced suppresses any re-arm
+    assert (!qos.armed);
   }
 
   return 0;

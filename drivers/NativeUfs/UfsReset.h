@@ -14,6 +14,7 @@
 //   bool dmeGet (uint32_t attribute, uint32_t selector, uint32_t *value);   // UIC DME_GET
 //   bool dmeSet (uint32_t attribute, uint32_t selector, uint32_t value);    // UIC DME_SET
 //   bool linkStartup ();                            // UIC DME_LINKSTARTUP (0x16)
+//   bool waitPowerMode ();                          // the power-mode switch settled (IS.UPMS; HCS.UPMCRS PWR_LOCAL)
 //   bool startQueue ();                             // the request list back (RootQueue.h's hostStartQueue)
 //   bool nopOut (uint32_t timeoutUs);               // NOP OUT (RootCommands.h's hostNop's command)
 //   bool deviceInit (uint32_t timeoutMs);           // the device's init queries (RootDevice.h's reads)
@@ -48,6 +49,28 @@ enum : uint32_t {
                                      // current power mode (the value the bring-up's state line reads)
 };
 
+// The UniPro attributes the reset captures while the link is static and replays with DME_SET after the link
+// startup, so the controller comes back at the gear, lane count and power mode it ran (not the slow PWM-G1 the
+// startup alone leaves). UniPro attribute IDs (public).
+enum : uint32_t {
+  kDmePaActiveTxDataLanes = 0x1560U,
+  kDmePaTxGear = 0x1568U,
+  kDmePaTxTermination = 0x1569U,
+  kDmePaHsSeries = 0x156AU,
+  kDmePaActiveRxDataLanes = 0x1580U,
+  kDmePaRxGear = 0x1583U,
+  kDmePaRxTermination = 0x1584U,
+  kDmePaPwrMode = 0x1571U,
+  kDmePaTActivate = 0x15A8U,
+  kDmePaHibern8Time = 0x15A7U,
+};
+static constexpr unsigned kResetCaptureCount = 10;
+static constexpr uint32_t kResetAttributes[kResetCaptureCount] = {
+  kDmePaActiveTxDataLanes, kDmePaTxGear, kDmePaTxTermination, kDmePaHsSeries,
+  kDmePaActiveRxDataLanes, kDmePaRxGear, kDmePaRxTermination,
+  kDmePaPwrMode, kDmePaTActivate, kDmePaHibern8Time,
+};
+
 // One DME capture, replayed with DME_SET when the link comes back.
 struct DmeCapture {
   uint32_t attribute = 0;
@@ -57,40 +80,41 @@ struct DmeCapture {
 };
 
 // The link's static state, captured while AHIT reads 0 (nothing in flight, auto-hibernate off — the caller's
-// moment, before the runtime timer starts): the vendor configuration above, and the three phases' UniPro DME
-// attributes — phase 0 before DME_LINKSTARTUP (the lane state the link ran with), phase 1 after the link is up
-// (the operational state the startup established), phase 2 the device's power mode. A capture the device
-// refuses stays invalid and is not replayed.
+// moment, before the runtime timer starts): the vendor configuration above, and the UniPro attributes the link
+// startup would otherwise leave at PWM-G1. A capture the device refuses stays invalid and is not replayed.
 struct Snapshot {
   uint32_t vendor[kVendorRegCount] = {};
-  DmeCapture phase0[1] = {};
-  DmeCapture phase1[1] = {};
-  DmeCapture phase2[1] = {};
+  DmeCapture captures[kResetCaptureCount] = {};
+  unsigned captureCount = 0;
   bool valid = false;
 };
 
-// Capture the static state. The vendor registers are always read; each DME capture is marked valid only when
-// the device answers it.
+// Capture the static state. The vendor registers are always read; each UniPro attribute is marked valid only
+// when the device answers it.
 template <class Port>
 static inline Snapshot take (Port &port)
 {
   Snapshot snap;
   for (unsigned i = 0; i < kVendorRegCount; ++i) snap.vendor[i] = port.read32 (kVendorRegs[i]);
-  uint32_t value = 0;
-  if (port.dmeGet (kDmeTxLaneFsm, 0, &value)) { snap.phase0[0].attribute = kDmeTxLaneFsm; snap.phase0[0].value = value; snap.phase0[0].valid = true; }
-  if (port.dmeGet (kDmeTxLaneFsm, 0, &value)) { snap.phase1[0].attribute = kDmeTxLaneFsm; snap.phase1[0].value = value; snap.phase1[0].valid = true; }
-  if (port.dmeGet (kCapturePowerMode, 0, &value)) { snap.phase2[0].attribute = kCapturePowerMode; snap.phase2[0].value = value; snap.phase2[0].valid = true; }
+  snap.captureCount = kResetCaptureCount;
+  for (unsigned i = 0; i < kResetCaptureCount; ++i) {
+    DmeCapture &cap = snap.captures[i];
+    cap.attribute = kResetAttributes[i];
+    cap.selector = 0;
+    uint32_t value = 0;
+    if (port.dmeGet (cap.attribute, 0, &value)) { cap.value = value; cap.valid = true; }
+  }
   snap.valid = true;
   return snap;
 }
 
-// Replay one phase's valid captures with DME_SET, in order. False when the device refuses one.
+// Replay the valid captures with DME_SET, in order. False when the device refuses one.
 template <class Port>
-static inline bool replay (Port &port, const DmeCapture *phase, unsigned count)
+static inline bool replay (Port &port, const DmeCapture *caps, unsigned count)
 {
   for (unsigned i = 0; i < count; ++i) {
-    if (!phase[i].valid) continue;
-    if (!port.dmeSet (phase[i].attribute, phase[i].selector, phase[i].value)) return false;
+    if (!caps[i].valid) continue;
+    if (!port.dmeSet (caps[i].attribute, caps[i].selector, caps[i].value)) return false;
   }
   return true;
 }
@@ -102,10 +126,10 @@ static inline void writeVendor (Port &port, const Snapshot &snap)
 }
 
 // The reset, per the spec's host controller reset and the driver's own link path: HCE 0 and wait the clear, a
-// short quiesce, HCE 1 and wait the set; the phase-0 state back (vendor, then DME); DME_LINKSTARTUP (bounded);
-// the phase-1 and phase-2 state back (DME, then vendor); the request list; NOP OUT (bounded); the device's init
-// queries and TEST UNIT READY clearing the Unit Attention (bounded). The whole chain is tried up to kHostResets
-// times; false when every try failed.
+// short quiesce, HCE 1 and wait the set; the vendor configuration back; DME_LINKSTARTUP (bounded); the captured
+// UniPro attributes back (DME_SET) and the power-mode switch waited to settle; the vendor configuration back
+// again; the request list; NOP OUT (bounded); the device's init queries and TEST UNIT READY clearing the Unit
+// Attention (bounded). The whole chain is tried up to kHostResets times; false when every try failed.
 template <class Port>
 static inline bool recover (Port &port, const Snapshot &snap)
 {
@@ -117,12 +141,14 @@ static inline bool recover (Port &port, const Snapshot &snap)
     port.write32 (0x34, 1);                                  // HCE: start
     if (!port.waitReg (0x34, 1, 1, kHceStartMs)) continue;
     writeVendor (port, snap);
-    if (!replay (port, snap.phase0, 1)) continue;
     bool linked = false;
     for (unsigned i = 0; i < kLinkStartups; ++i)
       if (port.linkStartup ()) { linked = true; break; }
     if (!linked) continue;
-    if (!replay (port, snap.phase1, 1) || !replay (port, snap.phase2, 1)) continue;
+    // The gear, lanes and power mode the startup left at PWM-G1, back as captured; then wait the power-mode
+    // switch to settle on PWR_LOCAL before the vendor configuration and the request list go back.
+    if (!replay (port, snap.captures, snap.captureCount)) continue;
+    if (!port.waitPowerMode ()) continue;
     writeVendor (port, snap);
     if (!port.startQueue ()) continue;
     bool nop = false;

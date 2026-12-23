@@ -233,6 +233,7 @@ static bool hostSuspend (void)
   const uint64_t t0 = mach_absolute_time ();
   const char *step = "preconditions", *why = nullptr;
   bool linkTouched = false;
+  bool storeSuspended = false, qosQuiesced = false;   // the sleep's first two steps, undone in reverse on abort
   uint32_t drained = 0, tx = 0xffffffff;
   UfsAbort kind = UfsAbort::Precondition;
   gPower.abortKind = UfsAbort::None;
@@ -250,14 +251,17 @@ static bool hostSuspend (void)
   if (why) goto aborted;
   step = "store suspend";
   if (!hostPowerStoreSuspend ()) { why = "the Data store refused the suspend sync"; kind = UfsAbort::Veto; goto aborted; }
+  storeSuspended = true;
   step = "cpu qos";
   hostCpuQosQuiesce ();
+  qosQuiesced = true;
   step = "queue hold";
   hostHoldSet (true);
   step = "drain";
   kind = UfsAbort::InFlight;
   if (!hostDrain (kDrainMs, &drained)) { why = "commands still running after 1000 ms"; goto release; }
   gPower.drainUs = drained * 1000ULL;
+  hostAsyncDisarmTimeout ();   // the engine's lazy watchdog off for the sleep; the wake's first command re-arms it
   if (read32 (gHost.hc, 0x58) || read32 (gHost.hc, 0x78)) { why = "a doorbell is set with the queue drained"; goto release; }
   kind = UfsAbort::Link;
   if (read32 (gHost.hc, 0x20) & kUfsFatalStatus) { why = "the controller reports a fatal error"; goto release; }
@@ -312,20 +316,31 @@ static bool hostSuspend (void)
   return true;
 
 relink:
-  // The link may be in Hibern8 (or between): bring it back as a wake does before the queue is released.
+  // The link may be in Hibern8 (or between): bring it back as a wake does before the queue is released, the
+  // exit's UHXS masked as a manual Hibern8's so it is not mistaken for an auto-hibernate error.
   gPower.lastStep = step;
   gPower.lastWhy = why;
   hostPowerLog ("suspend %u: %s FAILED: %s (IS %08x HCS %08x TX %x): bringing the link back", number, step, why,
                 read32 (gHost.hc, 0x20), read32 (gHost.hc, 0x30), tx);
+  hostManualHibern8Notify (true);
   if (!hostLinkRestore (number, "suspend undo")) {
+    hostManualHibern8Notify (false);
+    hostHoldSet (false);
+    if (qosQuiesced) hostCpuQosResume ();
+    if (storeSuspended) hostPowerStoreResume ();
     hostLinkLost (number, "suspend undo");
     return false;
   }
+  hostManualHibern8Notify (false);
   goto release;
 restoreAhit:
   if (gPower.ahitSaved) hostWrite (0x18, gPower.ahitSaved);
 release:
   hostHoldSet (false);
+  // Undo the sleep's first two steps in reverse (the queue is released first): the QoS hold and the store's
+  // freeze come back, so an abort leaves neither stuck.
+  if (qosQuiesced) hostCpuQosResume ();
+  if (storeSuspended) hostPowerStoreResume ();
 aborted:
   ++gPower.aborts;
   gPower.abortKind = kind;
@@ -346,7 +361,12 @@ static bool hostResume (void)
   if (gPower.state != UfsPower::Suspended) return gPower.state == UfsPower::On;
   const unsigned number = gPower.suspends;
   const uint64_t t0 = mach_absolute_time ();
-  if (!hostLinkRestore (number, "resume")) {
+  // The wake's Hibern8 exit sets IS.UHXS: masked as a manual Hibern8's (and cleared on the way out) so the
+  // engine does not mistake it for an auto-hibernate error and start a fatal recovery mid-resume.
+  hostManualHibern8Notify (true);
+  const bool linkBack = hostLinkRestore (number, "resume");
+  hostManualHibern8Notify (false);
+  if (!linkBack) {
     hostLinkLost (number, "resume");
     return false;
   }

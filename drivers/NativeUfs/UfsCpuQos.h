@@ -90,11 +90,12 @@ static inline void ufsCpuQosEnd (Port &port, UfsCpuQos &q)
   port.unlock ();
 }
 
-// One-shot linger timer: release once idle for lingerUs, else re-arm for the remaining window.
+// One-shot linger timer: release once idle for lingerUs, else re-arm for the remaining window. The re-arm runs
+// under the lock and only while not quiesced, so a Quiesce landing here sees quiesced and cancels -- never a
+// stray re-arm armed after the unlock that the sleep's cancel-wait already passed.
 template <class Port>
 static inline void ufsCpuQosTimer (Port &port, UfsCpuQos &q)
 {
-  uint64_t rearmDelay = 0;
   port.lock ();
   __atomic_store_n (&q.armed, false, __ATOMIC_SEQ_CST);
   const uint64_t now = port.now (), linger = port.ticks (q.lingerUs);
@@ -103,13 +104,13 @@ static inline void ufsCpuQosTimer (Port &port, UfsCpuQos &q)
     if (now >= idle && now - idle >= linger) {
       ufsCpuQosGiveLocked (port, q);
       if (!q.quiesced && __atomic_load_n (&q.inflight, __ATOMIC_SEQ_CST)) ufsCpuQosTakeLocked (port, q);
-    } else {
-      rearmDelay = (idle > now) ? linger : (idle + linger - now);
+    } else if (!q.quiesced) {
+      const uint64_t rearmDelay = (idle > now) ? linger : (idle + linger - now);
       __atomic_store_n (&q.armed, true, __ATOMIC_SEQ_CST);
+      port.arm (rearmDelay);
     }
   }
   port.unlock ();
-  if (rearmDelay) port.arm (rearmDelay);
 }
 
 // Release immediately and suppress new holds during system sleep; cancel waits the timer out so no callback
