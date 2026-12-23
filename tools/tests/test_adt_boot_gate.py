@@ -6,6 +6,7 @@ exactly 465 bytes, the defaults/product additions), make-piano-adt.py's
 PIANO_ROOT_VOLUME_UUID priority, and Gate 6A/6B on synthetic ADTs."""
 
 import importlib.util
+import os
 import struct
 import sys
 import tempfile
@@ -461,6 +462,21 @@ class Fat32AndAdtBounds(unittest.TestCase):
     def test_truncated_adt_rejected(self):
         with self.assertRaises(ValueError):
             gates.adt_properties(b"\x01\x00\x00\x00")
+
+
+class PianoAdtResearchDefault(unittest.TestCase):
+    """make-piano-adt.py's RESEARCH default is the repository's unixnu-research/ (DEVICE),
+    not a hardcoded home-directory path."""
+
+    def test_research_default_is_repo_unixnu_research(self):
+        saved = os.environ.pop('UNIXNU_RESEARCH', None)
+        try:
+            mod = load_module("make_piano_adt_research_test",
+                              REPO / "tooling" / "adt" / "make-piano-adt.py")
+            self.assertEqual(mod.RESEARCH, mod.DEVICE / "unixnu-research")
+        finally:
+            if saved is not None:
+                os.environ["UNIXNU_RESEARCH"] = saved
 
 
 if __name__ == "__main__":

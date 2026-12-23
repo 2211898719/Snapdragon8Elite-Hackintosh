@@ -437,10 +437,30 @@ stage_headers() {
   fi
 
   if [ -n "$sdk" ] && [ -d "$sdk/System/Library/Frameworks/Kernel.framework/Headers/IOKit" ]; then
-    local kio=$sdk/System/Library/Frameworks/Kernel.framework/Headers/IOKit
+    local kfh=$sdk/System/Library/Frameworks/Kernel.framework/Headers
+    local kio=$kfh/IOKit
     [ -d "$kio/graphics" ] && ln -sfn "$kio/graphics" "$X/inc-gfx/IOKit/graphics"
-    for d in hid hidevent hidsystem; do
+    for d in hidevent hidsystem; do
       [ -d "$kio/$d" ] && ln -sfn "$kio/$d" "$X/inc-hid/IOKit/$d"
+    done
+    # IOKit/hid: a real directory of per-file links (not a directory symlink) so the
+    # IOHIDPrivateKeys.h placeholder below lands beside the SDK's own headers and
+    # $sdk itself is never written.
+    if [ -d "$kio/hid" ]; then
+      mkdir -p "$X/inc-hid/IOKit/hid"
+      local f
+      for f in "$kio/hid"/*; do
+        [ -e "$f" ] || continue
+        ln -sfn "$f" "$X/inc-hid/IOKit/hid/$(basename "$f")"
+      done
+      if [ ! -e "$X/inc-hid/IOKit/hid/IOHIDPrivateKeys.h" ]; then
+        printf '#pragma once\n' > "$X/inc-hid/IOKit/hid/IOHIDPrivateKeys.h"
+        echo "  note: IOHIDPrivateKeys.h is absent from the SDK; wrote a placeholder under $X/inc-hid/IOKit/hid"
+      fi
+    fi
+    # HIDDriverKit/DriverKit: the DriverKit headers the kexts' HID stack includes.
+    for d in HIDDriverKit DriverKit; do
+      [ -d "$kfh/$d" ] && ln -sfn "$kfh/$d" "$X/inc-hid/$d"
     done
     [ -d "$kio/storage" ] && ln -sfn "$kio/storage" "$X/storage-abi/include/IOKit/storage"
     echo "  wired SDK kernel headers from $sdk"

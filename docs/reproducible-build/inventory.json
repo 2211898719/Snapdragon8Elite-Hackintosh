@@ -1570,8 +1570,8 @@
     },
     {
       "path": "configs/unixnu.lock",
-      "old_sha256": "3aaf953eb27a76a7c7e5432cab6219f52266ce68bc7720e712acfb8dc8ef7888",
-      "new_sha256": "14092589576238da471a684da59f16f02bfa78beaed9a173533f956578d07eec",
+      "old_sha256": "14092589576238da471a684da59f16f02bfa78beaed9a173533f956578d07eec",
+      "new_sha256": "904849b6a9fe1306e4605502ff5f339531029538c15130f8f483435fabc8657d",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1610,8 +1610,8 @@
     },
     {
       "path": "drivers/PianoA830/board/tests/test_gpu_qualification_top.cpp",
-      "old_sha256": "d21bc1b6a79789d8f84ace1dcd4b503b61c3f7c8acf35d5e9b8a80590bb422cf",
-      "new_sha256": "ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381",
+      "old_sha256": "ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381",
+      "new_sha256": "d0c8bf0485c46fe3ea0384d25062721b6b8951d3e0e5c083fcc4359bd872eb96",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1682,8 +1682,8 @@
     },
     {
       "path": "metal-v2/build-bundle-f1-a830-debian.sh",
-      "old_sha256": "4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64",
-      "new_sha256": "48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363",
+      "old_sha256": "48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363",
+      "new_sha256": "8226956c95c43b294595b0963978c5168c6470235263195ba19b7ce83f2ef2a6",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1762,8 +1762,8 @@
     },
     {
       "path": "tooling/k27/build-native-gop-display.sh",
-      "old_sha256": "0465d552120a530b4b76128f142abf8d197b2892aae47c6534ca8e3a62e95019",
-      "new_sha256": "4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8",
+      "old_sha256": "4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8",
+      "new_sha256": "75835f557b4340b3d5e530800b6bc2eb19f55bb86ca73f2e37fbbf137bac394a",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1842,8 +1842,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-dwc3.sh",
-      "old_sha256": "50c5490b957b96005e833c6031661f0756b413334135a047344d3d982f556707",
-      "new_sha256": "38c91bcb289231f90cd62051444112e3aa909f4586155bf7393898005bf6a26d",
+      "old_sha256": "38c91bcb289231f90cd62051444112e3aa909f4586155bf7393898005bf6a26d",
+      "new_sha256": "bd8aff40a8ccf16513ca99276c31a358cf2eb00eddc5c9bedcde71d250dc958f",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1922,8 +1922,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-usbhost.sh",
-      "old_sha256": "ebbe5db2181b101d582bd9fbf7563357cde178cdee3e03fcf7479002ed36fbc0",
-      "new_sha256": "6b5655555cd7398922fc60f84db1505c031bb0bd6769a8adc35eb3484bc28505",
+      "old_sha256": "6b5655555cd7398922fc60f84db1505c031bb0bd6769a8adc35eb3484bc28505",
+      "new_sha256": "d483489c34a78b078297fb8847f819b58a5c87964998ac7be5e09b7e34685dce",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2082,8 +2082,8 @@
     },
     {
       "path": "tooling/kc/build-kc-k27.sh",
-      "old_sha256": "5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874",
-      "new_sha256": "e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a",
+      "old_sha256": "e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a",
+      "new_sha256": "8eb5ca712eea1551a6ee1ff0ab7b58245ff9b6c11489f61863c3be6816dc56dc",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2178,8 +2178,8 @@
     },
     {
       "path": "tools/check-kc-gates.py",
-      "old_sha256": "8932e70dfd6163eb8d7a9f44b98fe5ad141826bd78a1aa6d436a635333708d9e",
-      "new_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
+      "old_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
+      "new_sha256": "5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2202,8 +2202,8 @@
     },
     {
       "path": "tools/tests/test_kc_gates.py",
-      "old_sha256": "f6e16806ab946ba36a51fe36f75a65241637ec22fe8f38834d72f1be3741908f",
-      "new_sha256": "54eb2e926d351a26a63d4393c9afd9959722e6c12dbb9c1e775235c63986f52c",
+      "old_sha256": "54eb2e926d351a26a63d4393c9afd9959722e6c12dbb9c1e775235c63986f52c",
+      "new_sha256": "69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2242,8 +2242,8 @@
     },
     {
       "path": "configs/userland.toml",
-      "old_sha256": "43cd6f3ff7873f04aeb4f9c0e05e3875bb870fca8b9b06c83d6508af41d32b7a",
-      "new_sha256": "e642f23710b1b47173b337dbbb1689101f7ab8dacd2a47d20587c88fcf8d9300",
+      "old_sha256": "e642f23710b1b47173b337dbbb1689101f7ab8dacd2a47d20587c88fcf8d9300",
+      "new_sha256": "efbd16db3899020afc3af57594d3724ff13061892120901aa4e37b59c6a98679",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2266,8 +2266,8 @@
     },
     {
       "path": "tooling/adt/make-piano-adt.py",
-      "old_sha256": "a99fef6cb718c19c9bf15a35be7daf2e515fe6e23039055ce0e2fbab300f53d9",
-      "new_sha256": "255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11",
+      "old_sha256": "255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11",
+      "new_sha256": "24258d75726f58d77ad7963de676c6f0d2a0c7784a202790495553fc38fba96a",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,8 +2370,8 @@
     },
     {
       "path": "tools/tests/test_profile_and_userland.py",
-      "old_sha256": "24f338a44f0ddec51e706822b58dbc3538538f4cb277b1ce2000f3b4c82cc7a6",
-      "new_sha256": "54952e3664fceac4ad7e6a9122094dbd5ca7056df0f39704bbfd0de6f0ce0579",
+      "old_sha256": "54952e3664fceac4ad7e6a9122094dbd5ca7056df0f39704bbfd0de6f0ce0579",
+      "new_sha256": "6e639b8bfd3d8999b21d3ccbc2c7b33918969ff1560dd5bc9eda8c5a9b3b8348",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828",
-      "new_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
+      "old_sha256": "8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4",
+      "new_sha256": "76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2578,16 +2578,16 @@
     },
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
-      "old_sha256": "5b433f692bc6c0c0831f8d571f8532bf79dabcf5f68154044ff7023354429d9d",
-      "new_sha256": "e7762628b06b9df5f32db359fbd5f226657d80019a96f2000f273f9defcff241",
+      "old_sha256": "e7762628b06b9df5f32db359fbd5f226657d80019a96f2000f273f9defcff241",
+      "new_sha256": "36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tools/tests/test_adt_boot_gate.py",
-      "old_sha256": null,
-      "new_sha256": "e49abed7037cdff5495a7fa02ecfdb35e9179423fa49fddef747a16cec727ef8",
+      "old_sha256": "e49abed7037cdff5495a7fa02ecfdb35e9179423fa49fddef747a16cec727ef8",
+      "new_sha256": "99944680ffaed940006242975c5553c4e2dbda9a861dabbf58223a7ef3b3faa8",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2629,8 +2629,8 @@
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": "0dd8a82e1b6a0808a037a24ed1642fdf9666445ac5ff7994a7a0b7925d9b6dc4",
-      "new_sha256": "029706cc8b16fd7b3d2cf5b223ced84151047091a656b7e2307e77c2444802a1"
+      "old_sha256": "029706cc8b16fd7b3d2cf5b223ced84151047091a656b7e2307e77c2444802a1",
+      "new_sha256": "a489e2cedf96d91714da4b3b7b13d33edd502b742abfc77b0aa263d19369ba12"
     },
     {
       "path": "container/Containerfile",
@@ -2661,13 +2661,13 @@
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": "cac7c4c301d34bb5992a39084eed74e80f4c4be5747ea3f94db81c54cfd8cd4c",
-      "new_sha256": "e6a9c87a45d638ed6562eb2d8d06e202748f3abf02b7ba2a295db3c35d7ddd1c"
+      "old_sha256": "e6a9c87a45d638ed6562eb2d8d06e202748f3abf02b7ba2a295db3c35d7ddd1c",
+      "new_sha256": "2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223"
     },
     {
       "path": "tooling/k27/build-native-kext.py",
-      "old_sha256": "3ed3231a067d673f7f4ab3cdcecc244b13f32d233b0f7639348b1aebe843a4f2",
-      "new_sha256": "39b66c3e224e404ba68324088ba17bb8a61791933d04e93492f96bb0c1b3be16",
+      "old_sha256": "39b66c3e224e404ba68324088ba17bb8a61791933d04e93492f96bb0c1b3be16",
+      "new_sha256": "e07426859fb8fb4ca459b9487ef0a1bf5d01eadb8214b8de0d72c65cf2c8a86d",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2682,8 +2682,8 @@
     },
     {
       "path": "docs/zh-CN/build-and-install.md",
-      "old_sha256": "273cfa6e6c2efa83af9d5d725be90d45b880da4cbb9544a98e22317fced00323",
-      "new_sha256": "8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5",
+      "old_sha256": "8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5",
+      "new_sha256": "fbc588825e5652181ad84c3b244334be8973524a9299b5447cba02facb4496ab",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2754,8 +2754,8 @@
     },
     {
       "path": "drivers/PianoA830/adreno830/tests/run-host-tests.py",
-      "old_sha256": "b7aba3ba8674b9d246b1316fac4acb4ff6befd41736ea53372c8540061cd3a42",
-      "new_sha256": "c3a61b1db374e7a555e2ab5a0a147f3d5171e38e139faabd7f0e1a5bac3e118f",
+      "old_sha256": "c3a61b1db374e7a555e2ab5a0a147f3d5171e38e139faabd7f0e1a5bac3e118f",
+      "new_sha256": "12eb14e140a1e3669e61f4bf00ad46e6f61fd2d3ebdd1be53a15af4f48a29153",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2882,8 +2882,8 @@
     },
     {
       "path": "tooling/k27/build-piano-rotated.sh",
-      "old_sha256": "4f2375963c3901e862875b8694d9fd338007031901af7892819bda7da458760b",
-      "new_sha256": "442e322d7745f83633e6a446c1112d71231aa905d48dd1c47f603e565ae3b505",
+      "old_sha256": "442e322d7745f83633e6a446c1112d71231aa905d48dd1c47f603e565ae3b505",
+      "new_sha256": "c97a819f131d05cb037d98033de34684ad324a1876390f90e26659bf86eeef62",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3026,8 +3026,8 @@
     },
     {
       "path": "tooling/linux/install-host-deps.sh",
-      "old_sha256": "31a906ab5cffb2ea75e7cc516b01a69ab7e43c452766e6b25f3aa1e427b5462a",
-      "new_sha256": "42b175ceb9c78f5d041c599886e601137cb1ba3b4dd606604a02833ede857d0e",
+      "old_sha256": "42b175ceb9c78f5d041c599886e601137cb1ba3b4dd606604a02833ede857d0e",
+      "new_sha256": "03b5a3c6a51ff56dc45346787aa159a8a9f7021d37d50153b8df0c58a58012fd",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3066,8 +3066,8 @@
     },
     {
       "path": "tooling/repro/fetch-ipsw.py",
-      "old_sha256": "cf5bfe65286a34de8461408d6b997b8118cb30b224d8b376863952648e207470",
-      "new_sha256": "bf722f9ac2ba30bfcf1a587bf62ac1a2fb25a7b6b1dd925649e634a11dde4ac4",
+      "old_sha256": "bf722f9ac2ba30bfcf1a587bf62ac1a2fb25a7b6b1dd925649e634a11dde4ac4",
+      "new_sha256": "436c86816e6280ab3af1e9d77613c1856a54c7d52fb5f8749d97a81786dc9b6c",
       "source": "public-main",
       "class": "A",
       "status": "committed"

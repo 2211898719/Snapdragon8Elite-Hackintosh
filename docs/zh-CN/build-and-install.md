@@ -22,8 +22,8 @@
 
 | 维度 | 档位 | 构建参数 | 实机状态 |
 | --- | --- | --- | --- |
-| 物理内存 | **24 GB** | `PIANO_RAM_GB=24` / `--ram-window 0x540000000`（21 GiB） | ✅ 已实机验证（OS4.0.5） |
-| 物理内存 | **16 GB** | `PIANO_RAM_GB=16` / `--ram-window 0x340000000`（13 GiB） | ⏳ 通用窗口已就绪，待实机反馈 |
+| 物理内存 | **24 GB** | `PIANO_RAM_GB=24` / `--ram-window 0x53fe00000`（21 GiB） | ✅ 已实机验证（OS4.0.5） |
+| 物理内存 | **16 GB** | `PIANO_RAM_GB=16` / `--ram-window 0x33fe00000`（13 GiB） | ⏳ 通用窗口已就绪，待实机反馈 |
 | 物理内存 | **12 GB** | `PIANO_RAM_GB=12` / `--ram-window 0x200000000`（8 GiB） | ⏳ 通用窗口已就绪，待实机反馈 |
 | UFS 存储 | **256 GB / 512 GB / 1 TB** | 由 `tooling/linux/gpt-layout.py` 动态读取 GPT 计算 | ✅ 1 TB 已验证；256/512 GB 动态适配 |
 | 显示刷新率 | **120 Hz 唯一目标** | `piano-dpu-modes=120`（`configs/profiles/piano-120hz-v2.toml`） | ✅ 已验证 |
@@ -96,6 +96,8 @@ sudo apt-get install -y \
 ```
 
 > 若在 Debian `forky/sid` 上同时提供 `lld-24`，建议额外确认 `ld64.lld`（或 `ld64.lld-24` / `ld64.lld-20`）可用；本仓 `tooling/lib/portable.sh` 会自动探测 `ld64.lld-24` → `ld64.lld-19` → `ld64.lld`。
+>
+> 若发行版仓库没有 `lld-24`（arm64e 链接需要 `-arch arm64e` + `-fixup_chains`，仅 `ld64.lld-24` 及以上支持）：从 apt.llvm.org 或清华 llvm-apt 镜像安装 `lld-24`（先添加各自的 llvm-toolchain 仓库源，再 `apt-get install lld-24`），或设 `DARWIN_LLD=/path/to/ld64.lld` 指向已有 `ld64.lld`——与 `tooling/linux/install-host-deps.sh` 的探测与提示一致。
 
 #### 3.2 APFS 内核模块（`apfs-dkms`）与格式化工具（`apfsprogs`）
 
@@ -270,6 +272,23 @@ export PIANO_GPU_FW_PROFILE=custom
 export PIANO_GPU_PINS_FILE="$PWD/out/firmware/gpu-pins.json"
 ```
 
+### 第 2.5 步：提取启动 DTB 与摄像头寄存器表（设备侧私有输入）
+
+```bash
+# 启动 DTB（第 6.4 步 --dtb 所用）：Ubuntu v1.1.0 维护 RAM 镜像（piano-ubuntu-v1.1.0-boot.zip 内
+# boot/boot-ram-maintenance.img，github.com/yzddmr6/xiaomipad-8pro-mainline）的 v2 dtb 段与
+# piano-boot.dtb 逐字节一致；镜像与 DTB 均对照 pins.json 校验（fail-closed），
+# 默认输出 out/inputs/piano-boot.dtb
+python3 tooling/repro/boot-dtb.py /path/to/boot-ram-maintenance.img
+
+# PianoCamera 寄存器表（data/camera/ 构建时生成、不入库）：拉取固定 commit 的 Ubuntu piano
+# 内核源（out/upstream/，逐文件 SHA-256 校验，末尾打印检出目录）-> 提取表 -> 重新生成 MANIFEST
+bash tooling/camera/fetch-ubuntu-camera-sources.sh   # --check 仅校验已在的源，不拉取
+export SRC="<fetch 脚本末尾打印的目录>"
+python3 tooling/camera/sensor-tables.py extract "$SRC" data/camera
+python3 tooling/camera/sensor-tables.py manifest data/camera > data/camera/MANIFEST
+```
+
 ### 第 3 步：纯 Linux 编译原生 `k27` XNU 内核与 27.3 重链接
 
 ```bash
@@ -327,12 +346,12 @@ python3 tooling/repro/verify-root.py "$K273_INPUTS/root" \
 # 5.1 UEFI FD（内置 21 GiB 窗口上限，向下兼容 16/12 GB）
 JOBS="$JOBS" bash tooling/firmware/build-fd.sh
 
-# 5.2 全部原生 kext 驱动
-K273_KC="$K273_INPUTS/kc/kc273-mac17j.bin" \
-K27_DIR="$UNIXNU_RESEARCH/k27-tree" \
-WORK="$PWD/out/ci" \
-OUT="$PWD/out/ci/out" \
-bash tooling/ci/build-kexts.sh
+# 5.2 全部原生 kext 驱动（PIANO_K27_TREE 必须显式指向第 3 步准备好的 27.3 树，否则会回落到
+#     ~/.config/piano/env 里的源树并缺补丁过的 builder；PIANO_STOP_AFTER=kexts 只产出
+#     out/native-kexts 对象文件——收集、ADT 与镜像在第 6 步）
+PIANO_K27_TREE="$PWD/out/k273/k27-tree" \
+PIANO_STOP_AFTER=kexts \
+bash tooling/k27/build-native-image.sh
 
 # 5.3 原生 Metal V2（自动拉取 Mesa 85fda3b、打 Gen8 补丁并完成 4K Mach-O 签名）
 ALLOW_HIGH_JOBS=1 JOBS="$JOBS" AUTO_FETCH_MESA=1 \
@@ -340,6 +359,14 @@ ALLOW_HIGH_JOBS=1 JOBS="$JOBS" AUTO_FETCH_MESA=1 \
 
 export BUNDLE_CDHASH="$(cat metal-v2/build-bundle/NativeAdrenoMetalV2.cdhash)"
 ```
+
+> 原生 kext 从以下环境变量读取平板固件（指向从平板 `/usr/lib/firmware/` 提取的对应文件）：
+> `PIANO_TOUCH_FW_DIR`（含 `novatek_nt36532_piano_fw_{boe,csot}.bin` 的目录，或 `PIANO_TOUCH_NO_FIRMWARE=1` 跳过）、
+> `PIANO_GPU_FW` / `PIANO_GPU_FW_PROFILE` / `PIANO_GPU_PINS_FILE`（第 2 步 `--profile custom` 的钉；或 `PIANO_GPU_NO_FIRMWARE=1` 跳过）、
+> `PIANO_KEYBOARD_FW`（`MCU_Upgrade.bin`，或 `PIANO_KEYBOARD_NO_FIRMWARE=1` 跳过）、`PIANO_VIDEO_FW`（`vpu35_4v.mbn`）。
+> 触屏校准：私有文件由 `xiaomipad-8pro-mainline` 的 `tools/extract-thp-calibration.py` 从 vendor `thp_config.ini` 提取
+> （如 `/etc/piano/thp-calibration.json`），`PIANO_TOUCH_CALIBRATION` 指向它；`build-native-piano-touch.sh` 会自动调
+> `tooling/k27/gen-touch-calibration.py` 生成校准头；BOE 面板需 `PIANO_TOUCH_INVERT_Y=1`（CSOT 不需要）。
 
 ### 第 6 步：将 Metal V2 + 用户态写入 Seed、链接 KC、注入三码并打包 120 Hz RAM 镜像
 
@@ -361,20 +388,24 @@ for k in $(awk 'NF && $1 !~ /^#/ {print $1}' configs/k27-native-kexts.txt); do
   DESCRIPTORS+=("$PWD/out/k27/kext/$k.json")
 done
 
-PIANO_K27_TREE="$PWD/out/ci/k273-tree" \
+# 内核取第 3 步 prepare-k27-tree.sh 末尾打印的 kernel-k273-*-native.macho（与 5.2 同一棵树；
+# TAG/SERIES 视树内补丁而定，勿硬编码——下例按字母序取最新，与脚本"命名到最新补丁"一致）
+K273_KERNEL="$(ls -1 out/k273/k27-tree/out/k27/kernel-k273-*-native.macho 2>/dev/null | tail -n 1)"
+PIANO_K27_TREE="$PWD/out/k273/k27-tree" \
 KC_BASE="$K273_INPUTS/kc/kc273-mac17j.bin" \
 KC_BUILDER=k27/kc-build273-piano.py \
 bash tooling/kc/build-kc-k27.sh \
-  "$PWD/out/ci/out/kernel-k273-native.macho" \
+  "$K273_KERNEL" \
   out/k273/kc-k273-native.bin \
   "${DESCRIPTORS[@]}"
 
-# 6.3 注入三码与 SystemOS UUID 生成 27.3 ADT（--require-identity 拦截空三码）
+# 6.3 注入三码与 SystemOS UUID 生成 27.3 ADT（--require-identity 拦截空三码；--bt-address-file
+# 指向私有 private/bluetooth-address：一行六个冒号分隔的十六进制对，不入库，缺失先建）
 export PIANO_ROOT_VOLUME_UUID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["os_volume_uuid"])' "$K273_INPUTS/root/root.json")"
 export PIANO_SYSTEMOS_UUID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["systemos_volume_uuid"])' "$K273_INPUTS/root/root.json")"
 case "$PIANO_RAM_GB" in
-  24) export RAM_WINDOW=0x540000000 ;;
-  16) export RAM_WINDOW=0x340000000 ;;
+  24) export RAM_WINDOW=0x53fe00000 ;;
+  16) export RAM_WINDOW=0x33fe00000 ;;
   12) export RAM_WINDOW=0x200000000 ;;
 esac
 
@@ -383,22 +414,25 @@ python3 tooling/adt/make-piano-adt.py out/adt/piano.adt \
   --unique-chip-id "${UNIQUE_CHIP_ID:-0x0000000000000001}" \
   --ram-window "$RAM_WINDOW" \
   --identity configs/k273-adt.toml \
+  --bt-address-file private/bluetooth-address \
   --machine-env config/machine.env \
   --require-identity \
   --data --trust
 
-# 6.4 打包 120 Hz RAM 启动镜像（首次测试固定 PIANO_DATA_PERSIST=0 零持久化写入；必须带 PIANO_FW_ADDON=1）
+# 6.4 打包 120 Hz RAM 启动镜像（首次测试固定 PIANO_DATA_PERSIST=0 零持久化写入；必须带 PIANO_FW_ADDON=1；
+# --dtb 用第 2.5 步提取的 out/inputs/piano-boot.dtb；--extra-ram 加共享额外内存预留占位）
 PIANO_FW_ADDON=1 \
 PIANO_DATA_PERSIST=0 \
 PIANO_EXTRA_ARGS="native-ufs-root-part=$K273_ROOT_PART" \
 python3 tooling/bootimg/build-ram-images.py \
   --fd out/fd/piano-uefi-A-bundled.fd \
-  --dtb out/adt/piano.dtb \
+  --dtb out/inputs/piano-boot.dtb \
   --fd-name A-bundled \
   --kc out/k273/kc-k273-native.bin \
   --trust out/userland/stage/kernel.macho.trustcache \
   --seed out/userland/stage/scratch-data.img \
   --adt out/adt/piano.adt \
+  --extra-ram \
   --utc "$(date +%s)" \
   --profile configs/profiles/piano-120hz-v2.toml \
   --out out/ram
@@ -411,11 +445,17 @@ RAM_IMAGE="out/ram/boot-piano-macos-ram-A-bundled.img"
 
 python3 tools/check-kc-gates.py \
   --ram-img "$RAM_IMAGE" \
-  --firmware-dir out/firmware \
+  --firmware-dir out/native-kexts/PianoA830/firmware \
   --expect-bundle-cdhash "$BUNDLE_CDHASH" \
   --kc-log out/k273/kc-k273-native.bin.log \
   --check-git-clean "$PWD"
 ```
+
+> `--firmware-dir` 指向 PianoA830 kext 构建暂存的固件（`build-native-piano-a830.sh` 经
+> `stage-piano-gpu-firmware.py` 钉校验后复制进 `out/native-kexts/PianoA830/firmware`）。
+> Gate 6B 需另传 `--baseline-img <上一次 PASS 实机启动的 RAM 镜像>`：对照基线 diff FAT32 文件清单与全部
+> ADT 属性，`--allow-adt-diff` 白名单之外的漂移即 FAIL（首次洁净构建无基线可跳过 6B；已有黄金基线时
+> `fastboot boot` 前必须 6/6 全过）。
 
 ---
 
@@ -478,6 +518,11 @@ ioreg -l | grep -E 'NativeAdrenoMetalV2|PianoBluetooth' | head -n 10
 ```
 
 确认首启（`PIANO_DATA_PERSIST=0`）一切稳定后，如需开启持久化 Data（`PIANO_DATA_PERSIST=2`），只需按 `gpt-layout.py` 输出的 `boot_args_fragment`（`native-ufs-root-part=macos data-store-lba=<本机真实LBA>`）重打一次 RAM 镜像即可，**切勿重建 `scratch-data.img`**。
+
+> 大容量持久化 Data（如 680 GiB）：store 页数与已安装 ESP 不一致（`gpt-layout.py` 按本机真实 LBA 重排）时，
+> `base-seed.py pin` 等工具需先设 `PIANO_DATA_STORE_RELAYOUT=1` 才肯运行（否则拒绝并提示）；开启
+> `PIANO_DATA_PERSIST=2` 还须先 `tooling/userland/stage.py --live` 产出现场更新包并以 `PIANO_BOOTARGS_LIVE_DIR`
+> 指向它（`tooling/adt/boot_args.py` 对续用 store 要求匹配的 staged userland）。
 
 ---
 

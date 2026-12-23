@@ -24,7 +24,7 @@ The [arm-io.*] nodes of configs/k27-gop-display.toml go under /arm-io: /arm-io/g
   (paired with /chosen/nvram-raw = 0, which IONVRAMV3Handler requires), PIANO_SOC_NAME (environment or this file) or
   --soc-name overrides product-soc-name.
   The exported PIANO_* environment wins over the file; values are never printed and the public tomls keep their defaults.
-Environment: UNIXNU_RESEARCH (default ~/Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research).
+Environment: UNIXNU_RESEARCH (default the repository's unixnu-research/, i.e. DEVICE / 'unixnu-research').
 """
 import argparse
 import contextlib
@@ -47,7 +47,7 @@ except ModuleNotFoundError:
     sys.modules['tomllib'] = tomllib
 
 DEVICE = Path(__file__).resolve().parents[2]
-RESEARCH = Path(os.environ.get('UNIXNU_RESEARCH', Path.home() / 'Downloads/XiaomiPad8Pro-Ubuntu/unixnu-research'))
+RESEARCH = Path(os.environ.get('UNIXNU_RESEARCH', DEVICE / 'unixnu-research'))
 
 # The DRAM ranges: dts/piano.dts and configs/board.toml carry the 13 GiB run 0x8c0000000..0xc00000000; generate() caps an
 # owned-memory request at min(0x540000000, payload dram_size), so the 21 GiB tier needs both grown to 0x540000000.

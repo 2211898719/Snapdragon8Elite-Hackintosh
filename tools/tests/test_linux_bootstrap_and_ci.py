@@ -28,7 +28,7 @@ class TestLinuxK27BootstrapAndPatch0003(unittest.TestCase):
         for anchor in ("UNIXNU_TOOLCHAIN", "K27_HEADERS_ONLY", "libcc_kext.a", "KDK_ARG"):
             self.assertIn(anchor, ptxt, anchor)
         lock = (REPO / "configs/unixnu.lock").read_text()
-        self.assertIn('tree = "e78c27ace351cd5d103c9b70e8a7fb9f92e09568"', lock)
+        self.assertIn('tree = "6c19789c5bae08ee24f99eeb0a89ba15c05a7fcc"', lock)
 
     def test_bootstrap_script_syntax_and_dry_run(self):
         self.assertTrue(self.BOOTSTRAP.is_file())
@@ -228,6 +228,38 @@ class TestContainerAndArtifactWorkflows(unittest.TestCase):
         ci = self.CI.read_text()
         self.assertIn("tooling/k27/fetch-k27-tree.sh", ci)
         self.assertIn("tooling/linux/bootstrap-k27-linux.sh --dry-run", ci)
+
+
+class TestK27TreePatch0004KcKeep(unittest.TestCase):
+    """0004 appends the nine piano input/security kexts to configs/kc-keep.txt;
+    the lock's tree pin must be the tree base abcbc18 + 0001-0004 gives, and the
+    fetch script must keep globbing numbered patches (never a hardcoded list)."""
+
+    PATCH = REPO / "k27/patches/k27-tree/0004-kc-keep-topcase-bt-hid-acm-fairplay.patch"
+    FETCH = REPO / "tooling/k27/fetch-k27-tree.sh"
+    LOCK = REPO / "configs/unixnu.lock"
+
+    def test_patch_parses_and_adds_exactly_the_nine(self):
+        self.assertTrue(self.PATCH.is_file())
+        text = self.PATCH.read_text()
+        self.assertIn("diff --git a/configs/kc-keep.txt b/configs/kc-keep.txt", text)
+        self.assertRegex(text, r"(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+        added = [ln for ln in text.splitlines() if ln.startswith("+com.apple.driver.")]
+        self.assertEqual(len(added), 9, added)
+        for kext in ("AppleTopCaseHIDEventDriver", "AppleTopCaseDriverV2",
+                     "AppleUSBTopCaseDriver", "AppleActuatorDriver",
+                     "AppleHIDKeyboard", "AppleBluetoothMultitouch",
+                     "IOBluetoothHIDDriver", "AppleCredentialManager",
+                     "FairPlayIOKit"):
+            self.assertIn(f"com.apple.driver.{kext}", text)
+
+    def test_fetch_script_globs_numbered_patches(self):
+        script = self.FETCH.read_text()
+        self.assertIn('patches=("$D/$PATCH_DIR"/0*.patch)', script)
+
+    def test_lock_pins_the_tree_with_0004(self):
+        lock = self.LOCK.read_text()
+        self.assertIn('tree = "6c19789c5bae08ee24f99eeb0a89ba15c05a7fcc"', lock)
 
 
 if __name__ == "__main__":

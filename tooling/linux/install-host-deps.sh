@@ -192,8 +192,8 @@ check_host() {
     fail "apfs kernel module not found (install apfs-dkms + linux-headers-\$(uname -r))"
   fi
 
-  # ld64.lld for Metal V2
-  local lld_found=""
+  # ld64.lld for Metal V2 (the arm64e link needs -arch arm64e + -fixup_chains: ld64.lld-24 and up)
+  local lld_found="" lld_ver=""
   for c in ld64.lld-24 ld64.lld-23 ld64.lld-22 ld64.lld-21 ld64.lld-20 ld64.lld-19 ld64.lld "$TOOLCHAIN/llvm/bin/ld64.lld"; do
     if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then
       lld_found="$c"
@@ -201,9 +201,14 @@ check_host() {
     fi
   done
   if [ -n "$lld_found" ]; then
-    pass "ld64.lld: $lld_found"
+    lld_ver=$("$lld_found" --version 2>/dev/null | head -n 1 || true)
+    if [ "$lld_found" = "ld64.lld-24" ]; then
+      pass "ld64.lld: $lld_found (${lld_ver:-version unknown}; -arch arm64e + -fixup_chains supported)"
+    else
+      pass "ld64.lld: $lld_found (${lld_ver:-version unknown}; note: the arm64e link wants ld64.lld-24's -arch arm64e + -fixup_chains -- apt.llvm.org and the Tsinghua llvm-apt mirror prebuild it)"
+    fi
   else
-    fail "missing ld64.lld (install lld)"
+    fail "missing ld64.lld-24 (the arm64e link needs -arch arm64e + -fixup_chains; install lld-24 from apt.llvm.org or the Tsinghua llvm-apt mirror -- add their llvm-toolchain repo, then apt-get install lld-24 -- or set DARWIN_LLD=/path/to/ld64.lld)"
   fi
 
   # /opt/unixnu-linux cross-toolchain + ld64-956.6 hard check

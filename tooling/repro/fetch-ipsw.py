@@ -18,11 +18,14 @@ Every step fails closed (the first mismatch stops the run and names the file):
 
 DIR defaults to out/inputs/k273 (the members in DIR/26C5035r, the KC in DIR/kc), where tooling/k273/* read them.
 --remove-aea deletes each AEA archive once its plain image is written and checked (keeps 13.9 GB less; a rerun then skips it).
+--with-vma2 additionally stages kc/kc273-vma2.bin: the IPSW's kernelcache.release.vma2 member, decompressed
+(the gop-display ABI reference probe's first input; unpinned -- the decompressor prints the hash).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -161,7 +164,7 @@ def run(cmd):
         raise Fail(f'{Path(str(cmd[1])).name if len(cmd) > 1 else cmd[0]} exited {result.returncode}')
 
 
-def fetch(pins, inputs, remove_aea):
+def fetch(pins, inputs, remove_aea, with_vma2=False):
     for name, path, why in tools():
         if not path:
             raise Fail(f'{name} not found: {why}')
@@ -207,7 +210,29 @@ def fetch(pins, inputs, remove_aea):
         run(py + [K273 / 'decompress-kernelcache.py', members / k['from'], inputs / k['file'], '--sha256', k['sha256']])
         if not check_file(inputs / k['file'], k['size'], k['sha256'], 'KC base'):
             raise Fail('no KC base after decompress-kernelcache.py')
+    if with_vma2:
+        stage_vma2(pins, inputs, members, py)
     print('PASS: every pinned Apple input is present and equal to its pin')
+
+
+def stage_vma2(pins, inputs, members, py):
+    """--with-vma2: stage the 27.3 IPSW's kernelcache.release.vma2 member (the vma2
+    collection build-native-gop-display.sh's ABI reference probes for) as
+    kc/kc273-vma2.bin. The member is a zip entry the k114cap identity's manifest does
+    not name, so it goes through ipsw-members.py's Zip/fetch directly -- the same range
+    download, CRC-32 check and .json record as the component route. The decompressed KC
+    carries no pin (--sha256 '' skips the check; the decompressor prints the hash)."""
+    spec = importlib.util.spec_from_file_location('ipsw_members', K273 / 'ipsw-members.py')
+    ipsw_members = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ipsw_members)
+    z = ipsw_members.Zip(pins['ipsw']['url'])
+    ipsw_members.fetch(z, 'kernelcache.release.vma2', members)
+    out = inputs / 'kc/kc273-vma2.bin'
+    if not out.is_file():
+        run(py + [K273 / 'decompress-kernelcache.py', members / 'kernelcache.release.vma2', out, '--sha256', ''])
+        if not out.is_file():
+            raise Fail('no vma2 KC after decompress-kernelcache.py')
+    print(f'ok    vma2 KC: {out} ready (the gop-display ABI reference probe)')
 
 
 def main(argv=None):
@@ -218,6 +243,9 @@ def main(argv=None):
     p.add_argument('--inputs', type=Path, default=D / 'out/inputs/k273')
     p.add_argument('--pins', type=Path, default=PINS)
     p.add_argument('--remove-aea', action='store_true')
+    p.add_argument('--with-vma2', action='store_true',
+                   help="also stage kc/kc273-vma2.bin (the IPSW's kernelcache.release.vma2 member, "
+                        "decompressed; the gop-display ABI reference probe's first input; no pin)")
     a = p.parse_args(argv)
     pins = load_pins(a.pins)
     if a.dry_run:
@@ -231,7 +259,7 @@ def main(argv=None):
             return 1
         print('PASS: every pinned Apple input is present and equal to its pin')
         return 0
-    fetch(pins, a.inputs, a.remove_aea)
+    fetch(pins, a.inputs, a.remove_aea, a.with_vma2)
     return 0
 
 

@@ -1,0 +1,12 @@
+diff --git a/EXTERNAL_HEADERS/TrustCache/Types.h b/EXTERNAL_HEADERS/TrustCache/Types.h
+--- a/EXTERNAL_HEADERS/TrustCache/Types.h
++++ b/EXTERNAL_HEADERS/TrustCache/Types.h
+@@ -293,5 +293,8 @@
+ /* Data structure expected to be stored within mutable memory */
+ typedef struct _TrustCacheMutableRuntime {
+     /* Loadable trust caches on the system */
+     TrustCache_t *loadableTCHead;
++
++    /* Secondary loadable trust caches on the system (macOS 27.3 AMFI expects 16B) */
++    TrustCache_t *secondaryLoadableTCHead;
+ } TrustCacheMutableRuntime_t;
