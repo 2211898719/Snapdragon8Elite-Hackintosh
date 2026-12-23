@@ -1480,10 +1480,14 @@ static os_log_t nm_v2_os_log(void) {
     return sLog;
 }
 
+static BOOL nm_v2_trace_upload_enabled(void);
+
 static void nm_v2_oslog_err(const char *fmt, ...) {
     static std::atomic<uint32_t> sOsLogCount{0};
+    const BOOL traceUpload = nm_v2_trace_upload_enabled();
+    const uint32_t limit = traceUpload ? 256u : 96u;
     const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);
-    if (seq >= 96u || !fmt) return;
+    if (seq >= limit || !fmt) return;
     char msg[512];
     va_list ap;
     va_start(ap, fmt);
@@ -1492,6 +1496,10 @@ static void nm_v2_oslog_err(const char *fmt, ...) {
     if (n <= 0) return;
     // Driver messages carry formats, sizes, selectors and error text only, so they are public.
     os_log(nm_v2_os_log(), "nmv2-err #%u: %{public}s", seq, msg);
+    if (__builtin_expect(traceUpload, 0)) {
+        // Mirror to stderr when upload tracing is enabled so sandboxed Chromium GPU helpers still emit traces.
+        fprintf(stderr, "nmv2-err #%u: %s\n", seq, msg);
+    }
 }
 
 // Log each distinct (code, message) error once per process, so a refusal is visible even when the
@@ -14312,7 +14320,7 @@ static inline MTLPurgeableState nm_v2_effective_purge_state(MTLPurgeableState s,
 
 // ============================================================================
 // Upload-path probe: NM_V2_TRACE_UPLOAD=1 enables a capped diagnostic log
-// (64 records per process) across the texture write paths; unset costs one
+// (256 records per process) across the texture write paths; unset costs one
 // cached static load behind a predictable branch.
 // ============================================================================
 static std::atomic<uint32_t> sNmV2TraceUploadCount{0u};
@@ -14333,7 +14341,7 @@ static BOOL nm_v2_trace_upload_enabled(void) {
         if (__builtin_expect(nm_v2_trace_upload_enabled(), 0)) {         \
             uint32_t _nmTrIdx =                                          \
                 sNmV2TraceUploadCount.fetch_add(1u, std::memory_order_relaxed); \
-            if (__builtin_expect(_nmTrIdx < 64u, 0)) {                   \
+            if (__builtin_expect(_nmTrIdx < 256u, 0)) {                  \
                 __VA_ARGS__;                                             \
             }                                                            \
         }                                                                \
