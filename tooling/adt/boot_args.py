@@ -84,6 +84,26 @@ def movable(arg):
     return n.startswith('piano-') and n not in KEEP and not n.startswith('piano-boot-guard-')
 
 
+def override_tokens(base_args, extra_args):
+    """BASE_ARGS with each key=val token of EXTRA_ARGS applied: a name already on the line is replaced in place (its
+    other copies dropped, one kept); a new name is appended; a valueless token passes through appended. Pure: neither
+    input is mutated. The kernel's last-match readers then always see the override, whatever the profile put first."""
+    result = list(base_args)
+    for token in extra_args:
+        if '=' not in token:
+            result.append(token)
+            continue
+        name = name_of(token)
+        found = [i for i, word in enumerate(result) if '=' in word and name_of(word) == name]
+        if found:
+            result[found[0]] = token
+            for i in reversed(found[1:]):
+                del result[i]
+        else:
+            result.append(token)
+    return result
+
+
 def line_max(args):
     mode = next((word for word in reversed(args) if name_of(word) == LONG_ARG), None)
     return LONG_LINE_MAX if mode == f'{LONG_ARG}=1' else LINE_MAX - 1

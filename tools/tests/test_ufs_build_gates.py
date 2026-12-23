@@ -5,17 +5,24 @@
 Pins the contracts that must not drift without a matching edit: the build script drops
 the poll-only define, carries the drivers include, and probes the kernel's exports for
 the CPU QoS symbol; the driver declares the four armcpu_spi entry points as strong
-imports and publishes IRQ mode before unmasking the host controller's interrupt enable.
+imports and publishes IRQ mode before unmasking the host controller's interrupt enable;
+the stage-1 coherent SMMU stream keeps its table-before-lock ordering, its check
+translation before the attach, and the last-match boot-arg fallback parser; and the
+boot-args tool replaces an overridden token in place.
 
 Run: python3 -m unittest discover -s tools/tests -v
 """
 
+import importlib.util
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = REPO / "tooling" / "k27" / "build-native-ufs.sh"
 DRIVER_SOURCE = REPO / "drivers" / "NativeUfs" / "NativeUfs.cpp"
+SMMU_HEADER = REPO / "drivers" / "NativeUfs" / "SmmuTakeover.h"
+COMMANDS_HEADER = REPO / "drivers" / "NativeUfs" / "RootCommands.h"
+BOOT_ARGS_TOOL = REPO / "tooling" / "adt" / "boot_args.py"
 
 
 class UfsBuildGateTest(unittest.TestCase):
@@ -38,6 +45,7 @@ class UfsBuildGateTest(unittest.TestCase):
         self.assertIn("armcpu_spi_attach", source)
         self.assertIn("armcpu_spi_enable", source)
         self.assertIn("armcpu_spi_disable", source)
+        self.assertIn("armcpu_spi_count", source)
         self.assertIn("kUfsIrqReadbackLevel = 0xA003u", source)
 
         start = source.index("static void hostEnableInterrupt (void)")
@@ -48,6 +56,53 @@ class UfsBuildGateTest(unittest.TestCase):
             "armcpu_spi_attach",
             "__atomic_store_n (&gIrqMode, true, __ATOMIC_RELEASE)",
             "hostWrite (0x24, 1)",
+        ]
+        positions = []
+        for marker in markers:
+            self.assertIn(marker, body)
+            positions.append(body.index(marker))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_boot_args_override_tokens_replaces_in_place(self):
+        spec = importlib.util.spec_from_file_location("piano_boot_args_tool", BOOT_ARGS_TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        base = ["native-ufs-dma-coherent=2", "data-persist=2"]
+        self.assertEqual(module.override_tokens(base, ["native-ufs-dma-coherent=0"]),
+                         ["native-ufs-dma-coherent=0", "data-persist=2"])
+        self.assertEqual(base, ["native-ufs-dma-coherent=2", "data-persist=2"])
+
+    def test_native_ufs_stage1_coherent_contracts(self):
+        header = SMMU_HEADER.read_text()
+        commands = COMMANDS_HEADER.read_text()
+        source = DRIVER_SOURCE.read_text()
+        # The identity block descriptor and the coherent CBAR the planner and the driver share.
+        self.assertIn("kSmmuStage1BlockNg = 0xF41ULL", header)
+        self.assertIn("kSmmuCbarS1Coherent", header)
+        self.assertIn("kSmmuS2crFault", header)
+        # The shared command path: the coherent flag, the two barriers and the last-match parser.
+        self.assertIn("static bool gUfsCoherent = false;", commands)
+        self.assertIn("ufsDmaWmb", commands)
+        self.assertIn("ufsDmaRmb", commands)
+        self.assertIn("ufsParseLastBootArgU32", commands)
+        # The driver: the owner lock, the stage-1 setup in order, and the WB-cached request list.
+        self.assertIn("#include <Sm8750SmmuLock.h>", source)
+        self.assertIn("Sm8750AppsSmmuGuard", source)
+        self.assertIn("gUfsCoherent ? 0 : kIOMapWriteCombineCache", source)
+        start = source.index("static void configureStorageStream")
+        end = source.index("\n}\n", start)
+        body = source[start:end]
+        markers = [
+            "buildUfsStage1IdentityTable",
+            "Sm8750AppsSmmuGuard",
+            "planUfsSmmu",
+            "prepareUfsContext",
+            "prepareUfsCoherentCbar",
+            "write32 (cb, 0x800",
+            "read32 (cb, 0x8f0)",
+            "attachUfsStream",
+            "syncUfsSmmu",
+            "cleanupOrphanSmmuBank",
         ]
         positions = []
         for marker in markers:

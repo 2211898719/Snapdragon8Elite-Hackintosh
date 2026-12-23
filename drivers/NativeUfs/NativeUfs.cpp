@@ -44,6 +44,7 @@ extern const uint8_t verified_root_key[];
 #include <stdarg.h>
 #include <PianoPowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
 #include <PianoDiskIdentity.h>    // UniXNU-piano: the windows as internal UFS disks to diskutil (piano-disk-identity)
+#include <Sm8750SmmuLock.h>       // UniXNU-piano: the apps-SMMU owner lock serializing the shared register window
 #include "GccUfs.h"
 #include "RootDiagnostics.h"
 #include "TransferPoll.h"
@@ -414,6 +415,8 @@ static void dpuEnable (uintptr_t smmu, uintptr_t cb, uint32_t bank, uint32_t old
 }
 static uintptr_t gExtraSmmu, gExtraCb;
 static unsigned gExtraBank;
+// The storage stream's SMMU stream-match slot and context bank (set once at bring-up; all ones until then).
+static unsigned gUfsSmmuSlot = 0xffffffffU, gUfsSmmuBank = 0xffffffffU;
 
 static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, uint32_t *report,
                               uint64_t dma, uint64_t bytes)
@@ -423,70 +426,97 @@ static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, u
     panic ("NATIVE_UFS smmu: map failed");
   }
 #if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
-  // UniXNU-piano: piano's firmware leaves SID 0x60's exact entry (mask 0) on translation bank 1 (s2cr 1, 2026-11-11); the planner
-  // accepts only PKX110's bank 0 (s2cr 0) for it. Present piano's entry as that one, so it is redirected to the bypass bank the same way.
+  // UniXNU-piano: piano's firmware leaves SID 0x60's exact entry (mask 0) on translation bank 1 (s2cr 1, 2026-11-11);
+  // the planner migrates a transferable mapping as it is, so this read-side log only records what the firmware left.
   auto planRead = [smmu, stream](unsigned offset) {
     uint32_t value = read32 (smmu, offset);
-    if (stream == 0x60 && offset >= 0xc00 && offset < 0xe00 && (value & ~0xffU) == 0 &&
+    if (stream == 0x60 && offset >= 0xc00 && offset < 0xe00 && (value & ~0xffU) == 0 && value &&
         read32 (smmu, 0x800 + (offset - 0xc00)) == 0x80000060U) {
       static bool logged;
-      if (!logged && value) {
+      if (!logged) {
         const unsigned pages = 1U << (((read32 (smmu, 0x24) >> 28) & 7) + 1);
         IOLog ("NativeUfs: SID 0x60 found on bank %u (sctlr %x cbar %x cba2r %x); redirecting it\n", value, read32 (smmu, (pages + value) * 4096),
                read32 (smmu, 0x1000 + 4 * value), read32 (smmu, 0x1800 + 4 * value));
         logged = true;
       }
-      return 0U;
     }
     return value;
   };
-  UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, planRead);
-#else
-  UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, [smmu](unsigned offset) { return read32 (smmu, offset); });
 #endif
-  gRootDiagnostic.smmuId1 = read32 (smmu, 0x24);
-  gRootDiagnostic.smmuId2 = read32 (smmu, 0x28);
-  gRootDiagnostic.smmuSlot = plan.slot;
-  if (plan.error) {
-    rootStage ("SMMU planning");
-    IOLog ("NativeUfs: SMMU plan for stream %#x: %s (slot %u smr %x s2cr %x idr0 %x idr1 %x)\n", stream, plan.error, plan.slot,
-           plan.smr, plan.s2cr, read32 (smmu, 0x20), read32 (smmu, 0x24));
-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
-    gRootDiagnostic.smr = plan.smr; gRootDiagnostic.s2cr = plan.s2cr;
-    rootDiagnosticFailure (plan.error);
-    panic ("NATIVE_UFS smmu: %s slot=%u smr=%x s2cr=%x", plan.error, plan.slot, plan.smr, plan.s2cr);
-  }
-  unsigned bank = plan.bank, index = plan.slot;
-  uintptr_t cb = smmu + (plan.pages + bank) * 4096;
-  const char *failure = configureUfsSmmu (plan, stream,
-    [smmu](unsigned offset) { return read32 (smmu, offset); },
-    [smmu](unsigned offset, uint32_t value) {
-      write32 (smmu, offset, value);
-      __asm__ volatile ("dsb sy" ::: "memory");
-    });
+  uintptr_t cb = 0;
+  uint32_t smr = 0, s2cr = 0, cbar = 0, sctlr = 0;
+  unsigned bank = 0, index = 0;
+  const char *failure = nullptr;
+  {
+    // The apps SMMU is shared with the display, USB and video streams: only the pure register window, the TLB sync
+    // and the readback run under the owner lock (the map above completed outside it).
+    Sm8750AppsSmmuGuard smmuGuard (0x55465330u);
+    if (!smmuGuard.held) {
+      panic ("NATIVE_UFS smmu: apps SMMU lock timeout (owner=%#x)",
+             __atomic_load_n (&sm8750_apps_smmu_owner, __ATOMIC_ACQUIRE));
+    }
 #if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
-  // UniXNU-piano (from the SM8750 UniXNU ports): the bypass entry takes effect only after a global TLB sync.
-  if (!failure) {
-    uint64_t deadline;
-    uint32_t tlbStatus = 0;
-    clock_interval_to_deadline (100, kMillisecondScale, &deadline);
-    if (!syncUfsSmmu (
+    UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, planRead);
+#else
+    UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, [smmu](unsigned offset) { return read32 (smmu, offset); });
+#endif
+    gRootDiagnostic.smmuId1 = read32 (smmu, 0x24);
+    gRootDiagnostic.smmuId2 = read32 (smmu, 0x28);
+    gRootDiagnostic.smmuSlot = plan.slot;
+    if (plan.error) {
+      rootStage ("SMMU planning");
+      IOLog ("NativeUfs: SMMU plan for stream %#x: %s (slot %u smr %x s2cr %x idr0 %x idr1 %x)\n", stream, plan.error, plan.slot,
+             plan.smr, plan.s2cr, read32 (smmu, 0x20), read32 (smmu, 0x24));
+      gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+      gRootDiagnostic.smr = plan.smr; gRootDiagnostic.s2cr = plan.s2cr;
+      rootDiagnosticFailure (plan.error);
+      panic ("NATIVE_UFS smmu: %s slot=%u smr=%x s2cr=%x", plan.error, plan.slot, plan.smr, plan.s2cr);
+    }
+    bank = plan.bank; index = plan.slot;
+    cb = smmu + (plan.pages + bank) * 4096;
+    failure = configureUfsSmmu (plan, stream,
+      [smmu](unsigned offset) { return read32 (smmu, offset); },
+      [smmu](unsigned offset, uint32_t value) {
+        write32 (smmu, offset, value);
+        __asm__ volatile ("dsb sy" ::: "memory");
+      });
+#if defined(NATIVE_UFS_SM8750) && NATIVE_UFS_SM8750
+    // UniXNU-piano (from the SM8750 UniXNU ports): the bypass entry takes effect only after a global TLB sync.
+    if (!failure) {
+      uint64_t deadline;
+      uint32_t tlbStatus = 0;
+      clock_interval_to_deadline (100, kMillisecondScale, &deadline);
+      if (!syncUfsSmmu (
+          [smmu](unsigned offset) { return read32 (smmu, offset); },
+          [smmu](unsigned offset, uint32_t value) {
+            write32 (smmu, offset, value);
+            __asm__ volatile ("dsb sy" ::: "memory");
+          }, [&]() { return mach_absolute_time () >= deadline; }, tlbStatus))
+        failure = "SMMU TLB sync timeout";
+    }
+    // The firmware's old bank (piano leaves SID 0x60 on bank 1) is orphaned once the stream points elsewhere: turn
+    // translation off and flush its TLB entries so later ASID scans do not see it.
+    if (!failure && !plan.reuse && ((plan.s2cr >> 16) & 3U) == 0 && (plan.s2cr & 255U) != bank) {
+      const unsigned banks = read32 (smmu, 0x24) & 255U;
+      unsigned groups = read32 (smmu, 0x20) & 255U;
+      if (groups > 128U) groups = 128U;
+      (void) cleanupOrphanSmmuBank (plan.pages, banks, groups, plan.s2cr & 255U,
         [smmu](unsigned offset) { return read32 (smmu, offset); },
         [smmu](unsigned offset, uint32_t value) {
           write32 (smmu, offset, value);
           __asm__ volatile ("dsb sy" ::: "memory");
-        }, [&]() { return mach_absolute_time () >= deadline; }, tlbStatus))
-      failure = "SMMU TLB sync timeout";
-  }
+        });
+    }
 #endif
-  uint32_t smr = read32 (smmu, 0x800 + 4 * index), s2cr = read32 (smmu, 0xc00 + 4 * index);
-  uint32_t cbar = read32 (smmu, 0x1000 + 4 * bank), sctlr = read32 (cb, 0x0);
+    smr = read32 (smmu, 0x800 + 4 * index), s2cr = read32 (smmu, 0xc00 + 4 * index);
+    cbar = read32 (smmu, 0x1000 + 4 * bank), sctlr = read32 (cb, 0x0);
+    gRootDiagnostic.smr = smr; gRootDiagnostic.s2cr = s2cr;
+    gRootDiagnostic.cbar = cbar; gRootDiagnostic.sctlr = sctlr;
+    gRootDiagnostic.smmuId2 = read32 (smmu, 0x28);
+    gRootDiagnostic.cba2r = read32 (smmu, 0x1800 + 4 * bank);
+  }
   IOLog ("NativeUfs: SMMU stream %#x -> slot %u bank %u: smr %x s2cr %x cbar %x sctlr %x%s%s\n", stream, index, bank, smr, s2cr, cbar, sctlr,
          failure ? ": " : "", failure ? failure : "");
-  gRootDiagnostic.smr = smr; gRootDiagnostic.s2cr = s2cr;
-  gRootDiagnostic.cbar = cbar; gRootDiagnostic.sctlr = sctlr;
-  gRootDiagnostic.smmuId2 = read32 (smmu, 0x28);
-  gRootDiagnostic.cba2r = read32 (smmu, 0x1800 + 4 * bank);
   if (failure) {
     rootStage ("SMMU readback");
     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
@@ -497,6 +527,163 @@ static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, u
   report[0] = index | (bank << 16);
   report[1] = cbar;
   report[2] = sctlr;
+}
+
+// The command path's cache maintenance (defined below with its hooks); declared here for the stage-1 setup above it.
+static void cacheCivac (const void *start, size_t length);
+
+// SID 0x60's stage-1 coherent stream (the default): a pure L0/L1 identity table (512 x 1 GiB non-global WB-RWA ISH
+// blocks) programmed into the stream's context bank, so the CPU's and the SMMU's views of every DMA buffer share one
+// attribute and the per-command cache maintenance is replaced by the two barriers (RootCommands.h). The map, the
+// table allocation and the clean run outside the owner lock; only the register window, the check translation and the
+// TLB sync run under it.
+static void configureStorageStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, uint32_t *report,
+                                    uint64_t dma, uint64_t bytes)
+{
+  uintptr_t smmu = mapPhys (0x15000000ULL, kUfsSmmuMapBytes, keep);
+  if (!smmu) {
+    panic ("NATIVE_UFS smmu: map failed");
+  }
+  // 16K-page safe: the size rounds up to the kernel's page size; the walk reads only the table's first 8192 bytes.
+  const vm_size_t tableBytes = round_page (static_cast<vm_size_t> (8192));
+  static IOBufferMemoryDescriptor *table = nullptr;
+  if (!table) {
+    table = IOBufferMemoryDescriptor::inTaskWithOptions (
+      kernel_task, static_cast<IOOptionBits> (kIODirectionInOut) | static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
+      static_cast<IOOptionBits> (kIOMemoryMapperNone), tableBytes, 4096);
+  }
+  if (!table) {
+    panic ("NATIVE_UFS smmu: identity table allocation");
+  }
+  uint64_t *entry = reinterpret_cast<uint64_t *> (table->getBytesNoCopy ());
+  IOByteCount contiguous = 0;
+  const uint64_t tablePhys = table->getPhysicalSegment (0, &contiguous, kIOMemoryMapperNone);
+  if (!entry || !tablePhys || (tablePhys & 4095) || contiguous < tableBytes) {
+    panic ("NATIVE_UFS smmu: identity table physical");
+  }
+  const uint32_t idr2 = read32 (smmu, 0x28);
+  const unsigned ias = ufsSmmuAddressBits (idr2 & 15);
+  if (ias < 32 || ias > 48) {
+    panic ("NATIVE_UFS smmu: address width %u unsupported", ias);
+  }
+  const uint64_t ttbr0Phys = buildUfsStage1IdentityTable (entry, tablePhys, ias);
+  cacheCivac (entry, 8192);
+  unsigned bank = 0, index = 0;
+  uint32_t sctlrValue = 0x67U;
+  {
+    // The apps SMMU is shared with the display, USB and video streams: only the pure register window, the check
+    // translation and the TLB sync run under the owner lock.
+    Sm8750AppsSmmuGuard smmuGuard (0x55465330u);
+    if (!smmuGuard.held) {
+      panic ("NATIVE_UFS smmu: apps SMMU lock timeout (owner=%#x)",
+             __atomic_load_n (&sm8750_apps_smmu_owner, __ATOMIC_ACQUIRE));
+    }
+    const auto readGr = [smmu] (unsigned offset) { return read32 (smmu, offset); };
+    const auto writeGr = [smmu] (unsigned offset, uint32_t value) {
+      write32 (smmu, offset, value);
+      __asm__ volatile ("dsb sy" ::: "memory");
+    };
+    UfsSmmuPlan plan = planUfsSmmu (stream, dma, bytes, readGr);
+    if (plan.error) {
+      rootStage ("SMMU planning");
+      IOLog ("NativeUfs: SMMU plan for stream %#x: %s (slot %u smr %x s2cr %x)\n", stream, plan.error, plan.slot,
+             plan.smr, plan.s2cr);
+      rootDiagnosticFailure (plan.error);
+      panic ("NATIVE_UFS smmu: %s slot=%u smr=%x s2cr=%x", plan.error, plan.slot, plan.smr, plan.s2cr);
+    }
+    bank = plan.bank; index = plan.slot;
+    const uintptr_t cb = smmu + (plan.pages + bank) * 4096;
+    if (const char *failure = prepareUfsContext (plan, readGr, writeGr)) {
+      rootStage ("SMMU context");
+      rootDiagnosticFailure (failure);
+      panic ("NATIVE_UFS smmu: %s", failure);
+    }
+    if (const char *failure = prepareUfsCoherentCbar (plan, readGr, writeGr)) {
+      rootStage ("SMMU coherent CBAR");
+      rootDiagnosticFailure (failure);
+      panic ("NATIVE_UFS smmu: %s", failure);
+    }
+    // Stage 1 on the stream's bank: the coherent CBAR is already set; program the table, the ASID, the translation
+    // controls and the memory attributes, clear the stale fault status, invalidate and sync, then enable and read
+    // every register back.
+    write32 (cb, 0x0, 0);                                    // SCTLR: translation off while the table is set
+    write32 (cb, 0x10, ((idr2 >> 4) & 7U) | (7U << 15));     // TCR2: PASize = the hardware's OAS, SEP 7
+    write32 (cb, 0x20, static_cast<uint32_t> (ttbr0Phys));
+    write32 (cb, 0x24, ufsSmmuTtbr0Hi (ttbr0Phys, bank));
+    write32 (cb, 0x28, 0);
+    write32 (cb, 0x2c, ufsSmmuTtbr1Hi (bank));
+    const uint32_t tcr = (64U - ias) | (1U << 8) | (1U << 10) | (3U << 12) | (1U << 23);
+    write32 (cb, 0x30, tcr);                                 // TCR: T0SZ 64 - ias, 4 KiB granule
+    write32 (cb, 0x38, 0x0444ffU);                           // MAIR0: attribute 0 Normal WB RWA ISH
+    write32 (cb, 0x3c, 0);                                   // MAIR1 unused
+    write32 (cb, 0x58, ~0U);                                 // FSR: write-one-to-clear
+    write32 (cb, 0x618, ~0U); write32 (cb, 0x7f0, ~0U);      // TLBIALL, TLBSYNC
+    __asm__ volatile ("dsb sy" ::: "memory");
+    uint32_t spin = 0;
+    while ((read32 (cb, 0x7f4) & 1U) && ++spin < 100000U) { }
+    if (spin >= 100000U) {
+      rootStage ("SMMU TLB sync");
+      rootDiagnosticFailure ("SMMU TLB sync timeout");
+      panic ("NATIVE_UFS smmu: TLB sync timeout");
+    }
+    write32 (cb, 0x0, sctlrValue);                           // SCTLR: M and the fault/abort enables
+    __asm__ volatile ("dsb sy; isb" ::: "memory");
+    if (read32 (cb, 0x0) != sctlrValue || read32 (cb, 0x30) != tcr || read32 (cb, 0x20) != static_cast<uint32_t> (ttbr0Phys) ||
+        read32 (cb, 0x24) != ufsSmmuTtbr0Hi (ttbr0Phys, bank) || read32 (cb, 0x2c) != ufsSmmuTtbr1Hi (bank)) {
+      rootStage ("SMMU readback");
+      rootDiagnosticFailure ("SMMU context readback");
+      panic ("NATIVE_UFS smmu: context readback mismatch");
+    }
+    // Hardware check translation of the stream's DMA base (stage 1, privileged read) when IDR0.ATOSNS (bit 26)
+    // is implemented: the identity table must hand the base straight back before the stream is attached.
+    if (read32 (smmu, 0x20) & (1U << 26)) {
+      write32 (cb, 0x800, static_cast<uint32_t> (dma));
+      write32 (cb, 0x804, static_cast<uint32_t> (dma >> 32));
+      __asm__ volatile ("dsb sy" ::: "memory");
+      spin = 0;
+      while ((read32 (cb, 0x8f0) & 1U) && ++spin < 100000U) { }
+      if (spin >= 100000U) {
+        rootStage ("SMMU ATOS check");
+        rootDiagnosticFailure ("SMMU ATOS check timeout");
+        panic ("NATIVE_UFS smmu: ATOS check timeout");
+      }
+      const uint32_t parLo = read32 (cb, 0x50), parHi = read32 (cb, 0x54);
+      if (parLo & 1U || (((uint64_t (parHi) << 32) | parLo) & 0x0000fffffffff000ULL) != (dma & ~0xfffULL)) {
+        rootStage ("SMMU ATOS check");
+        rootDiagnosticFailure ("SMMU ATOS check mismatch");
+        panic ("NATIVE_UFS smmu: ATOS %llx -> lo=%x hi=%x (want %llx)", dma, parLo, parHi, dma & ~0xfffULL);
+      }
+    } else {
+      IOLog ("NativeUfs: SMMU IDR0.ATOSNS=0; skipping CB_ATS1PR check on bank %u\n", bank);
+    }
+    if (const char *failure = attachUfsStream (plan, stream, readGr, writeGr)) {
+      rootStage ("SMMU attach");
+      rootDiagnosticFailure (failure);
+      panic ("NATIVE_UFS smmu: %s", failure);
+    }
+    uint64_t deadline;
+    uint32_t tlbStatus = 0;
+    clock_interval_to_deadline (100, kMillisecondScale, &deadline);
+    if (!syncUfsSmmu (readGr, writeGr, [&]() { return mach_absolute_time () >= deadline; }, tlbStatus)) {
+      rootStage ("SMMU TLB sync");
+      rootDiagnosticFailure ("SMMU TLB sync timeout");
+      panic ("NATIVE_UFS smmu: TLB sync timeout");
+    }
+    // The firmware's old bank (piano leaves SID 0x60 on bank 1) is orphaned once the stream points elsewhere: turn
+    // translation off and flush its TLB entries so later ASID scans do not see it.
+    if (!plan.reuse && ((plan.s2cr >> 16) & 3U) == 0 && (plan.s2cr & 255U) != bank) {
+      const unsigned banks = read32 (smmu, 0x24) & 255U;
+      unsigned groups = read32 (smmu, 0x20) & 255U;
+      if (groups > 128U) groups = 128U;
+      (void) cleanupOrphanSmmuBank (plan.pages, banks, groups, plan.s2cr & 255U, readGr, writeGr);
+    }
+  }
+  gUfsSmmuSlot = index; gUfsSmmuBank = bank;
+  report[0] = index | (bank << 16);
+  report[1] = kSmmuCbarS1Coherent;
+  report[2] = sctlrValue;
+  IOLog ("NativeUfs: stage-1 active SID=%#x slot=%u bank=%u asid=%u ias=%u sctlr=%#x\n", stream, index, bank,
+         ufsSmmuAsid (bank), ias, sctlrValue);
 }
 
 void NativeUfs::adoptAndRead (unsigned level)
@@ -1254,6 +1441,11 @@ static uint64_t hostDmaAddress (const void *va)
 extern "C" void dcache_incoherent_io_flush64 (addr64_t pa, unsigned int count, unsigned int remaining, unsigned int *res);
 static void hostFlushPhys (const UfsPrd *prd, unsigned prds)
 {
+  if (gUfsCoherent) {
+    ufsDmaWmb ();
+    ufsDmaRmb ();
+    return;
+  }
   const uint64_t start = hostPerfNow ();
   uint64_t bytes = 0;
   for (unsigned i = 0; i < prds; ++i) {
@@ -1337,10 +1529,20 @@ static void hostSlotsUpgrade (unsigned regionSlots, unsigned entries, bool wide)
 {
   if (gListDma || regionSlots < 2 || entries < regionSlots) return;
   uint8_t *cached = nullptr; uint64_t listPhys = 0;
-  IOBufferMemoryDescriptor *list = hostContiguous (4096, kIOMapWriteCombineCache, wide, &cached, &listPhys);
+  // Coherent (stage-1) stream: the request list is ordinary cached memory - the CPU's view and the SMMU's stage-1
+  // table carry the same attribute (WB-RWA ISH) and no write-combined mapping is made; the fallback keeps its WC page.
+  const IOOptionBits cache = gUfsCoherent ? 0 : kIOMapWriteCombineCache;
+  IOBufferMemoryDescriptor *list = hostContiguous (4096, cache, wide, &cached, &listPhys);
   if (!list) return;
-  OSSharedPtr<IOMemoryMap> map (list->createMappingInTask (kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache), OSNoRetain);
-  uint8_t *listVirt = map ? reinterpret_cast<uint8_t *> (map->getVirtualAddress ()) : nullptr;
+  uint8_t *listVirt = cached;
+  OSSharedPtr<IOMemoryMap> map;
+  if (!gUfsCoherent) {
+    IOMemoryMap *wc = list->createMappingInTask (kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
+    if (wc) {
+      map = OSSharedPtr<IOMemoryMap> (wc, OSNoRetain);
+      listVirt = reinterpret_cast<uint8_t *> (map->getVirtualAddress ());
+    }
+  }
   if (!listVirt) { list->release (); return; }
   for (unsigned i = 0; i < 4096; ++i) listVirt[i] = 0;
   __asm__ volatile ("dsb sy" ::: "memory");
@@ -1349,7 +1551,7 @@ static void hostSlotsUpgrade (unsigned regionSlots, unsigned entries, bool wide)
   for (unsigned s = 0; s < regionSlots; ++s)
     hostSlotGeometry (s, listVirt + 32 * s, s, gHost.virt + ufsSlotUcdOffset (s), gHost.phys + ufsSlotUcdOffset (s),
                       gHost.virt + ufsSlotDataOffset (s), gHost.phys + ufsSlotDataOffset (s));
-  gListUncached = true;
+  gListUncached = !gUfsCoherent;
   unsigned total = regionSlots;
   native_ufs_list_mode = 1;
   uint8_t *b = nullptr; uint64_t bPhys = 0;
@@ -1457,7 +1659,16 @@ static bool hostBringUp (const char **why)
   uint32_t report[3] = { 0, 0, 0 };
   rootStage ("SMMU and request list");
   if (!hostStopQueue (why)) return false;
-  smmuBypassStream (0x60, gHost.smmuMap, report, gHost.phys, gHost.dmaBytes);
+  // The emergency fallback switch: the last native-ufs-dma-coherent on the merged line wins (PE_parse_boot_argn's
+  // first match would let the profile's own token shadow an appended =0); absent means coherent.
+  uint32_t coherentArg = 2;
+  (void) ufsParseLastBootArgU32 (PE_boot_args (), "native-ufs-dma-coherent", &coherentArg);
+  gUfsCoherent = coherentArg != 0;
+  if (gUfsCoherent) {
+    configureStorageStream (0x60, gHost.smmuMap, report, gHost.phys, gHost.dmaBytes);
+  } else {
+    smmuBypassStream (0x60, gHost.smmuMap, report, gHost.phys, gHost.dmaBytes);
+  }
   gHost.smmu = gHost.smmuMap->getVirtualAddress ();
   // The board's WiFi endpoint (wifi=2 or more) needs a pass-through stream of its own, set up here with the same code and at the same moment as the
   // storage stream: the registers of the stream matching group are not safe to touch from another thread later (a read of the first one never returned).
@@ -1495,36 +1706,45 @@ static bool hostBringUp (const char **why)
         l2[(kExtraIova >> 21) + i] = (bpa + i * kBlock) | (1ULL << 11) | (1ULL << 10) | share | (1ULL << 6) | 1;   // block, non-global, AF, inner shareable, readable and writable by unprivileged requesters, attribute index 0
       for (uint32_t off = 0; off < 8192; off += 64) __asm__ volatile ("dc civac, %0" :: "r" (reinterpret_cast<uint8_t *> (l1) + off) : "memory");
       __asm__ volatile ("dsb sy" ::: "memory");
-      uintptr_t smmuBase = extraMap->getVirtualAddress ();
-      unsigned pages = 1U << (((read32 (smmuBase, 0x24) >> 28) & 7) + 1);
-      uintptr_t cb = smmuBase + (pages + (extraReport[0] >> 16)) * 4096;
-      write32 (cb, 0x0, 0);                               // stage 1 off while the table is set
-      write32 (cb, 0x20, static_cast<uint32_t> (tablesPa)); write32 (cb, 0x24, static_cast<uint32_t> (tablesPa >> 32));
-      write32 (cb, 0x10, 5);                              // TCR2: 48-bit output
-      write32 (cb, 0x30, 32U | (1U << 23));               // T0SZ 32, non-cacheable walks, 4 KiB granule, no TTBR1
-      write32 (cb, 0x38, attr == 1 ? 0x44 : 0xff);        // MAIR attribute 0: write-back (or non-cacheable)
-      write32 (cb, 0x618, 0); write32 (cb, 0x7f0, 0);     // TLB invalidate all, sync
-      __asm__ volatile ("dsb sy" ::: "memory");
-      write32 (cb, 0x0, 1U | (1U << 5) | (1U << 6));      // SCTLR: M, CFRE, CFIE
-      __asm__ volatile ("dsb sy; isb" ::: "memory");
-      gExtraSmmu = smmuBase; gExtraCb = cb; gExtraBank = extraReport[0] >> 16;
-      // Ask the context bank to translate every page of the window (stage 1, privileged read): count the pages that fault or land elsewhere than the table says.
+      // The apps SMMU is shared with the storage, USB and video streams: the bank's register window and its check
+      // translation run under the owner lock (the buffer and table allocations above, and the mapping below, do not).
       {
-        uint32_t tested = 0, faults = 0, wrong = 0, first = 0;
-        for (uint64_t iova = kExtraIova; iova < kExtraIova + static_cast<uint64_t> (kExtraBlocks) * kBlock; iova += 4096) {
-          write32 (cb, 0x800, static_cast<uint32_t> (iova)); write32 (cb, 0x804, 0);
-          uint32_t spin = 0;
-          while ((read32 (cb, 0x8f0) & 1) && ++spin < 100000) { }
-          if (spin >= 100000) { native_ufs_extra_atos[3] = 0xdead0000U | tested; break; }
-          const uint32_t parLo = read32 (cb, 0x50), parHi = read32 (cb, 0x54);
-          ++tested;
-          if (tested == 1) { native_ufs_extra_atos[4] = parLo; native_ufs_extra_atos[5] = parHi; native_ufs_extra_atos[6] = static_cast<uint32_t> (bpa); native_ufs_extra_atos[7] = static_cast<uint32_t> (bpa >> 32); }
-          if (parLo & 1) { if (!faults++) first = static_cast<uint32_t> (iova); continue; }
-          const uint64_t pa = ((static_cast<uint64_t> (parHi) << 32) | parLo) & 0x0000fffffffff000ULL;
-          if (pa != ((bpa + (iova - kExtraIova)) & ~0xfffULL)) { if (!wrong++ && !first) first = static_cast<uint32_t> (iova); }
+        Sm8750AppsSmmuGuard wifiSmmuGuard (0x57494649u);
+        if (!wifiSmmuGuard.held) {
+          panic ("NATIVE_UFS smmu: apps SMMU lock timeout (owner=%#x)",
+                 __atomic_load_n (&sm8750_apps_smmu_owner, __ATOMIC_ACQUIRE));
         }
-        native_ufs_extra_atos[0] = tested; native_ufs_extra_atos[1] = faults; native_ufs_extra_atos[2] = wrong;
-        if (native_ufs_extra_atos[3] == 0) native_ufs_extra_atos[3] = first;
+        uintptr_t smmuBase = extraMap->getVirtualAddress ();
+        unsigned pages = 1U << (((read32 (smmuBase, 0x24) >> 28) & 7) + 1);
+        uintptr_t cb = smmuBase + (pages + (extraReport[0] >> 16)) * 4096;
+        write32 (cb, 0x0, 0);                               // stage 1 off while the table is set
+        write32 (cb, 0x20, static_cast<uint32_t> (tablesPa)); write32 (cb, 0x24, static_cast<uint32_t> (tablesPa >> 32));
+        write32 (cb, 0x10, 5);                              // TCR2: 48-bit output
+        write32 (cb, 0x30, 32U | (1U << 23));               // T0SZ 32, non-cacheable walks, 4 KiB granule, no TTBR1
+        write32 (cb, 0x38, attr == 1 ? 0x44 : 0xff);        // MAIR attribute 0: write-back (or non-cacheable)
+        write32 (cb, 0x618, 0); write32 (cb, 0x7f0, 0);     // TLB invalidate all, sync
+        __asm__ volatile ("dsb sy" ::: "memory");
+        write32 (cb, 0x0, 1U | (1U << 5) | (1U << 6));      // SCTLR: M, CFRE, CFIE
+        __asm__ volatile ("dsb sy; isb" ::: "memory");
+        gExtraSmmu = smmuBase; gExtraCb = cb; gExtraBank = extraReport[0] >> 16;
+        // Ask the context bank to translate every page of the window (stage 1, privileged read): count the pages that fault or land elsewhere than the table says.
+        {
+          uint32_t tested = 0, faults = 0, wrong = 0, first = 0;
+          for (uint64_t iova = kExtraIova; iova < kExtraIova + static_cast<uint64_t> (kExtraBlocks) * kBlock; iova += 4096) {
+            write32 (cb, 0x800, static_cast<uint32_t> (iova)); write32 (cb, 0x804, 0);
+            uint32_t spin = 0;
+            while ((read32 (cb, 0x8f0) & 1) && ++spin < 100000) { }
+            if (spin >= 100000) { native_ufs_extra_atos[3] = 0xdead0000U | tested; break; }
+            const uint32_t parLo = read32 (cb, 0x50), parHi = read32 (cb, 0x54);
+            ++tested;
+            if (tested == 1) { native_ufs_extra_atos[4] = parLo; native_ufs_extra_atos[5] = parHi; native_ufs_extra_atos[6] = static_cast<uint32_t> (bpa); native_ufs_extra_atos[7] = static_cast<uint32_t> (bpa >> 32); }
+            if (parLo & 1) { if (!faults++) first = static_cast<uint32_t> (iova); continue; }
+            const uint64_t pa = ((static_cast<uint64_t> (parHi) << 32) | parLo) & 0x0000fffffffff000ULL;
+            if (pa != ((bpa + (iova - kExtraIova)) & ~0xfffULL)) { if (!wrong++ && !first) first = static_cast<uint32_t> (iova); }
+          }
+          native_ufs_extra_atos[0] = tested; native_ufs_extra_atos[1] = faults; native_ufs_extra_atos[2] = wrong;
+          if (native_ufs_extra_atos[3] == 0) native_ufs_extra_atos[3] = first;
+        }
       }
       // The CPU reaches the buffer through a second mapping that is not cached (the buffer's own kernel mapping is cached), so what the CPU writes is in
       // memory when the endpoint reads it and what the endpoint writes is seen at once, whether or not the link is cache coherent. The cached lines are

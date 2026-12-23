@@ -25,6 +25,53 @@ struct UfsSlot {
 // cleaned and invalidated by its own line) or on its own write-combined page (no cache maintenance).
 static UfsSlot gSlotGeom[kSlots];
 static bool gListUncached = false;
+// The storage stream's DMA is stage-1 coherent (the SMMU's stage-1 table and the CPU's kernel mapping both Normal WB
+// RWA ISH): the per-command cache maintenance is replaced by the two barriers below. False (the fallback) keeps the
+// per-line cacheCivac/cacheInvalidate exactly as before.
+static bool gUfsCoherent = false;
+#if defined(__aarch64__)
+static inline void ufsDmaWmb (void) { __asm__ volatile ("dmb oshst" ::: "memory"); }
+static inline void ufsDmaRmb (void) { __asm__ volatile ("dmb oshld" ::: "memory"); }
+#else
+static inline void ufsDmaWmb (void) { __atomic_thread_fence (__ATOMIC_RELEASE); }
+static inline void ufsDmaRmb (void) { __atomic_thread_fence (__ATOMIC_ACQUIRE); }
+#endif
+// The last `key=<value>` of a space-separated boot-argument string wins: PE_parse_boot_argn takes the first match, so
+// an emergency override appended later (PIANO_EXTRA_ARGS) would be shadowed by the profile's own token. Values are
+// unsigned decimal or 0x hexadecimal; a value whose front is not a number is not a match, and trailing characters are
+// ignored. The whole string is scanned, so the last occurrence always wins.
+static bool ufsParseLastBootArgU32 (const char *bootArgs, const char *key, uint32_t *out)
+{
+  if (!bootArgs || !key || !*key || !out) return false;
+  bool found = false;
+  uint32_t value = 0;
+  const char *cursor = bootArgs;
+  for (;;) {
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n') ++cursor;
+    if (!*cursor) break;
+    const char *token = cursor, *rest = key;
+    while (*rest && *token == *rest) { ++rest; ++token; }
+    if (!*rest && *token == '=') {
+      const char *digits = token + 1;
+      uint32_t parsed = 0;
+      bool any = false, hex = false;
+      if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) { digits += 2; hex = true; }
+      for (; *digits; ++digits) {
+        unsigned digit;
+        if (*digits >= '0' && *digits <= '9') digit = static_cast<unsigned> (*digits - '0');
+        else if (hex && ((*digits >= 'a' && *digits <= 'f') || (*digits >= 'A' && *digits <= 'F')))
+          digit = static_cast<unsigned> ((*digits | 32) - 'a') + 10;
+        else break;
+        parsed = parsed * (hex ? 16U : 10U) + digit;
+        any = true;
+      }
+      if (any) { found = true; value = parsed; }
+    }
+    while (*cursor && *cursor != ' ' && *cursor != '\t' && *cursor != '\r' && *cursor != '\n') ++cursor;
+  }
+  if (found) *out = value;
+  return found;
+}
 static int8_t gEntrySlot[32] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
                                  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 // Doorbell bits of the commands rung and not yet seen complete (read by the completion interrupt), and per slot the completions the
@@ -64,7 +111,8 @@ struct HardwareTransferPort {
   uint32_t doorbell () { seen = hostCompletionCount (slot.index); return (read32 (gHost.hc, 0x58) & slot.bit) ? 1U : 0U; }
   uint32_t interrupt () { return read32 (gHost.hc, 0x20); }
   uint32_t completedOcs () {
-    if (!gListUncached) cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (slot.utrd) & ~uintptr_t (63)), 64);
+    if (gUfsCoherent) ufsDmaRmb ();
+    else if (!gListUncached) cacheInvalidate (reinterpret_cast<const uint8_t *> (reinterpret_cast<uintptr_t> (slot.utrd) & ~uintptr_t (63)), 64);
     return *reinterpret_cast<volatile uint32_t *> (slot.utrd + 8) & 0xff;
   }
   bool expired () { return mach_absolute_time () >= deadline; }
@@ -167,12 +215,16 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
       if (sum != dataBytes) return kIOReturnBadArgument;
     }
   }
-  if (!gListUncached) cacheCivac (slot.utrd, 32);
-  cacheCivac (slot.ucd, kPrdtOffset + 16 * (entries ? entries : 1U));
-  if (dataBytes && !dataSynced) {
-    const uint64_t cleanStart = hostPerfNow ();
-    cacheCivac (prds ? buffer : slot.data, dataBytes);
-    hostPerfSpan (kUfsPerfClean, cleanStart, dataBytes);
+  if (gUfsCoherent) {
+    ufsDmaWmb ();
+  } else {
+    if (!gListUncached) cacheCivac (slot.utrd, 32);
+    cacheCivac (slot.ucd, kPrdtOffset + 16 * (entries ? entries : 1U));
+    if (dataBytes && !dataSynced) {
+      const uint64_t cleanStart = hostPerfNow ();
+      cacheCivac (prds ? buffer : slot.data, dataBytes);
+      hostPerfSpan (kUfsPerfClean, cleanStart, dataBytes);
+    }
   }
   if (!hostInterruptMode ()) hostWrite (0x20, 1);  // Acknowledge completion only; preserve error evidence. With interrupts the handler does.
   clock_interval_to_deadline (timeoutUs, kMicrosecondScale, deadline);
@@ -206,11 +258,15 @@ static IOReturn hostAwait (const UfsSlot &slot, uint32_t dataBytes, uint64_t dea
     gHost.ready = false;
     return recordTransport (end == UfsTransferEnd::Timeout ? kIOReturnTimeout : kIOReturnIOError, *ocs);
   }
-  cacheInvalidate (slot.ucd, kPrdtOffset);
-  if (dataBytes && !dataSynced) {
-    const uint64_t invalidateStart = hostPerfNow ();
-    cacheInvalidate (buffer ? buffer : slot.data, dataBytes);
-    hostPerfSpan (kUfsPerfInval, invalidateStart, dataBytes);
+  if (gUfsCoherent) {
+    ufsDmaRmb ();
+  } else {
+    cacheInvalidate (slot.ucd, kPrdtOffset);
+    if (dataBytes && !dataSynced) {
+      const uint64_t invalidateStart = hostPerfNow ();
+      cacheInvalidate (buffer ? buffer : slot.data, dataBytes);
+      hostPerfSpan (kUfsPerfInval, invalidateStart, dataBytes);
+    }
   }
   gRootDiagnostic.response = loadBe32 (slot.ucd + kRspOffset);
   return recordTransport (*ocs == 0 ? kIOReturnSuccess : kIOReturnIOError, *ocs);
