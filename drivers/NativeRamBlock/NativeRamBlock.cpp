@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOLib.h>
+#include <IOKit/IOKitKeys.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -243,7 +244,7 @@ class NativeRamBlock : public IOBlockStorageDevice {
   static constexpr unsigned kDirectStages = 5;            // the staging fallback pool
   static constexpr uint32_t kDirectStageMaxPages = 256;   // 1 MiB per stage (the store's per-command maximum)
   static constexpr unsigned kMaxActiveRanges = kDirectAsyncReqs + kDirectStages;   // 36 <= 63
-  struct DirectStage { IOMemoryDescriptor *desc = nullptr; uint8_t *buf = nullptr; uint32_t pages = 0; };
+  struct DirectStage { IOBufferMemoryDescriptor *desc = nullptr; uint8_t *buf = nullptr; uint32_t pages = 0; };
   struct DirectAsyncReq {
     NativeRamBlock *disk = nullptr;
     uint64_t firstPage = 0, lastPage = 0;
@@ -885,12 +886,12 @@ void NativeRamBlock::configureAsync()
     return true;
   };
   const unsigned slots = native_ufs_store_data_slots();
-  const unsigned maxReaders = min(slots, (admission.depth + 1) / 2);
+  const unsigned maxReaders = IOMin(slots, (admission.depth + 1) / 2);
   unsigned readers = 0, writers = 0;
   if (launch(completionWorker)) {
     while (readers < maxReaders && launch(readWorker)) ++readers;
     if (readers) {
-      const unsigned maxWriters = min(admission.depth - readers, slots > 1 ? slots - 1 : 1);
+      const unsigned maxWriters = IOMin(admission.depth - readers, slots > 1 ? slots - 1 : 1);
       while (writers < maxWriters && launch(writeWorker)) ++writers;
     }
   }
@@ -1780,8 +1781,8 @@ IOReturn NativeRamBlock::serveDirectFallback(IOMemoryDescriptor *buffer, uint64_
     }
     void lockWait() { IOLockLock(disk.asyncWaitLock); }
     void unlockWait() { IOLockUnlock(disk.asyncWaitLock); }
-    template<class W> void sleepWait(W *w) { IOLockSleep(disk.asyncWaitLock, w, THREAD_UNINT); }
-    template<class W> void wakeWait(W *w) { IOLockWakeup(disk.asyncWaitLock, w, false); }
+    void sleepWait(void *w) { IOLockSleep(disk.asyncWaitLock, w, THREAD_UNINT); }
+    void wakeWait(void *w) { IOLockWakeup(disk.asyncWaitLock, w, false); }
     void accountLoaded(uint32_t n) { __atomic_fetch_add(&native_data_persist_loaded, n, __ATOMIC_RELAXED); }
     uint64_t readBuf(uint64_t at, void *p, uint64_t n) { return buffer->readBytes(at, p, n); }
     uint64_t writeBuf(uint64_t at, const void *p, uint64_t n) { return buffer->writeBytes(at, p, n); }

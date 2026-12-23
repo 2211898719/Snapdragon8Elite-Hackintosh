@@ -20,6 +20,7 @@ struct MockMmio {
   {
     writes.push_back (offset);
     if (offset == 0x20) regs[0x20 / 4] &= ~value;   // IS: write-one-to-clear
+    else if (offset == 0x58) regs[0x58 / 4] |= value;   // UTRLDBR: write-one-to-set
     else regs[offset / 4] = value;
   }
   bool wroteClean () const { for (unsigned o : writes) if (o == 0x78) return true; return false; }
@@ -129,6 +130,7 @@ int main ()
   // ---- Out-of-order direct-wait completion across 31 slots ----------------------------------------------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     port.wakes.clear (); port.wakeStatus.clear ();
     for (unsigned s = 0; s < 31; ++s) {
       port.ocs[s] = 0;
@@ -152,6 +154,7 @@ int main ()
   // ---- The OCS re-read: an invalid first answer, a good second -------------------------------------------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     port.wakes.clear (); port.wakeStatus.clear ();
     port.ocs[3] = 0;
     port.ocsFirstInvalid[3] = true;
@@ -167,6 +170,7 @@ int main ()
   // ---- Callback mode: the completion waits on the ready ring, drained by the delivery ---------------------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     callbacks.clear ();
     int slotArg = 7;
     port.ocs[7] = 0;
@@ -182,6 +186,7 @@ int main ()
   // ---- The timeout watchdog: a recovery, and never a clean-doorbell write ---------------------------------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     port.wakes.clear (); port.recoveries = 0; port.cancels = 0;
     assert (engine.submitDirect (2, 2, port.clock + 100));
     const uint64_t past = port.clock + 500;
@@ -196,6 +201,7 @@ int main ()
   // ---- A fatal interrupt: the completed ones finish, the rest are taken back, then requeued -----------------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     port.wakes.clear (); port.requeues.clear (); port.recoveries = 0;
     port.ocs[0] = 0; port.ocs[1] = 0;
     assert (engine.submitDirect (0, 0, port.clock + 1000));
@@ -256,6 +262,7 @@ int main ()
   // ---- Several callbacks in one interrupt: the delivery count is the batch's, and the ring never drops --------
   {
     engine.reset (32);
+    mmio.regs[0x58 / 4] = 0; mmio.regs[0x20 / 4] = 0;
     callbacks.clear ();
     port.deliveries = 0;
     int a = 9, b = 10;

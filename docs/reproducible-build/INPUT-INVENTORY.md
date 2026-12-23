@@ -65,12 +65,17 @@ committed**. Special cases:
   submit export the Data engine's fast path rides), then `e5f0dec9…` (the batch PRDT
   indexing fix: the per-slot table was reached through `(*gSlotPrds)[slot]`, which
   dereferences to row 0, corrected to `gSlotPrds[slot]` so the batch submit fills and its
-  requeue re-prepares the right slot's PRDTs), now `21ba5804…` (the callback publication
+  requeue re-prepares the right slot's PRDTs), then `21ba5804…` (the callback publication
   ordering fix: register_ready_cb and register_power_cb publish the context before the
   callback with release stores, the ready fire site consumes the callback with seq_cst and
   loads the context with acquire, and the power-hook readers load the callback before the
   context -- a concurrent registration can no longer be observed with a callback but
-  without its context). Restoring the
+  without its context), now `ccafbc2c…` (the kext build's name-resolution fix: the four
+  register accesses inside the member functions named read32 and write32 -- the controller
+  mirror's ordered read and fenced write, the reset port's read, and the power-mode
+  attribute's result read -- now qualify the global register accessors so the members no
+  longer shadow them, and the write-only slot-bank mirror is gone so the unused-but-set
+  warning cannot fire). Restoring the
   backup `.o` is forbidden
   by PLAN principle 2; the v9 source + kits must be recovered and
   pinned. **backup-only / missing** (see gaps).

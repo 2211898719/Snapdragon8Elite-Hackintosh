@@ -54,7 +54,7 @@ int main ()
     model.regs[model.cb (1) + 0x24] = 3U << 16;         // TTBR0_HI: ASID 3
     auto read = [&model] (unsigned offset) -> uint32_t { return model.read (offset); };
     UfsSmmuPlan plan = planUfsSmmu (0x60, 0x9c900000ULL, 8ULL << 20, read);
-    assert (!plan.error && plan.bank == 2 && plan.slot == 0 && !plan.reuse);
+    assert (!plan.error && plan.bank == 2 && plan.slot == SmmuModel::kGroups - 1 && !plan.reuse);
   }
 
   // The firmware left the storage SID on a non-zero bank: the planner migrates the transferable mapping and keeps

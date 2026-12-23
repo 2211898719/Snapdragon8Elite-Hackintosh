@@ -325,7 +325,6 @@ relink:
   hostManualHibern8Notify (true);
   if (!hostLinkRestore (number, "suspend undo")) {
     hostManualHibern8Notify (false);
-    hostHoldSet (false);
     if (qosQuiesced) hostCpuQosResume ();
     if (storeSuspended) hostPowerStoreResume ();
     hostLinkLost (number, "suspend undo");

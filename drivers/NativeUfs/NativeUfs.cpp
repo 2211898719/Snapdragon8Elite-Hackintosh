@@ -420,7 +420,7 @@ static void dpuEnable (uintptr_t smmu, uintptr_t cb, uint32_t bank, uint32_t old
 static uintptr_t gExtraSmmu, gExtraCb;
 static unsigned gExtraBank;
 // The storage stream's SMMU stream-match slot and context bank (set once at bring-up; all ones until then).
-static unsigned gUfsSmmuSlot = 0xffffffffU, gUfsSmmuBank = 0xffffffffU;
+static unsigned gUfsSmmuSlot = 0xffffffffU;
 
 static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, uint32_t *report,
                               uint64_t dma, uint64_t bytes)
@@ -690,7 +690,7 @@ static void configureStorageStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &k
     gRootDiagnostic.sctlr = sctlrValue;
     gRootDiagnostic.cba2r = read32 (smmu, 0x1800 + 4 * bank);
   }
-  gUfsSmmuSlot = index; gUfsSmmuBank = bank;
+  gUfsSmmuSlot = index;
   report[0] = index | (bank << 16);
   report[1] = kSmmuCbarS1Coherent;
   report[2] = sctlrValue;
@@ -1464,14 +1464,14 @@ static bool hostAsyncOwned (void) { return hostInterruptMode () && gAsyncReady; 
 struct XnuUfsMmio {
   uint32_t read32 (unsigned offset)
   {
-    const uint32_t value = read32 (gHost.hc, offset);
+    const uint32_t value = ::read32 (gHost.hc, offset);
     __asm__ volatile ("dmb oshld" ::: "memory");
     return value;
   }
   void write32 (unsigned offset, uint32_t value)
   {
     __asm__ volatile ("dsb sy" ::: "memory");
-    write32 (gHost.hc, offset, value);
+    ::write32 (gHost.hc, offset, value);
     __asm__ volatile ("dsb sy" ::: "memory");
   }
 };
@@ -1841,7 +1841,7 @@ static bool hostAsyncWaitDirect (const UfsSlot &slot, uint64_t deadline, uint32_
 // lane-FSM slot is informational (the link path re-establishes the lane); the power-mode slot is confirmed by the
 // init query; neither needs a register write.
 struct XnuResetPort {
-  uint32_t read32 (unsigned offset) { return read32 (gHost.hc, offset); }
+  uint32_t read32 (unsigned offset) { return ::read32 (gHost.hc, offset); }
   void write32 (unsigned offset, uint32_t value) { hostWrite (offset, value); }
   bool waitReg (unsigned offset, uint32_t mask, uint32_t value, uint32_t timeoutMs)
   {
@@ -1857,7 +1857,7 @@ struct XnuResetPort {
     }
     const char *why = nullptr;
     if (!hostLinkCommand (0x01, (attribute << 16) | selector, &why)) return false;
-    *value = read32 (gHost.hc, 0x9c);
+    *value = ::read32 (gHost.hc, 0x9c);
     return true;
   }
   bool dmeSet (uint32_t attribute, uint32_t selector, uint32_t value)

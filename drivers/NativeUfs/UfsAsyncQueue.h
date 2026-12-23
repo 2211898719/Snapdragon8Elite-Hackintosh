@@ -97,6 +97,7 @@ struct UfsSlotPool {
 template <class Mmio>
 struct UfsSdbQueue {
   Mmio &mmio;
+  explicit UfsSdbQueue (Mmio &m) : mmio (m) {}
 
   void submit (uint32_t entry) { mmio.write32 (0x58, 1U << entry); }
   uint32_t readInterruptStatus () { return mmio.read32 (0x20); }
@@ -264,13 +265,13 @@ class UfsAsyncEngine {
 
   // A recovery starts (`cause`: kUfsAsyncFatal or kUfsAsyncTimeout): the interrupt masked, the commands the controller finished
   // completed, every other one taken back.
-  void beginRecoveryLocked (int cause, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
+  unsigned beginRecoveryLocked (int cause, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
   {
     queue.maskInterrupts ();
     recovering = true;
     ++recoveries;
     if (cause == kUfsAsyncTimeout) ++timeouts; else ++fatalCount;
-    reapLocked (queue.completedMask (outstanding), reapTick, d, cbCount);
+    const unsigned reaped = reapLocked (queue.completedMask (outstanding), reapTick, d, cbCount);
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || slots[s].held) continue;
       slots[s].held = true;
@@ -280,6 +281,7 @@ class UfsAsyncEngine {
     }
     __atomic_store_n (&outstanding, 0U, __ATOMIC_RELEASE);
     armedDeadline = 0;
+    return reaped;
   }
 
   void deliver (Deliveries &d, unsigned cbCount)
@@ -478,7 +480,7 @@ public:
       if (!is) break;
       if ((is & kUfsIrqFatal) || ufsAsyncAutoHibern8Error (is, autoHibern8, manualHibern8)) {
         // The fatal IS bits stay set as the handler's evidence; IE masked deasserts the level line.
-        beginRecoveryLocked (kUfsAsyncFatal, reapTick, d, &cbCount);
+        reaped += beginRecoveryLocked (kUfsAsyncFatal, reapTick, d, &cbCount);
         started = true;
         break;
       }

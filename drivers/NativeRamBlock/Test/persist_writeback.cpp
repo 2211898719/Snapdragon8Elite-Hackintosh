@@ -135,9 +135,10 @@ static void testSyncDeferredOrderAndRetention ()
   assert (log.entries[1].isWrite && log.entries[1].block == 1 && log.entries[1].ok);       // bitmap block 0
   assert (log.entries[2].isWrite && log.entries[2].block == 2 && log.entries[2].ok);       // bitmap block 1
 
-  // Re-dirty both blocks, then fail the second bitmap-block write (block 2 == bitmap block 1).
-  assert (ov.markRangeDirty (0, 1));
-  assert (ov.markRangeDirty (kPagesPerBlock, 1));
+  // Re-dirty both bitmap blocks with fresh pages, then fail the second bitmap-block write (block 2 == bitmap block 1).
+  assert (ov.markRangeDirty (1, 1));
+  assert (ov.markRangeDirty (kPagesPerBlock + 1, 1));
+  assert (ov.hasDirtyBitmap ());
   ops.failWriteBlock = 2;
   log.clear ();
   assert (!ov.syncDeferred (ops));
