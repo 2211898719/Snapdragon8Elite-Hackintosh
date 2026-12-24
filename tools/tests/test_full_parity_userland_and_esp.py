@@ -580,6 +580,7 @@ STUBS = {
             '[ "$1" = -f ] || exit 1\nshift\nfmt=$1; shift\n'
             'case "$fmt" in\n'
             "  '%Su:%Sg 0%Lp') printf '%s 0%s\\n' \"${STUB_OWNER:-root:wheel}\" \"${STUB_MODE:-755}\" ;;\n"
+            "  '%Su:%Sg') printf '%s\\n' \"${STUB_OWNER:-root:wheel}\" ;;\n"
             "  '%Sf') printf '%s\\n' \"${STUB_FLAGS-restricted}\" ;;\n"
             "  '%u') printf '0\\n' ;;\n"
             '  *) exit 1 ;;\nesac\n',
@@ -657,12 +658,21 @@ class InstallShGpuRestrictTests(unittest.TestCase):
         chflags = self.chflags_log.read_text()
         self.assertIn('-R restricted', chflags)
         self.assertIn('T.bundle', chflags)
-        self.assertIn('-R root:wheel', self.chown_log.read_text())
-        self.assertIn('GPUBundles restricted newly applied; kicked WindowServer once for login Metal V2', out)
-        self.assertIn('-9 WindowServer', self.killall_log.read_text())
+        chown = self.chown_log.read_text()
+        self.assertIn('-R root:wheel', chown)
+        # the parent /Library/GPUBundles itself is re-stamped in place (plain chown/chflags, no -R)
+        # so the bundles' SF_RESTRICTED is enforced from the directory down (XNU 0078)
+        self.assertRegex(chflags, r'(?m)^restricted .*/Library/GPUBundles$')
+        self.assertRegex(chown, r'(?m)^root:wheel .*/Library/GPUBundles$')
+        self.assertIn('GPUBundles restricted newly applied; kicked WindowServer SecurityAgent loginwindow once for login Metal V2', out)
+        kick = self.killall_log.read_text()
+        self.assertIn('-9 WindowServer', kick)
+        self.assertIn('SecurityAgent', kick)
+        self.assertIn('loginwindow', kick)
 
     def test_boot_with_the_flag_present_never_kicks(self):
-        # The flag is already set (a later boot): no chown/chflags, no WindowServer kick.
+        # The flag (and the parent's root:wheel + restricted stamp) are already set (a later
+        # boot): no chown/chflags, no kick.
         self.manifest(self.gpu_rows())
         code, out = self.run_install('--boot')
         self.assertEqual(code, 0, out)
@@ -1107,15 +1117,28 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
 
 
 class StillWallpaperOptInTests(unittest.TestCase):
-    """The static wallpaper ships off by default: Native Metal V2 120 Hz + VideoToolbox render the
-    liquid/dynamic wallpapers; the static picture stays one flag away."""
+    """The still wallpaper defaults on as the login-window guard: a brand-new blank Data seed gets
+    its login picture (no grey SecurityAgent window), while the desktop's Index.plist stays the
+    user's macOS 27.3 liquid/dynamic wallpaper unless PIANO_STILL_DESKTOP_WALLPAPER=1."""
 
-    def test_userland_toml_still_wallpaper_is_default_off_and_opt_in_documented(self):
+    def test_userland_toml_still_wallpaper_is_default_on_login_only(self):
         text = (ROOT / 'configs/userland.toml').read_text()
         unit = text.split('name = "piano-still-wallpaper"', 1)[1].split('\n[[unit]]', 1)[0]
-        self.assertIn('default_on = false', unit)
-        self.assertIn('VideoToolbox', unit)
-        self.assertIn('--on piano-still-wallpaper', unit)
+        self.assertIn('default_on = true', unit)
+        self.assertIn('PIANO_STILL_DESKTOP_WALLPAPER', unit)
+        self.assertIn('/private/var/db/Wallpapers/', unit)
+
+    def test_still_wallpaper_sh_gates_the_desktop_store_write(self):
+        text = (ROOT / 'tooling/k27/still-wallpaper.sh').read_text()
+        self.assertIn('if [ "${PIANO_STILL_DESKTOP_WALLPAPER:-0}" = 1 ]; then', text)
+        self.assertIn("store='skipped (dynamic desktop default)'", text)
+        self.assertIn('login picture', text)   # the login-window put() path is intact
+
+    def test_install_sh_covers_parent_restricted_and_full_login_stack_restart(self):
+        text = (ROOT / 'tooling/userland/install.sh').read_text()
+        self.assertIn('gparent=$(dirname "$g")', text)
+        self.assertIn('chown root:wheel "$R$gparent" && chflags restricted "$R$gparent"', text)
+        self.assertIn('killall -9 WindowServer SecurityAgent loginwindow', text)
 
 
 class BuildRuntimeInputSignatureTests(unittest.TestCase):

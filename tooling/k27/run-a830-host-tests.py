@@ -161,7 +161,8 @@ def macos_lists(root, out, name='macos_lists', text=MACOS_LISTS):
     -DADRENO830_MACOS over the runner's host doubles."""
     source, binary = out / f'{name}.cpp', out / name
     source.write_text(text)
-    command = ['xcrun', 'clang++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-DADRENO830_MACOS',
+    command = [*(['xcrun', 'clang++'] if shutil.which('xcrun') else ['clang++']),
+               '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-DADRENO830_MACOS',
                '-DADRENO830_HOST_TEST', '-I', str(out / 'macos/host-include'), '-I', str(root / 'tests'), '-I', str(root),
                '-I', str(PACKAGE / 'board'), str(source), '-o', str(binary)]
     built = subprocess.run(command, capture_output=True, text=True)
@@ -264,9 +265,14 @@ def main():
     bad = 0
     for label, macos in (('upstream', False), ('ADRENO830_MACOS', True)):
         passed, failed = run(root, args.out / ('macos' if macos else 'upstream'), not args.no_firmware, args.names, macos)
-        known = [f for f in failed if f in KNOWN]
-        real = [f for f in failed if f not in KNOWN]
-        print(f'host tests ({label}): {len(passed)} passed, {len(known)} known ({"; ".join(f"{k}: {KNOWN[k]}" for k in known) or "none"}), '
+        tolerated = dict(KNOWN)
+        if os.environ.get('PIANO_GPU_PINS_FILE'):
+            # a custom firmware pin (e.g. HyperOS 4's gen80000_gmu.bin) never matches the
+            # built-in 13T table: tolerate that one check while the pins file is overridden
+            tolerated.setdefault('test_sha256 gen80000_gmu.bin', 'custom PIANO_GPU_PINS_FILE firmware pin')
+        known = [f for f in failed if f in tolerated]
+        real = [f for f in failed if f not in tolerated]
+        print(f'host tests ({label}): {len(passed)} passed, {len(known)} known ({"; ".join(f"{k}: {tolerated[k]}" for k in known) or "none"}), '
               f'{len(real)} failed{": " + ", ".join(real) if real else ""}')
         bad += len(real)
         if macos and not args.names:

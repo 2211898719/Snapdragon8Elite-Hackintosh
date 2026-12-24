@@ -192,6 +192,11 @@ gpu_bundle_restrict() {
     if [ "$MODE" = --check ]; then
       gflags=$(stat -f '%Sf' "$R$g" 2> /dev/null || true)
       case "$gflags" in *restricted*) ;; *) say "$g: missing restricted flag (SF_RESTRICTED required by XNU 0078)"; grc=1; continue ;; esac
+      gparent=$(dirname "$g")
+      if [ "$gparent" != "$g" ] && [ -d "$R$gparent" ]; then
+        pflags=$(stat -f '%Sf' "$R$gparent" 2> /dev/null || true)
+        case "$pflags" in *restricted*) ;; *) say "$gparent: missing restricted flag (SF_RESTRICTED required by XNU 0078)"; grc=1 ;; esac
+      fi
       while IFS= read -r d; do
         [ -n "$d" ] && [ -f "$R$d" ] || continue
         dflags=$(stat -f '%Sf' "$R$d" 2> /dev/null || true)
@@ -204,6 +209,17 @@ GRFILES
     gneed=0
     gflags=$(stat -f '%Sf' "$R$g" 2> /dev/null || true)
     case "$gflags" in *restricted*) ;; *) gneed=1 ;; esac
+    # the parent (/Library/GPUBundles) must carry the same root:wheel + restricted stamp: a
+    # seed-staged parent missing it leaves the bundles' SF_RESTRICTED unenforced (XNU 0078)
+    gparent=$(dirname "$g")
+    pneed=0
+    if [ "$gparent" != "$g" ] && [ "$gparent" != "/" ] && [ -d "$R$gparent" ]; then
+      pflags=$(stat -f '%Sf' "$R$gparent" 2> /dev/null || true)
+      pown=$(stat -f '%Su:%Sg' "$R$gparent" 2> /dev/null || true)
+      case "$pflags" in *restricted*) ;; *) pneed=1 ;; esac
+      [ "$pown" = root:wheel ] || pneed=1
+    fi
+    if [ "$pneed" = 1 ]; then gneed=1; fi
     if [ "$gneed" = 0 ]; then
       while IFS= read -r d; do
         [ -n "$d" ] && [ -f "$R$d" ] || continue
@@ -216,6 +232,10 @@ GRPRE
     [ "$gneed" = 1 ] || continue
     chown -R root:wheel "$R$g" && chflags -R restricted "$R$g" ||
       { say "$g: could not be made root:wheel + restricted"; grc=1; continue; }
+    if [ "$pneed" = 1 ]; then
+      chown root:wheel "$R$gparent" && chflags restricted "$R$gparent" ||
+        { say "$gparent: could not be made root:wheel + restricted"; grc=1; }
+    fi
     GPU_RESTRICT_CHANGED=1
     say "$g: ensured root:wheel + restricted flag"
   done <<GROOTS
@@ -663,8 +683,8 @@ if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ]; th
   wifi_en0_parity
 fi
 if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ] && [ "$GPU_RESTRICT_CHANGED" = 1 ]; then
-  killall -9 WindowServer 2> /dev/null || true
-  say "GPUBundles restricted newly applied; kicked WindowServer once for login Metal V2"
+  killall -9 WindowServer SecurityAgent loginwindow 2> /dev/null || true
+  say "GPUBundles restricted newly applied; kicked WindowServer SecurityAgent loginwindow once for login Metal V2"
 fi
 if [ "$MODE" != --check ]; then
   { date -u '+%Y-%m-%dT%H:%M:%SZ' 2> /dev/null; printf '%s' "$LOG"; } > "$STATE/last.txt.new" && mv -f "$STATE/last.txt.new" "$STATE/last.txt"

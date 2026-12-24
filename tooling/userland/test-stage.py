@@ -126,10 +126,10 @@ def manifest_tests(tmp):
     check(planned_units == {'piano-wifi', 'piano-status'},
           'piano-wifi and piano-status (until PIANO_STATUS_APP is given) are the planned units')
     # cikl1 (2026-11-22): the legacy CIKL policy is retired (off; its binary stays for piano-coreimage-restore's --remove)
-    check(all(u['on'] for u in plan['units'] if u['name'] not in ('piano-coreimage-compat', 'piano-still-wallpaper'))
-          and not names['piano-coreimage-compat']['on'] and not names['piano-still-wallpaper']['on']
+    check(all(u['on'] for u in plan['units'] if u['name'] != 'piano-coreimage-compat')
+          and not names['piano-coreimage-compat']['on'] and names['piano-still-wallpaper']['on']
           and names['piano-coreimage-restore']['on'],
-          'every unit is on in the installed profile but the retired piano-coreimage-compat and the opt-in still wallpaper')
+          'every unit is on in the installed profile but the retired piano-coreimage-compat; the still wallpaper is on (login-window grey-screen guard)')
     dests = [f['dest'] for u in plan['units'] for f in u['files']]
     check(len(dests) == len(set(dests)) and all(d.rsplit('/', 1)[0] in stage.DIRS for d in dests), 'destinations unique, in the allowed directories')
     out = io.StringIO()
@@ -1140,12 +1140,13 @@ def live_tests(tmp):
                 f'gui/{rig.uid}/com.unixnu.piano-passd-policy', f'gui/{rig.uid}/com.unixnu.piano-slim-session',
                 f'gui/{rig.uid}/com.unixnu.piano-camera-default', f'gui/{rig.uid}/com.unixnu.piano-coreimage-restore',
                 'system/com.unixnu.piano-brightness-sync', 'system/com.unixnu.piano-charge-config', 'system/com.unixnu.piano-keyboard-type',
-                'system/com.unixnu.piano-lw-quiet', 'system/com.unixnu.piano-wifi-controls'}
+                'system/com.unixnu.piano-lw-quiet', 'system/com.unixnu.piano-wifi-controls',
+                'system/com.unixnu.piano-still-wallpaper'}
         check(code == 0 and rig.loaded() == want and rig.root('/usr/local/bin/piano-torch').is_file() and
               rig.root('/usr/local/bin/piano-ir').is_file() and
               rig.root('/usr/local/share/piano/wallpaper/still.png').read_bytes()[:8] == b'\x89PNG\r\n\x1a\n',
-              f'the real staging installed on a scratch root ({sorted(rig.loaded() ^ want) or "as wanted"}): thirteen daemons (the '
-              'airportd-kick of 88f4171e counted; the opt-in still wallpaper off) and the six agents loaded (the slim session poster counted; the retired coreimage-compat off), piano-torch and piano-ir in /usr/local/bin, '
+              f'the real staging installed on a scratch root ({sorted(rig.loaded() ^ want) or "as wanted"}): fifteen daemons (the '
+              'airportd-kick of 88f4171e counted; the still wallpaper on as the login-window grey-screen guard) and the six agents loaded (the slim session poster counted; the retired coreimage-compat off), piano-torch and piano-ir in /usr/local/bin, '
               'the still picture in /usr/local/share/piano/wallpaper')
         code, out = rig.run('--check')
         check(code == 0, 'and --check passes on it')

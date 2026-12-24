@@ -376,7 +376,9 @@ class TestD18LinuxBuildScriptFixes(unittest.TestCase):
         text = (REPO / "scripts/ci/self-tests.py").read_text()
         self.assertIn("_LINUX_CLANG = sys.platform.startswith('linux')", text)
         self.assertIn("+-Wno-error=missing-designated-field-initializers", text)
-        self.assertIn(r"re.sub(r'^(cc)(?=\s)', r'clang', line, count=1)", text)
+        self.assertIn("+-Wno-error=misleading-indentation", text)
+        self.assertIn(r"re.sub(r'(^|[;&|(]\s*)c\+\+(?=\s)', r'\1clang++', line)", text)
+        self.assertIn(r"re.sub(r'(^|[;&|(]\s*)cc(?=\s)', r'\1clang', line)", text)
 
 
 if __name__ == "__main__":

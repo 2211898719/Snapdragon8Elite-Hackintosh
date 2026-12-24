@@ -633,7 +633,7 @@
       "id": "script.build-ram-images.py.current",
       "category": "scripts",
       "path": "tooling/bootimg/build-ram-images.py",
-      "sha256": "d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1",
+      "sha256": "43d3023b47acabcb17387dadb297e81c42b134967a84fce911f1cd92709c8f23",
       "origin": "HEAD state (UEFI menu reset/shutdown/tools)",
       "class": "A",
       "status": "committed",
@@ -686,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": "3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f",
+      "sha256": "3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -1611,7 +1611,7 @@
     {
       "path": "drivers/PianoA830/board/tests/test_gpu_qualification_top.cpp",
       "old_sha256": "ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381",
-      "new_sha256": "d0c8bf0485c46fe3ea0384d25062721b6b8951d3e0e5c083fcc4359bd872eb96",
+      "new_sha256": "e3731c4444a83ceba271adc0adfe14e930351fa7724bde532ac64665a9deaafc",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -1723,7 +1723,7 @@
     {
       "path": "tooling/bootimg/build-ram-images.py",
       "old_sha256": "d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1",
-      "new_sha256": "cdf531d0f04edc43110b761280c2eed5ceda474c7c17be7af1577ac68aeab657",
+      "new_sha256": "43d3023b47acabcb17387dadb297e81c42b134967a84fce911f1cd92709c8f23",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1771,7 +1771,7 @@
     {
       "path": "tooling/k27/build-native-image.sh",
       "old_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
-      "new_sha256": "3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f",
+      "new_sha256": "3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2243,7 +2243,7 @@
     {
       "path": "configs/userland.toml",
       "old_sha256": "e642f23710b1b47173b337dbbb1689101f7ab8dacd2a47d20587c88fcf8d9300",
-      "new_sha256": "3096233b514f00d6289607258de72fa7398397821dea8b3856924065429f589d",
+      "new_sha256": "ec32f08cca9d28d23829fe765e2c63194e5a0c8e1e25772f8d3e21e7c170e192",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2579,7 +2579,7 @@
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
       "old_sha256": "36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a",
-      "new_sha256": "d61a596f3ccc7f4dfc37c9e15dffbdb0a603fa90a24bdb7d83109bae4e619285",
+      "new_sha256": "e6ed2020db5b113bff81c1deb136a3a01a4b848fe7b4d215168fa8b2a98552a3",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2931,7 +2931,7 @@
     {
       "path": "tooling/k27/still-wallpaper.sh",
       "old_sha256": "2ca5f1cb2aab6481ff852b8d6f3d050aa36b4af5bf9a27ca792a09abaa1fb91d",
-      "new_sha256": "6f5cd36dc28d9a14aa1c8ba52aeec5bbe9b9b7455f2362b022dc592c0bdd7891",
+      "new_sha256": "f5247d00eaa7cb09d8eab0a724599691f2ebba061230dc6b21ff1fb1a671c35f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3003,7 +3003,7 @@
     {
       "path": "tooling/linux/build-all-linux.sh",
       "old_sha256": "b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082",
-      "new_sha256": "1815e47bdc250e0dc86146a75df30de27b65c15ce15c14616528b9ff4f5cef98",
+      "new_sha256": "43964efa3cc2858fe480723b07e9743317f03df93aee2dcf3875268886b2673b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3115,7 +3115,7 @@
     {
       "path": "tooling/userland/test-stage.py",
       "old_sha256": "71cfea32f214c747c3be2686fc60a4c42399b3130c76884831811255097be080",
-      "new_sha256": "bb4c4c5ccb69dfb3dee251bd36bd5b4c88ddd402c63ead710af196a07959bc77",
+      "new_sha256": "e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943",
       "source": "public-main",
       "class": "A",
       "status": "committed"

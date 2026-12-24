@@ -246,6 +246,21 @@ step_kexts() {
     echo "  python3 tooling/camera/sensor-tables.py manifest data/camera > data/camera/MANIFEST" >&2
   fi
   piano_touch_calibration
+  # Ubuntu 26.04 hosts carry the tablet firmware under /lib/firmware (the Mac tree keeps it at
+  # $D/../xiaomipad-8pro-mainline): adopt the standard paths when the dedicated ones are absent.
+  if [ -z "${PIANO_GPU_FW:-}" ] && [ ! -f "$D/../xiaomipad-8pro-mainline/firmware/qcom/gen80000_gmu.bin" ] \
+     && { [ -f /lib/firmware/qcom/gen80000_gmu.bin ] || [ -f /lib/firmware/gen80000_gmu.bin ]; }; then
+    export PIANO_GPU_FW=/lib/firmware
+  fi
+  if [ -z "${PIANO_KEYBOARD_FW:-}" ] && [ -f /lib/firmware/nanosic/piano/MCU_Upgrade.bin ]; then
+    export PIANO_KEYBOARD_FW=/lib/firmware/nanosic/piano/MCU_Upgrade.bin
+  fi
+  if [ -z "${PIANO_TOUCH_FW_DIR:-}" ] && [ -f /lib/firmware/novatek/piano/novatek_nt36532_piano_fw_boe.bin ]; then
+    export PIANO_TOUCH_FW_DIR=/lib/firmware/novatek/piano
+  fi
+  if [ -z "${PIANO_VIDEO_FW:-}" ] && [ -f /lib/firmware/qcom/sm8750/vpu35_4v.mbn ]; then
+    export PIANO_VIDEO_FW=/lib/firmware/qcom/sm8750/vpu35_4v.mbn
+  fi
   run env "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
     "WORK=$D/out/ci" "OUT=$D/out/ci/out" "MACOS_SDK=$MACOS_SDK" \
     bash tooling/ci/build-kexts.sh
