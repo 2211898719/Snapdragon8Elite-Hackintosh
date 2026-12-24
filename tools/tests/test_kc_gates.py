@@ -513,6 +513,29 @@ class TestGate4Cpusubtype(unittest.TestCase):
         self.assertNotIn("cpusubtype", detail)
 
 
+class TestGate4ArmDtOptions(unittest.TestCase):
+    """Gate 4 hard-fails when a KC containing ArmDTPlatform omits ('options')\\0
+    from excludeList(), blocking IONVRAM; synthetic fixtures without ArmDTPlatform skip it."""
+
+    def test_missing_options_exclude_fails(self):
+        kc = make_kc() + b"\x00ArmDTPlatform\x00()\x00"
+        ok, detail = gates.gate4_kext_integrity(kc)
+        self.assertFalse(ok)
+        self.assertIn("('options')", detail)
+        self.assertIn("IONVRAM", detail)
+
+    def test_present_options_exclude_passes(self):
+        kc = make_kc() + b"\x00ArmDTPlatform\x00('options')\x00"
+        ok, detail = gates.gate4_kext_integrity(kc)
+        self.assertTrue(ok, detail)
+        self.assertIn("ArmDTPlatform excludeList includes ('options')", detail)
+
+    def test_absent_armdt_skipped(self):
+        ok, detail = gates.gate4_kext_integrity(make_kc())
+        self.assertTrue(ok, detail)
+        self.assertNotIn("ArmDTPlatform", detail)
+
+
 class TestAlignKcCpusubtype(unittest.TestCase):
     """tooling/kc/align-kc-cpusubtype.py: aligns a drifted entry in place, leaves
     a consistent KC untouched, fail-closes on non-filesets and missing entries."""

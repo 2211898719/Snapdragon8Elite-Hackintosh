@@ -747,6 +747,16 @@ def gate4_kext_integrity(kc, kc_log_text=None, min_keeping=MIN_KEEPING_DEFAULT, 
         else:
             details.append(f"cpusubtype aligned (fileset root and com.apple.kernel both "
                            f"0x{root_cpusubtype:x})")
+    # ArmDTPlatform::excludeList() must return "('options')" so IODTPlatformExpert
+    # does not publish a duplicate IOPlatformDevice at /options that blocks IONVRAM.
+    # Synthetic fixtures omit ArmDTPlatform and skip this check.
+    if b"ArmDTPlatform" in kc:
+        if b"('options')\0" in kc:
+            details.append("ArmDTPlatform excludeList includes ('options')")
+        else:
+            details.append("ArmDTPlatform excludeList missing ('options')\\0 "
+                           "(IONVRAM blocked by duplicate /options node)")
+            ok = False
     if kc_log_text is not None:
         vtables = [ln for ln in kc_log_text.splitlines() if "vtable check" in ln]
         bad_vtables = [ln for ln in vtables if not re.search(r'\b0 problem slots\b', ln)]

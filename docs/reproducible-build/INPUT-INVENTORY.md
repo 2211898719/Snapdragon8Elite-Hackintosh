@@ -887,3 +887,11 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 Probe Strictness (#09/#12), Display Override Parent chmod & Stage Ledger Sync
 - `tooling/userland/stage.py`: `97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef` -> `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` (102014 bytes, Class A, `committed`)
 - `items[seed.stage-userland]` (`tooling/userland/stage.py`): `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` -> `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` (102014 bytes, Class A, `committed`)
+
+### 2026-12-25 ArmDTPlatform excludeList ('options') Patch & Gate 4 Check
+- `tooling/linux/bootstrap-k27-linux.sh`: `a489e2cedf96d91714da4b3b7b13d33edd502b742abfc77b0aa263d19369ba12` -> `4f7fd8ce1a692a206e87fe22703e816ad1dc342f50a30b7f6d7420665a905ee1` (26807 bytes, Class A, `committed`)
+- `tools/check-kc-gates.py`: `1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a` -> `f556c1f9c87e2e6f2b10d2f6f1da344afd8edd3f554bea522202efa2c9ce83f7` (46141 bytes, Class A, `committed`)
+- `items[gate.check-kc-gates.py]` (`tools/check-kc-gates.py`): `1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a` -> `f556c1f9c87e2e6f2b10d2f6f1da344afd8edd3f554bea522202efa2c9ce83f7` (46141 bytes, Class A, `committed`)
+- `tools/tests/test_kc_gates.py`: `d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21` -> `1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc` (24936 bytes, Class A, `committed`)
+- `items[gate.test_kc_gates.py]` (`tools/tests/test_kc_gates.py`): `d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21` -> `1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc` (24936 bytes, Class A, `committed`)
+- `k27/patches/platform/0001-armdt-exclude-options.patch`: `None` -> `e4e011d9b7eeb9916e25bbd7d1e53ef1ef236575fb769bd49fbfaf3b583395d2` (349 bytes, Class A, `committed`)

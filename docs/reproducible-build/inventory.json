@@ -1355,7 +1355,7 @@
       "id": "gate.check-kc-gates.py",
       "category": "gate",
       "path": "tools/check-kc-gates.py",
-      "sha256": "1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a",
+      "sha256": "f556c1f9c87e2e6f2b10d2f6f1da344afd8edd3f554bea522202efa2c9ce83f7",
       "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
       "class": "A",
       "status": "committed",
@@ -1365,7 +1365,7 @@
       "id": "gate.test_kc_gates.py",
       "category": "gate",
       "path": "tools/tests/test_kc_gates.py",
-      "sha256": "d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21",
+      "sha256": "1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc",
       "origin": "host tests for tools/check-kc-gates.py",
       "class": "A",
       "status": "committed"
@@ -2178,8 +2178,8 @@
     },
     {
       "path": "tools/check-kc-gates.py",
-      "old_sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
-      "new_sha256": "1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a",
+      "old_sha256": "1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a",
+      "new_sha256": "f556c1f9c87e2e6f2b10d2f6f1da344afd8edd3f554bea522202efa2c9ce83f7",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2202,8 +2202,8 @@
     },
     {
       "path": "tools/tests/test_kc_gates.py",
-      "old_sha256": "69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1",
-      "new_sha256": "d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21",
+      "old_sha256": "d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21",
+      "new_sha256": "1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2629,8 +2629,8 @@
       "class": "A",
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
-      "old_sha256": "029706cc8b16fd7b3d2cf5b223ced84151047091a656b7e2307e77c2444802a1",
-      "new_sha256": "a489e2cedf96d91714da4b3b7b13d33edd502b742abfc77b0aa263d19369ba12"
+      "old_sha256": "a489e2cedf96d91714da4b3b7b13d33edd502b742abfc77b0aa263d19369ba12",
+      "new_sha256": "4f7fd8ce1a692a206e87fe22703e816ad1dc342f50a30b7f6d7420665a905ee1"
     },
     {
       "path": "container/Containerfile",
@@ -3228,6 +3228,14 @@
       "path": "firmware/patches/0003-pianoPkg-bds-unixnu-skip-esp-loader.patch",
       "old_sha256": null,
       "new_sha256": "5ad5f93b0fcb1b6685440df5997493c2cbd6b4ac34197a4feafa70cf53496800",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/platform/0001-armdt-exclude-options.patch",
+      "old_sha256": null,
+      "new_sha256": "e4e011d9b7eeb9916e25bbd7d1e53ef1ef236575fb769bd49fbfaf3b583395d2",
       "source": "public-main",
       "class": "A",
       "status": "committed"
