@@ -31,8 +31,8 @@ struct TrackConfig {
   int32_t fastPeak = 400;        // a first frame this strong counts at once (0: always `confirm` frames)
   int32_t gatePx = 400;          // the farthest a contact is followed from one frame to the next
   int32_t jitterPx = 2;          // its position changes only past this
-  int32_t smoothSlowPx = 12;     // at or below this step (frames >= 2): 2:1 integer EMA suppresses micro-jitter
-  int32_t smoothFastPx = 28;     // up to this step: 1:1 average; past it: raw follow with zero lag
+  int32_t smoothSlowPx = 6;      // at or below this step (frames >= 2): 6/16 EMA suppresses micro-jitter
+  int32_t smoothFastPx = 20;     // 6..19 px linear ramp 6/16 -> 15/16; at or past 20 px: raw follow with zero lag
   uint32_t palmNodes = 48;       // a blob this large is a palm (0: no palm by size)
   uint32_t palmPeaks = 3;        // a blob with this many peaks is a palm (0: no palm by peaks)
   uint32_t palmLingerMs = 500;   // a palm zone lasts this long after the palm was last seen in it
@@ -216,12 +216,13 @@ inline void trackerUpdate(Tracker &tr, const MatrixPoint *pts, unsigned n, uint6
     const int32_t dx = absolute(p.x - k.x), dy = absolute(p.y - k.y);
     if (dx > tr.cfg.jitterPx || dy > tr.cfg.jitterPx) {
       const int32_t step = dx > dy ? dx : dy;
-      if (k.frames >= 2 && step <= tr.cfg.smoothSlowPx) {
-        k.x = (k.x * 2 + p.x + 1) / 3;
-        k.y = (k.y * 2 + p.y + 1) / 3;
-      } else if (k.frames >= 2 && step <= tr.cfg.smoothFastPx) {
-        k.x = (k.x + p.x) / 2;
-        k.y = (k.y + p.y) / 2;
+      if (k.frames >= 2 && step < tr.cfg.smoothFastPx) {
+        const int32_t span = tr.cfg.smoothFastPx - tr.cfg.smoothSlowPx;
+        const int32_t num = (step <= tr.cfg.smoothSlowPx || span <= 0)
+            ? 6
+            : 6 + (10 * (step - tr.cfg.smoothSlowPx)) / span;
+        k.x = k.x + ((p.x - k.x) * num) / 16;
+        k.y = k.y + ((p.y - k.y) * num) / 16;
       } else {
         k.x = p.x;
         k.y = p.y;

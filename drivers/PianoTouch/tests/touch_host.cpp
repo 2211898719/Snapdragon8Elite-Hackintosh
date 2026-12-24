@@ -1252,10 +1252,10 @@ static void testTracker()
     }
     CHECK(hi - lo <= 4);
     const int32_t before = tr.t[0].x;
-    pt.x = before + 24;   // between smoothSlowPx (12) and smoothFastPx (28): 1:1 average
+    pt.x = before + 13;   // between smoothSlowPx (6) and smoothFastPx (20): linear ramp num=11/16
     trackerUpdate(tr, &pt, 1, 100);
-    CHECK(tr.t[0].x == (before + pt.x) / 2);
-    pt.x = tr.t[0].x + 40;   // above smoothFastPx (28): zero-lag direct follow
+    CHECK(tr.t[0].x == before + (13 * 11) / 16);
+    pt.x = tr.t[0].x + 20;   // at smoothFastPx (20): zero-lag direct follow
     trackerUpdate(tr, &pt, 1, 108);
     CHECK(tr.t[0].x == pt.x);
   }
