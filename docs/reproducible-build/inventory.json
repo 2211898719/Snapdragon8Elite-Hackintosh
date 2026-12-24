@@ -2654,7 +2654,7 @@
       "status": "committed",
       "source": "first-party Linux bootstrap & CI artifact pipeline",
       "old_sha256": "a4ede25ee0008d6bb18e5db686987c7ad1f682cd706181b07bacd0728105e1f6",
-      "new_sha256": "e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb"
+      "new_sha256": "559ad118ebf054171e430176b645a3d30c0a00f79e267f7798143fe1a5cdcf88"
     },
     {
       "path": "tools/tests/test_linux_bootstrap_and_ci.py",

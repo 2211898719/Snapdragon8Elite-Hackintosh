@@ -18,12 +18,12 @@ on:
         type: boolean
         default: true
       metal_v2_runner:
-        description: macOS runner label for NativeAdrenoMetalV2.bundle (macos-15 avoids macos-26 queue congestion)
+        description: macOS runner label for NativeAdrenoMetalV2.bundle (macos-26 provides MacOSX26 SDK required by Metal 4 headers)
         type: choice
-        default: macos-15
+        default: macos-26
         options:
-          - macos-15
           - macos-26
+          - macos-15
           - macos-15-intel
       build_kernel_linux:
         description: Build k27 native XNU kernel on Linux (requires GHCR builder image)
@@ -48,7 +48,7 @@ concurrency:
 jobs:
   metal-v2-bundle:
     if: ${{ github.event_name == 'push' || inputs.build_metal_v2 }}
-    runs-on: ${{ inputs.metal_v2_runner || 'macos-15' }}
+    runs-on: ${{ inputs.metal_v2_runner || 'macos-26' }}
     timeout-minutes: 90
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"

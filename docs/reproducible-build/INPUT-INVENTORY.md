@@ -837,3 +837,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/k273/prepare-k27-tree.sh`: `a8cf7b0878a44d4bc158e10bdd99d76d7f00b7e5cd56134fb49ebe5fa6286b46` -> `1351866a9cdbb278999a4619839d81d05c5ce1cd8c6e7bb8a583ba22fd64e04c` (Class A, `committed`)
 - `tools/tests/test_linux_zero_mac_install.py`: `a333cd20578544dab540c6695293b8f74bc7a8d869f0e45285226f7ec0f01ebc` -> `fe4be449c956e2b3910185ccbb6f48b5dcaa52cd22baea4237492e1242ec7230` (Class A, `committed`)
 - `.github/workflows/build-artifacts.yml`: `ce23dc40d4079fc8e0a354d42e16a9404f43bec91d0c749d6c232fa9cc9974c8` -> `e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb` (Class A, `committed`)
+
+### 2026-12-24 Switch Build Artifacts Metal V2 Runner Default to macos-26
+- `.github/workflows/build-artifacts.yml`: `e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb` -> `559ad118ebf054171e430176b645a3d30c0a00f79e267f7798143fe1a5cdcf88` (Class A, `committed`)
