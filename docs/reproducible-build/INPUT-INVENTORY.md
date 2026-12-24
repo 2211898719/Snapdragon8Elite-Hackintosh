@@ -814,3 +814,11 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/k27/build-piano-rotated.sh`: `c97a819f131d05cb037d98033de34684ad324a1876390f90e26659bf86eeef62` -> `2113a1b5b35f61a008c3e9b94bf908c1c3f0a4fcf5ae40fc7b04002d8671d130` (Class A, `committed`) — signs piano-rotated with --identifier com.unixnu.piano-rotated
 - `tooling/bootimg/build-ram-images.py`: `d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1` -> `cdf531d0f04edc43110b761280c2eed5ceda474c7c17be7af1577ac68aeab657` (Class A, `committed`) — mkbootimg pin refreshed to the tracked script; live guard excludes replace/scratch
 - `tools/tests/test_linux_zero_mac_install.py`: `6adb58accfd5250068c42d257370ed2dac2fc2491decda863193aecc478d80a6` -> `a333cd20578544dab540c6695293b8f74bc7a8d869f0e45285226f7ec0f01ebc` (Class A, `committed`) — regression guards for the pins-file override, clang default, identifier, mkbootimg pin and live guard
+
+### 2026-12-24 Clean-Clone Userland Closure (wallpaper opt-in, GPU restricted-flag kick, Linux build chain)
+- `configs/userland.toml`: `efbd16db3899020afc3af57594d3724ff13061892120901aa4e37b59c6a98679` -> `3096233b514f00d6289607258de72fa7398397821dea8b3856924065429f589d` (Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `a54c4c87dbb3e89449ab00dc96ee752013f6b0a792a1e896a1222a489f8d1057` -> `9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d` (Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `67e5df27c74cebe6deace84658535ad95410d714414a441e14a65fd9f10dcda6` -> `b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082` (Class A, `committed`)
+- `tooling/linux/gpt-layout.py`: `937409077651aeace7f9bda8b8950f5f3baa29ae61e9bc8d893931b5d5cb299a` -> `b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212` (Class A, `committed`)
+- `tooling/userland/stage.py`: `0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d` -> `2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9` (Class A, `committed`)
+- `tooling/userland/test-stage.py`: `bee88d005a12d41a03bb702fec7d6533eb618608aea67de9022ef04ae33a8e0f` -> `ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc` (Class A, `committed`)

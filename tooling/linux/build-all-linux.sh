@@ -75,8 +75,8 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 read -r -a SUDO_CMD <<< "$SUDO"
 
 case "$PIANO_RAM_GB" in
-  24) RAM_WINDOW=0x540000000 ;;
-  16) RAM_WINDOW=0x340000000 ;;
+  24) RAM_WINDOW=0x53fe00000 ;;
+  16) RAM_WINDOW=0x33fe00000 ;;
   12) RAM_WINDOW=0x200000000 ;;
   *) echo "Error: PIANO_RAM_GB must be 24, 16, or 12 (got $PIANO_RAM_GB)" >&2; exit 2 ;;
 esac
@@ -132,7 +132,7 @@ step_systemos() {
     mkdir -p "$R"
   fi
   if [ ! -f "$R/systemos.img" ]; then
-    run "${SUDO_CMD[@]}" bash tooling/k273/make-systemos-linux.sh \
+    run "${SUDO_CMD[@]}" env "PIANO_K27_TREE=$RESEARCH/k27-tree" bash tooling/k273/make-systemos-linux.sh \
       "$M/141-22233-021.dmg" \
       "$M/141-22145-021.dmg" \
       "$M/141-22106-021.dmg" \
@@ -179,6 +179,7 @@ step_kernel() {
 
 step_fd() {
   say "fd (UEFI FD with 21 GiB RAM window ceiling)"
+  run env "UNIXNU_RESEARCH=$RESEARCH" python3 scripts/fetch-pins.py
   run env "JOBS=$JOBS" bash tooling/firmware/build-fd.sh
 }
 
@@ -220,6 +221,19 @@ CALIB
 
 step_kexts() {
   say "kexts (native drivers)"
+  if [ ! -f "$D/out/inputs/piano-boot.dtb" ]; then
+    local v110=${PIANO_V110:-${HOME:-}/Downloads/XiaomiPad8Pro-Ubuntu/v1.1.0}
+    if [ -f "$v110/release/boot/boot-ram-maintenance.img" ]; then
+      run python3 tooling/repro/boot-dtb.py "$v110/release/boot/boot-ram-maintenance.img" "$D/out/inputs/piano-boot.dtb"
+    else
+      echo "warning: out/inputs/piano-boot.dtb missing; no maintenance image at $v110/release/boot/boot-ram-maintenance.img (set PIANO_V110 to your v1.1.0 release)" >&2
+    fi
+  fi
+  if [ ! -f "$D/data/camera/MANIFEST" ]; then
+    echo "warning: data/camera/MANIFEST missing (the PianoCamera kext build needs it); regenerate after extracting the tablet's sensor tables:" >&2
+    echo "  python3 tooling/camera/sensor-tables.py extract <tables-dir> data/camera" >&2
+    echo "  python3 tooling/camera/sensor-tables.py manifest data/camera > data/camera/MANIFEST" >&2
+  fi
   piano_touch_calibration
   run env "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
     "WORK=$D/out/ci" "OUT=$D/out/ci/out" "MACOS_SDK=$MACOS_SDK" \
@@ -267,10 +281,12 @@ step_gates() {
   say "gates (6/6 binary hard gates before fastboot boot)"
   local ram_img="$D/out/ram/boot-piano-macos-ram-A-bundled.img"
   local cdhash_file="$D/metal-v2/build-bundle/NativeAdrenoMetalV2.cdhash"
+  local fw_dir="$D/out/firmware"
+  [ -d "$D/out/native-kexts/PianoA830/firmware" ] && fw_dir="$D/out/native-kexts/PianoA830/firmware"
   local gate_cmd=(
     python3 tools/check-kc-gates.py
     --ram-img "$ram_img"
-    --firmware-dir "$D/out/firmware"
+    --firmware-dir "$fw_dir"
     --kc-log "$D/out/k27/build-kc.log"
     --check-git-clean "$D"
   )

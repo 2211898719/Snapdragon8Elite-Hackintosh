@@ -58,6 +58,7 @@ LOG=
 FAILED=0
 CHANGED=' '
 PLIST_CHANGED=' '
+GPU_RESTRICT_CHANGED=0
 PASSD_KEEP=0
 PASSD=/usr/local/libexec/piano-passd-policy
 PASSD_AGENT=/Library/LaunchAgents/com.unixnu.piano-passd-policy.plist
@@ -200,8 +201,22 @@ $(awk -F '\t' -v g="$g" '$9 ~ "^" g "/" { print $9 }' "$S/manifest.tsv")
 GRFILES
       continue
     fi
+    gneed=0
+    gflags=$(stat -f '%Sf' "$R$g" 2> /dev/null || true)
+    case "$gflags" in *restricted*) ;; *) gneed=1 ;; esac
+    if [ "$gneed" = 0 ]; then
+      while IFS= read -r d; do
+        [ -n "$d" ] && [ -f "$R$d" ] || continue
+        dflags=$(stat -f '%Sf' "$R$d" 2> /dev/null || true)
+        case "$dflags" in *restricted*) ;; *) gneed=1 ;; esac
+      done <<GRPRE
+$(awk -F '\t' -v g="$g" '$9 ~ "^" g "/" { print $9 }' "$S/manifest.tsv")
+GRPRE
+    fi
+    [ "$gneed" = 1 ] || continue
     chown -R root:wheel "$R$g" && chflags -R restricted "$R$g" ||
       { say "$g: could not be made root:wheel + restricted"; grc=1; continue; }
+    GPU_RESTRICT_CHANGED=1
     say "$g: ensured root:wheel + restricted flag"
   done <<GROOTS
 $groot
@@ -434,6 +449,10 @@ done < "$S/manifest.tsv"
 result=ok
 [ "$FAILED" = 0 ] || result=failed
 say "$MODE done: $result (changed:${CHANGED% })"
+if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ] && [ "$GPU_RESTRICT_CHANGED" = 1 ]; then
+  killall -9 WindowServer 2> /dev/null || true
+  say "GPUBundles restricted newly applied; kicked WindowServer once for login Metal V2"
+fi
 if [ "$MODE" != --check ]; then
   { date -u '+%Y-%m-%dT%H:%M:%SZ' 2> /dev/null; printf '%s' "$LOG"; } > "$STATE/last.txt.new" && mv -f "$STATE/last.txt.new" "$STATE/last.txt"
 fi

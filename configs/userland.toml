@@ -374,8 +374,8 @@ mode = "0644"
 
 [[unit]]
 name = "piano-still-wallpaper"
-about = "Apple's stock default still picture (the system volume's DefaultDesktop.heic, converted once a boot; one-colour fallback): writes absent wallpaper choices and replaces only our earlier UniXNU Still/generated choices, never the user's; no software video decode"
-default_on = true
+about = "Apple's stock default still picture (the system volume's DefaultDesktop.heic, converted once a boot; one-colour fallback): writes absent wallpaper choices and replaces only our earlier UniXNU Still/generated choices, never the user's; no software video decode. Off by default: Native Metal V2 120 Hz + VideoToolbox render macOS liquid/dynamic wallpapers out of the box; opt in with --on piano-still-wallpaper for the static picture"
+default_on = false
 
 [[unit.file]]
 source = "tooling/k27/still-wallpaper.sh"

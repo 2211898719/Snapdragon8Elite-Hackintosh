@@ -190,20 +190,24 @@ if [ "$A830_METAL" = 1 ]; then
       || { grep -E "error|FAILED|^no |not ABI" out/k27/build-turnip-a830.log | head; exit 1; }
     A830_BUNDLE=out/turnip-a830/NativeAdrenoMetal.bundle
   fi
-  mkdir -p out/turnip-a830
-  A830_TU_DEBUG=${PIANO_A830_TU_DEBUG-sysmem}
-  STAMP=$( { piano_sha256_lines "$BASE_SEED" "$BASE_TRUST" tooling/userland/stage.py tooling/k27/trust_helpers.py
-             echo "bundle $A830_BUNDLE"
-             while IFS= read -r f; do piano_sha256_lines "$f"; done < <(find "$A830_BUNDLE" -type f | sort)
-             echo "tu-debug $A830_TU_DEBUG"; } | piano_sha256_stdin | cut -c1-16)
-  if [ "$(cat out/turnip-a830/stage/stamp 2>/dev/null)" != "$STAMP" ] || [ ! -f out/turnip-a830/stage/scratch-data.img ]; then
-    python3 tooling/userland/stage.py --seed "$BASE_SEED" --trust "$BASE_TRUST" --out out/turnip-a830/stage \
-      --gpu-bundle "$A830_BUNDLE" \
-      > out/k27/stage-turnip-a830.log 2>&1 || { tail -10 out/k27/stage-turnip-a830.log; exit 1; }
-    echo "$STAMP" > out/turnip-a830/stage/stamp
+  if [ -n "${PIANO_SEED:-}" ] && [ -n "${PIANO_TRUST:-}" ]; then
+    echo "A830 seed restaging skipped: PIANO_SEED + PIANO_TRUST explicitly provided (the image takes them as-is)"
+  else
+    mkdir -p out/turnip-a830
+    A830_TU_DEBUG=${PIANO_A830_TU_DEBUG-sysmem}
+    STAMP=$( { piano_sha256_lines "$BASE_SEED" "$BASE_TRUST" tooling/userland/stage.py tooling/k27/trust_helpers.py
+               echo "bundle $A830_BUNDLE"
+               while IFS= read -r f; do piano_sha256_lines "$f"; done < <(find "$A830_BUNDLE" -type f | sort)
+               echo "tu-debug $A830_TU_DEBUG"; } | piano_sha256_stdin | cut -c1-16)
+    if [ "$(cat out/turnip-a830/stage/stamp 2>/dev/null)" != "$STAMP" ] || [ ! -f out/turnip-a830/stage/scratch-data.img ]; then
+      python3 tooling/userland/stage.py --seed "$BASE_SEED" --trust "$BASE_TRUST" --out out/turnip-a830/stage \
+        --gpu-bundle "$A830_BUNDLE" \
+        > out/k27/stage-turnip-a830.log 2>&1 || { tail -10 out/k27/stage-turnip-a830.log; exit 1; }
+      echo "$STAMP" > out/turnip-a830/stage/stamp
+    fi
+    PIANO_SEED=${PIANO_SEED:-out/turnip-a830/stage/scratch-data.img}
+    PIANO_TRUST=${PIANO_TRUST:-out/turnip-a830/stage/kernel.macho.trustcache}
   fi
-  PIANO_SEED=${PIANO_SEED:-out/turnip-a830/stage/scratch-data.img}
-  PIANO_TRUST=${PIANO_TRUST:-out/turnip-a830/stage/kernel.macho.trustcache}
 fi
 fi
 # The descriptors with their objects' absolute place (@OUT@ = this repository's out/), plus PIANO_EXTRA_KEXTS (JSON paths) for a test.
