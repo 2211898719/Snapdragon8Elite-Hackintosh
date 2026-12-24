@@ -807,3 +807,11 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 Mu-Silicium Entry-Arg HOB Live ABL FDT Lookup & Reusable CMA Parsing Sync
 - `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` -> `247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5` (Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` -> `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` (Class A, `committed`)
+
+### 2026-12-24 Clean-Clone Userland Closure (wallpaper opt-in, GPU restricted-flag kick, Linux build chain)
+- `configs/userland.toml`: `efbd16db3899020afc3af57594d3724ff13061892120901aa4e37b59c6a98679` -> `3096233b514f00d6289607258de72fa7398397821dea8b3856924065429f589d` (Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `a54c4c87dbb3e89449ab00dc96ee752013f6b0a792a1e896a1222a489f8d1057` -> `9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d` (Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `67e5df27c74cebe6deace84658535ad95410d714414a441e14a65fd9f10dcda6` -> `b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082` (Class A, `committed`)
+- `tooling/linux/gpt-layout.py`: `937409077651aeace7f9bda8b8950f5f3baa29ae61e9bc8d893931b5d5cb299a` -> `b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212` (Class A, `committed`)
+- `tooling/userland/stage.py`: `0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d` -> `2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9` (Class A, `committed`)
+- `tooling/userland/test-stage.py`: `bee88d005a12d41a03bb702fec7d6533eb618608aea67de9022ef04ae33a8e0f` -> `ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc` (Class A, `committed`)

@@ -28,6 +28,10 @@ BUILD_AND_INSTALL_DOC = ROOT / 'docs/zh-CN/build-and-install.md'
 CAMERA_BUILDER = ROOT / 'tooling/camera/extension/build-linux-camera.py'
 PATCH_SYSEXTD = ROOT / 'tooling/camera/extension/patch_sysextd_macos27.py'
 CAMERA_SYSEXTD_PLIST = ROOT / 'tooling/camera/extension/com.unixnu.piano-camera-sysextd.plist'
+BUILD_ALL_LINUX = ROOT / 'tooling/linux/build-all-linux.sh'
+STAGE_FULL_PARITY = ROOT / 'tooling/linux/stage-full-parity-linux.sh'
+BUILD_NATIVE_IMAGE = ROOT / 'tooling/k27/build-native-image.sh'
+GITIGNORE = ROOT / '.gitignore'
 
 
 def load_module(name, path):
@@ -571,6 +575,7 @@ STUBS = {
     'logger': '#!/bin/sh\nexit 0\n',
     'chown': '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CHOWN_LOG"\n',
     'chflags': '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CHFLAGS_LOG"\n',
+    'killall': '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$KILLALL_LOG"\n',
     'stat': '#!/bin/sh\n'
             '[ "$1" = -f ] || exit 1\nshift\nfmt=$1; shift\n'
             'case "$fmt" in\n'
@@ -614,6 +619,7 @@ class InstallShGpuRestrictTests(unittest.TestCase):
             path.chmod(0o755)
         self.chown_log = self.base / 'chown.log'
         self.chflags_log = self.base / 'chflags.log'
+        self.killall_log = self.base / 'killall.log'
 
     def manifest(self, rows):
         """rows: [(unit, mode, dest, staged_bytes)] -> a manifest.tsv + its staged files; returns the rows' shas."""
@@ -634,7 +640,8 @@ class InstallShGpuRestrictTests(unittest.TestCase):
         env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}',
                'PIANO_USERLAND_ROOT': str(self.root), 'PIANO_USERLAND_NOCHOWN': nochown,
                'PIANO_USERLAND_STAGE': str(self.stage),
-               'CHOWN_LOG': str(self.chown_log), 'CHFLAGS_LOG': str(self.chflags_log)}
+               'CHOWN_LOG': str(self.chown_log), 'CHFLAGS_LOG': str(self.chflags_log),
+               'KILLALL_LOG': str(self.killall_log)}
         env.update(stub_env or {})
         r = subprocess.run(['/bin/sh', str(INSTALL_SH), mode], env=env, capture_output=True, text=True, timeout=120)
         return r.returncode, r.stdout + r.stderr
@@ -644,13 +651,42 @@ class InstallShGpuRestrictTests(unittest.TestCase):
 
     def test_boot_ensures_owner_and_restricted_flag(self):
         self.manifest(self.gpu_rows())
-        code, out = self.run_install('--boot')
+        code, out = self.run_install('--boot', stub_env={'STUB_FLAGS': ''})
         self.assertEqual(code, 0, out)
         self.assertIn('/Library/GPUBundles/T.bundle: ensured root:wheel + restricted flag', out)
         chflags = self.chflags_log.read_text()
         self.assertIn('-R restricted', chflags)
         self.assertIn('T.bundle', chflags)
         self.assertIn('-R root:wheel', self.chown_log.read_text())
+        self.assertIn('GPUBundles restricted newly applied; kicked WindowServer once for login Metal V2', out)
+        self.assertIn('-9 WindowServer', self.killall_log.read_text())
+
+    def test_boot_with_the_flag_present_never_kicks(self):
+        # The flag is already set (a later boot): no chown/chflags, no WindowServer kick.
+        self.manifest(self.gpu_rows())
+        code, out = self.run_install('--boot')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('ensured root:wheel', out)
+        self.assertNotIn('kicked WindowServer', out)
+        self.assertFalse(self.killall_log.exists())
+
+    def test_nochown_boot_never_kicks(self):
+        self.manifest(self.gpu_rows())
+        code, out = self.run_install('--boot', nochown='1', stub_env={'STUB_FLAGS': ''})
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('ensured root:wheel', out)
+        self.assertNotIn('kicked WindowServer', out)
+        self.assertFalse(self.killall_log.exists())
+
+    def test_check_mode_never_kicks(self):
+        self.manifest(self.gpu_rows())
+        dest = self.root / 'Library/GPUBundles/T.bundle/Contents/MacOS/T'
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b'#!/bin/sh\necho T\n')
+        code, out = self.run_install('--check', stub_env={'STUB_FLAGS': ''})
+        self.assertEqual(code, 1)
+        self.assertIn('missing restricted', out)
+        self.assertNotIn('kicked WindowServer', out)
 
     def test_check_passes_with_the_flag_present(self):
         shas = self.manifest(self.gpu_rows())
@@ -748,10 +784,18 @@ class GptLayoutAutoDataTests(unittest.TestCase):
     def parse_env(raw):
         env = {}
         for line in raw.splitlines():
+            line = line.removeprefix('export ')
             if '=' in line:
                 key, value = line.split('=', 1)
                 env[key] = value
         return env
+
+    def test_shell_env_lines_are_exported(self):
+        # source out/gpt-plan.env must export the keys to child processes (tooling/persist/common.py).
+        raw, _ = self.run_main(717, '--auto-data', '--shell-env')
+        lines = [line for line in raw.splitlines() if line.strip()]
+        self.assertTrue(lines)
+        self.assertTrue(all(line.startswith('export ') for line in lines), raw)
 
     def run_exit(self, gib, *flags):
         blob, _, _ = macos_gpt(gib)
@@ -1060,3 +1104,162 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
                      '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources',
                      '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture'):
             self.assertNotIn(dest, trusted)
+
+
+class StillWallpaperOptInTests(unittest.TestCase):
+    """The static wallpaper ships off by default: Native Metal V2 120 Hz + VideoToolbox render the
+    liquid/dynamic wallpapers; the static picture stays one flag away."""
+
+    def test_userland_toml_still_wallpaper_is_default_off_and_opt_in_documented(self):
+        text = (ROOT / 'configs/userland.toml').read_text()
+        unit = text.split('name = "piano-still-wallpaper"', 1)[1].split('\n[[unit]]', 1)[0]
+        self.assertIn('default_on = false', unit)
+        self.assertIn('VideoToolbox', unit)
+        self.assertIn('--on piano-still-wallpaper', unit)
+
+
+class BuildRuntimeInputSignatureTests(unittest.TestCase):
+    """The unpatched Apple bluetoothd thin input is 16 KiB-signed (pageSize shift=14): the input
+    metadata read must not go through verify_macho_4k's 4 KiB gate, which stays enforced on the
+    re-signed output."""
+
+    @staticmethod
+    def apple_thin(identifier=b'com.apple.bluetoothd', pshift=14):
+        """A synthetic thin Mach-O (the __TEXT/__LINKEDIT segments parse_macho requires) whose
+        CodeDirectory carries the given page-size shift — the Apple input's shape at shift=14.
+        Returns (bytes, expected 40-hex CDHash)."""
+        ident = identifier + b'\0'
+        ident += b'\0' * ((-len(ident)) % 4)
+        ident_off = 88
+        hash_off = ident_off + len(ident)
+        cd_body = bytearray(88)
+        struct.pack_into('>9I4B4I4Q', cd_body, 0,
+                         0xFADE0C02, 88 + len(ident), 0x20400, 0, hash_off, ident_off, 0, 0, 0,
+                         32, 2, 1, pshift,
+                         0, 0, 0, 0,
+                         0, 0, 0, 0)
+        cd_body += ident
+        cd = bytes(cd_body)
+        expected = hashlib.sha256(cd).hexdigest()[:40]
+        superblob = struct.pack('>III', 0xFADE0CC0, 20 + len(cd), 1) + struct.pack('>II', 0, 20)
+        sig = superblob + cd
+        seg_text = struct.pack('<II16s4Q4I', 0x19, 72, b'__TEXT', 0x100000000, 0x2000, 0, 0x2000, 7, 5, 0, 0)
+        seg_le = struct.pack('<II16s4Q4I', 0x19, 72, b'__LINKEDIT', 0x100200000, 0x1000, 0x2000, 0x1000, 1, 1, 0, 0)
+        header = struct.pack('<8I', 0xFEEDFACF, 0x0100000C, 0x80000002, 2, 3, 160, 0, 0)
+        lc = struct.pack('<4I', 0x1D, 16, 192, len(sig))
+        return header + seg_text + seg_le + lc + sig, expected
+
+    def test_input_signature_reads_the_16k_signed_input(self):
+        data, expected = self.apple_thin()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'bluetoothd.arm64e'
+            path.write_bytes(data)
+            meta = build_runtime.input_signature_linux(path)
+        self.assertEqual(meta['identifier'], 'com.apple.bluetoothd')
+        self.assertEqual(meta['cdhash'], expected)
+
+    def test_verify_macho_4k_still_rejects_the_16k_shift(self):
+        data, _ = self.apple_thin()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'bluetoothd.arm64e'
+            path.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'shift=12'):
+                build_runtime.signature_linux(path)
+
+    def test_main_wires_the_input_read_away_from_the_4k_gate(self):
+        self.assertIn('original_signature = input_signature_linux(thin) if LINUX else signature(thin)',
+                      BUILD_RUNTIME.read_text())
+
+
+class StageCcBuildWrapperTests(unittest.TestCase):
+    """On Linux the cc build path routes Darwin builds through darwin-a830-cc's MACOS_SDK/LLVM_BIN
+    env contract (no repeated -target/-isysroot); a bare compiler keeps the legacy flags."""
+
+    def build_call(self, cc):
+        f = {'build': 'cc', 'unit': 'u', 'name': 'T', 'arch': 'arm64', 'min_os': '14.0',
+             'cflags': [], 'sources': ['tooling/userland/stage.py'], 'inputs': [],
+             'frameworks': [], 'dest': '/usr/local/bin/T'}
+        def fake_sh(command, **kw):
+            Path(command[command.index('-o') + 1]).write_bytes(b'stub output')
+            return mock.Mock(returncode=0)
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(sys, 'platform', 'linux'), \
+                 mock.patch.object(stage, '_resolve_cc_wrapper', return_value=list(cc)), \
+                 mock.patch.object(stage, '_resolve_macos_sdk', return_value='/sdk'), \
+                 mock.patch.object(stage, 'toolchain', return_value='stub'), \
+                 mock.patch.object(stage, 'sh', side_effect=fake_sh) as sh_mock:
+                stage.build_file(f, Path(td))
+        calls = sh_mock.call_args_list
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_wrapper_mode_uses_the_env_contract_without_repeated_flags(self):
+        wrapper = str(ROOT / 'metal-v2/bin/darwin-a830-cc')
+        call = self.build_call([wrapper])
+        command, kwargs = call.args[0], call.kwargs
+        self.assertEqual(command[0], wrapper)
+        self.assertNotIn('-target', command)
+        self.assertNotIn('-isysroot', command)
+        self.assertEqual(kwargs['env']['MACOS_SDK'], '/sdk')
+        self.assertIn('LLVM_BIN', kwargs['env'])
+
+    def test_bare_compiler_keeps_the_legacy_flags(self):
+        call = self.build_call(['clang'])
+        command, kwargs = call.args[0], call.kwargs
+        self.assertEqual(command[1], '-target')
+        self.assertEqual(command[2], 'arm64-apple-macos14.0')
+        self.assertIsNone(kwargs.get('env'))
+
+
+class CleanCloneBuildScriptsTests(unittest.TestCase):
+    """The clean-clone build chain's fixes, asserted at the source level (these scripts run real
+    builds on the tablet's Debian; the offline gate is their text)."""
+
+    def test_ram_windows_are_2mib_aligned(self):
+        src = BUILD_ALL_LINUX.read_text()
+        self.assertIn('24) RAM_WINDOW=0x53fe00000 ;;', src)
+        self.assertIn('16) RAM_WINDOW=0x33fe00000 ;;', src)
+        self.assertIn('12) RAM_WINDOW=0x200000000 ;;', src)
+
+    def test_systemos_passes_k27_tree_through_sudo_env(self):
+        src = BUILD_ALL_LINUX.read_text()
+        self.assertIn('"${SUDO_CMD[@]}" env "PIANO_K27_TREE=$RESEARCH/k27-tree" bash tooling/k273/make-systemos-linux.sh', src)
+
+    def test_fd_fetches_pins_before_building(self):
+        src = BUILD_ALL_LINUX.read_text()
+        fetch = src.index('run env "UNIXNU_RESEARCH=$RESEARCH" python3 scripts/fetch-pins.py')
+        fd = src.index('bash tooling/firmware/build-fd.sh')
+        self.assertLess(fetch, fd)
+
+    def test_kexts_extracts_dtb_and_warns_about_camera_manifest(self):
+        src = BUILD_ALL_LINUX.read_text()
+        self.assertIn('python3 tooling/repro/boot-dtb.py', src)
+        self.assertIn('out/inputs/piano-boot.dtb', src)
+        self.assertIn('data/camera/MANIFEST', src)
+        self.assertIn('sensor-tables.py', src)
+
+    def test_gates_prefer_the_native_kexts_firmware_dir(self):
+        src = BUILD_ALL_LINUX.read_text()
+        self.assertIn('out/native-kexts/PianoA830/firmware', src)
+        self.assertIn('--firmware-dir "$fw_dir"', src)
+
+    def test_parity_mounts_the_os_dmg_not_systemos(self):
+        src = STAGE_FULL_PARITY.read_text()
+        self.assertIn('PIANO_OS_DMG', src)
+        self.assertIn('141-22233-021.dmg', src)
+        self.assertIn('losetup -f --show -r -P', src)
+        self.assertIn('NXSB', src)
+        self.assertIn('mount -t apfs -o ro', src)
+        self.assertIn('losetup -d', src)
+        self.assertNotIn('SYSTEMOS_IMG', src)
+
+    def test_native_image_skips_restage_with_explicit_seed_and_trust(self):
+        src = BUILD_NATIVE_IMAGE.read_text()
+        self.assertIn('if [ -n "${PIANO_SEED:-}" ] && [ -n "${PIANO_TRUST:-}" ]; then', src)
+
+    def test_gitignore_covers_clean_clone_artifacts(self):
+        src = GITIGNORE.read_text()
+        for entry in ('metal-v2/build-mesa-cross.ini', 'metal-v2/mesa/', 'private/',
+                      'unixnu-research/', 'data/camera/'):
+            self.assertIn(entry, src)
+

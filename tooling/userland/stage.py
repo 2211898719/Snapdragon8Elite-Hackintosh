@@ -762,6 +762,7 @@ def toolchain():
 
 def build_file(f, build_dir):
     """The bytes FILE installs: its source (copy) or its build output, rebuilt only when its stamp changed. Returns a Path."""
+    build_env = None
     if f['build'] == 'copy':
         return D / f['sources'][0]
     out = build_dir / f['unit'] / f['name']
@@ -770,10 +771,19 @@ def build_file(f, build_dir):
     if f['build'] == 'cc':
         cc = _resolve_cc_wrapper()
         sdk = _resolve_macos_sdk()
-        sdk_args = ['-isysroot', sdk] if sdk else []
-        target_triple = f'{f["arch"]}-apple-macos{f["min_os"]}'
-        command = [*cc, '-target', target_triple, *sdk_args, '-O2', '-Wall', '-Wextra', '-Werror',
-                   *f['cflags'], *f['sources'], *[x for fw in f['frameworks'] for x in ('-framework', fw)], '-o', str(out)]
+        if sys.platform.startswith('linux') and Path(cc[0]).name == 'darwin-a830-cc':
+            # The wrapper carries -target/-isysroot/-B/-fuse-ld=lld itself through its MACOS_SDK/LLVM_BIN
+            # env contract (the build-runtime.py / build-linux-camera.py contract): repeating -target/
+            # -isysroot there breaks the ObjC relocations, and bare clang falls into GNU ld.bfd.
+            build_env = {**os.environ, 'MACOS_SDK': sdk,
+                         'LLVM_BIN': os.environ.get('LLVM_BIN', '/opt/unixnu-linux/llvm/bin')}
+            command = [*cc, '-O2', '-Wall', '-Wextra', '-Werror',
+                       *f['cflags'], *f['sources'], *[x for fw in f['frameworks'] for x in ('-framework', fw)], '-o', str(out)]
+        else:
+            sdk_args = ['-isysroot', sdk] if sdk else []
+            target_triple = f'{f["arch"]}-apple-macos{f["min_os"]}'
+            command = [*cc, '-target', target_triple, *sdk_args, '-O2', '-Wall', '-Wextra', '-Werror',
+                       *f['cflags'], *f['sources'], *[x for fw in f['frameworks'] for x in ('-framework', fw)], '-o', str(out)]
         inputs = [D / s for s in f['sources']]
         inputs += sorted({Path(p) for pattern in f['inputs'] for p in glob.glob(str(D / pattern)) if Path(p).is_file()})
     else:
@@ -793,7 +803,7 @@ def build_file(f, build_dir):
         return out
     log = out.with_name(out.name + '.log')
     with log.open('w') as handle:
-        result = sh(command, timeout=600, cwd=D, stdout=handle, stderr=subprocess.STDOUT)
+        result = sh(command, timeout=600, cwd=D, env=build_env, stdout=handle, stderr=subprocess.STDOUT)
     if result.returncode:
         tail = log.read_text().strip().splitlines()[-15:]
         raise SystemExit(f'{f["dest"]}: the build failed ({shlex.join(command)}); {rel(log)}:\n  ' + '\n  '.join(tail))
