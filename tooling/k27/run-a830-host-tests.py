@@ -235,7 +235,7 @@ def run(root, out, firmware, names, macos):
     command = [sys.executable, str(root / 'tests/run-host-tests.py'), '--unixnu', str(root.parent / 'UniXNU'), '--out', str(out)]
     if firmware:
         command += ['--firmware', str(REPO / 'out/native-kexts/PianoA830/firmware'),
-                    '--pins', str(PACKAGE / 'board/piano-gpu-firmware.json')]
+                    '--pins', str(Path(os.environ['PIANO_GPU_PINS_FILE']) if os.environ.get('PIANO_GPU_PINS_FILE') else (PACKAGE / 'board/piano-gpu-firmware.json'))]
     env = dict(os.environ)
     if macos:
         env['CCC_OVERRIDE_OPTIONS'] = '+-DADRENO830_MACOS'

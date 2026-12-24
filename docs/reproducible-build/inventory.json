@@ -1722,8 +1722,8 @@
     },
     {
       "path": "tooling/bootimg/build-ram-images.py",
-      "old_sha256": "577a7ac05f05bf178f7c728c201975564edcf56f5d50ee3e30859edba8fbc031",
-      "new_sha256": "d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1",
+      "old_sha256": "d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1",
+      "new_sha256": "cdf531d0f04edc43110b761280c2eed5ceda474c7c17be7af1577ac68aeab657",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2074,8 +2074,8 @@
     },
     {
       "path": "tooling/k273/prepare-k27-tree.sh",
-      "old_sha256": "77fa7e4c640382d3baf3cc3bd65c5acdae6cf465ffcb4898bb979c7255506e02",
-      "new_sha256": "be2dfb45b902cb509bb5b381d031945b02a2982234755b055eaf89eb03058968",
+      "old_sha256": "be2dfb45b902cb509bb5b381d031945b02a2982234755b055eaf89eb03058968",
+      "new_sha256": "4ae3e60800a962496e921ddbb46b9e4a40eecd78a7d71c31da8e1dbabc941b21",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2514,8 +2514,8 @@
     },
     {
       "path": "k27/patches/k273/README.md",
-      "old_sha256": "76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716",
-      "new_sha256": "aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf",
+      "old_sha256": "aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf",
+      "new_sha256": "2c7a69d048b3698de6cadf35b42f06fd117297fe957db62fbfccfeb6219c5980",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2882,8 +2882,8 @@
     },
     {
       "path": "tooling/k27/build-piano-rotated.sh",
-      "old_sha256": "442e322d7745f83633e6a446c1112d71231aa905d48dd1c47f603e565ae3b505",
-      "new_sha256": "c97a819f131d05cb037d98033de34684ad324a1876390f90e26659bf86eeef62",
+      "old_sha256": "c97a819f131d05cb037d98033de34684ad324a1876390f90e26659bf86eeef62",
+      "new_sha256": "2113a1b5b35f61a008c3e9b94bf908c1c3f0a4fcf5ae40fc7b04002d8671d130",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3130,8 +3130,8 @@
     },
     {
       "path": "tools/tests/test_linux_zero_mac_install.py",
-      "old_sha256": "886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab",
-      "new_sha256": "6adb58accfd5250068c42d257370ed2dac2fc2491decda863193aecc478d80a6",
+      "old_sha256": "6adb58accfd5250068c42d257370ed2dac2fc2491decda863193aecc478d80a6",
+      "new_sha256": "a333cd20578544dab540c6695293b8f74bc7a8d869f0e45285226f7ec0f01ebc",
       "source": "public-main",
       "class": "A",
       "status": "committed"

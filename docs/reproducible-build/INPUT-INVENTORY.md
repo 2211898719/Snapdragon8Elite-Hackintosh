@@ -807,3 +807,10 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 Mu-Silicium Entry-Arg HOB Live ABL FDT Lookup & Reusable CMA Parsing Sync
 - `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` -> `247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5` (Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` -> `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` (Class A, `committed`)
+
+### 2026-12-24 Clean-Clone Kernel Build-Chain Fixes Sync
+- `k27/patches/k273/README.md`: `aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf` -> `2c7a69d048b3698de6cadf35b42f06fd117297fe957db62fbfccfeb6219c5980` (Class A, `committed`) — 0024 union tag bit row now 1ULL << 62
+- `tooling/k273/prepare-k27-tree.sh`: `be2dfb45b902cb509bb5b381d031945b02a2982234755b055eaf89eb03058968` -> `4ae3e60800a962496e921ddbb46b9e4a40eecd78a7d71c31da8e1dbabc941b21` (Class A, `committed`) — three-phase patch order: k27 <=0076, k273, k27 >0076
+- `tooling/k27/build-piano-rotated.sh`: `c97a819f131d05cb037d98033de34684ad324a1876390f90e26659bf86eeef62` -> `2113a1b5b35f61a008c3e9b94bf908c1c3f0a4fcf5ae40fc7b04002d8671d130` (Class A, `committed`) — signs piano-rotated with --identifier com.unixnu.piano-rotated
+- `tooling/bootimg/build-ram-images.py`: `d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1` -> `cdf531d0f04edc43110b761280c2eed5ceda474c7c17be7af1577ac68aeab657` (Class A, `committed`) — mkbootimg pin refreshed to the tracked script; live guard excludes replace/scratch
+- `tools/tests/test_linux_zero_mac_install.py`: `6adb58accfd5250068c42d257370ed2dac2fc2491decda863193aecc478d80a6` -> `a333cd20578544dab540c6695293b8f74bc7a8d869f0e45285226f7ec0f01ebc` (Class A, `committed`) — regression guards for the pins-file override, clang default, identifier, mkbootimg pin and live guard
