@@ -900,3 +900,12 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `drivers/NativeGopDisplay/tests/gop_host.cpp`: `cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4` -> `fe1af4c50f896b6a05055df6b23e63b2a4725098c3d37fa3668f4137e2c94416` (136122 bytes, Class A, `committed`)
 - `tooling/linux/build-all-linux.sh`: `94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f` -> `805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc` (19890 bytes, Class A, `committed`)
 - `tools/tests/test_linux_clean_clone_build.py`: `62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f` -> `752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8` (30563 bytes, Class A, `committed`)
+
+### 2026-12-25 Touch Connected-Domain Centroid, Live Wi-Fi en0 / No-nohup Update & Base-Seed Dump Guard
+- `items[seed.stage-userland]` (`tooling/userland/stage.py`): `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` -> `82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330` (102008 bytes, Class A, `committed`)
+- `tooling/userland/stage.py`: `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` -> `82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330` (102008 bytes, Class A, `committed`)
+- `tooling/userland/test-stage.py`: `81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd` -> `e2bab08ec869a888a6deaf295d08742f86b9f94d7bd85364e04421923422a52f` (89556 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc` -> `334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96` (20409 bytes, Class A, `committed`)
+- `items[script.build-native-image.sh]` (`tooling/k27/build-native-image.sh`): `3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf` -> `8eb5533a8a0c6d5d20fc4f0d5293eabe9c289141eeb60c5b288cd6165b73c48d` (21986 bytes, Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf` -> `8eb5533a8a0c6d5d20fc4f0d5293eabe9c289141eeb60c5b288cd6165b73c48d` (21986 bytes, Class A, `committed`)
+- `tools/tests/test_linux_clean_clone_build.py`: `752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8` -> `20dffe06cec4ff02331616ca5608977eab6a1e745ae97b1f65277c49bb83e483` (31378 bytes, Class A, `committed`)

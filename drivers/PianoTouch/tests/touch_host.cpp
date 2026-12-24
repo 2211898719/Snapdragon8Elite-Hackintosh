@@ -1115,6 +1115,64 @@ static void testPoints()
   bool fingerListed = false;
   for (uint32_t i = 0; i < m.pointCount; ++i) fingerListed = fingerListed || (near(m.points[i].x, nodeX(50), kPx) && m.points[i].area < 30);
   CHECK(fingerListed && m.pointCount <= 1 + kBlobPoints);
+  // Heavy flat-top single press (area ~ 30, outer ring > neighbour / 2 defeats centroidWindow): connected-domain centroid
+  // keeps frame-to-frame X jitter <= 3 px on both linear and calibrated paths when the plateau peak flips cols 29 <-> 30.
+  {
+    auto feedGrid = [&](Matrix &mat, uint16_t &ctr, int32_t p29, int32_t p30) {
+      ChipModel model;
+      model.counter = ctr++;
+      model.produce(1, [&](uint32_t r, uint32_t cc) -> int32_t {
+        if (r < 18 || r > 22 || cc < 27 || cc > 32) return 0;
+        if (r == 20 && cc == 29) return p29;
+        if (r == 20 && cc == 30) return p30;
+        if (r == 20 && (cc == 28 || cc == 31)) return 1100;
+        if ((r == 19 || r == 21) && (cc == 29 || cc == 30)) return 1100;
+        if (r == 20 && (cc == 27 || cc == 32)) return 800;   // > 1100 / 2: forces old centroidWindow back to 3x3
+        return 400;
+      });
+      std::vector<uint8_t> pk(model.payload);
+      for (uint32_t i = 0; i < model.payload; ++i) pk[i] = model.get(model.eventBuf() + 256 + i);
+      return matrixFeed(mat, pk.data(), uint32_t(pk.size())) == Feed::decoded;
+    };
+    const Calibration cal = synthetic();
+    for (int mode = 0; mode < 2; ++mode) {
+      Pipeline hp;
+      if (mode == 1) {
+        MatrixConfig cfg;
+        cfg.cal = &cal;
+        matrixReset(*hp.m, cfg);
+        for (uint16_t no = 0; no < kProbeFrames + kRefFrames; ++no) {
+          const std::vector<uint8_t> pk = packet(1, no, nullptr);
+          matrixFeed(*hp.m, pk.data(), uint32_t(pk.size()));
+        }
+        CHECK(hp.m->calibrated);
+      }
+      CHECK(feedGrid(*hp.m, hp.counter, 1388, 1372));
+      CHECK(hp.m->pointCount == 1 && hp.m->points[0].blobPeaks == 1 && hp.m->points[0].area >= 25);
+      const int32_t xA = hp.m->points[0].x;
+      CHECK(feedGrid(*hp.m, hp.counter, 1372, 1388));
+      CHECK(hp.m->pointCount == 1 && hp.m->points[0].blobPeaks == 1 && hp.m->points[0].area >= 25);
+      const int32_t xB = hp.m->points[0].x;
+      CHECK((xB > xA ? xB - xA : xA - xB) <= 3);
+    }
+    // Two peaks inside one connected blob (blobPeaks == 2) still use local windows so neither pulls the other.
+    ChipModel model;
+    model.counter = p.counter++;
+    model.produce(1, [](uint32_t r, uint32_t cc) -> int32_t {
+      if (r != 20) return 0;
+      if (cc == 25) return 200;
+      if (cc == 26) return 900;
+      if (cc == 27 || cc == 28) return 300;
+      if (cc == 29) return 850;
+      if (cc == 30) return 200;
+      return 0;
+    });
+    std::vector<uint8_t> pk(model.payload);
+    for (uint32_t i = 0; i < model.payload; ++i) pk[i] = model.get(model.eventBuf() + 256 + i);
+    CHECK(matrixFeed(m, pk.data(), uint32_t(pk.size())) == Feed::decoded);
+    CHECK(m.pointCount == 2 && m.points[0].blobPeaks == 2 && m.points[1].blobPeaks == 2);
+    CHECK(near(m.points[0].x, nodeX(26), kPx) && near(m.points[1].x, nodeX(29), kPx));
+  }
 }
 
 // The tracker alone: stable IDs while fingers move and pass each other, a dropout under `hold` frames kept, the hysteresis, the

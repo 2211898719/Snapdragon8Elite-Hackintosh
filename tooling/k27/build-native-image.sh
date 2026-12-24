@@ -273,7 +273,33 @@ if [ -n "${PIANO_PROFILE:-}" ]; then
 fi
 # The dump image only lets our UEFI read the previous run's log; its XNU never touches the Data store (data-persist=0), so a dump
 # image with another seed cannot reset the store of the installed system (docs/persistent-boot.md).
-PIANO_DATA_STORE_REPLACE= PIANO_DATA_STORE_FLATTEN= PIANO_RESET_AFTER=1 PIANO_DATA_PERSIST=0 python3 tooling/bootimg/build-ram-images.py "${COMMON[@]}" --out out/ram-dump > out/k27/build-ram-dump.log 2>&1 &
+# When the primary seed is a pinned base (base.json without userland.json), use PIANO_DUMP_SEED (or staged full-parity seed) for
+# out/ram-dump so boot_args.check_userland() verifies merged boot-argument readers without weakening any check.
+DUMP_SEED="${PIANO_DUMP_SEED:-}"
+PRIMARY_SEED="${PIANO_SEED:-$BASE_SEED}"
+if [ -z "$DUMP_SEED" ] && [ ! -f "$(dirname "$PRIMARY_SEED")/userland.json" ] \
+   && [ -f "out/userland/full-parity/scratch-data.img" ] \
+   && [ -f "out/userland/full-parity/userland.json" ]; then
+  DUMP_SEED="out/userland/full-parity/scratch-data.img"
+fi
+DUMP_COMMON=("${COMMON[@]}")
+if [ -n "$DUMP_SEED" ]; then
+  [ -f "$DUMP_SEED" ] || { echo "PIANO_DUMP_SEED missing: $DUMP_SEED" >&2; exit 1; }
+  DUMP_COMMON=()
+  skip_next=0
+  for tok in "${COMMON[@]}"; do
+    if [ "$skip_next" = 1 ]; then
+      DUMP_COMMON+=("$DUMP_SEED")
+      skip_next=0
+    elif [ "$tok" = "--seed" ]; then
+      DUMP_COMMON+=("--seed")
+      skip_next=1
+    else
+      DUMP_COMMON+=("$tok")
+    fi
+  done
+fi
+PIANO_DATA_STORE_REPLACE= PIANO_DATA_STORE_FLATTEN= PIANO_RESET_AFTER=1 PIANO_DATA_PERSIST=0 python3 tooling/bootimg/build-ram-images.py "${DUMP_COMMON[@]}" --out out/ram-dump > out/k27/build-ram-dump.log 2>&1 &
 DUMP_PID=$!
 # RAM16G R1 uses an opt-in placeholder in the primary RAM payload.
 if [ "${PIANO_EXTRA_RAM:-0}" = 1 ]; then COMMON+=(--extra-ram); fi

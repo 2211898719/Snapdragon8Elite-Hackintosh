@@ -1661,7 +1661,7 @@ rm -rf "$S.prev"
 [ ! -d "$S" ] || mv "$S" "$S.prev"
 mv "$S.new" "$S"
 mkdir -p /private/var/db/piano-userland
-nohup sh {staging}/install.sh --live > /private/var/db/piano-userland/live.log 2>&1 < /dev/null &
+sh {staging}/install.sh --live > /private/var/db/piano-userland/live.log 2>&1 < /dev/null &
 echo "apply-update.sh: {staging} replaced; install.sh --live runs (pid $!): /private/var/db/piano-userland/live.log"
 '''
 

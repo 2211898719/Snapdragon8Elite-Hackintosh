@@ -682,12 +682,17 @@ done < "$S/manifest.tsv"
 result=ok
 [ "$FAILED" = 0 ] || result=failed
 say "$MODE done: $result (changed:${CHANGED% })"
-# Boot parity (reference unit): powermode 0 + the Wi-Fi en0 remap when the stale PianoNullEthernet
-# placeholder still owns en0. Darwin live boot only, never under PIANO_USERLAND_NOCHOWN=1 (host
-# tests and Linux): elsewhere a no-op. Best-effort (never fails the install).
-if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ]; then
-  /usr/bin/pmset -a powermode 0 > /dev/null 2>&1 || true
-  wifi_en0_parity
+# Boot/live parity (reference unit): powermode 0 on --boot + the Wi-Fi en0 remap on --boot and
+# --live when the stale PianoNullEthernet placeholder still owns en0. Darwin only, never under
+# PIANO_USERLAND_NOCHOWN=1 (host tests and Linux): elsewhere a no-op. Best-effort (never fails
+# the install).
+if [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ]; then
+  if [ "$MODE" = --boot ]; then
+    /usr/bin/pmset -a powermode 0 > /dev/null 2>&1 || true
+  fi
+  if [ "$MODE" = --boot ] || [ "$MODE" = --live ]; then
+    wifi_en0_parity
+  fi
 fi
 if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ] && [ "$GPU_RESTRICT_CHANGED" = 1 ]; then
   killall -9 WindowServer SecurityAgent loginwindow 2> /dev/null || true

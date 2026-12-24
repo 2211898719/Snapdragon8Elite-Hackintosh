@@ -686,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": "3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf",
+      "sha256": "8eb5533a8a0c6d5d20fc4f0d5293eabe9c289141eeb60c5b288cd6165b73c48d",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac",
+      "sha256": "82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -1770,8 +1770,8 @@
     },
     {
       "path": "tooling/k27/build-native-image.sh",
-      "old_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
-      "new_sha256": "3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf",
+      "old_sha256": "3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf",
+      "new_sha256": "8eb5533a8a0c6d5d20fc4f0d5293eabe9c289141eeb60c5b288cd6165b73c48d",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2578,8 +2578,8 @@
     },
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
-      "old_sha256": "62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f",
-      "new_sha256": "752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8",
+      "old_sha256": "752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8",
+      "new_sha256": "20dffe06cec4ff02331616ca5608977eab6a1e745ae97b1f65277c49bb83e483",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f",
-      "new_sha256": "805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc",
+      "old_sha256": "805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc",
+      "new_sha256": "334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3106,16 +3106,16 @@
     },
     {
       "path": "tooling/userland/stage.py",
-      "old_sha256": "97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef",
-      "new_sha256": "02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac",
+      "old_sha256": "02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac",
+      "new_sha256": "82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/userland/test-stage.py",
-      "old_sha256": "e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943",
-      "new_sha256": "81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd",
+      "old_sha256": "81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd",
+      "new_sha256": "e2bab08ec869a888a6deaf295d08742f86b9f94d7bd85364e04421923422a52f",
       "source": "public-main",
       "class": "A",
       "status": "committed"

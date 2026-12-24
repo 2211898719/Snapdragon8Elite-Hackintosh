@@ -402,7 +402,7 @@ class TestStepImageAutomation(unittest.TestCase):
             "PIANO_BOOTARGS_LIVE_DIR", "PIANO_MACOS_PART_LAST",
             "PIANO_DATA_PERSIST", "PIANO_K27_GPU_TIER_WC",
             "UNIXNU_RESEARCH", "PARITY_OUT", "MACOS_SDK",
-            "PIANO_SEED", "PIANO_INSTALLED_SEED", "PIANO_BASE_DIR",
+            "PIANO_SEED", "PIANO_DUMP_SEED", "PIANO_INSTALLED_SEED", "PIANO_BASE_DIR",
             "PIANO_GPU_FW", "PIANO_KEYBOARD_FW", "PIANO_TOUCH_FW_DIR",
             "PIANO_VIDEO_FW", "PIANO_AUDIO_PRESET",
         ):
@@ -589,6 +589,19 @@ class TestStepImageAutomation(unittest.TestCase):
             self.assertEqual(proc_pin.returncode, 0, proc_pin.stderr)
             self.assertIn(f"PIANO_SEED={pinned_seed}", proc_pin.stdout)
             self.assertNotIn(f"PIANO_SEED={parity_seed}", proc_pin.stdout)
+            # Without parity userland.json, PIANO_DUMP_SEED is not injected.
+            self.assertNotIn("PIANO_DUMP_SEED=", proc_pin.stdout)
+
+            # With parity userland.json present, PIANO_DUMP_SEED is passed for out/ram-dump while PIANO_SEED stays pinned.
+            (parity / "userland.json").write_text("{}\n")
+            proc_pin_dump = self._run_dry_image(repo, {
+                "PIANO_DATA_PERSIST": "2",
+                "PIANO_BASE_DIR": str(base / "pinned-bases"),
+                "PIANO_INSTALLED_SEED": pinned_id[:16],
+            })
+            self.assertEqual(proc_pin_dump.returncode, 0, proc_pin_dump.stderr)
+            self.assertIn(f"PIANO_SEED={pinned_seed}", proc_pin_dump.stdout)
+            self.assertIn(f"PIANO_DUMP_SEED={parity_seed}", proc_pin_dump.stdout)
 
             # 3. Fail-closed guard refuses mismatched PIANO_INSTALLED_SEED.
             proc_bad = self._run_dry_image(repo, {

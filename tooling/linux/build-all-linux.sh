@@ -331,6 +331,14 @@ step_image() {
   fi
   if [ -n "$chosen_seed" ]; then
     image_env+=("PIANO_SEED=$chosen_seed")
+    # When the primary seed is a pinned base (base.json without userland.json), pass the staged full-parity seed
+    # for the companion volatile out/ram-dump image so boot_args.check_userland() stays strictly enforced.
+    if [ "$chosen_seed" != "$PARITY_OUT/scratch-data.img" ] \
+       && [ ! -f "$(dirname "$chosen_seed")/userland.json" ] \
+       && [ -f "$PARITY_OUT/scratch-data.img" ] \
+       && [ -f "$PARITY_OUT/userland.json" ]; then
+      image_env+=("PIANO_DUMP_SEED=$PARITY_OUT/scratch-data.img")
+    fi
   fi
   if [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
     image_env+=("PIANO_TRUST=$PARITY_OUT/kernel.macho.trustcache")

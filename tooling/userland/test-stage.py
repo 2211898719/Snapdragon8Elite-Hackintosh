@@ -1093,7 +1093,11 @@ def live_tests(tmp):
     check(sh(['shasum', '-a', '256', '-c', '-s', 'SHA256SUMS'], timeout=60, cwd=tmp / 'l/x/userland').returncode == 0,
           'the extracted archive verifies against its SHA256SUMS')
     apply = (tmp / 'l/live/apply-update.sh').read_text()
-    check(sha(first) in apply and 'install.sh --live' in apply and 'nohup' in apply, 'apply-update.sh names the archive and runs install.sh --live detached')
+    check(sha(first) in apply and 'install.sh --live' in apply and 'nohup' not in apply and '< /dev/null &' in apply,
+          'apply-update.sh names the archive and runs install.sh --live detached without nohup')
+    install_sh = (HERE / 'install.sh').read_text()
+    check('"$MODE" = --boot ] || [ "$MODE" = --live' in install_sh and 'wifi_en0_parity' in install_sh,
+          'install.sh runs wifi_en0_parity on both --boot and --live (guarded by Darwin and NOCHOWN)')
     check(all(sh([s, '-n', str(tmp / 'l/live/apply-update.sh')], timeout=30).returncode == 0 for s in SHELLS), 'apply-update.sh parses (sh -n)')
     trusted = write(tmp / 'l/all.trustcache', tc)
     code, text = stage_run('--manifest', manifest, '--live', tmp / 'l/live2', '--installed-trust', trusted)
