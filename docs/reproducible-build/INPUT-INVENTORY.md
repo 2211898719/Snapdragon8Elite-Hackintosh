@@ -878,3 +878,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-24 PianoDpu Adopted 22 GiB Pages, DisplayVendorID-610 HiDPI Overrides & Probe Fixes
 - `tooling/userland/stage.py`: `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` -> `97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef` (101827 bytes, Class A, `committed`)
 - `tooling/userland/test-stage.py`: `e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943` -> `81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd` (89241 bytes, Class A, `committed`)
+
+### 2026-12-24 FD 0003 Skip ESP Loader, USB Adopted DRAM + UCSI Grace, Touch Latch & EMA
+- `tooling/firmware/build-fd.sh`: `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` -> `98d6a7a79fa60a098b990f88d33a5967b36a475dd82165cdd019c00a80b12ddd` (2981 bytes, Class A, `committed`)
+- `tools/tests/test_oss_ecosystem_defaults.py`: `7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c` -> `b5f331a4fd36dee04fc560842e9176e9115eb27bf5d96f8f1f17284c8b4abd49` (19853 bytes, Class A, `committed`)
+- `firmware/patches/0003-pianoPkg-bds-unixnu-skip-esp-loader.patch`: `None` -> `5ad5f93b0fcb1b6685440df5997493c2cbd6b4ac34197a4feafa70cf53496800` (2795 bytes, Class A, `committed`)

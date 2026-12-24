@@ -1746,8 +1746,8 @@
     },
     {
       "path": "tooling/firmware/build-fd.sh",
-      "old_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
-      "new_sha256": "5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95",
+      "old_sha256": "5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95",
+      "new_sha256": "98d6a7a79fa60a098b990f88d33a5967b36a475dd82165cdd019c00a80b12ddd",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2594,8 +2594,8 @@
     },
     {
       "path": "tools/tests/test_oss_ecosystem_defaults.py",
-      "old_sha256": "d39fc9a5ea759ea0d9fa25d3586ffc4ec687685aaa9851e07bb596c4d361afd3",
-      "new_sha256": "7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c",
+      "old_sha256": "7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c",
+      "new_sha256": "b5f331a4fd36dee04fc560842e9176e9115eb27bf5d96f8f1f17284c8b4abd49",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3220,6 +3220,14 @@
       "path": "tools/tests/test_memory_adoption_geometry.py",
       "old_sha256": "117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071",
       "new_sha256": "fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/0003-pianoPkg-bds-unixnu-skip-esp-loader.patch",
+      "old_sha256": null,
+      "new_sha256": "5ad5f93b0fcb1b6685440df5997493c2cbd6b4ac34197a4feafa70cf53496800",
       "source": "public-main",
       "class": "A",
       "status": "committed"

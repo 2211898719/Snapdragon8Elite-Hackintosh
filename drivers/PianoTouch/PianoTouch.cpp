@@ -2474,6 +2474,10 @@ void PianoTouch::serve()
     const bool busy = trackerLive(fTracker) || !gestureIdle(fGesture) || learning || fWdtRun;
     burst(nowMs(), busy);
     rest = paced && pace.idle(nowMs(), busy);
+    if (fIrqLive && !fPin.live()) {
+      fIrqLive = false;
+      note("frames: the TLMM summary line went away (state %u): idle edges by a look per idle period from now on", fPin.s->state);
+    }
     if (rest && !fEdgePending) {
       const bool irqWait = fEdgeSeen && fIrqLive && fPin.live() && !fPollNextEdge;
       const uint32_t sleep = pace.sleepMs(nowMs(), fLastReadMs);
@@ -2486,6 +2490,10 @@ void PianoTouch::serve()
         continue;   // the latch, set during the sleep (the frame waits), is taken at the top
       }
       if (irqWait) {
+        if (!trackerActive(fTracker, false) && fPin.latched() && nowMs() - fLastReadMs >= pace.idleMs) {
+          // Drop a stale idle latch before arming so the next wake catches a fresh rising edge instead of a torn frame.
+          fPin.clear();
+        }
         const uint32_t seen = fPin.gen();
         fPin.arm();   // the handler masks it again when the edge comes
         if (fPin.wait(seen, pace.blindMs ? 20 : pace.idleMs)) {
@@ -2500,10 +2508,6 @@ void PianoTouch::serve()
             fIrqLive = false;
             note("frames: gpio162 latched but no interrupt in 3 waits in a row: idle edges by a look per idle period from now on");
           }
-        }
-        if (fIrqLive && !fPin.live()) {
-          fIrqLive = false;
-          note("frames: the TLMM summary line went away (state %u): idle edges by a look per idle period from now on", fPin.s->state);
         }
         continue;
       }

@@ -1230,6 +1230,35 @@ static void testTracker()
     p.hold({Spot{nodeX(20), nodeY(20), 450, 1.3}, Spot{nodeX(17), nodeY(20), 450, 1.0}, Spot{nodeX(23), nodeY(20), 450, 1.0}}, 5);
     CHECK(p.m->pointCount >= 1 && p.m->points[0].blobPeaks >= 3 && trackerActive(p.tr, true) == 0);
   }
+  {   // velocity-adaptive integer EMA: suppresses slow micro-jitter while preserving fast-move responsiveness
+    Tracker tr;
+    TrackConfig cfg;
+    trackerReset(tr, cfg);
+    MatrixPoint pt{};
+    pt.x = 1000;
+    pt.y = 800;
+    pt.peak = 600;
+    pt.area = 4;
+    pt.strong = true;
+    trackerUpdate(tr, &pt, 1, 0);
+    trackerUpdate(tr, &pt, 1, 8);
+    CHECK(trackerActive(tr, true) == 1 && tr.t[0].x == 1000 && tr.t[0].frames >= 2);
+    int32_t lo = 1000, hi = 1000;
+    for (unsigned i = 0; i < 10; ++i) {
+      pt.x = (i % 2 == 0) ? 1008 : 1000;
+      trackerUpdate(tr, &pt, 1, 16 + 8 * i);
+      lo = std::min(lo, tr.t[0].x);
+      hi = std::max(hi, tr.t[0].x);
+    }
+    CHECK(hi - lo <= 4);
+    const int32_t before = tr.t[0].x;
+    pt.x = before + 24;   // between smoothSlowPx (12) and smoothFastPx (28): 1:1 average
+    trackerUpdate(tr, &pt, 1, 100);
+    CHECK(tr.t[0].x == (before + pt.x) / 2);
+    pt.x = tr.t[0].x + 40;   // above smoothFastPx (28): zero-lag direct follow
+    trackerUpdate(tr, &pt, 1, 108);
+    CHECK(tr.t[0].x == pt.x);
+  }
 }
 
 static void testSlopBoundary()

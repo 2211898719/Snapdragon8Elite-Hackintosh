@@ -373,5 +373,17 @@ class UsbHostDefaultBuildWiring(unittest.TestCase):
         self.assertIn('gen-xhci-abi.py', xhci_sh)
         self.assertTrue((ROOT / 'tooling/k27/gen-xhci-abi.py').is_file())
 
+
+class FirmwareBdsSkipEspLoader(unittest.TestCase):
+    def test_patch_0003_and_bds_guid_gate(self):
+        patch = (ROOT / 'firmware/patches/0003-pianoPkg-bds-unixnu-skip-esp-loader.patch').read_text()
+        self.assertIn('DeviceBootManager.c', patch)
+        self.assertIn('-  StartEspLoader ();', patch)
+        self.assertIn('-  StartFvApp (&mAndroidBootFileGuid, L"Android");', patch)
+        build_fd = (ROOT / 'tooling/firmware/build-fd.sh').read_text()
+        self.assertIn('BdsDxe.efi', build_fd)
+        self.assertIn('28732ac11ff8d211ba4b00a0c93ec93b', build_fd)
+        self.assertIn('4e1a6c2f3d8b574ca1e96d0b7f3c5a21', build_fd)
+
 if __name__ == '__main__':
     unittest.main()
