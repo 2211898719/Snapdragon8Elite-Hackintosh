@@ -33,7 +33,7 @@ volatile uint32_t native_aes_fp_0x89d_uses = 0;
 static volatile uint32_t gDiagRegistered = 0;
 static struct sysctl_oid gFairPlayDiagOid = {};
 
-static int native_aes_fairplay_diag(SYSCTL_HANDLER_ARGS)
+static int native_aes_fairplay_diag SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
   char buf[192];
