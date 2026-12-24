@@ -220,20 +220,22 @@ static void testWatchdog()
     /* Nothing in flight: never fires. */
     gOps.retired=gOps.lastSubmitted;
     for(unsigned i=0;i<20;++i) {CHECK(!gRecovery.watchdogTick(gEnv.now));gEnv.now+=500000000ull;}
-    /* In flight with progress every check: never fires. */
+    /* In flight with progress every check: up to kHangProgressRetries (3) extensions per fence do not fire. */
     gOps.retired=110;
-    for(unsigned i=0;i<20;++i) {
+    for(unsigned i=0;i<4;++i) {
         gHw.at(A830PowerWinGpu,G(A8XX_CP_RB_RPTR))=0x100+i*4;
         CHECK(!gRecovery.watchdogTick(gEnv.now));
         gEnv.now+=500000000ull;
     }
-    /* Progress only in IB1_REM: still progress. */
-    for(unsigned i=0;i<10;++i) {
+    /* Progress only in IB1_REM on a fresh fence: still progress within the retry budget. */
+    gOps.retired=111;
+    for(unsigned i=0;i<4;++i) {
         gPipeRegs[A8XX_CP_IB1_REM_SIZE]=0x400-i;
         CHECK(!gRecovery.watchdogTick(gEnv.now));
         gEnv.now+=500000000ull;
     }
-    /* Stuck: 2 s without any change -> one report, pending. */
+    /* Stuck on a fresh fence: 500 ms without progress -> one report, pending. */
+    gOps.retired=112;
     unsigned fired=0;
     for(unsigned i=0;i<6;++i) {fired+=gRecovery.watchdogTick(gEnv.now);gEnv.now+=500000000ull;}
     CHECK(fired==1 && gRecovery.pending());

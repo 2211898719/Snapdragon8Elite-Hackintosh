@@ -635,7 +635,7 @@ static void level_tests(void)
         {Sm8750GpuBinHasSpeed, 0x10, {0, 0, 0, 0}, 0, 0, 2, 0, short_levels},
         {Sm8750GpuBinHasSpeed, 0x20, {0, 0, 0, 0}, 0, 0, 4, 0, long_levels},
     };
-    CHECK(Sm8750GpuLevelsSelect(uneven, 2, 0x20, 0, 1, &t) == Sm8750SocInfoOk && t.bin == 1 && t.fused && t.count == 4 && t.levels[1].vlvl == 0x40 && t.levels[2].vlvl == 0x48 && t.levels[3].khz == 300000 && t.levels[t.initial].khz == 200000, "fused bin keeps complete DT table: %u", t.count);
+    CHECK(Sm8750GpuLevelsSelect(uneven, 2, 0x20, 0, 1, &t) == Sm8750SocInfoOk && t.bin == 1 && t.fused && t.count == 4 && t.levels[1].vlvl == 0x40 && t.levels[2].vlvl == 0x48 && t.levels[3].khz == 300000 && t.initial == 3 && t.levels[t.initial].khz == 300000, "fused bin keeps complete DT table: %u", t.count);
 
     /* Bad tables are refused. */
     Sm8750GpuLevel lv[3] = {{100000, 0x30, 1, 1, 1, 0, 0}, {200000, 0x40, 1, 1, 1, 0, 0}, {150000, 0x50, 1, 1, 1, 0, 0}};
