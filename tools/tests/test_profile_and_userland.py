@@ -74,7 +74,8 @@ class ProfileTests(unittest.TestCase):
                       'piano-wifi-en0=1', 'piano-wifi-en0-name=0', 'piano-wifi-awdl=1',
                       'native-gop-display-flip=1', 'native-gop-display-flip-lossless=1',
                       'piano-dpu-flip=4', 'piano-dpu-underrun=1', 'piano-gpu-idle=2',
-                      'piano-gpu-idle-ddr=8', 'piano-cpufreq-walt=1'):
+                      'piano-gpu-idle-ddr=8', 'piano-cpufreq-walt=1',
+                      'piano-backlight-auto=1'):
             self.assertIn(token, values['args'])
         # Key-level absence (any future value or comment cannot slip past or false-fail).
         arg_keys = {a.split('=', 1)[0] for a in values['args']}

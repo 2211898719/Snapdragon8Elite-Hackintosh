@@ -115,6 +115,7 @@ args = [
   "piano-keyboard-backlight=50" ,
   "piano-keyboard-backlight-idle=30" ,
   "piano-backlight-native=1" ,
+  "piano-backlight-auto=1" ,
   "piano-audio=10" ,
   "piano-audio-gain=231" ,
   "piano-audio-ceiling=1" ,

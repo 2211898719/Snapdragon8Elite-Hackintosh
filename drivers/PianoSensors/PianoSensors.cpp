@@ -470,10 +470,22 @@ void loadPack()
   }
   uint32_t lun = 0;
   uint64_t first = 0, blocks = 0;
-  for (unsigned waited = 0; !native_ufs_part_find(SL_PARTITION, &lun, &first, &blocks); ++waited) {
-    if (waited >= 120) {
-      strlcpy(gPackText, "no ESP partition (NativeUfs did not publish \"" SL_PARTITION "\" within 120 s)", sizeof gPackText);
+  const char *partName = nullptr;
+  for (unsigned waited = 0; ; ++waited) {
+    if (native_ufs_part_find(SL_PARTITION, &lun, &first, &blocks)) {
+      partName = SL_PARTITION;
+      break;
+    }
+    if (native_ufs_part_find(SL_PARTITION_ALT, &lun, &first, &blocks)) {
+      partName = SL_PARTITION_ALT;
+      break;
+    }
+    if (waited >= 20) {
+      strlcpy(gPackText,
+              "no ESP partition (NativeUfs did not publish \"" SL_PARTITION "\" or \"" SL_PARTITION_ALT "\" within 20 s)",
+              sizeof gPackText);
       __atomic_store_n(&gPackState, SL_NOT_FOUND, __ATOMIC_RELEASE);
+      wake(&gRpcEvents, kEvPack);
       return;
     }
     IOSleep(1000);
@@ -510,7 +522,7 @@ void loadPack()
   }
   if (part) IOFreeType(part, Partition);
   if (volume) IOFreeType(volume, FatVolume);
-  if (rc != SL_OK) snprintf(gPackText, sizeof gPackText, "%s (%s on the ESP)", sl_error_name(rc), SL_PATH);
+  if (rc != SL_OK) snprintf(gPackText, sizeof gPackText, "%s (%s on %s)", sl_error_name(rc), SL_PATH, partName);
   note("pack: %s", gPackText);
   __atomic_store_n(&gPackState, rc, __ATOMIC_RELEASE);
   wake(&gRpcEvents, kEvPack);

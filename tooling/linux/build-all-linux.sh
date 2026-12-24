@@ -316,6 +316,42 @@ step_image() {
   if [ -f "$D/private/bluetooth-address" ]; then
     image_env+=("PIANO_BT_ADDRESS_FILE=$D/private/bluetooth-address")
   fi
+  # Optional auto-brightness sensor pack (never blocks the build).
+  # PIANO_SENSOR_PACK=none|0 explicitly disables auto-detection for cross-unit builds.
+  local sensor_pack="${PIANO_SENSOR_PACK:-}"
+  if [ "$sensor_pack" = none ] || [ "$sensor_pack" = 0 ]; then
+    :
+  elif [ -n "$sensor_pack" ]; then
+    if [ ! -f "$sensor_pack" ]; then
+      echo "build-all-linux.sh: PIANO_SENSOR_PACK missing: $sensor_pack" >&2
+      exit 1
+    fi
+    image_env+=("PIANO_SENSOR_PACK=$sensor_pack")
+  elif [ -f "$D/out/sensors/piano-sensors.pack" ]; then
+    image_env+=("PIANO_SENSOR_PACK=$D/out/sensors/piano-sensors.pack")
+  elif [ -f "$D/private/piano-sensors.pack" ]; then
+    image_env+=("PIANO_SENSOR_PACK=$D/private/piano-sensors.pack")
+  elif [ -f "/usr/share/piano/sensors/vendor/sns_reg_config" ] \
+       && [ -f "/usr/share/piano/sensors/odm/config/json.lst" ] \
+       && { { [ -r "/usr/share/piano/sensors/registry-private" ] && [ -x "/usr/share/piano/sensors/registry-private" ]; } \
+            || [ -f "/etc/piano/sensor-registry.tar" ]; }; then
+    local pack_out="$D/out/sensors/piano-sensors.pack"
+    local pack_cmd=(python3 "$D/drivers/PianoSensors/tools/make-sensor-pack.py" --ubuntu-dir /usr/share/piano/sensors --out "$pack_out")
+    if [ -f "/etc/piano/sensor-registry.tar" ] \
+       && ! { [ -r "/usr/share/piano/sensors/registry-private" ] && [ -x "/usr/share/piano/sensors/registry-private" ]; }; then
+      pack_cmd+=(--registry-tar /etc/piano/sensor-registry.tar)
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+      run "${pack_cmd[@]}"
+      image_env+=("PIANO_SENSOR_PACK=$pack_out")
+    elif run "${pack_cmd[@]}"; then
+      image_env+=("PIANO_SENSOR_PACK=$pack_out")
+    else
+      echo "note: no sensor pack found; auto-brightness degrades to manual 600 nits"
+    fi
+  else
+    echo "note: no sensor pack found; auto-brightness degrades to manual 600 nits"
+  fi
   # Preserve an explicit PIANO_SEED; otherwise, for persistent boots prefer the pinned base seed so upgrades
   # never trip NativeRamBlock state=7 by silently substituting a rebuilt parity scratch-data.img.
   local chosen_seed="${PIANO_SEED:-}"

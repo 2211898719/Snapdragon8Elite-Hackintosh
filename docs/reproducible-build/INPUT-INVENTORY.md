@@ -926,3 +926,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/tests/test_gpu_camera_memory_invariants.py`: `65f52c8e287d415bfb3dbe0d210a1151fd8352815123cc45a4cca38a6cb7df45` -> `06a588c42d0273efb003df9890b507d8f85b055a62078995fe7fac85c9ce2e32` (9627 bytes, Class A, `committed`)
 - `tools/tests/test_memory_adoption_geometry.py`: `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` -> `32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b` (61556 bytes, Class A, `committed`)
 - `tools/tests/test_profile_and_userland.py`: `6e639b8bfd3d8999b21d3ccbc2c7b33918969ff1560dd5bc9eda8c5a9b3b8348` -> `b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4` (21627 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Track B: Auto-Brightness Sensor Pack (sunuefi_esp, --ubuntu-dir, Auto-Stage, piano-backlight-auto=1)
+- `tooling/linux/build-all-linux.sh`: `334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96` -> `e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31` (22290 bytes, Class A, `committed`)
+- `configs/profiles/piano-120hz-v2.toml`: `21323a0ad856f7f8e85de5fb00ced7e9cff7246c52e978c632f7eab4977ab595` -> `02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf` (5083 bytes, Class A, `committed`)
+- `tools/tests/test_profile_and_userland.py`: `b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4` -> `0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8` (21675 bytes, Class A, `committed`)

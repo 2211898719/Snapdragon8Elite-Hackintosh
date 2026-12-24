@@ -2282,8 +2282,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "d8accd421c97b2f328e10d12c2b2ced775ce3e3c559addcd50ae763b770ea3ae",
-      "new_sha256": "21323a0ad856f7f8e85de5fb00ced7e9cff7246c52e978c632f7eab4977ab595",
+      "old_sha256": "21323a0ad856f7f8e85de5fb00ced7e9cff7246c52e978c632f7eab4977ab595",
+      "new_sha256": "02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,8 +2370,8 @@
     },
     {
       "path": "tools/tests/test_profile_and_userland.py",
-      "old_sha256": "6e639b8bfd3d8999b21d3ccbc2c7b33918969ff1560dd5bc9eda8c5a9b3b8348",
-      "new_sha256": "b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4",
+      "old_sha256": "b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4",
+      "new_sha256": "0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc",
-      "new_sha256": "334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96",
+      "old_sha256": "334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96",
+      "new_sha256": "e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31",
       "source": "public-main",
       "class": "A",
       "status": "committed"
