@@ -1122,13 +1122,13 @@ static void testPoints()
       ChipModel model;
       model.counter = ctr++;
       model.produce(1, [&](uint32_t r, uint32_t cc) -> int32_t {
+        static constexpr int32_t kRing[3][3] = {{0, 1100, 800}, {1100, 900, 600}, {700, 500, 300}};
         if (r < 18 || r > 22 || cc < 27 || cc > 32) return 0;
         if (r == 20 && cc == 29) return p29;
         if (r == 20 && cc == 30) return p30;
-        if (r == 20 && (cc == 28 || cc == 31)) return 1100;
-        if ((r == 19 || r == 21) && (cc == 29 || cc == 30)) return 1100;
-        if (r == 20 && (cc == 27 || cc == 32)) return 800;   // > 1100 / 2: forces old centroidWindow back to 3x3
-        return 400;
+        const uint32_t dr = r > 20 ? r - 20 : 20 - r;
+        const uint32_t dc = cc >= 30 ? cc - 30 : 29 - cc;
+        return kRing[dr][dc];
       });
       std::vector<uint8_t> pk(model.payload);
       for (uint32_t i = 0; i < model.payload; ++i) pk[i] = model.get(model.eventBuf() + 256 + i);

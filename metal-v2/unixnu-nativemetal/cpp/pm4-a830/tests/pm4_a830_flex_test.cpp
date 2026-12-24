@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // fix13 Stage 1 §2A/§2E: A830 FlexRender/GMEM planner host tests.
+#include "pm4_a830/descriptors_a830.h"
 #include "pm4_a830/pm4_a830_cabi.h"
 #include "pm4_a830/pm4_a830_regs_ext.h"
 #include "native_metal/command_batch.h"
@@ -2589,6 +2590,79 @@ int main() {
             flZero.by_ib_cap != 0 || flZero.by_plan_gmem != 0) {
             std::printf("FAIL flex_stats_post_reset_nonzero\n");
             ++failures;
+        }
+    }
+    // Bi-planar YCbCr descriptor packing (NM_FMT_YCBCR_420V & NM_FMT_YCBCR_P010) DW0..DW9 & alignment guards.
+    {
+        struct YCbCrCase {
+            const char *name;
+            uint16_t fmt;
+            uint32_t hw_fmt;
+            uint32_t stride;
+            uint32_t uv_stride;
+        };
+        const YCbCrCase cases[] = {
+            {"ycbcr_420v", NM_FMT_YCBCR_420V, PM4_A830_FMT_R8_G8B8_2PLANE_420_UNORM, 128u, 128u},
+            {"ycbcr_p010", NM_FMT_YCBCR_P010, PM4_A830_FMT_P010, 256u, 256u},
+        };
+        for (const YCbCrCase &yc : cases) {
+            NmA830TextureDescParams p{};
+            p.gpu_va = 0x100020040ULL;
+            p.plane1_gpu_va = 0x200040080ULL;
+            p.width = 128u;
+            p.height = 64u;
+            p.depth_or_layers = 1u;
+            p.stride_bytes = yc.stride;
+            p.plane1_stride_bytes = yc.uv_stride;
+            p.mip_levels = 1u;
+            p.sample_count = 1u;
+            p.pixel_format = yc.fmt;
+            p.layout = NM_LAYOUT_LINEAR;
+            p.tex_type = NM_A740_TEX_2D;
+            p.chroma_midpoint_x = 1u;
+            p.chroma_midpoint_y = 2u;
+            uint32_t dw[16] = {};
+            const NmEmitStatus st = nm_a830_pack_texture_descriptor(&p, dw);
+            const uint32_t want[10] = {
+                0x00020040u,
+                0x00120001u,
+                128u | (64u << 15u),
+                yc.hw_fmt | (3u << 10u) | (4u << 13u) | (5u << 16u) | (6u << 19u),
+                0x00040080u,
+                0x00000002u,
+                (yc.stride * 8u) & 0xFFFFFFu,
+                (1u << 24u) | (2u << 26u),
+                0x00040080u,
+                0x00000002u | (((yc.uv_stride >> 6u) & 0x3FFu) << 17u),
+            };
+            if (st != NM_EMIT_OK) {
+                std::printf("FAIL %s pack status=%d\n", yc.name, (int)st);
+                ++failures;
+            } else {
+                for (unsigned i = 0; i < 10u; ++i) {
+                    if (dw[i] != want[i]) {
+                        std::printf("FAIL %s dw[%u]=0x%08x want=0x%08x\n", yc.name, i, dw[i], want[i]);
+                        ++failures;
+                    }
+                }
+            }
+            NmA830TextureDescParams bad = p;
+            bad.plane1_stride_bytes = 0u;
+            if (nm_a830_pack_texture_descriptor(&bad, dw) != NM_EMIT_ERR_INVALID_ALIGNMENT) {
+                std::printf("FAIL %s zero plane1_stride_bytes accepted\n", yc.name);
+                ++failures;
+            }
+            bad.plane1_stride_bytes = 66u;
+            if (nm_a830_pack_texture_descriptor(&bad, dw) != NM_EMIT_ERR_INVALID_ALIGNMENT) {
+                std::printf("FAIL %s unaligned plane1_stride_bytes accepted\n", yc.name);
+                ++failures;
+            }
+            bad = p;
+            bad.plane1_gpu_va = 0x200040082ULL;
+            if (nm_a830_pack_texture_descriptor(&bad, dw) != NM_EMIT_ERR_INVALID_ALIGNMENT) {
+                std::printf("FAIL %s unaligned plane1_gpu_va accepted\n", yc.name);
+                ++failures;
+            }
         }
     }
     std::printf("pm4_a830_flex_test: failures=%d\n", failures);

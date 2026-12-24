@@ -138,11 +138,17 @@ inline void calibratedCentroid(const Calibration &cal, const int32_t *delta, int
   *y10 = int32_t(y >= cal.rowMaximum ? cal.rowMaximum - 1 : y);
 }
 
+struct MatrixBlob {
+  uint16_t area;
+  uint8_t peaks, taken;
+  uint8_t r0, c0, r1, c1;
+};
+
 // Connected-domain membership for a single-peak blob: every node labelled `id` plus its 4-connected fringe
 // (upstream xiaomi-sheng-thp coordinateFringeGroups + domainContact).
 inline bool inBlobOrFringe(const uint8_t *label, int32_t rows, int32_t cols, uint8_t id, int32_t rr, int32_t cc)
 {
-  if (label[rr * cols + cc] == id) return true;
+  if (const uint8_t cur = label[rr * cols + cc]) return cur == id;
   if (rr > 0 && label[(rr - 1) * cols + cc] == id) return true;
   if (rr + 1 < rows && label[(rr + 1) * cols + cc] == id) return true;
   if (cc > 0 && label[rr * cols + cc - 1] == id) return true;
@@ -202,11 +208,6 @@ struct MatrixPoint {
   uint8_t blobPeaks;          // peaks in that blob (after the saddle merge)
   bool strong;                // peak >= threshold: may start a contact
   uint8_t r0, c0, r1, c1;     // the blob's bounding box (nodes)
-};
-struct MatrixBlob {
-  uint16_t area;
-  uint8_t peaks, taken;
-  uint8_t r0, c0, r1, c1;
 };
 
 struct Matrix {
