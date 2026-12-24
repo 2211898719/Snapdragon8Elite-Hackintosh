@@ -1986,10 +1986,11 @@ void portManager(IOService *self)
         inStaleGrace = true;
         lastStaleStartMs = t;
       }
-      if (t >= lastStaleStartMs && (t - lastStaleStartMs) <= kSharedPollGraceMs) {
+      if (t >= lastStaleStartMs && (t - lastStaleStartMs) < kSharedPollGraceMs) {
         graceUsed = true;
         return lastFreshObs;
       }
+      hasLastFresh = false;
       inStaleGrace = false;
     } else {
       inStaleGrace = false;

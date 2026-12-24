@@ -2490,10 +2490,7 @@ void PianoTouch::serve()
         continue;   // the latch, set during the sleep (the frame waits), is taken at the top
       }
       if (irqWait) {
-        if (!trackerActive(fTracker, false) && fPin.latched() && nowMs() - fLastReadMs >= pace.idleMs) {
-          // Drop a stale idle latch before arming so the next wake catches a fresh rising edge instead of a torn frame.
-          fPin.clear();
-        }
+        if (fPin.latched()) continue;
         const uint32_t seen = fPin.gen();
         fPin.arm();   // the handler masks it again when the edge comes
         if (fPin.wait(seen, pace.blindMs ? 20 : pace.idleMs)) {

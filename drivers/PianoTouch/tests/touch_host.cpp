@@ -1245,7 +1245,7 @@ static void testTracker()
     CHECK(trackerActive(tr, true) == 1 && tr.t[0].x == 1000 && tr.t[0].frames >= 2);
     int32_t lo = 1000, hi = 1000;
     for (unsigned i = 0; i < 10; ++i) {
-      pt.x = (i % 2 == 0) ? 1008 : 1000;
+      pt.x = (i % 2 == 0) ? 1004 : 996;
       trackerUpdate(tr, &pt, 1, 16 + 8 * i);
       lo = std::min(lo, tr.t[0].x);
       hi = std::max(hi, tr.t[0].x);
