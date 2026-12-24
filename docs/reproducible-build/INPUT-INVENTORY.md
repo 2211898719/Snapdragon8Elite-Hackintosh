@@ -684,3 +684,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-24 UFS 4,000 MB/s PRDT + Write-Policy Sync
 - `drivers/NativeUfs/NativeUfs.cpp`: `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` -> `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` (Class A, `committed`)
+
+### 2026-12-24 Mu-Silicium Entry-Arg HOB Live ABL FDT Lookup & Reusable CMA Parsing Sync
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` -> `247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` -> `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` (Class A, `committed`)

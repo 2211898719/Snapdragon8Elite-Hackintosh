@@ -1,5 +1,5 @@
 diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
-index 2aa4caa..90ea368 100644
+index 2aa4caa..a961ff0 100644
 --- a/DarwinBootPkg/Driver/DarwinBoot.c
 +++ b/DarwinBootPkg/Driver/DarwinBoot.c
 @@ -17,6 +17,7 @@
@@ -89,31 +89,31 @@ index 2aa4caa..90ea368 100644
    }
    return TRUE;
  }
-@@ -543,6 +575,227 @@ DiagDraw (CONST CHAR16 *Text, UINTN Row)
+@@ -543,6 +575,182 @@ DiagDraw (CONST CHAR16 *Text, UINTN Row)
    }
  }
  
 +//
-+// The live ABL device tree in the UEFI configuration table: its /memory and
-+// /reserved-memory bound what region0 memory the kernel may adopt. Fixed
-+// arrays only -- after EBS there is no allocator. An absent or unparseable
-+// table leaves the lists invalid and the outside placeholder zero.
++// The live ABL device tree: Mu-Silicium SEC stores ABL's x0 FDT physical
++// address in a GUID extension HOB (gSiliciumEntryArgHobGuid) inside the UEFI
++// HOB list (gEfiHobListGuid); gFdtTableGuid is kept as a secondary fallback.
++// Fixed arrays only -- after EBS there is no allocator. An absent or
++// unparseable table leaves the lists invalid and the outside placeholder zero.
 +//
++STATIC CONST EFI_GUID mHobListGuid = {
++  0x7739f24c, 0x93d7, 0x11d4,
++  { 0x9a, 0x3a, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d }
++};
++
++STATIC CONST EFI_GUID mEntryArgumentHobGuid = {
++  0xdaee82e6, 0x8090, 0x4e72,
++  { 0xbf, 0xb9, 0x78, 0xc1, 0x3c, 0xd4, 0xe3, 0x59 }
++};
++
 +STATIC CONST EFI_GUID gFdtTableGuid = {
 +  0xb1b621d5, 0xf19c, 0x41a5,
 +  { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 }
 +};
-+
-+#define DARWIN_ABL_FDT_MAX    (4u * 1024u * 1024u)
-+#define DARWIN_ABL_MAX_RANGES 128u
-+#define DARWIN_ABL_MAX_DEPTH   16u
-+#define DARWIN_ABL_MAP_MAX    1024u
-+
-+typedef struct {
-+  DARWIN_MEM_RANGE ranges[DARWIN_ABL_MAX_RANGES];
-+  UINTN count;
-+  BOOLEAN valid;
-+} DARWIN_ABL_LIST;
 +
 +// File-scope adoption scratch: the final-map snapshot and the two ABL lists
 +// outgrow the boot path's stack (1024 descriptors plus two lists).
@@ -125,146 +125,101 @@ index 2aa4caa..90ea368 100644
 +STATIC DARWIN_MEM_PAIR   mAdoptedHoles[DARWIN_EXCLUDED_MAX_RUNS];
 +STATIC UINTN             mAdoptedHoleCount;
 +
-+STATIC UINT32 DarwinFdtBe32 (CONST UINT8 *p) {
-+  return ((UINT32)p[0] << 24) | ((UINT32)p[1] << 16) | ((UINT32)p[2] << 8) | (UINT32)p[3];
++STATIC BOOLEAN DarwinIsReadableRamType (UINT32 Type) {
++  return (Type == EfiReservedMemoryType) ||
++         (Type == EfiLoaderCode) || (Type == EfiLoaderData) ||
++         (Type == EfiBootServicesCode) || (Type == EfiBootServicesData) ||
++         (Type == EfiRuntimeServicesCode) || (Type == EfiRuntimeServicesData) ||
++         (Type == EfiConventionalMemory) ||
++         (Type == EfiACPIReclaimMemory) || (Type == EfiACPIMemoryNVS);
 +}
 +
-+STATIC UINT64 DarwinFdtBe64 (CONST UINT8 *p) {
-+  return ((UINT64)DarwinFdtBe32 (p) << 32) | DarwinFdtBe32 (p + 4);
-+}
++STATIC UINT64 DarwinReadableRamRun (CONST VOID *Map, UINTN MapSize, UINTN Stride,
++                                    UINT64 Address, UINT64 MaxBytes) {
++  UINT64  Cursor;
++  UINT64  Limit;
++  BOOLEAN Extended;
++  UINTN   Offset;
 +
-+STATIC BOOLEAN DarwinFdtNameIsMemory (CONST UINT8 *name, UINTN len) {
-+  return len >= 6 && CompareMem (name, "memory", 6) == 0 && (len == 6 || name[6] == '@');
-+}
-+
-+// One reg property: 2 address cells + 2 size cells per entry (the board's
-+// DTB); an odd length or an overflow rejects.
-+STATIC BOOLEAN DarwinFdtAddReg (CONST UINT8 *Fdt, UINTN DataOff, UINTN DataLen, DARWIN_ABL_LIST *List) {
-+  UINTN offset;
-+  if (DataLen == 0 || (DataLen % 16) != 0) { return FALSE; }
-+  for (offset = 0; offset < DataLen; offset += 16) {
-+    UINT64 base = DarwinFdtBe64 (Fdt + DataOff + offset);
-+    UINT64 size = DarwinFdtBe64 (Fdt + DataOff + offset + 8);
-+    if (size == 0 || base > MAX_UINT64 - size) { return FALSE; }
-+    if (List->count >= DARWIN_ABL_MAX_RANGES) { return FALSE; }
-+    List->ranges[List->count].base = base;
-+    List->ranges[List->count].end = base + size;
-+    List->count++;
-+  }
-+  return TRUE;
-+}
-+
-+// Walk the FDT: the /memreserve/ block first, then the structure block for
-+// the memory nodes' reg and the reserved-memory children's reg. An unknown
-+// token, an odd cell count, an empty reserve, a missing FDT_END or an
-+// overflow rejects the whole FDT (fail closed: the placeholders stay zero).
-+STATIC BOOLEAN DarwinAblParseFdt (CONST UINT8 *Fdt, DARWIN_ABL_LIST *Memory, DARWIN_ABL_LIST *Reserved) {
-+  UINT32 totalsize, off_struct, off_strings, off_rsvmap, size_strings, size_struct;
-+  UINT32 pos, end;
-+  UINTN depth;
-+  UINTN roles[DARWIN_ABL_MAX_DEPTH];
-+  BOOLEAN saw_end;
-+  Memory->count = 0;
-+  Memory->valid = FALSE;
-+  Reserved->count = 0;
-+  Reserved->valid = FALSE;
-+  if (Fdt == NULL || DarwinFdtBe32 (Fdt) != 0xd00dfeedu) { return FALSE; }
-+  totalsize = DarwinFdtBe32 (Fdt + 4);
-+  off_struct = DarwinFdtBe32 (Fdt + 8);
-+  off_strings = DarwinFdtBe32 (Fdt + 12);
-+  off_rsvmap = DarwinFdtBe32 (Fdt + 16);
-+  size_strings = DarwinFdtBe32 (Fdt + 32);
-+  size_struct = DarwinFdtBe32 (Fdt + 36);
-+  if (totalsize < 40 || totalsize > DARWIN_ABL_FDT_MAX) { return FALSE; }
-+  if ((off_struct & 3) != 0 || (off_rsvmap & 7) != 0) { return FALSE; }
-+  if (off_struct > totalsize || size_struct > totalsize - off_struct) { return FALSE; }
-+  if (off_strings > totalsize || size_strings > totalsize - off_strings) { return FALSE; }
-+  if (off_rsvmap > totalsize) { return FALSE; }
-+
-+  for (pos = off_rsvmap; ; pos += 16) {
-+    UINT64 addr, size;
-+    if (pos + 16 > totalsize) { return FALSE; }
-+    addr = DarwinFdtBe64 (Fdt + pos);
-+    size = DarwinFdtBe64 (Fdt + pos + 8);
-+    if (addr == 0 && size == 0) { break; }
-+    if (size == 0 || addr > MAX_UINT64 - size) { return FALSE; }
-+    if (Reserved->count >= DARWIN_ABL_MAX_RANGES) { return FALSE; }
-+    Reserved->ranges[Reserved->count].base = addr;
-+    Reserved->ranges[Reserved->count].end = addr + size;
-+    Reserved->count++;
-+  }
-+
-+  depth = 0;
-+  saw_end = FALSE;
-+  pos = off_struct;
-+  end = off_struct + size_struct;
-+  while (pos < end) {
-+    UINT32 tag;
-+    if (end - pos < 4) { return FALSE; }
-+    tag = DarwinFdtBe32 (Fdt + pos);
-+    pos += 4;
-+    if (tag == 0x9) { saw_end = TRUE; break; }              // FDT_END
-+    if (tag == 0x1) {                                      // FDT_BEGIN_NODE
-+      UINTN name_start = pos;
-+      UINTN name_len;
-+      if (depth >= DARWIN_ABL_MAX_DEPTH) { return FALSE; }
-+      while (pos < end && Fdt[pos] != 0) { pos++; }
-+      if (pos >= end) { return FALSE; }
-+      name_len = pos - name_start;
-+      roles[depth] = 0;
-+      if (depth == 1 && name_len == 15 && CompareMem (Fdt + name_start, "reserved-memory", 15) == 0) {
-+        roles[depth] = 3;                                  // the reserved-memory directory
-+      } else if (depth >= 2 && roles[depth - 1] == 3) {
-+        roles[depth] = 2;                                  // a reserved-memory child
-+      } else if (depth == 1 && DarwinFdtNameIsMemory (Fdt + name_start, name_len)) {
-+        roles[depth] = 1;                                  // a memory node
++  if ((Map == NULL) || (MaxBytes == 0)) { return 0; }
++  Limit = (Address > MAX_UINT64 - MaxBytes) ? MAX_UINT64 : (Address + MaxBytes);
++  Cursor = Address;
++  do {
++    Extended = FALSE;
++    for (Offset = 0; (Offset + Stride <= MapSize) && (Cursor < Limit); Offset += Stride) {
++      CONST EFI_MEMORY_DESCRIPTOR *D = (CONST EFI_MEMORY_DESCRIPTOR *)((CONST UINT8 *)Map + Offset);
++      UINT64 S, E;
++      if (!DarwinIsReadableRamType (D->Type) || (D->NumberOfPages == 0) ||
++          (D->NumberOfPages > ((MAX_UINT64 - D->PhysicalStart) >> EFI_PAGE_SHIFT))) { continue; }
++      S = D->PhysicalStart;
++      E = S + ((UINT64)D->NumberOfPages << EFI_PAGE_SHIFT);
++      if ((S <= Cursor) && (Cursor < E)) {
++        Cursor = (E < Limit) ? E : Limit;
++        Extended = TRUE;
 +      }
-+      pos = name_start + ((name_len + 4) & ~3u);
-+      depth++;
-+      continue;
 +    }
-+    if (tag == 0x3) {                                      // FDT_PROP
-+      UINT32 len, nameoff;
-+      if (end - pos < 8) { return FALSE; }
-+      len = DarwinFdtBe32 (Fdt + pos);
-+      nameoff = DarwinFdtBe32 (Fdt + pos + 4);
-+      pos += 8;
-+      if (len > end - pos) { return FALSE; }
-+      if (nameoff >= size_strings) { return FALSE; }
-+      if (off_strings + nameoff + 4 <= totalsize &&
-+          Fdt[off_strings + nameoff] == 'r' && Fdt[off_strings + nameoff + 1] == 'e' &&
-+          Fdt[off_strings + nameoff + 2] == 'g' && Fdt[off_strings + nameoff + 3] == 0) {
-+        if (depth >= 1) {
-+          if (roles[depth - 1] == 1) {
-+            if (!DarwinFdtAddReg (Fdt, pos, len, Memory)) { return FALSE; }
-+          } else if (roles[depth - 1] == 2) {
-+            if (!DarwinFdtAddReg (Fdt, pos, len, Reserved)) { return FALSE; }
-+          }
++  } while (Extended && (Cursor < Limit));
++  return Cursor - Address;
++}
++
++STATIC CONST UINT8 *DarwinValidateFdt (CONST VOID *Map, UINTN MapSize, UINTN Stride,
++                                       UINT64 Tree, UINT32 *OutSize) {
++  UINT32 Total;
++  if ((Tree == 0) || ((Tree & 3) != 0)) { return NULL; }
++  if (DarwinReadableRamRun (Map, MapSize, Stride, Tree, 40) < 40) { return NULL; }
++  if (DarwinMemGetBe32 ((CONST UINT8 *)(UINTN)Tree) != 0xd00dfeedu) { return NULL; }
++  Total = DarwinMemGetBe32 ((CONST UINT8 *)(UINTN)Tree + 4);
++  if ((Total < 40) || (Total > DARWIN_ABL_FDT_MAX) ||
++      (DarwinReadableRamRun (Map, MapSize, Stride, Tree, Total) < Total)) { return NULL; }
++  if (OutSize != NULL) { *OutSize = Total; }
++  return (CONST UINT8 *)(UINTN)Tree;
++}
++
++STATIC CONST UINT8 *DarwinLocateFdt (CONST VOID *Map, UINTN MapSize, UINTN Stride,
++                                     UINT32 *OutSize, CONST CHAR8 **OutSource) {
++  UINTN        index;
++  CONST UINT8  *Hob = NULL;
++  CONST UINT8  *CfgFdt = NULL;
++
++  if (OutSize != NULL) { *OutSize = 0; }
++  if (OutSource != NULL) { *OutSource = "none"; }
++  if (gST == NULL) { return NULL; }
++
++  for (index = 0; index < gST->NumberOfTableEntries; index++) {
++    if ((Hob == NULL) && CompareGuid (&gST->ConfigurationTable[index].VendorGuid, &mHobListGuid)) {
++      Hob = (CONST UINT8 *)gST->ConfigurationTable[index].VendorTable;
++    } else if ((CfgFdt == NULL) && CompareGuid (&gST->ConfigurationTable[index].VendorGuid, &gFdtTableGuid)) {
++      CfgFdt = (CONST UINT8 *)gST->ConfigurationTable[index].VendorTable;
++    }
++  }
++
++  // Primary: Mu-Silicium SEC entry-argument HOB (live ABL x0 FDT address).
++  if (Hob != NULL) {
++    UINT64 HobAvail = DarwinReadableRamRun (Map, MapSize, Stride, (UINT64)(UINTN)Hob, SIZE_16MB);
++    if (HobAvail >= 56) {
++      UINT64 HobLimit = (HobAvail > SIZE_16MB) ? SIZE_16MB : HobAvail;
++      UINT64 HobSize = DarwinMemHobScanSize (Hob, HobLimit);
++      unsigned long long Tree = 0;
++      if (HobSize == 0) {
++        HobSize = DarwinMemHobListSize (Hob, (UINT64)(UINTN)Hob, HobLimit);
++      }
++      if ((HobSize != 0) &&
++          DarwinMemHobValue (Hob, HobSize, (CONST UINT8 *)&mEntryArgumentHobGuid, &Tree)) {
++        CONST UINT8 *Validated = DarwinValidateFdt (Map, MapSize, Stride, (UINT64)Tree, OutSize);
++        if (Validated != NULL) {
++          if (OutSource != NULL) { *OutSource = "hob"; }
++          return Validated;
 +        }
 +      }
-+      pos += (len + 3) & ~3u;
-+      continue;
 +    }
-+    if (tag == 0x2) {                                      // FDT_END_NODE
-+      if (depth == 0) { return FALSE; }
-+      depth--;
-+      continue;
-+    }
-+    if (tag == 0x4) { continue; }                          // FDT_NOP
-+    return FALSE;                                          // unknown token: fail closed
 +  }
-+  if (!saw_end) { return FALSE; }
-+  Memory->valid = TRUE;
-+  Reserved->valid = TRUE;
-+  return TRUE;
-+}
 +
-+STATIC CONST UINT8 *DarwinLocateFdt (VOID) {
-+  UINTN index;
-+  if (gST == NULL) { return NULL; }
-+  for (index = 0; index < gST->NumberOfTableEntries; index++) {
-+    if (CompareGuid (&gST->ConfigurationTable[index].VendorGuid, &gFdtTableGuid)) {
-+      return (CONST UINT8 *)gST->ConfigurationTable[index].VendorTable;
++  // Secondary fallback: UEFI FDT configuration table.
++  if (CfgFdt != NULL) {
++    CONST UINT8 *Validated = DarwinValidateFdt (Map, MapSize, Stride, (UINT64)(UINTN)CfgFdt, OutSize);
++    if (Validated != NULL) {
++      if (OutSource != NULL) { *OutSource = "cfg"; }
++      return Validated;
 +    }
 +  }
 +  return NULL;
@@ -317,7 +272,7 @@ index 2aa4caa..90ea368 100644
  STATIC
  EFI_STATUS
  AllocateWindow (KERNEL *Kernel, UINT64 *WindowSizeInOut, EFI_PHYSICAL_ADDRESS *Address)
-@@ -680,6 +933,11 @@ Boot (
+@@ -680,6 +888,11 @@ Boot (
    UINTN                           ExtraCount;
    UINTN                           ExtraIndex;
    UINT8                           ExtraProp[DARWIN_EXTRA_RAM_PROP_BYTES];
@@ -329,7 +284,7 @@ index 2aa4caa..90ea368 100644
    UINT64                          PolicyAddress;
    DARWIN_BOOT_ARGS                *Args;
    EFI_MEMORY_DESCRIPTOR           *Map;
-@@ -747,15 +1005,38 @@ Boot (
+@@ -747,15 +960,38 @@ Boot (
    AddonOffset = MAX_UINTN;
    PolicyOffset = MAX_UINTN;
    ExtraOffset = MAX_UINTN;
@@ -369,7 +324,7 @@ index 2aa4caa..90ea368 100644
    if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
    if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
    if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
-@@ -819,10 +1100,106 @@ Boot (
+@@ -819,10 +1055,106 @@ Boot (
    }
    Status = ReadBootVideo (Video);
    if (EFI_ERROR (Status)) { goto Fail; }
@@ -480,7 +435,7 @@ index 2aa4caa..90ea368 100644
      unsigned Dropped = 0;
      UINTN Stage = ExtraRamStage (CommandLine);
      Status = GetMap (&Map, &Capacity, &MapSize, &Key, &Stride);
-@@ -885,6 +1262,9 @@ Boot (
+@@ -885,6 +1217,9 @@ Boot (
             DarwinExtraRamTotal (ExtraRuns, (unsigned)ExtraCount) >> 20, Address);
      DarwinExtraRamEncode (ExtraRuns, (unsigned)ExtraCount, ExtraProp);
    }
@@ -490,7 +445,7 @@ index 2aa4caa..90ea368 100644
    ArgsAddress = ALIGN_VALUE (Address + Kernel.End - Kernel.Base, SIZE_16KB);
    TreeAddress = ArgsAddress + EFI_PAGE_SIZE;
    RamdiskAddress = ALIGN_VALUE (TreeAddress + TreeSize, EFI_PAGE_SIZE);
-@@ -910,6 +1290,15 @@ Boot (
+@@ -910,6 +1245,15 @@ Boot (
    Args->PhysicalBase = Address;
    Args->MemorySize = WindowSize;
    Args->MemorySizeActual = WindowSize;
@@ -506,7 +461,7 @@ index 2aa4caa..90ea368 100644
    Args->TopOfKernelData = Address + Used;
    CopyMem (Args->Video, Video, sizeof (Video));
    Args->DeviceTree = Kernel.Base + TreeAddress - Address;
-@@ -974,6 +1363,18 @@ Boot (
+@@ -974,6 +1318,24 @@ Boot (
            READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
    DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
    DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
@@ -516,16 +471,22 @@ index 2aa4caa..90ea368 100644
 +  // unparseable table leaves the outside placeholder zero.
 +  //
 +  if (AdoptedWindow) {
-+    CONST UINT8 *Fdt = DarwinLocateFdt ();
++    UINT32 FdtSize = 0;
++    CONST CHAR8 *FdtSource = "none";
++    CONST UINT8 *Fdt = DarwinLocateFdt (Map, MapSize, Stride, &FdtSize, &FdtSource);
 +    if (Fdt != NULL) {
-+      DarwinAblParseFdt (Fdt, &mAblMemory, &mAblReserved);
++      DarwinMemParseAblFdt (Fdt, (unsigned long long)FdtSize, &mAblMemory, &mAblReserved);
 +    }
++    Print (L"DARWINBOOT: abl-fdt src=%a pa=0x%lx size=%u mem=%u rsv=%u ok=%u\n",
++           FdtSource, (UINT64)(UINTN)Fdt, (UINT32)FdtSize,
++           (UINT32)mAblMemory.count, (UINT32)mAblReserved.count,
++           (UINT32)(mAblMemory.valid && mAblReserved.valid));
 +  }
 +
    for (Attempt = 0; Attempt < 3; Attempt++) {
      MapSize = Capacity;
      Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
-@@ -983,6 +1384,24 @@ Boot (
+@@ -983,6 +1345,24 @@ Boot (
      }
      Status = gBS->ExitBootServices (mImage, Key);
      if (!EFI_ERROR (Status)) {
@@ -550,7 +511,7 @@ index 2aa4caa..90ea368 100644
        DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
        CpuDeadLoop ();
      }
-@@ -999,7 +1418,16 @@ Fail:
+@@ -999,7 +1379,16 @@ Fail:
    if (Policies != NULL) { FreePool (Policies); }
    if (TreePath != NULL) { FreePool (TreePath); }
    if (Map != NULL) { FreePool (Map); }
@@ -600,10 +561,10 @@ index a7a55c2..2d34e4a 100644
  ASM_FUNC(DarwinEnter)
 diff --git a/DarwinBootPkg/Driver/MemoryAdoption.h b/DarwinBootPkg/Driver/MemoryAdoption.h
 new file mode 100644
-index 0000000..032583a
+index 0000000..1cc3335
 --- /dev/null
 +++ b/DarwinBootPkg/Driver/MemoryAdoption.h
-@@ -0,0 +1,604 @@
+@@ -0,0 +1,871 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#ifndef DARWINBOOT_MEMORY_ADOPTION_H
 +#define DARWINBOOT_MEMORY_ADOPTION_H
@@ -1207,6 +1168,273 @@ index 0000000..032583a
 +  *out_window_size = wsize;
 +  return 1;
 +}
++
++// Live ABL FDT and UEFI HOB list parsing (freestanding, zero heap).
++// Used both by DarwinBoot.c (to locate the ABL FDT from Mu-Silicium's
++// gSiliciumEntryArgHobGuid HOB) and by host tests.
++#define DARWIN_ABL_FDT_MAX    (4u * 1024u * 1024u)
++#define DARWIN_ABL_MAX_RANGES 256u
++#define DARWIN_ABL_MAX_DEPTH   32u
++#define DARWIN_ABL_MAP_MAX   1024u
++
++typedef struct {
++  DARWIN_MEM_RANGE ranges[DARWIN_ABL_MAX_RANGES];
++  unsigned count;
++  int valid;
++} DARWIN_ABL_LIST;
++
++static inline unsigned DarwinMemGetLe16(const unsigned char *p) {
++  return (unsigned)p[0] | ((unsigned)p[1] << 8);
++}
++
++static inline unsigned DarwinMemGetLe32(const unsigned char *p) {
++  return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
++}
++
++static inline unsigned long long DarwinMemGetLe64(const unsigned char *p) {
++  return (unsigned long long)DarwinMemGetLe32(p) | ((unsigned long long)DarwinMemGetLe32(p + 4) << 32);
++}
++
++static inline unsigned DarwinMemGetBe32(const unsigned char *p) {
++  return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | (unsigned)p[3];
++}
++
++static inline unsigned long long DarwinMemGetBe64(const unsigned char *p) {
++  return ((unsigned long long)DarwinMemGetBe32(p) << 32) | (unsigned long long)DarwinMemGetBe32(p + 4);
++}
++
++static inline int DarwinMemBytesEqual(const unsigned char *a, const unsigned char *b, unsigned long long n) {
++  unsigned long long i;
++  for (i = 0; i < n; i++) {
++    if (a[i] != b[i]) { return 0; }
++  }
++  return 1;
++}
++
++// Size of a HOB list that may have been relocated by DXE Core (which copies
++// the list into pool memory without rewriting PHIT->EfiEndOfHobList): walk
++// 8-byte-aligned headers up to EFI_HOB_TYPE_END_OF_HOB_LIST (0xFFFF).
++static inline unsigned long long
++DarwinMemHobScanSize(const unsigned char *hob, unsigned long long limit) {
++  unsigned long long offset;
++  unsigned type, length, version;
++  if (hob == NULL || limit < 56ULL) { return 0; }
++  type = DarwinMemGetLe16(hob);
++  length = DarwinMemGetLe16(hob + 2);
++  version = DarwinMemGetLe32(hob + 8);
++  if (type != 1u || length < 56u || (length & 7u) != 0 || (unsigned long long)length > limit || version != 9u) {
++    return 0;
++  }
++  for (offset = (unsigned long long)length; limit - offset >= 8ULL; offset += (unsigned long long)length) {
++    type = DarwinMemGetLe16(hob + offset);
++    length = DarwinMemGetLe16(hob + offset + 2);
++    if (length < 8u || (length & 7u) != 0 || (unsigned long long)length > limit - offset) { return 0; }
++    if (type == 0xFFFFu) { return offset + (unsigned long long)length; }
++  }
++  return 0;
++}
++
++// Size of a non-relocated HOB list from PHIT->EfiEndOfHobList (offset 48).
++static inline unsigned long long
++DarwinMemHobListSize(const unsigned char *hob, unsigned long long address, unsigned long long limit) {
++  unsigned long long end;
++  if (hob == NULL || limit < 56ULL) { return 0; }
++  if (DarwinMemGetLe16(hob) != 1u || DarwinMemGetLe16(hob + 2) < 56u) { return 0; }
++  end = DarwinMemGetLe64(hob + 48);
++  if (end < address || end - address < 56ULL || end - address > limit - 8ULL) { return 0; }
++  return end - address + 8ULL;
++}
++
++// First 8 data bytes of the GUID extension HOB (type 4) matching guid[16].
++static inline int
++DarwinMemHobValue(const unsigned char *hob, unsigned long long limit,
++                  const unsigned char guid[16], unsigned long long *value) {
++  unsigned long long offset;
++  unsigned type, length;
++  if (hob == NULL || guid == NULL || value == NULL) { return 0; }
++  for (offset = 0; offset <= limit && limit - offset >= 8ULL; offset += (unsigned long long)length) {
++    type = DarwinMemGetLe16(hob + offset);
++    length = DarwinMemGetLe16(hob + offset + 2);
++    if (type == 0xFFFFu || length < 8u || (unsigned long long)length > limit - offset) { return 0; }
++    if (type == 4u && length >= 32u && DarwinMemBytesEqual(hob + offset + 8, guid, 16ULL)) {
++      *value = DarwinMemGetLe64(hob + offset + 24);
++      return 1;
++    }
++  }
++  return 0;
++}
++
++static inline int DarwinMemFdtNameIsMemory(const unsigned char *name, unsigned long long len) {
++  static const unsigned char Mem[6] = { 'm', 'e', 'm', 'o', 'r', 'y' };
++  return len >= 6ULL && DarwinMemBytesEqual(name, Mem, 6ULL) && (len == 6ULL || name[6] == '@');
++}
++
++static inline int DarwinMemFdtNameIsReservedMemory(const unsigned char *name, unsigned long long len) {
++  static const unsigned char Rsv[15] = {
++    'r', 'e', 's', 'e', 'r', 'v', 'e', 'd', '-', 'm', 'e', 'm', 'o', 'r', 'y'
++  };
++  return len == 15ULL && DarwinMemBytesEqual(name, Rsv, 15ULL);
++}
++
++static inline int
++DarwinMemFdtPropEq(const unsigned char *strings, unsigned strings_size, unsigned nameoff,
++                   const char *wanted, unsigned wanted_size) {
++  if (nameoff >= strings_size || wanted_size > strings_size - nameoff) { return 0; }
++  return DarwinMemBytesEqual(strings + nameoff, (const unsigned char *)wanted, (unsigned long long)wanted_size);
++}
++
++// Append 64-bit (base, size) reg tuples into list. Zero-sized placeholder
++// entries (common in Qualcomm ABL /memory and /reserved-memory) are skipped;
++// misaligned lengths, 64-bit wraparound, or table overflow reject fail-closed.
++static inline int
++DarwinMemFdtAddReg(const unsigned char *fdt, unsigned data_off, unsigned data_len, DARWIN_ABL_LIST *list) {
++  unsigned offset;
++  if (data_len == 0 || (data_len % 16u) != 0) { return 0; }
++  for (offset = 0; offset < data_len; offset += 16u) {
++    unsigned long long base = DarwinMemGetBe64(fdt + data_off + offset);
++    unsigned long long size = DarwinMemGetBe64(fdt + data_off + offset + 8);
++    if (size == 0) { continue; }
++    if (base > ~0ULL - size) { return 0; }
++    if (list->count >= DARWIN_ABL_MAX_RANGES) { return 0; }
++    list->ranges[list->count].base = base;
++    list->ranges[list->count].end = base + size;
++    list->count++;
++  }
++  return 1;
++}
++
++// Parse a live ABL FDT into memory (/memory*) and reserved (/memreserve/ plus
++// non-reusable or no-map /reserved-memory children). Android-only reusable CMA
++// pools (reusable without no-map) are not added to reserved so macOS can adopt
++// them subject to the static blacklist, UEFI post-EBS map, and XNU probe.
++// Fail-closed (returns 0 with valid=0) on any structural error or empty memory.
++static inline int
++DarwinMemParseAblFdt(const unsigned char *fdt, unsigned long long max_bytes,
++                     DARWIN_ABL_LIST *memory, DARWIN_ABL_LIST *reserved) {
++  unsigned totalsize, off_struct, off_strings, off_rsvmap, size_strings, size_struct;
++  unsigned pos, end, depth;
++  unsigned roles[DARWIN_ABL_MAX_DEPTH];
++  int saw_end = 0;
++  int child_has_reg = 0, child_reusable = 0, child_no_map = 0;
++  unsigned child_reg_off = 0, child_reg_len = 0;
++  const unsigned char *strings;
++
++  if (memory == NULL || reserved == NULL) { return 0; }
++  memory->count = 0;
++  memory->valid = 0;
++  reserved->count = 0;
++  reserved->valid = 0;
++  if (fdt == NULL || max_bytes < 40ULL || DarwinMemGetBe32(fdt) != 0xd00dfeedu) { return 0; }
++
++  totalsize = DarwinMemGetBe32(fdt + 4);
++  off_struct = DarwinMemGetBe32(fdt + 8);
++  off_strings = DarwinMemGetBe32(fdt + 12);
++  off_rsvmap = DarwinMemGetBe32(fdt + 16);
++  size_strings = DarwinMemGetBe32(fdt + 32);
++  size_struct = DarwinMemGetBe32(fdt + 36);
++  if (totalsize < 40u || totalsize > DARWIN_ABL_FDT_MAX || (unsigned long long)totalsize > max_bytes) { return 0; }
++  if ((off_struct & 3u) != 0 || (off_rsvmap & 7u) != 0) { return 0; }
++  if (off_struct > totalsize || size_struct > totalsize - off_struct) { return 0; }
++  if (off_strings > totalsize || size_strings > totalsize - off_strings) { return 0; }
++  if (off_rsvmap > totalsize) { return 0; }
++  strings = fdt + off_strings;
++
++  for (pos = off_rsvmap; ; pos += 16u) {
++    unsigned long long addr, size;
++    if (totalsize - pos < 16u) { return 0; }
++    addr = DarwinMemGetBe64(fdt + pos);
++    size = DarwinMemGetBe64(fdt + pos + 8);
++    if (addr == 0 && size == 0) { break; }
++    if (size == 0 || addr > ~0ULL - size) { return 0; }
++    if (reserved->count >= DARWIN_ABL_MAX_RANGES) { return 0; }
++    reserved->ranges[reserved->count].base = addr;
++    reserved->ranges[reserved->count].end = addr + size;
++    reserved->count++;
++  }
++
++  depth = 0;
++  pos = off_struct;
++  end = off_struct + size_struct;
++  while (pos < end) {
++    unsigned tag;
++    if (end - pos < 4u) { return 0; }
++    tag = DarwinMemGetBe32(fdt + pos);
++    pos += 4u;
++    if (tag == 0x9u) { saw_end = 1; break; }             // FDT_END
++    if (tag == 0x1u) {                                   // FDT_BEGIN_NODE
++      unsigned name_start = pos;
++      unsigned name_len, step;
++      if (depth >= DARWIN_ABL_MAX_DEPTH) { return 0; }
++      while (pos < end && fdt[pos] != 0) { pos++; }
++      if (pos >= end) { return 0; }
++      name_len = pos - name_start;
++      roles[depth] = 0;
++      if (depth == 1u && DarwinMemFdtNameIsReservedMemory(fdt + name_start, (unsigned long long)name_len)) {
++        roles[depth] = 3u;                               // /reserved-memory
++      } else if (depth == 2u && roles[1] == 3u) {
++        roles[depth] = 2u;                               // /reserved-memory/<child>
++        child_has_reg = 0;
++        child_reusable = 0;
++        child_no_map = 0;
++        child_reg_off = 0;
++        child_reg_len = 0;
++      } else if (depth == 1u && DarwinMemFdtNameIsMemory(fdt + name_start, (unsigned long long)name_len)) {
++        roles[depth] = 1u;                               // /memory*
++      }
++      if (name_len > end - name_start - 1u) { return 0; }
++      step = (name_len + 4u) & ~3u;
++      if (step > end - name_start) { return 0; }
++      pos = name_start + step;
++      depth++;
++      continue;
++    }
++    if (tag == 0x3u) {                                   // FDT_PROP
++      unsigned len, nameoff, padded;
++      if (end - pos < 8u) { return 0; }
++      len = DarwinMemGetBe32(fdt + pos);
++      nameoff = DarwinMemGetBe32(fdt + pos + 4);
++      pos += 8u;
++      if (len > end - pos || len > 0xfffffffcu) { return 0; }
++      padded = (len + 3u) & ~3u;
++      if (padded > end - pos) { return 0; }
++      if (nameoff >= size_strings) { return 0; }
++      if (depth == 2u && roles[1] == 1u) {
++        if (DarwinMemFdtPropEq(strings, size_strings, nameoff, "reg", 4u)) {
++          if (!DarwinMemFdtAddReg(fdt, pos, len, memory)) { return 0; }
++        }
++      } else if (depth == 3u && roles[2] == 2u) {
++        if (DarwinMemFdtPropEq(strings, size_strings, nameoff, "reg", 4u)) {
++          if (child_has_reg) { return 0; }
++          child_has_reg = 1;
++          child_reg_off = pos;
++          child_reg_len = len;
++        } else if (DarwinMemFdtPropEq(strings, size_strings, nameoff, "reusable", 9u)) {
++          child_reusable = 1;
++        } else if (DarwinMemFdtPropEq(strings, size_strings, nameoff, "no-map", 7u)) {
++          child_no_map = 1;
++        }
++      }
++      pos += padded;
++      continue;
++    }
++    if (tag == 0x2u) {                                   // FDT_END_NODE
++      if (depth == 0) { return 0; }
++      if (depth == 3u && roles[2] == 2u && child_has_reg) {
++        if (child_no_map || !child_reusable) {
++          if (!DarwinMemFdtAddReg(fdt, child_reg_off, child_reg_len, reserved)) { return 0; }
++        }
++      }
++      depth--;
++      continue;
++    }
++    if (tag == 0x4u) { continue; }                       // FDT_NOP
++    return 0;                                            // unknown token: fail closed
++  }
++  if (!saw_end || depth != 0 || memory->count == 0) { return 0; }
++  memory->valid = 1;
++  reserved->valid = 1;
++  return 1;
++}
 +#endif
 diff --git a/DarwinBootPkg/Driver/WindowSize.h b/DarwinBootPkg/Driver/WindowSize.h
 index 40725cc..091f471 100644
@@ -1228,10 +1456,10 @@ index 40725cc..091f471 100644
  // window every board ran with before the bound was raised.
 diff --git a/Test/memory-adoption.c b/Test/memory-adoption.c
 new file mode 100644
-index 0000000..d533d57
+index 0000000..05f8eb2
 --- /dev/null
 +++ b/Test/memory-adoption.c
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,616 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#include <assert.h>
 +#include <stdio.h>
@@ -1657,6 +1885,181 @@ index 0000000..d533d57
 +  assert(pair_total_from_out(out, count) == 948 * MiB + HALF_MiB);
 +}
 +
++static void put_le16(unsigned char *p, unsigned v) {
++  p[0] = (unsigned char)(v & 0xffu);
++  p[1] = (unsigned char)((v >> 8) & 0xffu);
++}
++
++static void put_le32(unsigned char *p, unsigned v) {
++  p[0] = (unsigned char)(v & 0xffu);
++  p[1] = (unsigned char)((v >> 8) & 0xffu);
++  p[2] = (unsigned char)((v >> 16) & 0xffu);
++  p[3] = (unsigned char)((v >> 24) & 0xffu);
++}
++
++static void put_le64(unsigned char *p, unsigned long long v) {
++  put_le32(p, (unsigned)(v & 0xffffffffULL));
++  put_le32(p + 4, (unsigned)(v >> 32));
++}
++
++static void put_be32(unsigned char *p, unsigned v) {
++  p[0] = (unsigned char)((v >> 24) & 0xffu);
++  p[1] = (unsigned char)((v >> 16) & 0xffu);
++  p[2] = (unsigned char)((v >> 8) & 0xffu);
++  p[3] = (unsigned char)(v & 0xffu);
++}
++
++static void put_be64(unsigned char *p, unsigned long long v) {
++  put_be32(p, (unsigned)(v >> 32));
++  put_be32(p + 4, (unsigned)(v & 0xffffffffULL));
++}
++
++static void testHobLookup(void) {
++  // Relocated DXE HOB list: PHIT (56B) + GUID extension HOB (32B, Mu-Silicium
++  // gSiliciumEntryArgHobGuid) + END_OF_HOB_LIST (8B) = 96B.
++  static const unsigned char entry_guid[16] = {
++    0xe6, 0x82, 0xee, 0xda, 0x90, 0x80, 0x72, 0x4e,
++    0xbf, 0xb9, 0x78, 0xc1, 0x3c, 0xd4, 0xe3, 0x59
++  };
++  static const unsigned char other_guid[16] = {
++    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
++  };
++  unsigned char buf[128];
++  unsigned long long sz, val = 0;
++  unsigned i;
++  for (i = 0; i < sizeof(buf); i++) { buf[i] = 0; }
++  // PHIT at offset 0 (type=1, len=56, version=9, stale relocated EfiEndOfHobList)
++  put_le16(buf + 0, 1u);
++  put_le16(buf + 2, 56u);
++  put_le32(buf + 8, 9u);
++  put_le64(buf + 48, 0x11110000ULL);
++  // GUID extension HOB at offset 56 (type=4, len=32)
++  put_le16(buf + 56, 4u);
++  put_le16(buf + 58, 32u);
++  for (i = 0; i < 16; i++) { buf[56 + 8 + i] = entry_guid[i]; }
++  put_le64(buf + 56 + 24, 0x9fa00000ULL);
++  // END_OF_HOB_LIST at offset 88 (type=0xFFFF, len=8)
++  put_le16(buf + 88, 0xFFFFu);
++  put_le16(buf + 90, 8u);
++
++  sz = DarwinMemHobScanSize(buf, sizeof(buf));
++  assert(sz == 96ULL);
++  // Stale relocated PHIT fails DarwinMemHobListSize, proving scan handles relocation.
++  assert(DarwinMemHobListSize(buf, 0x80000000ULL, sizeof(buf)) == 0);
++  assert(DarwinMemHobValue(buf, sz, entry_guid, &val));
++  assert(val == 0x9fa00000ULL);
++  assert(!DarwinMemHobValue(buf, sz, other_guid, &val));
++  // Truncated buffer fails closed.
++  assert(DarwinMemHobScanSize(buf, 88ULL) == 0);
++}
++
++static unsigned fdt_append_node(unsigned char *s, unsigned pos, const char *name) {
++  unsigned n = 0;
++  put_be32(s + pos, 1u); pos += 4u;
++  while (name[n] != '\0') { s[pos++] = (unsigned char)name[n++]; }
++  s[pos++] = 0;
++  while (pos & 3u) { s[pos++] = 0; }
++  return pos;
++}
++
++static unsigned fdt_append_prop(unsigned char *s, unsigned pos, unsigned nameoff,
++                                const unsigned char *data, unsigned len) {
++  unsigned i;
++  put_be32(s + pos, 3u); pos += 4u;
++  put_be32(s + pos, len); pos += 4u;
++  put_be32(s + pos, nameoff); pos += 4u;
++  for (i = 0; i < len; i++) { s[pos++] = data[i]; }
++  while (pos & 3u) { s[pos++] = 0; }
++  return pos;
++}
++
++static void testAblFdtParser(void) {
++  // Synthetic Qualcomm SM8750 ABL FDT:
++  // - /memory@80000000 with region0 + trailing zero-size ABL placeholder tuple
++  // - /reserved-memory with:
++  //   (a) gunyah@80000000 (no-map) -> reserved
++  //   (b) cma@e3800000 (reusable, no no-map) -> NOT reserved (Android CMA)
++  //   (c) mixed@d4e00000 (reusable + no-map) -> reserved (no-map wins)
++  //   (d) placeholder@0 (reg 0,0) -> skipped, does NOT reject FDT
++  unsigned char fdt[2048];
++  static const char strings[] = "reg\0reusable\0no-map\0";
++  const unsigned off_reg = 0u;
++  const unsigned off_reusable = 4u;
++  const unsigned off_nomap = 13u;
++  unsigned char regbuf[32];
++  unsigned pos = 0;
++  unsigned off_rsvmap = 40u;
++  unsigned off_struct = 40u + 16u;
++  unsigned size_struct, off_strings, totalsize;
++  DARWIN_ABL_LIST mem, rsv;
++  unsigned i;
++
++  for (i = 0; i < sizeof(fdt); i++) { fdt[i] = 0; }
++  // Empty /memreserve/ terminator at off_rsvmap (16 zero bytes)
++  pos = fdt_append_node(fdt + off_struct, pos, "");
++  pos = fdt_append_node(fdt + off_struct, pos, "memory@80000000");
++  put_be64(regbuf, 0x80000000ULL);
++  put_be64(regbuf + 8, 0x80000000ULL);
++  put_be64(regbuf + 16, 0ULL);
++  put_be64(regbuf + 24, 0ULL);                           // trailing ABL zero slot
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reg, regbuf, 32u);
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;       // end memory
++
++  pos = fdt_append_node(fdt + off_struct, pos, "reserved-memory");
++  // (a) no-map firmware carveout
++  pos = fdt_append_node(fdt + off_struct, pos, "gunyah@80000000");
++  put_be64(regbuf, 0x80000000ULL); put_be64(regbuf + 8, 0x1200000ULL);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reg, regbuf, 16u);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_nomap, regbuf, 0u);
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;
++  // (b) reusable-only Android CMA pool (reg before reusable)
++  pos = fdt_append_node(fdt + off_struct, pos, "cma@e3800000");
++  put_be64(regbuf, 0xe3800000ULL); put_be64(regbuf + 8, 0x10000000ULL);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reg, regbuf, 16u);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reusable, regbuf, 0u);
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;
++  // (c) reusable + no-map -> no-map wins
++  pos = fdt_append_node(fdt + off_struct, pos, "mixed@d4e00000");
++  put_be64(regbuf, 0xd4e00000ULL); put_be64(regbuf + 8, 0x100000ULL);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reusable, regbuf, 0u);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_nomap, regbuf, 0u);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reg, regbuf, 16u);
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;
++  // (d) zero-sized placeholder reg -> skipped safely
++  pos = fdt_append_node(fdt + off_struct, pos, "placeholder@0");
++  put_be64(regbuf, 0ULL); put_be64(regbuf + 8, 0ULL);
++  pos = fdt_append_prop(fdt + off_struct, pos, off_reg, regbuf, 16u);
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;       // end reserved-memory
++  put_be32(fdt + off_struct + pos, 2u); pos += 4u;       // end root
++  put_be32(fdt + off_struct + pos, 9u); pos += 4u;       // FDT_END
++
++  size_struct = pos;
++  off_strings = off_struct + size_struct;
++  for (i = 0; i < sizeof(strings); i++) { fdt[off_strings + i] = (unsigned char)strings[i]; }
++  totalsize = off_strings + (unsigned)sizeof(strings);
++  put_be32(fdt + 0, 0xd00dfeedu);
++  put_be32(fdt + 4, totalsize);
++  put_be32(fdt + 8, off_struct);
++  put_be32(fdt + 12, off_strings);
++  put_be32(fdt + 16, off_rsvmap);
++  put_be32(fdt + 20, 17u);
++  put_be32(fdt + 24, 16u);
++  put_be32(fdt + 32, (unsigned)sizeof(strings));
++  put_be32(fdt + 36, size_struct);
++
++  assert(DarwinMemParseAblFdt(fdt, totalsize, &mem, &rsv));
++  assert(mem.valid && rsv.valid);
++  assert(mem.count == 1u);
++  assert(mem.ranges[0].base == 0x80000000ULL && mem.ranges[0].end == 0x100000000ULL);
++  assert(rsv.count == 2u);
++  assert(rsv.ranges[0].base == 0x80000000ULL && rsv.ranges[0].end == 0x81200000ULL);
++  assert(rsv.ranges[1].base == 0xd4e00000ULL && rsv.ranges[1].end == 0xd4f00000ULL);
++  // Truncated max_bytes fails closed.
++  assert(!DarwinMemParseAblFdt(fdt, totalsize - 1u, &mem, &rsv));
++  assert(!mem.valid && !rsv.valid);
++}
++
 +int main(void) {
 +  testBlacklist();
 +  testDynamicAdoptedWindow();
@@ -1668,6 +2071,8 @@ index 0000000..d533d57
 +  testFragmentedMapMerge();
 +  testEncodePairs();
 +  testBanks();
++  testHobLookup();
++  testAblFdtParser();
 +  printf("memory-adoption: all checks passed\n");
 +  return 0;
 +}

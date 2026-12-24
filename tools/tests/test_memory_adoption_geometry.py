@@ -823,20 +823,27 @@ class TestPatch0021Completeness(unittest.TestCase):
         self.assertIn("pmap_first_pnum = (ppnum_t)atop(first_dram_pa);", text)
 
     def test_0005_darwinboot_c_safety_invariants(self):
-        # Guard against regressions in DarwinBoot.c FDT parsing, dynamic window planning, and mode isolation.
+        # Guard against regressions in HOB FDT lookup, ABL FDT parsing, dynamic window planning, and mode isolation.
         text = PATCH_0005.read_text()
-        self.assertIn("0xb1b621d5", text)
+        self.assertIn("0x7739f24c", text)                      # mHobListGuid (gEfiHobListGuid)
+        self.assertIn("0xdaee82e6", text)                      # mEntryArgumentHobGuid (gSiliciumEntryArgHobGuid)
+        self.assertIn("0xb1b621d5", text)                      # gFdtTableGuid fallback
         self.assertNotIn("0x7ba3f02d", text)
         self.assertIn(".VendorTable;", text)
         self.assertNotIn(".Table;", text)
-        self.assertIn('CompareMem (name, "memory", 6) == 0', text)
-        self.assertIn('CompareMem (Fdt + name_start, "reserved-memory", 15) == 0', text)
+        self.assertIn("DarwinMemHobScanSize", text)
+        self.assertIn("DarwinMemHobValue", text)
+        self.assertIn("DarwinMemParseAblFdt", text)
+        self.assertIn("DarwinMemFdtNameIsMemory", text)
+        self.assertIn("DarwinMemFdtNameIsReservedMemory", text)
         self.assertIn("#define DARWIN_ABL_FDT_MAX    (4u * 1024u * 1024u)", text)
-        self.assertIn("#define DARWIN_ABL_MAX_RANGES 128u", text)
-        self.assertIn("#define DARWIN_ABL_MAP_MAX    1024u", text)
-        self.assertIn("if (size == 0 || base > MAX_UINT64 - size) { return FALSE; }", text)
-        self.assertIn("if (size == 0 || addr > MAX_UINT64 - size) { return FALSE; }", text)
-        self.assertIn("depth == 1 && DarwinFdtNameIsMemory", text)
+        self.assertIn("#define DARWIN_ABL_MAX_RANGES 256u", text)
+        self.assertIn("#define DARWIN_ABL_MAX_DEPTH   32u", text)
+        self.assertIn("#define DARWIN_ABL_MAP_MAX   1024u", text)
+        self.assertIn("if (size == 0) { continue; }", text)
+        self.assertIn("if (base > ~0ULL - size) { return 0; }", text)
+        self.assertIn("if (size == 0 || addr > ~0ULL - size) { return 0; }", text)
+        self.assertIn("if (child_no_map || !child_reusable)", text)
         self.assertIn("Kernel.Base & (BLOCK_SIZE - 1)", text)
         self.assertIn("DarwinMemPlanAdoptedWindow", text)
         self.assertIn("STATIC DARWIN_MEM_RANGE  mAdoptedRuns[DARWIN_ADOPTED_MAX_RUNS];", text)
@@ -850,8 +857,55 @@ class TestPatch0021Completeness(unittest.TestCase):
         self.assertIn("DarwinFlush (mAdoptedRuns[Index].base,", text)
         self.assertIn("mAdoptedRuns[0].base, mAdoptedRuns[0].end - mAdoptedRuns[0].base,", text)
         self.assertIn("Args->MemorySizeActual = WindowSize - ExcludedBytes;", text)
+        self.assertIn("abl-fdt src=%a pa=0x%lx", text)
+        self.assertIn("testHobLookup();", text)
+        self.assertIn("testAblFdtParser();", text)
         self.assertGreaterEqual(
             text.count("Run->NumberOfPages > ((MAX_UINT64 - start) >> EFI_PAGE_SHIFT)"), 2)
+
+    def test_hob_and_sm8750_abl_fdt_end_to_end(self):
+        # Mirror Mu-Silicium relocated HOB lookup + SM8750 ABL FDT parsing
+        # (including trailing zero /memory slot, reusable-only CMA at 0xe3800000,
+        # and no-map carveouts) feeding into finalize_outside().
+        entry_guid = struct.pack("<IHH8B", 0xdaee82e6, 0x8090, 0x4e72,
+                                 0xbf, 0xb9, 0x78, 0xc1, 0x3c, 0xd4, 0xe3, 0x59)
+        # Verify GUID matches firmware/patches/mu-silicium/0001-sec-entry-arg-hob.patch
+        sec_patch = (DEVICE / "firmware/patches/mu-silicium/0001-sec-entry-arg-hob.patch").read_text()
+        self.assertIn("0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }", sec_patch)
+
+        # Build synthetic relocated HOB list: PHIT(56) + GUID HOB(32) + END(8)
+        phit = bytearray(56)
+        struct.pack_into("<HHI", phit, 0, 1, 56, 0)
+        struct.pack_into("<I", phit, 8, 9)
+        struct.pack_into("<Q", phit, 48, 0x11110000)           # stale relocated end
+        guid_hob = struct.pack("<HHI", 4, 32, 0) + entry_guid + struct.pack("<Q", 0x9fa00000)
+        end_hob = struct.pack("<HHI", 0xFFFF, 8, 0)
+        hob_blob = bytes(phit) + guid_hob + end_hob
+
+        # Scan HOB blob (mirrors DarwinMemHobScanSize + DarwinMemHobValue)
+        off = struct.unpack_from("<H", hob_blob, 2)[0]
+        found_pa = None
+        while off + 8 <= len(hob_blob):
+            htype, hlen = struct.unpack_from("<HH", hob_blob, off)
+            if htype == 0xFFFF:
+                break
+            if htype == 4 and hlen >= 32 and hob_blob[off + 8:off + 24] == entry_guid:
+                found_pa = struct.unpack_from("<Q", hob_blob, off + 24)[0]
+            off += hlen
+        self.assertEqual(found_pa, 0x9fa00000)
+
+        # Synthetic SM8750 ABL FDT: region0 in /memory with trailing (0,0) slot,
+        # no-map gunyah@80000000, reusable-only CMA at 0xe3800000..0xf3800000.
+        abl_mem = ((0x80000000, 0x100000000),)
+        abl_rsv_no_cma = ((0x80000000, 0x81200000), (0xd4e00000, 0xd4f00000))
+        pairs_default = finalize_outside(abl_mem, abl_rsv_no_cma, False, TEST_MAP)
+        self.assertEqual(sum(sz for _, sz in pairs_default), 948 * MiB + MiB // 2)
+        pairs_pil = finalize_outside(abl_mem, abl_rsv_no_cma, True, TEST_MAP)
+        self.assertEqual(sum(sz for _, sz in pairs_pil), 1292 * MiB + MiB // 2)
+        # If reusable CMA had been wrongly put in abl_reserved, 256 MiB would be lost:
+        pairs_if_cma_blocked = finalize_outside(
+            abl_mem, abl_rsv_no_cma + ((0xe3800000, 0xf3800000),), False, TEST_MAP)
+        self.assertEqual(sum(sz for _, sz in pairs_if_cma_blocked), 692 * MiB + MiB // 2)
 
     def test_adopted_cache_flush_never_touches_excluded_holes(self):
         # Regression guard for post-EBS DC CIVAC across unmapped/XPU-fenced holes:
