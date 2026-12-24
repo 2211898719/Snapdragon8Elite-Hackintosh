@@ -861,3 +861,5 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `items[script.build-ram-images.py.current]` (`tooling/bootimg/build-ram-images.py`): `d9f8d429d65c15f90de2c556191b56ee57301ede6f2a1afa858d4c96c08429d1` -> `43d3023b47acabcb17387dadb297e81c42b134967a84fce911f1cd92709c8f23` (Class A, `committed`)
 - `items[script.build-native-image.sh]` (`tooling/k27/build-native-image.sh`): `3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f` -> `3bcc7430d85838c0b219ccadebf6a70d2002e030fad27b50292d1499aa2417bf` (Class A, `committed`)
 - `tools/tests/test_linux_clean_clone_build.py`: `d61a596f3ccc7f4dfc37c9e15dffbdb0a603fa90a24bdb7d83109bae4e619285` -> `e6ed2020db5b113bff81c1deb136a3a01a4b848fe7b4d215168fa8b2a98552a3` (Class A, `committed`)
+### 2026-12-24 Kext Host-Test CC/CXX Clang Default + AndroidBrightness Ternary Cast
+- `tooling/linux/build-all-linux.sh`: `43964efa3cc2858fe480723b07e9743317f03df93aee2dcf3875268886b2673b` -> `76d89ef865434237db9ff9779a0cda99e55f3b34f903f1357ffe7a59ba2ccf25` (Class A, `committed`)
