@@ -81,22 +81,24 @@ fastboot boot（測試）  ──► RAM 映像（UEFI FD + k27 核心 + ADT + �
 | 子系統 / 功能 | 狀態 | 說明 |
 | --- | :---: | --- |
 | **CPU** · Oryon 8 核 | ✅ | 全核 SMP，與 Android 對齊的頻率曲線，TSENS 溫控限頻 |
-| **GPU** · Adreno 830 原生 Metal（零轉譯） | ✅ | 原生 Metal V2 桌面合成與系統渲染（AIR → NIR → IR3 → PM4，無 Turnip/Vulkan 轉譯層），4 KiB 分頁顯存與 4 GiB 客戶端視窗 |
+| **記憶體** · 24 GB 機型可用記憶體 | ✅ | 可用 **22.05 GiB**：Mu-Silicium HOB-FDT 即時記憶體表 + 跳過可複用 CMA + 4 KiB 桌面 VM 對齊與共享 AUTH 快取 |
+| **GPU** · Adreno 830 原生 Metal（零轉譯） | ✅ | 120 Hz 零拷貝合成、原生 Metal V2（AIR → NIR → IR3 → PM4，零轉譯）、4 KiB 分頁顯存、802 MiB 共享 GPU Tier 與原生液態/動態壁紙渲染 |
 | **顯示** · 內建螢幕 120 Hz | ✅ | 120 Hz 更新率、夜覽（DSPP PCC）、自動亮度、原生截圖 |
-| **儲存** · UFS / APFS 持久安裝 | ✅ | 從內建 UFS 啟動與持久安裝，Data 盤保留，並行讀寫與寫回加速 |
+| **儲存** · UFS / APFS 持久安裝 | ✅ | UFS 4.0 原生 256-PRDT 零拷貝 + 8 MiB QD8 非同步引擎（GIC SPI 297 中斷 + S2R 排空屏障）、自適應容量 APFS Data 持久卷（1 TB 機型 689 GiB）與寫回加速 |
 | **輸入** · 觸控螢幕 | ✅ | 原生內建多指手勢（點按、長按、捲動、雙指縮放、旋轉、防誤觸），綁定內建顯示器 |
 | **輸入** · 鍵盤保護套 / 觸控板 | ✅ | 原生打字與觸控板，登入視窗與引導選單均可用 |
 | **網絡** · Wi-Fi | ✅ | 開機自動連線、開關控制、斷線自動重連 |
 | **無線** · 藍牙 | ✅ | 藍牙鍵盤、藍牙滑鼠/觸控板、藍牙耳機與音箱音訊、手機配對 |
 | **生態** · 隔空投送 / 接力 | ✅ | AirDrop（AWDL）雙向傳輸、接力等蘋果生態功能 |
-| **音訊** · 喇叭 / 麥克風 | ✅ | 原廠杜比音效外放，內建麥克風（含 RNNoise 降噪）與主動全雙工 |
+| **音訊** · 喇叭 / 麥克風 | ✅ | 原廠杜比音效外放，內建麥克風（含 RNNoise 降噪）與主動全雙工；注：Siri 語音輸入待補 `IOAudio2` DataSource 控件（`AUDIO-003`） |
 | **電源** · 電池與充電 | ✅ | 電量與充電狀態顯示，小米原裝 67W 充電器約 22.5W 快充，支援 80% 充電上限 |
-| **影像** · 攝影機 | ✅ | Photo Booth 前置即時預覽，前後攝影機錄影 |
+| **影像** · 攝影機 | ✅ | 零憑證前後雙攝（`PianoCamera.app` + `sysextd`，純 Linux 預設建構鏈內建），Photo Booth 即時預覽與前後錄影 |
 | **媒體** · 視訊硬體解碼 | ✅ | Iris 視訊核心 H.264 / HEVC 硬體解碼（Safari、QuickTime、Chrome 流暢播放） |
 | **瀏覽器** · Safari / Chrome GPU 加速 | ✅ | 免參數 WebGL 2 與 WebGPU（Adreno 830 硬體適配） |
 | **引導** · 三系統切換（Android / macOS / Debian） | ✅ | UniXNU 引導選單三系統切換（不觸碰預留 Windows 分區） |
+| **桌面與建構鏈** · 純 Linux 全流程 | ✅ | 選單列 `PianoStatus.app`、靈動島 `MenuBarAgent`、原生液態/動態壁紙、純 Linux 零 Mac 全流程建構與安裝鏈（無 Apple ID 提取 `MacOSX.sdk`） |
 | **外設** · USB 主機 / OTG（10 Gbps + UASP） | ✅ | USB-C DRD 角色切換、10 Gbps SuperSpeed+ 外接 NVMe 硬碟盒實測（順序寫 **695 MB/s** / 順序讀 **584 MB/s** / 4K 隨機讀 7.1k IOPS）、UASP 與 `fskitd` 掛載已實機驗證 |
-| **應用** · 第三方 Metal 應用相容 | 🔧 | 地圖（Maps）、火炬之光 II 等部分應用視窗黑屏修復中 |
+| **應用** · 第三方 Metal 應用相容 | 🔧 | 地圖（Maps）、火炬之光 II 等已恢復正常渲染；QQ 7.0.6（Electron/ANGLE）局部渲染問題追蹤中（`GPU-005`） |
 | **媒體** · 視訊硬體編碼（Iris VPU） | 🔧 | 480p / 1080p H.264 硬體編碼自檢已通過，系統級接入除錯中 |
 | **顯示** · 外接顯示器（USB-C DP） | 🔧 | 除錯中 |
 | **輸入** · 自動旋轉 | 🔧 | 加速度計資料已通，日常自動旋轉除錯中 |

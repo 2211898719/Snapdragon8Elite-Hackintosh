@@ -81,22 +81,24 @@ The historical translation-path peak was 14,387, but the main line stays native 
 | Subsystem / Feature | Status | Notes |
 | --- | :---: | --- |
 | **CPU** · Oryon 8 cores | ✅ | Full SMP, Android-aligned frequency curve, TSENS thermal throttling |
-| **GPU** · Adreno 830 native Metal (zero translation) | ✅ | Native Metal V2 desktop compositing and system rendering (AIR → NIR → IR3 → PM4, no Turnip/Vulkan translation layer), 4 KiB paged VRAM and 4 GiB client window |
+| **Memory** · 24 GB variant | ✅ | **22.05 GiB** usable: Mu-Silicium HOB-FDT live memory table + reusable-CMA skip + 4 KiB desktop VM alignment and shared AUTH cache |
+| **GPU** · Adreno 830 native Metal (zero translation) | ✅ | 120 Hz zero-copy compositing, native Metal V2 (AIR → NIR → IR3 → PM4, zero translation), 4 KiB paged VRAM, 802 MiB shared GPU Tier and native liquid/dynamic wallpaper rendering |
 | **Display** · Built-in display 120 Hz | ✅ | 120 Hz refresh rate, Night Shift (DSPP PCC), auto brightness, native screenshots |
-| **Storage** · UFS / APFS persistent install | ✅ | Boots and persistent installs from built-in UFS, Data volume preserved, concurrent read/write and write-back acceleration |
+| **Storage** · UFS / APFS persistent install | ✅ | UFS 4.0 native 256-PRDT zero-copy + 8 MiB QD8 async engine (GIC SPI 297 interrupt + S2R drain barrier), adaptive-capacity APFS Data persistent volume (689 GiB on the 1 TB model) and write-back acceleration |
 | **Input** · Touchscreen | ✅ | Native built-in multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection), bound to the built-in display |
 | **Input** · Keyboard cover / trackpad | ✅ | Native typing and trackpad, usable in the login window and boot menu |
 | **Network** · Wi-Fi | ✅ | Auto-connect on boot, toggle control, automatic reconnect |
 | **Wireless** · Bluetooth | ✅ | Bluetooth keyboard, mouse/trackpad, headphone/speaker audio, phone pairing |
 | **Ecosystem** · AirDrop / Handoff | ✅ | AirDrop (AWDL) bidirectional transfer, Handoff and other Apple ecosystem features |
-| **Audio** · Speakers / microphone | ✅ | Stock Dolby audio output, built-in microphone (with RNNoise noise reduction) and active full-duplex |
+| **Audio** · Speakers / microphone | ✅ | Stock Dolby audio output, built-in microphone (with RNNoise noise reduction) and active full-duplex; note: Siri voice input pending `IOAudio2` DataSource controls (`AUDIO-003`) |
 | **Power** · Battery & charging | ✅ | Battery and charging status, about 22.5 W fast charging with the stock Xiaomi 67W charger, 80% charge limit supported |
-| **Imaging** · Camera | ✅ | Photo Booth front-camera live preview, front and rear video recording |
+| **Imaging** · Camera | ✅ | Zero-cert front + rear dual camera (`PianoCamera.app` + `sysextd`, built into the pure-Linux default build chain), Photo Booth live preview and front/rear video recording |
 | **Media** · Hardware video decoding | ✅ | Iris video core H.264 / HEVC hardware decoding (smooth Safari, QuickTime, Chrome playback) |
 | **Browser** · Safari / Chrome GPU acceleration | ✅ | Parameter-free WebGL 2 and WebGPU (Adreno 830 hardware adaptation) |
 | **Boot** · Multi-system switching (Android / macOS / Debian) | ✅ | UniXNU boot menu three-system switching (reserved Windows partition untouched) |
+| **Desktop & Build Chain** · Pure-Linux full flow | ✅ | Menu-bar `PianoStatus.app`, Dynamic Island `MenuBarAgent`, native liquid/dynamic wallpaper, pure-Linux zero-Mac full build and install chain (`MacOSX.sdk` extracted without Apple ID) |
 | **Peripherals** · USB Host / OTG (10 Gbps + UASP) | ✅ | USB-C DRD role switching, external NVMe SSD verified at 10 Gbps SuperSpeed+ (**695 MB/s** seq write / **584 MB/s** seq read / 7.1k 4K random-read IOPS), UASP and `fskitd` mount verified on real hardware |
-| **Apps** · Third-party Metal app compatibility | 🔧 | Some apps (Maps, Torchlight II) still have black-screen windows being fixed |
+| **Apps** · Third-party Metal app compatibility | 🔧 | Maps, Torchlight II and others restored to normal rendering; QQ 7.0.6 (Electron/ANGLE) partial-rendering issue tracked (`GPU-005`) |
 | **Media** · Hardware video encoding (Iris VPU) | 🔧 | 480p / 1080p H.264 hardware encoding self-tests pass; system-level integration in debugging |
 | **Display** · External display (USB-C DP) | 🔧 | In debugging |
 | **Input** · Auto-rotation | 🔧 | Accelerometer data flows; everyday auto-rotation in debugging |

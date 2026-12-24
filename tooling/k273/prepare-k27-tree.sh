@@ -132,6 +132,7 @@ if [ "$FRESH_CLONE" = 1 ] || [ "$PATCHES_APPLIED" = 1 ]; then
   # arcade_register_server.h from k273/0007 CONFIG_ARCADE=1); force the build to regenerate them.
   rm -rf "$T/out/x12377/build/xnu/k27-native-obj"
 fi
+mkdir -p "$D/out/k273"
 K27_VARIANT=native ./build-k27-piano.sh > "$D/out/k273/kernel-relink.log" 2>&1 || { tail -20 "$D/out/k273/kernel-relink.log"; exit 1; }
 cp "$OBJ/mach.development.bcm2837.unstripped.noctf" "out/k27/kernel-k273-$KTAG$SERIES-native.macho"
 python3 k27/kc27-layout.py "$KC" "out/k27/kernel-k273-$KTAG$SERIES-native.macho" --natives "$D/tooling/k27/kext" | tail -1

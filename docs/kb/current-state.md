@@ -22,7 +22,7 @@ references only; everything compiled is first-party.
 | Userland tools and agents | `tooling/native/`, `tooling/userland/` |
 | Build and staging | `tooling/k27/`, `tooling/bootimg/`, `tooling/native/*/build-*.sh` |
 | Boot profiles | `configs/profiles/` (active: `piano-120hz-v2.toml`) |
-| Gates and checks | `tools/` (`check-kc-gates.py`, `check-oss-parity.py`, `repro-check.py`, `check-oss-buildability.py`) |
+| Gates and checks | `tools/` (`check-kc-gates.py`, `check-oss-parity.py`, `repro-check.py`, `check-oss-buildability.py`, `check-kb-sync.py`) |
 
 ## Active build contract
 
@@ -39,10 +39,14 @@ references only; everything compiled is first-party.
 
 ## In progress
 
-- **v0.7.1** is released and tagged (snapshot `v0.7.1-20261223`), closing
-  `BUILD-002`, `BUILD-003`, `DISPLAY-003`, `AUDIO-002`, `VIDEO-001`,
-  `USERLAND-001`, `GPU-004`, `BT-003`, `BT-004`, `POWER-002`, and
-  `POWER-003`.
+- **v0.7.2.1** is released and tagged (snapshot `v0.7.2.1-20261224`,
+  commit `e265bf4`), following **v0.7.2** (`41f2368`, snapshot
+  `v0.7.2-20261224`) and **v0.7.2-rc1** (`c16787e`, snapshot
+  `v0.7.2-rc1-20261223`). The v0.7.2 line closed `VM-001`, `BOOT-002`,
+  `STORAGE-001`, `CAM-002`, `BUILD-004`, `VFS-001`, `USERLAND-002`, and
+  `BUILD-005`; v0.7.1 closed `BUILD-002`, `BUILD-003`, `DISPLAY-003`,
+  `AUDIO-002`, `VIDEO-001`, `USERLAND-001`, `GPU-004`, `BT-003`, `BT-004`,
+  `POWER-002`, and `POWER-003`.
 - Pure glibc-Linux is now the sole host build and install path (`BUILD-003`):
   all 16 legacy macOS-only host scripts have been removed and replaced by
   `install-host-deps.sh`, `extract-macos-sdk.py`, `gpt-layout.py`,
@@ -50,20 +54,23 @@ references only; everything compiled is first-party.
   `make-trust.py`, pure-Linux `decrypt-aea.py` (`ipsw fw aea`),
   `decompress-kernelcache.py` (`lzfse`), `volume-manifest.py`, and
   `stage.py`.
-- Carried forward to the next cycle (`v0.7.2`):
+- Carried forward to the next cycle (`v0.7.3`):
   - **GPU-005** — Electron/ANGLE partial rendering in QQ 7.0.6
     (`in_progress`; `NM_V2_TRACE_UPLOAD=1` `stderr` trace channel landed
     in `v0.7.1` to capture sandboxed Chromium GPU traces).
-  - Community PR #7 (`DMA4` hardware cursor anti-flicker/anti-stutter)
-    and specialist tracks (Hexagon NPU, USB-Host/DP 4.0, AirDrop
-    throughput, CPU/GPU tuning, charging/sleep tuning).
+  - **DISPLAY-004** — PR #7 (`DMA4` hardware cursor) reverted at `97d05d6`;
+    real-device stutter isolation pending (`in_progress`).
+  - **AUDIO-003** — Siri microphone IOAudio2 DataSource controls missing
+    (`in_progress`; forensics recorded, fix pending real-device verify).
+  - Specialist tracks (Hexagon NPU, USB-Host/DP 4.0, AirDrop throughput,
+    CPU/GPU tuning, charging/sleep tuning).
 
 ## Issue knowledge base
 
 Recorded issues live in per-version snapshot directories with a
 subsystem-numbered scheme `<DOMAIN>-<NNN>-<slug>.md` (domains: audio,
-bt, boot, build, camera, display, gpu, kc, power, usb, userland,
-video, wifi). The machine
+boot, build, bt, camera, display, gpu, kc, power, storage, usb, userland,
+video, vfs, vm, wifi). The machine
 index is `issues.json`; the template is `templates/issue.md`. Runbooks
 for repeatable procedures are in `runbooks/`.
 
@@ -75,3 +82,4 @@ for repeatable procedures are in `runbooks/`.
 4. `python3 tools/repro-check.py --public` — public-source hash pins.
 5. `python3 scripts/ci/privacy-scan.py --diff <base>` +
    `python3 tools/check-oss-buildability.py --ref HEAD` — leak and export checks.
+6. `python3 tools/check-kb-sync.py` — KB snapshot & issue-index sync gate.

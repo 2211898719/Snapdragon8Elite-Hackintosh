@@ -827,3 +827,13 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/k273/prepare-k27-tree.sh`: `4ae3e60800a962496e921ddbb46b9e4a40eecd78a7d71c31da8e1dbabc941b21` -> `a8cf7b0878a44d4bc158e10bdd99d76d7f00b7e5cd56134fb49ebe5fa6286b46` (Class A, `committed`)
 - `tooling/userland/stage.py`: `2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9` -> `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` (Class A, `committed`)
 - `tooling/userland/test-stage.py`: `ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc` -> `bb4c4c5ccb69dfb3dee251bd36bd5b4c88ddd402c63ead710af196a07959bc77` (Class A, `committed`)
+
+### 2026-12-24 KB Backfill v0.7.2-rc1/v0.7.2/v0.7.2.1 + check-kb-sync Gate
+- `docs/kb/current-state.md`: `6e1947a1dc5c10cdd69e863d08d43183512c06587e64812e5c0aea249ea92f02` -> `cd56c31ad1e3c21bb6671ce231b38eee90de4d2f129ed8badb79876b2e7e64e2` (Class A, `committed`)
+- `docs/kb/issues.json`: `628b9b1fe68785bafdce4dafdc120fa89ef86d81155475abc7ab496d31bb7976` -> `baac4357386b8ad8a5bf78f7754e82cdb061ebe08045f0b1b98ae30929a32928` (Class A, `committed`)
+
+### 2026-12-24 CI Relink Dir Fix + Trilingual Support-Matrix Gate (same commit as the KB backfill)
+- `README.md`: `070dccdd3acaff6df242726bed72bc52307472f2bb29d5eca04960c1858be835` -> `4f230b0d8bd6c2c745025beac2243be91e05e1cc3092046961ffe9ea790f4a37` (Class A, `committed`)
+- `tooling/k273/prepare-k27-tree.sh`: `a8cf7b0878a44d4bc158e10bdd99d76d7f00b7e5cd56134fb49ebe5fa6286b46` -> `1351866a9cdbb278999a4619839d81d05c5ce1cd8c6e7bb8a583ba22fd64e04c` (Class A, `committed`)
+- `tools/tests/test_linux_zero_mac_install.py`: `a333cd20578544dab540c6695293b8f74bc7a8d869f0e45285226f7ec0f01ebc` -> `fe4be449c956e2b3910185ccbb6f48b5dcaa52cd22baea4237492e1242ec7230` (Class A, `committed`)
+- `.github/workflows/build-artifacts.yml`: `ce23dc40d4079fc8e0a354d42e16a9404f43bec91d0c749d6c232fa9cc9974c8` -> `e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb` (Class A, `committed`)

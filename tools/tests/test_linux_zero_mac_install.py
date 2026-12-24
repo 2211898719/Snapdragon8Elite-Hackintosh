@@ -481,6 +481,11 @@ class TestCleanCloneBlockerFixes(unittest.TestCase):
         rm_idx = txt.index('rm -rf "$T/out/x12377/build/xnu/k27-native-obj"')
         build_idx = txt.index('./build-k27-piano.sh')
         self.assertLess(rm_idx, build_idx)
+        # K273_TREE may point outside the repo ($RUNNER_TEMP/k273-tree), so
+        # $D/out/k273 must exist before the kernel-relink.log redirect.
+        mkdir_idx = txt.index('mkdir -p "$D/out/k273"')
+        relink_idx = txt.index('kernel-relink.log')
+        self.assertLess(mkdir_idx, relink_idx)
         clone_block = txt.split('if [ ! -d "$T" ]; then')[1].split('\nfi')[0]
         self.assertIn('FRESH_CLONE=1', clone_block)
 
