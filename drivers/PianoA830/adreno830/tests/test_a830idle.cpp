@@ -114,7 +114,7 @@ static void testDcvsFloor()
     CHECK(gDcvs.level()>1);
     /* The design's wake boost, for comparison: the same isolated frame goes to 525 MHz. */
     A830DcvsConfig boosted;
-    boosted.initialLevel=1;boosted.initialBus=2;
+    boosted.initialLevel=1;boosted.initialBus=2;boosted.acd=true;
     boot(boosted);
     for(int i=0;i<10;++i)step(0,false,100000000ull);
     step(150,true,1000000ull);

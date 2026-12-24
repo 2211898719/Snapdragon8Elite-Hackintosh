@@ -589,9 +589,9 @@ static void level_tests(void)
     CHECK(same_level(&t.levels[11], &Sm8750DtGpuBin1Levels[11]) && same_level(&t.levels[12], &Sm8750DtGpuBin1Levels[12]),
           "fused dd appends the bin's own levels");
     CHECK(Sm8750GpuLevelsSelect(bins, n, 0xbe, 0, 1, &t) == Sm8750SocInfoOk && t.fused && t.bin == 0 && t.count == 11 &&
-              t.levels[10].bus_min == 7 && t.levels[10].bus == 10 && t.levels[10].bus_max == 10 &&
+              t.levels[10].bus_min == 11 && t.levels[10].bus == 11 && t.levels[10].bus_max == 11 &&
               t.levels[t.initial].khz == 222000,
-          "fused be: nothing above 900 MHz to append, 900 MHz keeps the common votes");
+          "fused be: nothing above 900 MHz to append, 900 MHz keeps the bin's own DT votes");
     CHECK(Sm8750GpuLevelsSelect(bins, n, 0x77, 0x3, 1, &t) == Sm8750SocInfoOk && t.bin == 5 && t.count == 15 &&
               t.levels[14].khz == 1200000 && t.levels[14].vlvl == 0x1c4 && t.levels[t.initial].khz == 222000 &&
               t.levels[11].bus_min == 10 && t.levels[11].bus_max == 11,

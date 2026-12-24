@@ -237,6 +237,12 @@ def run(root, out, firmware, names, macos):
     if firmware:
         command += ['--firmware', str(REPO / 'out/native-kexts/PianoA830/firmware'),
                     '--pins', str(Path(os.environ['PIANO_GPU_PINS_FILE']) if os.environ.get('PIANO_GPU_PINS_FILE') else (PACKAGE / 'board/piano-gpu-firmware.json'))]
+    # Timing/concurrency tests are left to local runs on Linux hosts, matching the CI skip rationale
+    # (scripts/ci/adreno830-host.py): test_a830fence asserts a >= 40 ms sliced wait and test_p1wire a
+    # parallel wiring speedup; a loaded hosted runner cannot guarantee either. Only when no test names
+    # are given explicitly.
+    if sys.platform.startswith('linux') and not names:
+        command += ['--skip', 'test_a830fence', '--skip', 'test_p1wire']
     env = dict(os.environ)
     if macos:
         env['CCC_OVERRIDE_OPTIONS'] = '+-DADRENO830_MACOS'
