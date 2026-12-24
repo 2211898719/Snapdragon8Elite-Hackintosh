@@ -1180,6 +1180,7 @@ def main():
     quick = '--quick' in sys.argv
     with tempfile.TemporaryDirectory(prefix='userland-test-') as tmp:
         tmp = Path(tmp)
+        display_override_tests(tmp / 'disp')
         manifest_tests(tmp / 'm1')
         installer_tests(tmp / 'i')
         pmset_tests(tmp / 'p')
@@ -1198,6 +1199,76 @@ def main():
             live_tests(tmp / 'v')
     print(f'\n{"PASS" if not failures else "FAIL"}: {len(failures)} failure(s)')
     return 1 if failures else 0
+
+
+def display_override_tests(tmp):
+    print('0. display overrides (DisplayVendorID-610)')
+    rows = stage.display_override_rows()
+    base = '/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610'
+    expected_scales = (
+        [struct.pack('>II', w, h) for w, h in ((2304, 1536), (2560, 1708), (2880, 1920), (3200, 2136), (3600, 2404))]
+        + [struct.pack('>III', w, h, 1) for w, h in ((2048, 1368), (2720, 1816), (3840, 2564))]
+    )
+    by_dest = {f['dest']: (f, data) for f, data in rows}
+    expected_dests = {
+        f'{base}/DisplayProductID-756e6b6e',
+        f'{base}/DisplayProductID-756e6b6e.plist',
+        f'{base}/DisplayProductID-8750',
+        f'{base}/DisplayProductID-8750.plist',
+    }
+    check(set(by_dest) == expected_dests and len(rows) == 4, 'exact 4 DisplayVendorID-610 override files generated')
+    check(all(stage.dest_kind(d) == 'file' for d in expected_dests), 'dest_kind accepts all 4 DisplayVendorID-610 paths')
+    for pid_hex, pid_int in (('756e6b6e', 0x756E6B6E), ('8750', 0x8750)):
+        f0, raw0 = by_dest[f'{base}/DisplayProductID-{pid_hex}']
+        f1, raw1 = by_dest[f'{base}/DisplayProductID-{pid_hex}.plist']
+        parsed = plistlib.loads(raw0)
+        ok = (
+            raw0 == raw1
+            and f0['mode'] == '0644' and f1['mode'] == '0644'
+            and f0['owner'] == 'root:wheel' and f1['owner'] == 'root:wheel'
+            and not f0['trust'] and f0['cdhash'] is None
+            and parsed['DisplayVendorID'] == 0x0610
+            and parsed['DisplayProductID'] == pid_int
+            and parsed['DisplayProductName'] == 'Xiaomi Pad 8 Pro Liquid Retina'
+            and parsed['IOGFlags'] == 4
+            and parsed['display-refresh-rate-policy'] == b'\x00\x00\x00\x00\x00\x00\x00\x01'
+            and len(parsed['scale-resolutions']) == 8
+            and parsed['scale-resolutions'] == expected_scales
+        )
+        check(ok, f'DisplayProductID-{pid_hex} matches plist schema, product name and 8 scale-resolutions')
+    tree = stage.staging_tree({'staging': '/private/var/piano/userland'}, rows)
+    check(
+        all(tree[f['staged']] == (data, 0o644) for f, data in rows)
+        and all(f'{base}/DisplayProductID-{p}'.encode() in tree['manifest.tsv'][0] for p in ('756e6b6e', '8750')),
+        'staging_tree carries all 4 override files at mode 0644 and lists them in manifest.tsv',
+    )
+    for shell in SHELLS:
+        tag = Path(shell).name
+        rig = Rig(tmp / tag, shell)
+        stage.sync_tree(rig.tmp / 'stage', tree)
+        code, out = rig.run('--live')
+        disp_dir = rig.root(base)
+        check(
+            code == 0
+            and oct(disp_dir.stat().st_mode & 0o777) == '0o755'
+            and all(
+                rig.root(d).is_file()
+                and rig.root(d).read_bytes() == data
+                and oct(rig.root(d).stat().st_mode & 0o777) == '0o644'
+                for d, (_, data) in by_dest.items()
+            ),
+            f'{tag}: install.sh installs 4 overrides (dir 0755, files 0644)',
+        )
+        os.chmod(disp_dir, 0o700)
+        code_chk, out_chk = rig.run('--check')
+        check(code_chk == 1 and '0700' in out_chk, f'{tag}: --check flags DisplayVendorID-610 mode 0700')
+        code_fix, _ = rig.run('--live')
+        check(code_fix == 0 and oct(disp_dir.stat().st_mode & 0o777) == '0o755', f'{tag}: --live repairs DisplayVendorID-610 mode to 0755')
+        code_noop, out_noop = rig.run('--live')
+        check(code_noop == 0 and 'changed:)' in out_noop, f'{tag}: second run is idempotent')
+        rig.files([])
+        code_rm, _ = rig.run('--live')
+        check(code_rm == 0 and not any(rig.root(d).exists() for d in expected_dests), f'{tag}: dropping overrides removes all 4 files')
 
 
 if __name__ == '__main__':

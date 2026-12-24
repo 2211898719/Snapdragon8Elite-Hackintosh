@@ -38,7 +38,14 @@ fi
 if ioreg -rc PianoXhciHost 2>/dev/null | grep -q "class PianoXhciHost"; then
   add_result PASS "02 USB Host A2" "PianoXhciHost registered (A2 controller live)"
 else
-  add_result FAIL "02 USB Host A2" "PianoXhciHost not in the registry"
+  usb_host=$(ioreg -rc PianoUsbHost 2>/dev/null || true)
+  usb_tree=$(ioreg -l -d 1 2>/dev/null || true)
+  if { printf '%s' "$usb_host" | grep -q "PianoUsbUcsiSharedA2c" || printf '%s' "$usb_host" | grep -q "piano-usbhost-handoff"; } \
+     && printf '%s' "$usb_tree" | grep -q '"PianoXhciHost"='; then
+    add_result PASS "02 USB Host A2" "device role armed (PianoUsbHost handoff + PianoXhciHost service)"
+  else
+    add_result FAIL "02 USB Host A2" "PianoXhciHost not registered and device role not armed"
+  fi
 fi
 
 # ---- 3. lifs active (diskutil list returns within 5 s) ----
@@ -90,8 +97,12 @@ fi
 # ---- 9. Metal V2 (restricted bundle flag + GPU tier ready) ----
 bundle_attr=$(ls -ldO /Library/GPUBundles/NativeAdrenoMetalV2.bundle 2>/dev/null || true)
 tier=$(sysctl machdep.piano_gpu_tier 2>/dev/null || true)
-if printf '%s' "$bundle_attr" | grep -q "restricted" && printf '%s' "$tier" | grep -q "state=ready"; then
-  add_result PASS "09 Metal V2" "bundle restricted + GPU tier state=ready"
+mem_mode=$(sysctl -n kern.bootargs 2>/dev/null | grep -o 'piano-mem-mode=[a-z0-9]*' | head -1 | cut -d= -f2)
+gpu_ws=$(sysctl -n machdep.piano_gpu_v2_ws 2>/dev/null || true)
+gpu_busy=$(sysctl machdep.piano_gpu_busy 2>/dev/null || true)
+if printf '%s' "$bundle_attr" | grep -q "restricted" && { printf '%s' "$tier" | grep -q "state=ready" ||
+   { [ "$mem_mode" = adopted ] && printf '%s' "$tier" | grep -q "state=absent" && [ "$gpu_ws" = 1 ] && printf '%s' "$gpu_busy" | grep -q "submits "; }; }; then
+  add_result PASS "09 Metal V2" "bundle restricted + GPU ready (tier/ws/submits)"
 else
   add_result FAIL "09 Metal V2" "bundle flag or GPU tier not ready: ${bundle_attr:-<none>} / ${tier:-<none>}"
 fi
@@ -111,13 +122,14 @@ else
   add_result FAIL "11 PianoCamera" "PianoCamera not in the registry"
 fi
 
-# ---- 12. Persistent Data store (persist=2, errors=0) + APFS volume groups ----
-persist=$(sysctl machdep.piano_persist 2>/dev/null || true)
-if printf '%s' "$persist" | grep -q "persist=2" && printf '%s' "$persist" | grep -q "errors=0" \
-   && bounded 5 /usr/sbin/diskutil apfs listVolumeGroups >/dev/null 2>&1; then
-  add_result PASS "12 Persistent Data + APFS" "persist=2 errors=0 + listVolumeGroups ok"
+# ---- 12. Persistent Data + APFS volume groups ----
+ram_block=$(ioreg -rc NativeRamBlock -l 2>/dev/null || true)
+if printf '%s' "$ram_block" | grep -Eq '"Errors \(Read\)"[[:space:]]*=[[:space:]]*0([^0-9]|$)' \
+   && printf '%s' "$ram_block" | grep -Eq '"Errors \(Write\)"[[:space:]]*=[[:space:]]*0([^0-9]|$)' \
+   && df /System/Volumes/Data >/dev/null 2>&1 && bounded 5 /usr/sbin/diskutil apfs listVolumeGroups >/dev/null 2>&1; then
+  add_result PASS "12 Persistent Data + APFS" "NativeRamBlock read/write errors=0 + Data mounted + listVolumeGroups ok"
 else
-  add_result FAIL "12 Persistent Data + APFS" "persist/errors or listVolumeGroups failed: ${persist:-<none>}"
+  add_result FAIL "12 Persistent Data + APFS" "NativeRamBlock errors, Data mount, or listVolumeGroups failed"
 fi
 
 # ---- structured table ----

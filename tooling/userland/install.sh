@@ -141,7 +141,14 @@ mkdirs() {
 
 # bundle_dirs DEST: the directories of DEST's plugin or app bundle, from DEST's parent up to the bundle root (none outside one)
 bundle_dirs() {
-  case "$1" in /Library/GPUBundles/*.bundle/*|/Library/Audio/Plug-Ins/HAL/*.driver/*|/Applications/*.app/*) ;; *) return 0 ;; esac
+  case "$1" in
+    /Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610/*)
+      dirname "$1"
+      return 0
+      ;;
+    /Library/GPUBundles/*.bundle/*|/Library/Audio/Plug-Ins/HAL/*.driver/*|/Applications/*.app/*) ;;
+    *) return 0 ;;
+  esac
   bd=$(dirname "$1")
   while [ "$bd" != / ]; do
     echo "$bd"

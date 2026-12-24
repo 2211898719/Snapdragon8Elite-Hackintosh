@@ -874,3 +874,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/build-all-linux.sh`: `005e4412fad2ea54540eaa9f9224c9c9408681ab2d398e9ab01286eb89506f61` -> `94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f` (18349 bytes, Class A, `committed`)
 - `tools/tests/test_linux_clean_clone_build.py`: `e6ed2020db5b113bff81c1deb136a3a01a4b848fe7b4d215168fa8b2a98552a3` -> `62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f` (26813 bytes, Class A, `committed`)
 - `tools/tests/test_oss_ecosystem_defaults.py`: `d39fc9a5ea759ea0d9fa25d3586ffc4ec687685aaa9851e07bb596c4d361afd3` -> `7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c` (19206 bytes, Class A, `committed`)
+
+### 2026-12-24 PianoDpu Adopted 22 GiB Pages, DisplayVendorID-610 HiDPI Overrides & Probe Fixes
+- `tooling/userland/stage.py`: `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` -> `97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef` (101827 bytes, Class A, `committed`)
+- `tooling/userland/test-stage.py`: `e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943` -> `81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd` (89241 bytes, Class A, `committed`)

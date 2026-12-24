@@ -131,6 +131,29 @@ CAMERA_BUNDLE_FILE = re.compile(
     r'(?:Library/SystemExtensions/com\.unixnu\.PianoCamera\.Extension\.systemextension/Contents/)?'
     r'(?:Info\.plist|PkgInfo|MacOS/[A-Za-z0-9._-]+|_CodeSignature/CodeResources'
     r'|Resources/(?:[A-Za-z0-9._-]+\.lproj/)?[A-Za-z0-9._-]+)$')
+DISPLAY_OVERRIDE_DIR = '/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610'
+DISPLAY_OVERRIDE_UNIT = 'piano-display-overrides'
+DISPLAY_OVERRIDE_PRODUCTS = (
+    ('756e6b6e', 0x756E6B6E),
+    ('8750', 0x8750),
+)
+DISPLAY_OVERRIDE_PRIMARY_2X = (
+    (2304, 1536),  # 1152x768  (Larger Text)
+    (2560, 1708),  # 1280x854
+    (2880, 1920),  # 1440x960
+    (3200, 2136),  # 1600x1068 (Default native 1:1)
+    (3600, 2404),  # 1800x1202 (More Space)
+)
+DISPLAY_OVERRIDE_EXTRA_2X = (
+    (2048, 1368),  # 1024x684
+    (2720, 1816),  # 1360x908
+    (3840, 2564),  # 1920x1282
+)
+DISPLAY_OVERRIDE_FILES = frozenset(
+    f'{DISPLAY_OVERRIDE_DIR}/DisplayProductID-{pid_hex}{suffix}'
+    for pid_hex, _ in DISPLAY_OVERRIDE_PRODUCTS
+    for suffix in ('', '.plist')
+)
 SYSTEM_PROGRAMS = ('/bin/', '/usr/bin/', '/sbin/', '/usr/sbin/', '/usr/libexec/')
 WORD = re.compile(r'[A-Za-z0-9._+@/-]+')
 MODE = re.compile(r'0[0-7]{3}')
@@ -285,7 +308,7 @@ def dest_kind(dest):
         return None
     return DIRS.get(parent) or ('file' if GPU_BUNDLE_FILE.fullmatch(dest) or HAL_BUNDLE_FILE.fullmatch(dest) or
                                 CAMERA_BUNDLE_FILE.fullmatch(dest) or dest in BT_DATA or dest in DI_DATA or dest in CAMERA_SYSEXTD_DATA or
-                                PIANO_STATUS_BUNDLE_FILE.fullmatch(dest) else None)
+                                PIANO_STATUS_BUNDLE_FILE.fullmatch(dest) or dest in DISPLAY_OVERRIDE_FILES else None)
 
 
 def check_file(f, unit, problems):
@@ -859,7 +882,71 @@ def build_all(plan, build_dir):
                 data = plistlib.dumps(job, fmt=plistlib.FMT_XML)
         f['sha256'] = sha(data)
         out.append((f, data))
+    if any(not u['planned'] for u in plan['units']):
+        out.extend(display_override_rows())
     return out
+
+
+def display_override_rows():
+    """Generate the 4 DisplayVendorID-610 HiDPI override plist files (8 scale-resolutions)."""
+    scale_res = ([struct.pack('>II', w, h) for w, h in DISPLAY_OVERRIDE_PRIMARY_2X]
+                 + [struct.pack('>III', w, h, 1) for w, h in DISPLAY_OVERRIDE_EXTRA_2X])
+    rows = []
+    for pid_hex, pid_int in DISPLAY_OVERRIDE_PRODUCTS:
+        payload = plistlib.dumps(
+            {
+                'DisplayVendorID': 0x0610,
+                'DisplayProductID': pid_int,
+                'DisplayProductName': 'Xiaomi Pad 8 Pro Liquid Retina',
+                'IOGFlags': 4,
+                'display-refresh-rate-policy': b'\x00\x00\x00\x00\x00\x00\x00\x01',
+                'scale-resolutions': scale_res,
+            },
+            fmt=plistlib.FMT_XML,
+        )
+        digest = sha(payload)
+        for suffix in ('', '.plist'):
+            name = f'DisplayProductID-{pid_hex}{suffix}'
+            dest = f'{DISPLAY_OVERRIDE_DIR}/{name}'
+            f = {
+                'unit': DISPLAY_OVERRIDE_UNIT,
+                'dest': dest,
+                'name': name,
+                'kind': 'file',
+                'on': True,
+                'owner': 'root:wheel',
+                'mode': '0644',
+                'build': 'copy',
+                'path': D / 'tooling/userland/stage.py',
+                'staged': f'files/{DISPLAY_OVERRIDE_UNIT}/{name}',
+                'sha256': digest,
+                'cdhash': None,
+                'trust': False,
+            }
+            rows.append((f, payload))
+    return rows
+
+
+def seed_display_overrides(mount, staging, built):
+    """Pre-place the DisplayVendorID-610 HiDPI overrides in the seed so WindowServer sees them at first boot."""
+    installed = []
+    for f, data in built:
+        if f['dest'] not in DISPLAY_OVERRIDE_FILES:
+            continue
+        source = mount / staging / f['staged']
+        target = mount / f['dest'].lstrip('/')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(target.parent, 0o755)
+        if not (target.is_file() and target.read_bytes() == data):
+            temporary = target.with_name(target.name + '.userland-new')
+            temporary.unlink(missing_ok=True)
+            shutil.copy2(source, temporary)
+            os.replace(temporary, target)
+        os.chmod(target, 0o644)
+        if common.sha(target) != f['sha256']:
+            raise SystemExit(f'{f["dest"]}: seed display override differs from the staged manifest')
+        installed.append(f['dest'])
+    return installed
 
 
 # ---- the staging tree --------------------------------------------------------------------------------------------------------
@@ -1490,6 +1577,7 @@ def stage_seed(a, plan):
                     raise SystemExit(f'{f["dest"]}: staged camera bytes differ')
             print('Camera app seals, staged bytes and trust-cache policy verified')
         gpu_files = seed_gpu_files(mount, staging, built)
+        display_files = seed_display_overrides(mount, staging, built)
         addon = seed_gpu_addon(mount, addon_mode, addon_name, trust_out, built) if addon_mode else None
         camera_files = seed_camera_apps(mount, staging, built) if bake else []
         if bake:
@@ -1501,6 +1589,8 @@ def stage_seed(a, plan):
         print(f'{volume}: /{staging}: {len(written)} written, {len(removed)} removed{": " + " ".join(removed) if removed else ""}\n'
               f'{listing.strip()}')
         print(f'seed GPU files ready before launchd: {len(gpu_files)}')
+        if display_files:
+            print(f'seed display overrides ready before launchd: {len(display_files)}')
         if addon:
             print(f'seed GPU addon ({addon["mode"]}): {addon["dest"]}, {len(addon["files"])} files; boot with '
                   f'{addon["boot_arg"]}' + ('' if addon['gpu_bundles_copy_kept'] else f'; {GPU_BUNDLES}/{addon_name}.bundle removed'))

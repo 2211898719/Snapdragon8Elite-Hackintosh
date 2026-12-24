@@ -3106,16 +3106,16 @@
     },
     {
       "path": "tooling/userland/stage.py",
-      "old_sha256": "d838c49e24830ef2ae32440b5f64c400f05fb96d7ff02ca0e11878f5b24ab19a",
-      "new_sha256": "16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd",
+      "old_sha256": "16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd",
+      "new_sha256": "97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "tooling/userland/test-stage.py",
-      "old_sha256": "71cfea32f214c747c3be2686fc60a4c42399b3130c76884831811255097be080",
-      "new_sha256": "e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943",
+      "old_sha256": "e28b8bea392085a2be909082b05c68765fc768ec2295177b19653598e6a30943",
+      "new_sha256": "81e503ba688416c1f8d2a867d7cbb310a6f25e6f2494b50f8df0cbcd4b4432fd",
       "source": "public-main",
       "class": "A",
       "status": "committed"
