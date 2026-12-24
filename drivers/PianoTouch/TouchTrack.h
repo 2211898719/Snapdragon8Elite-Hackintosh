@@ -216,13 +216,14 @@ inline void trackerUpdate(Tracker &tr, const MatrixPoint *pts, unsigned n, uint6
     const int32_t dx = absolute(p.x - k.x), dy = absolute(p.y - k.y);
     if (dx > tr.cfg.jitterPx || dy > tr.cfg.jitterPx) {
       const int32_t step = dx > dy ? dx : dy;
-      if (k.frames >= 2 && step < tr.cfg.smoothFastPx) {
+      const int32_t rate = step / steps;
+      if (k.frames >= 2 && rate < tr.cfg.smoothFastPx) {
         const int32_t span = tr.cfg.smoothFastPx - tr.cfg.smoothSlowPx;
-        const int32_t num = (step <= tr.cfg.smoothSlowPx || span <= 0)
+        const int32_t num = (rate <= tr.cfg.smoothSlowPx || span <= 0)
             ? 6
-            : 6 + (10 * (step - tr.cfg.smoothSlowPx)) / span;
-        k.x = k.x + ((p.x - k.x) * num) / 16;
-        k.y = k.y + ((p.y - k.y) * num) / 16;
+            : 6 + (10 * (rate - tr.cfg.smoothSlowPx)) / span;
+        k.x = k.x + int32_t((int64_t(p.x - k.x) * num) / 16);
+        k.y = k.y + int32_t((int64_t(p.y - k.y) * num) / 16);
       } else {
         k.x = p.x;
         k.y = p.y;

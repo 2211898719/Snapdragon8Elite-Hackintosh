@@ -316,10 +316,47 @@ step_image() {
   if [ -f "$D/private/bluetooth-address" ]; then
     image_env+=("PIANO_BT_ADDRESS_FILE=$D/private/bluetooth-address")
   fi
-  # The parity step's staged seed/trust (when present) is what the image takes (build-native-image.sh's documented
-  # PIANO_SEED/PIANO_TRUST override): it carries the full-parity userland (BT Path 1 + Dynamic Island + PianoStatus).
-  if [ -f "$PARITY_OUT/scratch-data.img" ] && [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
-    image_env+=("PIANO_SEED=$PARITY_OUT/scratch-data.img" "PIANO_TRUST=$PARITY_OUT/kernel.macho.trustcache")
+  # Preserve an explicit PIANO_SEED; otherwise, for persistent boots prefer the pinned base seed so upgrades
+  # never trip NativeRamBlock state=7 by silently substituting a rebuilt parity scratch-data.img.
+  local chosen_seed="${PIANO_SEED:-}"
+  if [ -z "$chosen_seed" ] && [ "$PIANO_DATA_PERSIST" = 2 ] && [ -f "$D/tooling/persist/base-seed.py" ]; then
+    local pinned_seed
+    pinned_seed=$(python3 "$D/tooling/persist/base-seed.py" path 2>/dev/null || true)
+    if [ -n "$pinned_seed" ] && [ -f "$pinned_seed" ]; then
+      chosen_seed="$pinned_seed"
+    fi
+  fi
+  if [ -z "$chosen_seed" ] && [ -f "$PARITY_OUT/scratch-data.img" ] && [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
+    chosen_seed="$PARITY_OUT/scratch-data.img"
+  fi
+  if [ -n "$chosen_seed" ]; then
+    image_env+=("PIANO_SEED=$chosen_seed")
+  fi
+  if [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
+    image_env+=("PIANO_TRUST=$PARITY_OUT/kernel.macho.trustcache")
+  fi
+  # Fail-closed guard: never pack a mismatched seed into a persistent tablet image.
+  if [ "$PIANO_DATA_PERSIST" = 2 ] && [ -n "${PIANO_INSTALLED_SEED:-}" ]; then
+    local check_seed="$chosen_seed"
+    [ -z "$check_seed" ] && [ -f "$I/root/scratch-data.img" ] && check_seed="$I/root/scratch-data.img"
+    if [ -z "$check_seed" ] || [ ! -f "$check_seed" ]; then
+      echo "build-all-linux.sh: PIANO_DATA_PERSIST=2 with PIANO_INSTALLED_SEED set, but no seed image found to verify" >&2
+      exit 1
+    fi
+    python3 - "$D/tooling/persist" "$check_seed" "$PIANO_INSTALLED_SEED" <<'PY' || exit 1
+import sys
+sys.path.insert(0, sys.argv[1])
+import common
+seed_path, installed = sys.argv[2], sys.argv[3].strip()
+info = common.seed_info(seed_path)
+actual = info["identity_sha256"]
+if len(installed) < 8 or not common.same_seed(actual, installed):
+    sys.stderr.write(
+        f"build-all-linux.sh: seed identity mismatch: {seed_path} has {actual}, "
+        f"but PIANO_INSTALLED_SEED expects {installed}\n"
+    )
+    sys.exit(1)
+PY
   fi
   # Fall back to the CI-built k273 tree when the default out/k273 tree is absent.
   if [ -z "${K273_TREE:-}" ]; then

@@ -1258,6 +1258,13 @@ static void testTracker()
     pt.x = tr.t[0].x + 20;   // at smoothFastPx (20): zero-lag direct follow
     trackerUpdate(tr, &pt, 1, 108);
     CHECK(tr.t[0].x == pt.x);
+    // Drop 1 frame (missed=1, steps=2) and move +24 px (rate=12 px/frame < 20): stays EMA-smoothed (num=10/16 -> +15 px).
+    const int32_t beforeMiss = tr.t[0].x;
+    trackerUpdate(tr, nullptr, 0, 116);
+    CHECK(trackerActive(tr, true) == 1 && tr.t[0].missed == 1);
+    pt.x = beforeMiss + 24;
+    trackerUpdate(tr, &pt, 1, 124);
+    CHECK(tr.t[0].x == beforeMiss + 15 && tr.t[0].x != pt.x);
   }
 }
 

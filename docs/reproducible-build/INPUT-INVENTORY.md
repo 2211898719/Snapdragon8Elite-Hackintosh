@@ -895,3 +895,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/tests/test_kc_gates.py`: `d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21` -> `1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc` (24936 bytes, Class A, `committed`)
 - `items[gate.test_kc_gates.py]` (`tools/tests/test_kc_gates.py`): `d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21` -> `1c4ce38ed4854b30def038032de34aa9688664d61fd2f5b421007938078436dc` (24936 bytes, Class A, `committed`)
 - `k27/patches/platform/0001-armdt-exclude-options.patch`: `None` -> `e4e011d9b7eeb9916e25bbd7d1e53ef1ef236575fb769bd49fbfaf3b583395d2` (349 bytes, Class A, `committed`)
+
+### 2026-12-25 Touch IRQ Priority & Missed-Frame EMA, Video 10-bit Fallback, Scaled Dirty Rects & Seed Guard
+- `drivers/NativeGopDisplay/tests/gop_host.cpp`: `cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4` -> `fe1af4c50f896b6a05055df6b23e63b2a4725098c3d37fa3668f4137e2c94416` (136122 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f` -> `805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc` (19890 bytes, Class A, `committed`)
+- `tools/tests/test_linux_clean_clone_build.py`: `62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f` -> `752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8` (30563 bytes, Class A, `committed`)

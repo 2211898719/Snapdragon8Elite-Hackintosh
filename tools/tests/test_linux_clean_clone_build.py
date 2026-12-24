@@ -402,6 +402,7 @@ class TestStepImageAutomation(unittest.TestCase):
             "PIANO_BOOTARGS_LIVE_DIR", "PIANO_MACOS_PART_LAST",
             "PIANO_DATA_PERSIST", "PIANO_K27_GPU_TIER_WC",
             "UNIXNU_RESEARCH", "PARITY_OUT", "MACOS_SDK",
+            "PIANO_SEED", "PIANO_INSTALLED_SEED", "PIANO_BASE_DIR",
             "PIANO_GPU_FW", "PIANO_KEYBOARD_FW", "PIANO_TOUCH_FW_DIR",
             "PIANO_VIDEO_FW", "PIANO_AUDIO_PRESET",
         ):
@@ -528,6 +529,77 @@ class TestStepImageAutomation(unittest.TestCase):
             proc_p = self._run_dry_image(repo, {"PIANO_DATA_PERSIST": "2"})
             self.assertEqual(proc_p.returncode, 0, proc_p.stderr)
             self.assertIn(f"PIANO_BOOTARGS_LIVE_DIR={live_dir}", proc_p.stdout)
+
+    def _make_dbrdisk1(self, path: Path, fill_byte: bytes) -> str:
+        import hashlib
+        import struct
+        page = fill_byte * 4096
+        data = b"DBRDISK1" + struct.pack("<IIQQQQ", 1, 4096, 4096, 1, 0, 4096) + page
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return hashlib.sha256(page).hexdigest()
+
+    def test_image_preserves_explicit_seed_prefers_pinned_base_and_guards_mismatch(self):
+        import json
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._make_tmp_repo(base / "repo")
+            # Copy tooling/persist helpers so base-seed.py and common.seed_info() execute unmodified.
+            persist_dst = repo / "tooling/persist"
+            persist_dst.mkdir(parents=True)
+            for name in ("base-seed.py", "common.py"):
+                shutil.copy2(REPO / "tooling/persist" / name, persist_dst / name)
+
+            parity = repo / "out/userland/full-parity"
+            parity_seed = parity / "scratch-data.img"
+            parity_trust = parity / "kernel.macho.trustcache"
+            parity_id = self._make_dbrdisk1(parity_seed, b"\x11")
+            parity_trust.write_bytes(b"TRUST")
+
+            explicit_seed = base / "explicit.img"
+            explicit_id = self._make_dbrdisk1(explicit_seed, b"\x22")
+
+            # 1. Explicit PIANO_SEED is never overwritten by parity scratch-data.img, while PIANO_TRUST is still passed.
+            proc_exp = self._run_dry_image(repo, {"PIANO_SEED": str(explicit_seed)})
+            self.assertEqual(proc_exp.returncode, 0, proc_exp.stderr)
+            self.assertIn(f"PIANO_SEED={explicit_seed}", proc_exp.stdout)
+            self.assertNotIn(f"PIANO_SEED={parity_seed}", proc_exp.stdout)
+            self.assertIn(f"PIANO_TRUST={parity_trust}", proc_exp.stdout)
+
+            # 2. Under PIANO_DATA_PERSIST=2, a pinned base seed wins over parity scratch-data.img.
+            base_store = base / "pinned-bases" / "unit-a"
+            pinned_seed = base_store / "scratch-data.img"
+            pinned_trust = base_store / "kernel.macho.trustcache"
+            pinned_id = self._make_dbrdisk1(pinned_seed, b"\x33")
+            pinned_trust.write_bytes(b"PINTRUST")
+            import hashlib
+            (base_store / "base.json").write_text(json.dumps({
+                "identity_sha256": pinned_id,
+                "seed": {"file_sha256": hashlib.sha256(pinned_seed.read_bytes()).hexdigest()},
+                "trust": {"sha256": hashlib.sha256(pinned_trust.read_bytes()).hexdigest(), "cdhashes": 0},
+                "source": {"kind": "test", "name": "unit"},
+            }))
+            proc_pin = self._run_dry_image(repo, {
+                "PIANO_DATA_PERSIST": "2",
+                "PIANO_BASE_DIR": str(base / "pinned-bases"),
+                "PIANO_INSTALLED_SEED": pinned_id[:16],
+            })
+            self.assertEqual(proc_pin.returncode, 0, proc_pin.stderr)
+            self.assertIn(f"PIANO_SEED={pinned_seed}", proc_pin.stdout)
+            self.assertNotIn(f"PIANO_SEED={parity_seed}", proc_pin.stdout)
+
+            # 3. Fail-closed guard refuses mismatched PIANO_INSTALLED_SEED.
+            proc_bad = self._run_dry_image(repo, {
+                "PIANO_DATA_PERSIST": "2",
+                "PIANO_SEED": str(parity_seed),
+                "PIANO_INSTALLED_SEED": explicit_id[:16],
+            })
+            self.assertNotEqual(proc_bad.returncode, 0)
+            self.assertIn("seed identity mismatch", proc_bad.stderr)
+            self.assertIn(parity_id, proc_bad.stderr)
+            self.assertIn(explicit_id[:16], proc_bad.stderr)
 
 
 if __name__ == "__main__":

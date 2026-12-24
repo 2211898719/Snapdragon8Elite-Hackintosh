@@ -2479,16 +2479,8 @@ void PianoTouch::serve()
       note("frames: the TLMM summary line went away (state %u): idle edges by a look per idle period from now on", fPin.s->state);
     }
     if (rest && !fEdgePending) {
-      const bool irqWait = fEdgeSeen && fIrqLive && fPin.live() && !fPollNextEdge;
-      const uint32_t sleep = pace.sleepMs(nowMs(), fLastReadMs);
-      if (sleep || (!pace.blindMs && !irqWait)) {
-        // Before the idle period's end; or after it without the interrupt: the latch looked at again in one idle period.
-        const uint32_t seen = fWake.now();   // a power change (setPowerState) ends the sleep at once
-        if (!__atomic_load_n(&fSystemOff, __ATOMIC_ACQUIRE)) fWake.wait(seen, sleep ? sleep : pace.idleMs);
-        wakes.count(pianoirq::Woke::timeout);
-        ++fIdleSleeps;
-        continue;   // the latch, set during the sleep (the frame waits), is taken at the top
-      }
+      const bool systemOff = __atomic_load_n(&fSystemOff, __ATOMIC_ACQUIRE);
+      const bool irqWait = !systemOff && fEdgeSeen && fIrqLive && fPin.live() && !fPollNextEdge;
       if (irqWait) {
         if (fPin.latched()) continue;
         const uint32_t seen = fPin.gen();
@@ -2507,6 +2499,15 @@ void PianoTouch::serve()
           }
         }
         continue;
+      }
+      const uint32_t sleep = pace.sleepMs(nowMs(), fLastReadMs);
+      if (sleep || !pace.blindMs) {
+        // Before the idle period's end; or after it without the interrupt: the latch looked at again in one idle period.
+        const uint32_t seen = fWake.now();   // a power change (setPowerState) ends the sleep at once
+        if (!systemOff) fWake.wait(seen, sleep ? sleep : pace.idleMs);
+        wakes.count(pianoirq::Woke::timeout);
+        ++fIdleSleeps;
+        continue;   // the latch, set during the sleep (the frame waits), is taken at the top
       }
     }
     IOSleep(gArgs.pollMs);

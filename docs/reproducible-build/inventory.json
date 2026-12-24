@@ -1602,8 +1602,8 @@
     },
     {
       "path": "drivers/NativeGopDisplay/tests/gop_host.cpp",
-      "old_sha256": "b2d74c1e4fa3fcf02d43333861b92e28298a71ec6c93ed80e376b8af7f0e41b7",
-      "new_sha256": "cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4",
+      "old_sha256": "cf9a5187b22638b1ac04c54c414a4a0a30c24cb2b66bb2f1fb73689c493d3ed4",
+      "new_sha256": "fe1af4c50f896b6a05055df6b23e63b2a4725098c3d37fa3668f4137e2c94416",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2578,8 +2578,8 @@
     },
     {
       "path": "tools/tests/test_linux_clean_clone_build.py",
-      "old_sha256": "e6ed2020db5b113bff81c1deb136a3a01a4b848fe7b4d215168fa8b2a98552a3",
-      "new_sha256": "62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f",
+      "old_sha256": "62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f",
+      "new_sha256": "752e2fe9c5a1d9a69b5ee39ba36ebe07971600ce9ebff6585c5f52911666f2d8",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "005e4412fad2ea54540eaa9f9224c9c9408681ab2d398e9ab01286eb89506f61",
-      "new_sha256": "94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f",
+      "old_sha256": "94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f",
+      "new_sha256": "805c7e6f537bf08e1f52553232ce9685b83c8d4b33f7a99307e8e4ee063927dc",
       "source": "public-main",
       "class": "A",
       "status": "committed"
