@@ -3186,8 +3186,8 @@
     },
     {
       "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
-      "old_sha256": "247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5",
-      "new_sha256": "3797cf41ec539d38042943d0f37afe264b1f6f193ea4e788300df558167764c6",
+      "old_sha256": "3797cf41ec539d38042943d0f37afe264b1f6f193ea4e788300df558167764c6",
+      "new_sha256": "74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d",
       "source": "public-main",
       "class": "A",
       "status": "committed"

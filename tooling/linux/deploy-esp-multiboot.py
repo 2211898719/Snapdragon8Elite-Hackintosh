@@ -115,25 +115,34 @@ def windows_entry(path):
     return {'id': 'windows', 'title': 'Windows', 'type': 'efi', 'path': path}
 
 
-def find_ci_path(base, parts):
-    """Case-insensitive traversal below BASE for FAT32 paths; returns matched Path or None."""
+def find_ci_path(base, parts, require_file=False):
+    """Case-insensitive traversal below BASE for FAT32 paths; backtracks across case-colliding dirs."""
     cur = Path(base)
-    for part in parts:
-        if not cur.is_dir():
-            return None
-        want = part.lower()
-        hit = next((child for child in sorted(cur.iterdir(), key=lambda p: p.name.lower())
-                    if child.name.lower() == want), None)
-        if hit is None:
-            return None
-        cur = hit
-    return cur
+    if not parts:
+        return cur
+    if not cur.is_dir():
+        return None
+    want = parts[0].lower()
+    matches = [child for child in sorted(cur.iterdir(), key=lambda p: p.name.lower())
+               if child.name.lower() == want]
+    if len(parts) == 1:
+        for child in matches:
+            if not require_file or child.is_file():
+                return child
+        return None
+    for child in matches:
+        if not child.is_dir():
+            continue
+        hit = find_ci_path(child, parts[1:], require_file=require_file)
+        if hit is not None:
+            return hit
+    return None
 
 
 def detect_windows(esp):
     """UEFI backslash path when EFI/Microsoft/Boot/bootmgfw.efi exists (case-insensitive) on ESP."""
-    hit = find_ci_path(esp, ('EFI', 'Microsoft', 'Boot', 'bootmgfw.efi'))
-    if hit is None or not hit.is_file():
+    hit = find_ci_path(esp, ('EFI', 'Microsoft', 'Boot', 'bootmgfw.efi'), require_file=True)
+    if hit is None:
         return None
     rel = hit.relative_to(esp).parts
     return '\\' + '\\'.join(rel)

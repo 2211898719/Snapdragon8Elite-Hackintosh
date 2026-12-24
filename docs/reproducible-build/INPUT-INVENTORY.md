@@ -939,3 +939,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-25 v0.7.4 Review Hardening: FastRPC Overflow Checks & Minor Script Guards
 - `tooling/linux/build-all-linux.sh`: `e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31` -> `072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea` (22290 bytes, Class A, `committed`)
 - `tooling/linux/gpt-layout.py`: `773337af61d703adc930128640f3ba220817464eb79b1bdd4e30a06d65a1668e` -> `a4593060d30f39260b46933c513d4fdf5cdb8c0b39be5f582a22cd018878f782` (27164 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Linux Host Test & Compiler Fixes
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `3797cf41ec539d38042943d0f37afe264b1f6f193ea4e788300df558167764c6` -> `74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d` (111408 bytes, Class A, `committed`)

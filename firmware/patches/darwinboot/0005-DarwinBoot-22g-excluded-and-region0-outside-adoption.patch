@@ -587,7 +587,7 @@ new file mode 100644
 index 0000000..9b6d1be
 --- /dev/null
 +++ b/DarwinBootPkg/Driver/MemoryAdoption.h
-@@ -0,0 +1,972 @@
+@@ -0,0 +1,975 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#ifndef DARWINBOOT_MEMORY_ADOPTION_H
 +#define DARWINBOOT_MEMORY_ADOPTION_H
@@ -879,28 +879,31 @@ index 0000000..9b6d1be
 +// touches; FALSE on overflow -- the count is left untouched).
 +static inline int DarwinMemSubtract(DARWIN_MEM_RANGE *cand, unsigned *count, unsigned max,
 +                                    unsigned long long base, unsigned long long end) {
++  DARWIN_MEM_RANGE tmp[DARWIN_OUTSIDE_MAX_RUNS * 2];
++  unsigned cap = (max < DARWIN_OUTSIDE_MAX_RUNS * 2) ? max : (DARWIN_OUTSIDE_MAX_RUNS * 2);
 +  unsigned write = 0;
 +  unsigned i;
 +  for (i = 0; i < *count; i++) {
 +    DARWIN_MEM_RANGE piece = cand[i];
 +    if (piece.end <= base || piece.base >= end) {
-+      if (write >= max) { return 0; }
-+      cand[write++] = piece;
++      if (write >= cap) { return 0; }
++      tmp[write++] = piece;
 +      continue;
 +    }
 +    if (piece.base < base) {
-+      if (write >= max) { return 0; }
-+      cand[write].base = piece.base;
-+      cand[write].end = base;
++      if (write >= cap) { return 0; }
++      tmp[write].base = piece.base;
++      tmp[write].end = base;
 +      write++;
 +    }
 +    if (piece.end > end) {
-+      if (write >= max) { return 0; }
-+      cand[write].base = end;
-+      cand[write].end = piece.end;
++      if (write >= cap) { return 0; }
++      tmp[write].base = end;
++      tmp[write].end = piece.end;
 +      write++;
 +    }
 +  }
++  for (i = 0; i < write; i++) { cand[i] = tmp[i]; }
 +  *count = write;
 +  return 1;
 +}

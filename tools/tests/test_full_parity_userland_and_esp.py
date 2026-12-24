@@ -1378,6 +1378,31 @@ class MultibootInstallerAndWizardTests(unittest.TestCase):
         self.assertIn('id = "android"', toml)
         self.assertIn('id = "fastboot"', toml)
 
+    def test_find_ci_path_backtracks_case_colliding_dirs(self):
+        class FakeNode:
+            def __init__(self, name, children=None, is_file=False):
+                self.name = name
+                self._children = children or []
+                self._is_file = is_file
+
+            def is_dir(self):
+                return not self._is_file
+
+            def is_file(self):
+                return self._is_file
+
+            def iterdir(self):
+                return iter(self._children)
+
+        target = FakeNode('bootmgfw.efi', is_file=True)
+        root = FakeNode('esp', children=[
+            FakeNode('EFI', children=[FakeNode('linux', children=[FakeNode('vmlinuz', is_file=True)])]),
+            FakeNode('efi', children=[FakeNode('microsoft', children=[FakeNode('boot', children=[target])])]),
+        ])
+        with mock.patch.object(deploy, 'Path', side_effect=lambda x: x):
+            hit = deploy.find_ci_path(root, ('EFI', 'Microsoft', 'Boot', 'bootmgfw.efi'), require_file=True)
+        self.assertIs(hit, target)
+
     def test_gpt_file_auto_detects_sunuefi_root_and_lba(self):
         esp = self.base / 'esp_sun'
         (esp / 'Linux').mkdir(parents=True)

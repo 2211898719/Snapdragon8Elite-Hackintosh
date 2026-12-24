@@ -31,6 +31,7 @@ public:
 
 class PianoCdspUserClient : public IOUserClient {
     OSDeclareDefaultStructors(PianoCdspUserClient)
+    friend struct CdspCallGuard;
 public:
     static constexpr uint32_t kMaxClientBufs = 256u;
     static constexpr uint32_t kCtrlSlotCount = 8u;
