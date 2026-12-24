@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""KB sync gate: the docs/kb invariants, checked mechanically.
+r"""KB sync gate: the docs/kb invariants, checked mechanically.
 
 1. Schema & uniqueness: docs/kb/versions.json and docs/kb/issues.json are valid
    JSON with schema == 1, no duplicate `tag` / `id`.
