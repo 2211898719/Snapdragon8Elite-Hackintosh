@@ -82,12 +82,12 @@ The historical translation-path peak was 14,387, but the main line stays native 
 | --- | :---: | --- |
 | **CPU** · Oryon 8 cores | ✅ | Full SMP, Android-aligned frequency curve, TSENS thermal throttling |
 | **Memory** · 24 GB variant | ✅ | **22.05 GiB** usable: Mu-Silicium HOB-FDT live memory table + reusable-CMA skip + 4 KiB desktop VM alignment and shared AUTH cache |
-| **GPU** · Adreno 830 native Metal (zero translation) | ✅ | 120 Hz zero-copy compositing, native Metal V2 (AIR → NIR → IR3 → PM4, zero translation), 4 KiB paged VRAM, 802 MiB shared GPU Tier and native liquid/dynamic wallpaper rendering |
-| **Display** · Built-in display 120 Hz | ✅ | 120 Hz refresh rate, Night Shift (DSPP PCC), auto brightness, native screenshots |
+| **GPU** · Adreno 830 native Metal (zero translation) | ✅ | 120 Hz zero-copy compositing, native Metal V2 (AIR → NIR → IR3 → PM4, zero translation), 4 KiB paged VRAM, 802 MiB shared GPU Tier and Adreno 830 hardware 10-bit P010 zero-copy liquid/dynamic wallpaper rendering |
+| **Display** · Built-in display 120 Hz | ✅ | 120 Hz refresh rate, 4-tier native HiDPI scaling, `GopScale` scaled dirty-rect smooth window dragging, Night Shift (DSPP PCC), native screenshots (note: auto brightness requires `piano-backlight-auto=1` plus this unit's `sensors/piano-sensors.pack`) |
 | **Storage** · UFS / APFS persistent install | ✅ | UFS 4.0 native 256-PRDT zero-copy + 8 MiB QD8 async engine (GIC SPI 297 interrupt + S2R drain barrier), adaptive-capacity APFS Data persistent volume (689 GiB on the 1 TB model) and write-back acceleration |
-| **Input** · Touchscreen | ✅ | Native built-in multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection), bound to the built-in display |
+| **Input** · Touchscreen | ✅ | Native built-in multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection), IRQ-first low latency and connected-domain centroid eliminating heavy-press jitter, bound to the built-in display |
 | **Input** · Keyboard cover / trackpad | ✅ | Native typing and trackpad, usable in the login window and boot menu |
-| **Network** · Wi-Fi | ✅ | Auto-connect on boot, toggle control, automatic reconnect |
+| **Network** · Wi-Fi | ✅ | Bound to `en0` (auto-healed on `--live` upgrades), auto-connect on boot, toggle control, automatic reconnect |
 | **Wireless** · Bluetooth | ✅ | Bluetooth keyboard, mouse/trackpad, headphone/speaker audio, phone pairing |
 | **Ecosystem** · AirDrop / Handoff | ✅ | AirDrop (AWDL) bidirectional transfer, Handoff and other Apple ecosystem features |
 | **Audio** · Speakers / microphone | ✅ | Stock Dolby audio output, built-in microphone (with RNNoise noise reduction) and active full-duplex; note: Siri voice input pending `IOAudio2` DataSource controls (`AUDIO-003`) |
@@ -125,6 +125,22 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 
 > [!IMPORTANT]
 > Every device must generate its own identity with `gen-identity.py`. Never copy someone else's `config/machine.env`, and never commit your own (it is mode 0600 and excluded by `.gitignore`).
+
+### Before Upgrading: Clean Install vs. Existing Persistent Disk
+
+- **Clean install (first boot or newly built persistent Data volume)**: run `fastboot boot boot-piano-macos-ram-<variant>.img` directly — it boots straight to the desktop with no extra step.
+- **Upgrading an existing persistent disk across versions (e.g., `v0.7.2.x → v0.7.3` — REQUIRED BEFORE BOOTING)**:
+  1. **Do NOT `fastboot boot` the new image directly onto an older persistent disk**: the new Kernel Collection's TrustCache enforces the new CDHash for `/Library/GPUBundles/NativeAdrenoMetalV2.bundle` and userland binaries. Booting with stale userland files on disk stalls at the Apple progress bar.
+  2. **Apply `userland-update.tar` inside your currently working macOS first**: copy the newly built `out/userland/userland-update.tar` to macOS, extract it, and run:
+
+     ```bash
+     tar -xf userland-update.tar
+     sudo sh apply-update.sh
+     ```
+
+     `apply-update.sh` updates `NativeAdrenoMetalV2`, HiDPI display overrides, and userland daemons, and automatically heals `Wi-Fi → en0` under `--live` (~15 s, preserving all Wi-Fi credentials, accounts, and user data).
+  3. Reboot into Fastboot and run `fastboot boot <new-image.img>`.
+  4. **Recovery if you already booted the new image and stalled on the Apple progress bar**: no wipe or reinstall needed — keep USB connected, open the USB debug serial root shell (e.g., `/dev/cu.usbmodem*` on macOS), run `sudo sh apply-update.sh`, and reboot/re-boot the new image.
 
 `build.sh`, `verify.sh` and the containerized build are in progress — see [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md).
 

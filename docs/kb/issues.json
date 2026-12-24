@@ -330,6 +330,46 @@
       "status": "in_progress",
       "snapshot": "v0.7.2.1-20261224",
       "path": "docs/kb/v0.7.2.1-20261224/issues/audio/AUDIO-003-siri-microphone-ioaudio2-datasource-suitability.md"
+    },
+    {
+      "id": "BOOT-003",
+      "domain": "boot",
+      "title": "ArmDTPlatform excludeList('options') and FD skip-ESP-loader eliminate BSD_BOOTFAIL_MEDIA_MISSING",
+      "status": "resolved",
+      "snapshot": "v0.7.3-20261225",
+      "path": "docs/kb/v0.7.3-20261225/issues/boot/BOOT-003-armdt-exclude-options-and-fd-esp-skip.md"
+    },
+    {
+      "id": "TOUCH-002",
+      "domain": "touch",
+      "title": "TouchMatrix connected-domain centroid and IRQ-first PianoTouch cut heavy-press drag jitter 33x",
+      "status": "resolved",
+      "snapshot": "v0.7.3-20261225",
+      "path": "docs/kb/v0.7.3-20261225/issues/touch/TOUCH-002-touchmatrix-connected-centroid-and-irq-first.md"
+    },
+    {
+      "id": "DISPLAY-005",
+      "domain": "display",
+      "title": "4-tier native HiDPI, GopScale scaled dirty-rect blitting, and 22 GiB PianoDpu page check",
+      "status": "resolved",
+      "snapshot": "v0.7.3-20261225",
+      "path": "docs/kb/v0.7.3-20261225/issues/display/DISPLAY-005-hidpi-4x-gopscale-dirty-rects-and-22gib-dpu.md"
+    },
+    {
+      "id": "GPU-006",
+      "domain": "gpu",
+      "title": "Restore Metal V2 YCbCr 500..505 to Adreno 830 zero-copy HW bindBiPlanarYCbCr (live wallpaper fix)",
+      "status": "resolved",
+      "snapshot": "v0.7.3-20261225",
+      "path": "docs/kb/v0.7.3-20261225/issues/gpu/GPU-006-metal-v2-ycbcr-500-505-hw-zero-copy-live-wallpaper.md"
+    },
+    {
+      "id": "USERLAND-003",
+      "domain": "userland",
+      "title": "Live upgrade Wi-Fi en0 auto-heal, nohup removal under pianousb-shell, and PIANO_DUMP_SEED parity",
+      "status": "resolved",
+      "snapshot": "v0.7.3-20261225",
+      "path": "docs/kb/v0.7.3-20261225/issues/userland/USERLAND-003-live-wifi-en0-parity-no-nohup-and-dump-seed.md"
     }
   ]
 }

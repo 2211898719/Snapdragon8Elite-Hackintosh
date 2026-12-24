@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "note": "Version history of the project. Each release keeps an immutable snapshot directory under docs/kb/<tag>/ holding current-state.md, state.json, and the issues recorded at that point. The live working state is docs/kb/current-state.md.",
   "versions": [
     {
@@ -48,6 +48,12 @@
       "summary": "Patch release: union-lower inode tag bit-62 fix for sealed APFS (VFS-001), opt-in liquid wallpaper + one-shot WindowServer kick (USERLAND-002), and clean-clone Ubuntu 26.04 three-phase k27 + OS DMG probe closure (BUILD-005). Tagged at e265bf4.",
       "snapshot": "v0.7.2.1-20261224",
       "commit": "e265bf4"
+    },
+    {
+      "tag": "v0.7.3",
+      "date": "2026-12-25",
+      "summary": "Unified dual-tablet & public clean-clone parity release: ArmDTPlatform excludeList('options') + FD skip-ESP-loader (BOOT-003), TouchMatrix connected-domain centroid + IRQ-first eliminating 33x heavy-press jitter (TOUCH-002), 4-tier HiDPI + GopScale scaled dirty rects + 22 GiB DPU page check (DISPLAY-005), Metal V2 500..505 zero-copy HW YCbCr fixing neon-green live wallpaper & stutter (GPU-006), and live upgrade en0 auto-heal + nohup removal + zero-arg build-all-linux.sh PIANO_DUMP_SEED (USERLAND-003).",
+      "snapshot": "v0.7.3-20261225"
     }
   ]
 }

@@ -2683,7 +2683,7 @@
     {
       "path": "docs/zh-CN/build-and-install.md",
       "old_sha256": "8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5",
-      "new_sha256": "3e7cb583d73437bce5a5939a88cc0da3db2ef45f5f11d8f9b9c4c57049d43335",
+      "new_sha256": "28b3ce38f95a5f90c98434b4e06bc66a3fb343d50a0c72ec8eb9d2d2d2a2f3d1",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2691,7 +2691,7 @@
     {
       "path": "README.md",
       "old_sha256": "9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5",
-      "new_sha256": "4f230b0d8bd6c2c745025beac2243be91e05e1cc3092046961ffe9ea790f4a37",
+      "new_sha256": "ccb81f5be72408b49e3fc841df0b73fe07c686785e68e1b031a47356ccecbf46",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2835,7 +2835,7 @@
     {
       "path": "docs/kb/current-state.md",
       "old_sha256": "adabd3c07d5450970ae61593837798903064f8eeea72e9f6c3e1c6472665b79f",
-      "new_sha256": "cd56c31ad1e3c21bb6671ce231b38eee90de4d2f129ed8badb79876b2e7e64e2",
+      "new_sha256": "fee53cd08050e4970e8d18481e6240f81b3fd923cf126eacbae65a97fd08eefe",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2843,7 +2843,7 @@
     {
       "path": "docs/kb/issues.json",
       "old_sha256": "a341ec3fda6d1f8492ae95c4214fd570a9df20693bd2f3f71c60211310bf2b72",
-      "new_sha256": "baac4357386b8ad8a5bf78f7754e82cdb061ebe08045f0b1b98ae30929a32928",
+      "new_sha256": "f044b777893f2a958da99070dc851d7728479fdf56901f5ca3c298a1810691c6",
       "source": "public-main",
       "class": "A",
       "status": "committed"

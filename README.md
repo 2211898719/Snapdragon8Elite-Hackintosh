@@ -83,12 +83,12 @@ fastboot boot（测试）  ──► RAM 镜像（UEFI FD + k27 内核 + ADT + �
 | --- | :---: | --- |
 | **CPU** · Oryon 8 核 | ✅ | 全核 SMP，与 Android 对齐的频率曲线，TSENS 温控限频 |
 | **内存** · 24 GB 机型可用内存 | ✅ | 可用 **22.05 GiB**：Mu-Silicium HOB-FDT 实时内存表 + 跳过可复用 CMA + 4 KiB 桌面 VM 对齐与共享 AUTH 缓存 |
-| **GPU** · Adreno 830 原生 Metal（零转译） | ✅ | 120 Hz 零拷贝合成、原生 Metal V2（AIR → NIR → IR3 → PM4，零转译）、4 KiB 分页显存、802 MiB 共享 GPU Tier 与原生液态/动态壁纸渲染 |
-| **显示** · 内置屏幕 120 Hz | ✅ | 120 Hz 刷新率、夜览（DSPP PCC）、自动亮度、原生截图 |
+| **GPU** · Adreno 830 原生 Metal（零转译） | ✅ | 120 Hz 零拷贝合成、原生 Metal V2（AIR → NIR → IR3 → PM4，零转译）、4 KiB 分页显存、802 MiB 共享 GPU Tier 与 Adreno 830 硬件 10-bit P010 零拷贝液态/动态壁纸渲染 |
+| **显示** · 内置屏幕 120 Hz | ✅ | 120 Hz 刷新率、4 档原生 HiDPI 缩放、`GopScale` 脏矩形流畅拖窗、夜览（DSPP PCC）、原生截图（注：自动亮度需额外开启 `piano-backlight-auto=1` 并提供本机 `sensors/piano-sensors.pack`） |
 | **存储** · UFS / APFS 持久安装 | ✅ | UFS 4.0 原生 256-PRDT 零拷贝 + 8 MiB QD8 异步引擎（GIC SPI 297 中断 + S2R 排空屏障）、自适应容量 APFS Data 持久卷（1 TB 机型 689 GiB）与写回加速 |
-| **输入** · 触摸屏 | ✅ | 原生内置多指手势（点按、长按、滚动、双指缩放、旋转、防误触），绑定内置显示器 |
+| **输入** · 触摸屏 | ✅ | 原生内置多指手势（点按、长按、滚动、双指缩放、旋转、防误触）、IRQ-first 低延迟与连通域质心防重压抖动，绑定内置显示器 |
 | **输入** · 键盘保护套 / 触控板 | ✅ | 原生打字与触控板，登录窗口与引导菜单均可用 |
-| **网络** · Wi-Fi | ✅ | 开机自动连接、开关控制、断线自动重连 |
+| **网络** · Wi-Fi | ✅ | 固定绑定 `en0`（含 `--live` 跨版本升级自动自愈）、开机自动连接、开关控制、断线自动重连 |
 | **无线** · 蓝牙 | ✅ | 蓝牙键盘、蓝牙鼠标/触控板、蓝牙耳机与音箱音频、手机配对 |
 | **生态** · 隔空投送 / 接力 | ✅ | AirDrop（AWDL）双向传输、接力等苹果生态功能 |
 | **音频** · 扬声器 / 麦克风 | ✅ | 原厂杜比音效外放，内置麦克风（含 RNNoise 降噪）与主动全双工；注：Siri 语音输入待补 `IOAudio2` DataSource 控件（`AUDIO-003`） |
@@ -126,6 +126,22 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 
 > [!IMPORTANT]
 > 每台设备都必须用 `gen-identity.py` 生成自己的身份。不要复制别人的 `config/machine.env`，也不要把自己的提交到仓库（该文件权限为 0600，已被 `.gitignore` 排除）。
+
+### 升级前必看：全新安装 vs 已有持久化系统盘跨版本升级
+
+- **全新安装（首次引导或新构建的持久化 Data 卷）**：直接执行 `fastboot boot boot-piano-macos-ram-<variant>.img` 即可直进桌面，无需额外操作。
+- **已有持久化系统盘跨版本升级（如 `v0.7.2.x → v0.7.3`，升级前必做！）**：
+  1. **不要直接用新镜像启动旧持久化盘**：新版 KC 的 TrustCache 会校验 `/Library/GPUBundles/NativeAdrenoMetalV2.bundle` 等用户态二进制签名，若磁盘上仍是旧版用户态文件，直接引导会卡在 Apple 进度条。
+  2. **先在当前可进入的 macOS 里执行用户态升级包**：把新构建出的 `out/userland/userland-update.tar` 拷贝到平板 macOS 内解压并运行：
+
+     ```bash
+     tar -xf userland-update.tar
+     sudo sh apply-update.sh
+     ```
+
+     `apply-update.sh` 会自动更新 `NativeAdrenoMetalV2`、HiDPI 显示器配置与用户态守护进程，并在 `--live` 模式下自动修复 `Wi-Fi → en0` 绑定（约 15 秒完成，无损保留全部 Wi-Fi、账号与个人数据）。
+  3. 升级完成后重启进 Fastboot，执行 `fastboot boot <新镜像>` 即可直接进桌面。
+  4. **若忘记提前更新、已卡在 Apple 进度条的急救方法**：无需重装或清盘——保持 USB 线连接宿主电脑，通过 USB 调试串口 root shell（如 macOS 主机 `/dev/cu.usbmodem*`）补跑一次 `sudo sh apply-update.sh`，再重启进 Fastboot 重新引导即可无损恢复。
 
 `build.sh`、`verify.sh` 与容器化构建仍在进行中，见 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
 
