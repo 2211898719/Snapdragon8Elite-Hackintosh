@@ -230,105 +230,204 @@ GROOTS
 # preferences.plist service that named the old BSD name at en0, and rewrite atomically in the
 # file's own plist format. Idempotent: a no-op once Wi-Fi is already en0. Best-effort; the caller
 # guards on Darwin --boot with NOCHOWN != 1 (PianoNullEthernet en0 promotion).
+# The helper runs under /usr/bin/osascript -l JavaScript (base-macOS Foundation via
+# ObjC.import), never the libxcselect python3 CLT stub; each changed plist is written to
+# a same-dir temp, chmod 0644, then atomically mv'd into place.
 wifi_en0_parity() {
-  command -v python3 > /dev/null 2>&1 || return 0
-  wifi_ni="$R/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist"
+  wifi_sc="$R/Library/Preferences/SystemConfiguration"
+  wifi_ni="$wifi_sc/NetworkInterfaces.plist"
   [ -f "$wifi_ni" ] || return 0
-  python3 - "$wifi_ni" "$R/Library/Preferences/SystemConfiguration/preferences.plist" <<'PIANO_WIFI_EN0_PY' || true
-import os, plistlib, stat, sys, tempfile
+  wifi_prefs="$wifi_sc/preferences.plist"
+  wifi_ni_tmp=$(mktemp "$wifi_sc/.piano-en0-ni-XXXXXX") || return 0
+  wifi_prefs_tmp=$(mktemp "$wifi_sc/.piano-en0-prefs-XXXXXX") || { rm -f "$wifi_ni_tmp"; return 0; }
+  wifi_js=$(mktemp /tmp/piano-wifi-en0-XXXXXX) || { rm -f "$wifi_ni_tmp" "$wifi_prefs_tmp"; return 0; }
+  cat > "$wifi_js" <<'PIANO_WIFI_EN0_JS' || { rm -f "$wifi_ni_tmp" "$wifi_prefs_tmp" "$wifi_js"; return 0; }
+// wifi en0 parity (JXA): the --boot sibling of sync-runtime.sh --fix-wifi-en0's proven
+// semantics. Drops every stale en0/unit-0 claimant (PianoNullEthernet), duplicate Wi-Fi
+// entries, remaps the Wi-Fi entry (any 80211/pianowifi string, top level or nested) to
+// BSD Name en0 / IOInterfaceUnit 0 / IOBuiltin true, rewrites its own en-suffixed strings
+// (IOPathMatch), follows the old BSD name through preferences.plist DeviceName, and
+// serializes each changed table back in its own plist format into the given same-dir
+// temp paths (the shell chmods 0644 + atomically replaces). Returns a log line.
+ObjC.import('Foundation');
 
-ni_path, prefs_path = sys.argv[1], sys.argv[2]
+function run(argv) {
+  var niPath = argv[0], niTmp = argv[1], prefsPath = argv[2], prefsTmp = argv[3];
+  var fm = $.NSFileManager.defaultManager;
 
+  function isObj(v) { return v !== null && v !== undefined && !v.isNil(); }
 
-def load(path):
-    with open(path, 'rb') as f:
-        raw = f.read()
-    fmt = plistlib.FMT_BINARY if raw[:6] == b'bplist' else plistlib.FMT_XML
-    return plistlib.loads(raw), fmt
+  // (value, format): format 200 = binary, 100 = XML; null when unreadable.
+  function readTable(path) {
+    if (!fm.fileExistsAtPath(path)) return null;
+    var data = $.NSData.dataWithContentsOfFile(path);
+    if (!isObj(data)) return null;
+    var fmt = Ref();
+    var obj = $.NSPropertyListSerialization.propertyListWithDataOptionsFormatError(data, 3, fmt, null);
+    if (!isObj(obj)) return null;
+    return { value: obj, fmt: Number(fmt[0]) === 200 ? 200 : 100 };
+  }
 
+  function isStringHit(v) {
+    if (v.isKindOfClass($.NSString)) {
+      var s = v.js.toLowerCase();
+      return s.indexOf('80211') !== -1 || s.indexOf('pianowifi') !== -1;
+    }
+    if (v.isKindOfClass($.NSDictionary)) {
+      var vals = v.allValues;
+      for (var i = 0; i < vals.count; i++) if (isStringHit(vals.objectAtIndex(i))) return true;
+      return false;
+    }
+    if (v.isKindOfClass($.NSArray)) {
+      for (var i = 0; i < v.count; i++) if (isStringHit(v.objectAtIndex(i))) return true;
+      return false;
+    }
+    return false;
+  }
 
-def save(path, obj, fmt):
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.piano-en0-', suffix='.plist')
-    try:
-        with os.fdopen(fd, 'wb') as f:
-            f.write(plistlib.dumps(obj, fmt=fmt))
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+  function isWifi(e) {
+    if (!isObj(e) || !e.isKindOfClass($.NSDictionary)) return false;
+    var p = e.objectForKey('IOInterfaceNamePrefix');
+    if (isObj(p) && p.isKindOfClass($.NSString) && p.js !== 'en') return false;
+    var vals = e.allValues;
+    for (var i = 0; i < vals.count; i++) if (isStringHit(vals.objectAtIndex(i))) return true;
+    return false;
+  }
 
+  function claimsEn0(e) {
+    if (!isObj(e) || !e.isKindOfClass($.NSDictionary)) return false;
+    var bn = e.objectForKey('BSD Name');
+    if (isObj(bn) && bn.isKindOfClass($.NSString) && bn.js === 'en0') return true;
+    var p = e.objectForKey('IOInterfaceNamePrefix');
+    var u = e.objectForKey('IOInterfaceUnit');
+    return isObj(p) && p.isKindOfClass($.NSString) && p.js === 'en' &&
+      isObj(u) && u.isKindOfClass($.NSNumber) && u.intValue === 0;
+  }
 
-try:
-    ni, ni_fmt = load(ni_path)
-except Exception as e:
-    print('wifi en0: NetworkInterfaces.plist unreadable (%s); left as-is' % e)
-    sys.exit(0)
+  function needsRenumber(e) {
+    if (!isWifi(e)) return false;
+    var bn = e.objectForKey('BSD Name');
+    var u = e.objectForKey('IOInterfaceUnit');
+    var bsdOk = isObj(bn) && bn.isKindOfClass($.NSString) && bn.js === 'en0';
+    var unitOk = isObj(u) && u.isKindOfClass($.NSNumber) && u.intValue === 0;
+    return !(bsdOk && unitOk);
+  }
 
-ifaces = ni.get('Interfaces')
-if not isinstance(ifaces, list):
-    print('wifi en0: no Interfaces array; nothing to do')
-    sys.exit(0)
+  function label(e) {
+    var bn = isObj(e) ? e.objectForKey('BSD Name') : null;
+    return (isObj(bn) && bn.isKindOfClass($.NSString)) ? bn.js : '?';
+  }
 
+  function remap(e, oldBsd) {
+    e.setObjectForKey('en0', 'BSD Name');
+    e.setObjectForKey($.NSNumber.numberWithInt(0), 'IOInterfaceUnit');
+    e.setObjectForKey('en', 'IOInterfaceNamePrefix');
+    e.setObjectForKey($.NSNumber.numberWithBool(true), 'IOBuiltin');
+    if (!oldBsd || oldBsd === 'en0') return;
+    var keys = e.allKeys;
+    for (var i = 0; i < keys.count; i++) {
+      var k = keys.objectAtIndex(i);
+      if (!k.isKindOfClass($.NSString)) continue;
+      var v = e.objectForKey(k);
+      if (!isObj(v) || !v.isKindOfClass($.NSString)) continue;
+      var s = v.js;
+      if (s === oldBsd) {
+        e.setObjectForKey('en0', k.js);
+      } else if (s.length > oldBsd.length && s.slice(-(oldBsd.length + 1)) === '/' + oldBsd) {
+        e.setObjectForKey(s.slice(0, s.length - oldBsd.length) + 'en0', k.js);
+      }
+    }
+  }
 
-def bsd(e):
-    return e.get('BSD Name', '') if isinstance(e, dict) else ''
+  var ni = readTable(niPath);
+  if (!ni) return 'wifi en0: NetworkInterfaces.plist unreadable; left as-is';
+  var table = ni.value;
+  if (!table.isKindOfClass($.NSDictionary)) return 'wifi en0: no Interfaces array; nothing to do';
+  var ifaces = table.objectForKey('Interfaces');
+  if (!isObj(ifaces) || !ifaces.isKindOfClass($.NSArray))
+    return 'wifi en0: no Interfaces array; nothing to do';
 
+  var targetIdx = -1;
+  for (var i = 0; i < ifaces.count; i++)
+    if (needsRenumber(ifaces.objectAtIndex(i))) targetIdx = i; // the active/last entry that still needs renumbering
 
-def itype(e):
-    return e.get('SCNetworkInterfaceType', '') if isinstance(e, dict) else ''
+  var changes = [];
+  var newIfaces = $.NSMutableArray.array;
+  if (targetIdx >= 0) {
+    var target = ifaces.objectAtIndex(targetIdx);
+    var bnObj = target.objectForKey('BSD Name');
+    var oldBsd = (isObj(bnObj) && bnObj.isKindOfClass($.NSString)) ? bnObj.js : '';
+    remap(target, oldBsd);
+    for (var j = 0; j < ifaces.count; j++) {
+      var x = ifaces.objectAtIndex(j);
+      if (j === targetIdx) newIfaces.addObject(x);
+      else if (isWifi(x)) changes.push('dropped the duplicate Wi-Fi entry on ' + label(x));
+      else if (claimsEn0(x)) changes.push('dropped the stale en0 claimant ' + label(x));
+      else newIfaces.addObject(x);
+    }
+    changes.unshift('remapped the active Wi-Fi ' + (oldBsd || '?') + ' to en0');
+  } else {
+    // Wi-Fi already sits on en0/unit 0: only a leftover stale non-Wi-Fi en0 duplicate can remain.
+    for (var k = 0; k < ifaces.count; k++) {
+      var y = ifaces.objectAtIndex(k);
+      if (isWifi(y) || !claimsEn0(y)) newIfaces.addObject(y);
+      else changes.push('dropped the stale non-Wi-Fi en0 duplicate ' + label(y));
+    }
+  }
 
+  if (!changes.length)
+    return 'wifi en0: nothing to do (Wi-Fi already on en0 or no stale placeholder)';
 
-# en0 held by a non-IEEE80211 (Ethernet) entry == the stale PianoNullEthernet placeholder;
-# the IEEE80211 Wi-Fi we promote sits at en1+.
-stale_en0 = None
-wifi = None
-for e in ifaces:
-    if not isinstance(e, dict):
-        continue
-    if bsd(e) == 'en0' and itype(e) != 'IEEE80211':
-        stale_en0 = e
-    elif itype(e) == 'IEEE80211' and bsd(e) not in ('', 'en0') and wifi is None:
-        wifi = e
+  table.setObjectForKey(newIfaces, 'Interfaces');
+  var niData = $.NSPropertyListSerialization.dataWithPropertyListFormatOptionsError(table, ni.fmt, 0, null);
+  if (!isObj(niData) || !niData.writeToFileAtomically(niTmp, false))
+    return 'wifi en0: NetworkInterfaces.plist serialize failed; left as-is';
 
-if stale_en0 is None or wifi is None:
-    print('wifi en0: nothing to do (Wi-Fi already on en0 or no stale placeholder)')
-    sys.exit(0)
+  var prefsMsg = '';
+  if (oldBsd && oldBsd !== 'en0' && targetIdx >= 0 && fm.fileExistsAtPath(prefsPath)) {
+    var pr = readTable(prefsPath);
+    if (pr && pr.value.isKindOfClass($.NSDictionary)) {
+      var services = pr.value.objectForKey('NetworkServices');
+      if (isObj(services) && services.isKindOfClass($.NSDictionary)) {
+        var renamed = 0;
+        var skeys = services.allKeys;
+        for (var si = 0; si < skeys.count; si++) {
+          var svc = services.objectForKey(skeys.objectAtIndex(si));
+          var iface = (isObj(svc) && svc.isKindOfClass($.NSDictionary)) ? svc.objectForKey('Interface') : null;
+          if (isObj(iface) && iface.isKindOfClass($.NSDictionary)) {
+            var dn = iface.objectForKey('DeviceName');
+            if (isObj(dn) && dn.isKindOfClass($.NSString) && dn.js === oldBsd) {
+              iface.setObjectForKey('en0', 'DeviceName');
+              renamed++;
+            }
+          }
+        }
+        if (renamed > 0) {
+          var prData = $.NSPropertyListSerialization.dataWithPropertyListFormatOptionsError(pr.value, pr.fmt, 0, null);
+          if (isObj(prData) && prData.writeToFileAtomically(prefsTmp, false))
+            prefsMsg = '; preferences.plist DeviceName ' + oldBsd + ' -> en0';
+        }
+      }
+    }
+  }
 
-old_bsd = bsd(wifi)
-wifi['BSD Name'] = 'en0'
-wifi['IOInterfaceUnit'] = 0
-wifi['IOBuiltin'] = True
-ni['Interfaces'] = [e for e in ifaces if e is not stale_en0]
-
-try:
-    save(ni_path, ni, ni_fmt)
-except Exception as e:
-    print('wifi en0: NetworkInterfaces.plist write failed (%s)' % e)
-    sys.exit(0)
-
-prefs_msg = ''
-if os.path.isfile(prefs_path):
-    try:
-        prefs, prefs_fmt = load(prefs_path)
-        svc = prefs.get('NetworkServices')
-        if isinstance(svc, dict):
-            hit = False
-            for s in svc.values():
-                iface = s.get('Interface') if isinstance(s, dict) else None
-                if isinstance(iface, dict) and iface.get('DeviceName') == old_bsd:
-                    iface['DeviceName'] = 'en0'
-                    hit = True
-            if hit:
-                save(prefs_path, prefs, prefs_fmt)
-                prefs_msg = '; preferences.plist DeviceName %s -> en0' % old_bsd
-    except Exception as e:
-        prefs_msg = '; preferences.plist left as-is (%s)' % e
-
-print('wifi en0: dropped stale %s en0 placeholder, remapped IEEE80211 Wi-Fi %s -> en0 '
-      '(IOInterfaceUnit 0, IOBuiltin)%s' % (itype(stale_en0), old_bsd, prefs_msg))
-PIANO_WIFI_EN0_PY
+  return 'wifi en0: ' + changes.join('; ') + prefsMsg;
+}
+PIANO_WIFI_EN0_JS
+  /usr/bin/osascript -l JavaScript "$wifi_js" "$wifi_ni" "$wifi_ni_tmp" "$wifi_prefs" "$wifi_prefs_tmp" || true
+  rm -f "$wifi_js"
+  # Same-dir temp written by the helper: non-empty -> chmod 0644 + atomic mv; empty
+  # (helper changed nothing) -> drop it, so a clean Wi-Fi en0 never rewrites the plists.
+  if [ -s "$wifi_ni_tmp" ]; then
+    chmod 0644 "$wifi_ni_tmp" && mv -f "$wifi_ni_tmp" "$wifi_ni" || rm -f "$wifi_ni_tmp"
+  else
+    rm -f "$wifi_ni_tmp"
+  fi
+  if [ -s "$wifi_prefs_tmp" ]; then
+    chmod 0644 "$wifi_prefs_tmp" && mv -f "$wifi_prefs_tmp" "$wifi_prefs" || rm -f "$wifi_prefs_tmp"
+  else
+    rm -f "$wifi_prefs_tmp"
+  fi
 }
 
 [ -f "$S/manifest.tsv" ] || { say "no manifest at $S/manifest.tsv"; exit 1; }

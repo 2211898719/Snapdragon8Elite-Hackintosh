@@ -15,7 +15,7 @@ add_result() { results+=("$1|$2|$3"); }
 bounded() {
   local secs=$1; shift
   "$@" & local pid=$!
-  ( sleep "$secs" && kill "$pid" 2>/dev/null ) & local watcher=$!
+  ( sleep "$secs" && kill "$pid" 2>/dev/null ) >/dev/null 2>&1 & local watcher=$!
   wait "$pid" 2>/dev/null
   local rc=$?
   kill "$watcher" 2>/dev/null
@@ -24,7 +24,8 @@ bounded() {
 }
 
 # ---- 1. Available RAM (adopted window >= 22 GiB, else >= 20 GiB) ----
-mem_mode=$(ioreg -r -p IODeviceTree -n chosen -l -d 1 2>/dev/null | grep -o 'piano-mem-mode=[a-z0-9]*' | head -1 | cut -d= -f2)
+mem_mode=$(sysctl -n kern.bootargs 2>/dev/null | grep -o 'piano-mem-mode=[a-z0-9]*' | head -1 | cut -d= -f2)
+[ -n "$mem_mode" ] || mem_mode=$(ioreg -r -p IODeviceTree -n chosen -l -d 1 2>/dev/null | grep -o 'piano-mem-mode=[a-z0-9]*' | head -1 | cut -d= -f2)
 mem=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
 if [ "$mem_mode" = "adopted" ]; then need=23622320128; else need=21474836480; fi
 if [ "$mem" -ge "$need" ] 2>/dev/null; then
