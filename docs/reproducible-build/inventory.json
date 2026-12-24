@@ -2682,8 +2682,8 @@
     },
     {
       "path": "docs/zh-CN/build-and-install.md",
-      "old_sha256": "8baffa5a590a7cae35af42929710facd5729ee057a365d91f0e7734cd3b93ff5",
-      "new_sha256": "28b3ce38f95a5f90c98434b4e06bc66a3fb343d50a0c72ec8eb9d2d2d2a2f3d1",
+      "old_sha256": "28b3ce38f95a5f90c98434b4e06bc66a3fb343d50a0c72ec8eb9d2d2d2a2f3d1",
+      "new_sha256": "4867b6c1bed136ea9eeecdc04c6b03209b126add2b33214bc8aa525f98b2bc03",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3018,8 +3018,8 @@
     },
     {
       "path": "tooling/linux/gpt-layout.py",
-      "old_sha256": null,
-      "new_sha256": "b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212",
+      "old_sha256": "b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212",
+      "new_sha256": "773337af61d703adc930128640f3ba220817464eb79b1bdd4e30a06d65a1668e",
       "source": "public-main",
       "class": "A",
       "status": "committed"

@@ -1305,3 +1305,173 @@ class CleanCloneBuildScriptsTests(unittest.TestCase):
                       'unixnu-research/', 'data/camera/'):
             self.assertIn(entry, src)
 
+
+class MultibootInstallerAndWizardTests(unittest.TestCase):
+    """Offline synthetic tests for universal 3/4-OS ESP auto-installer and read-only GPT wizard."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='multiboot-wizard-test-')
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.profile = self.base / 'profile.toml'
+        self.profile.write_text(PROFILE)
+        self.payloads = {}
+        for role in ('kc', 'adt', 'trust', 'seed'):
+            path = self.base / f'{role}.bin'
+            path.write_bytes(f'{role}-payload'.encode())
+            self.payloads[role] = path
+
+    def base_args(self):
+        return ['--profile', self.profile,
+                '--kc', self.payloads['kc'], '--adt', self.payloads['adt'],
+                '--trust', self.payloads['trust'], '--seed', self.payloads['seed']]
+
+    def make_gpt_file(self, name, parts, total_gib, lba_bytes=4096):
+        total_blocks = (total_gib * (1 << 30)) // lba_bytes
+        path = self.base / name
+        path.write_bytes(build_gpt(parts, total_blocks, lba_bytes=lba_bytes))
+        return path
+
+    def test_three_os_layout_without_windows(self):
+        esp = self.base / 'esp3'
+        (esp / 'EFI/linux').mkdir(parents=True)
+        (esp / 'EFI/linux/vmlinuz').write_bytes(b'kernel')
+        (esp / 'EFI/linux/sm8750.dtb').write_bytes(b'dtb')
+        r = run_deploy([*self.base_args(), '--esp-mount', esp])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        toml = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        ids = [line.split('"')[1] for line in toml.splitlines() if line.startswith('id = "')]
+        self.assertEqual(ids, ['macos', 'android', 'linux', 'fastboot'])
+        self.assertNotIn('id = "windows"', toml)
+        self.assertIn('path = "../linux/vmlinuz"', toml)
+        self.assertIn('dtb = "../linux/sm8750.dtb"', toml)
+
+    def test_four_os_layout_with_ci_windows_and_initrd(self):
+        esp = self.base / 'esp4'
+        win_dir = esp / 'efi/microsoft/boot'
+        win_dir.mkdir(parents=True)
+        win_loader = win_dir / 'bootmgfw.efi'
+        win_loader.write_bytes(b'MZ-synthetic-win')
+        (esp / 'EFI/linux').mkdir(parents=True)
+        (esp / 'EFI/linux/vmlinuz').write_bytes(b'kernel')
+        (esp / 'EFI/linux/piano.dtb').write_bytes(b'dtb')
+        (esp / 'EFI/linux/initrd.img').write_bytes(b'initrd')
+        r = run_deploy([*self.base_args(), '--esp-mount', esp])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(win_loader.read_bytes(), b'MZ-synthetic-win')
+        toml = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        ids = [line.split('"')[1] for line in toml.splitlines() if line.startswith('id = "')]
+        self.assertEqual(ids, ['macos', 'android', 'linux', 'windows', 'fastboot'])
+        self.assertIn('initrd = "../linux/initrd.img"', toml)
+        self.assertIn('type = "efi"', toml)
+        self.assertIn(r'path = "\\efi\\microsoft\\boot\\bootmgfw.efi"', toml)
+
+    def test_no_windows_omits_entry_when_present(self):
+        esp = self.base / 'esp_nowin'
+        win_dir = esp / 'EFI/Microsoft/Boot'
+        win_dir.mkdir(parents=True)
+        (win_dir / 'bootmgfw.efi').write_bytes(b'MZ-synthetic-win')
+        r = run_deploy([*self.base_args(), '--esp-mount', esp, '--no-windows'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        toml = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        self.assertNotIn('id = "windows"', toml)
+        self.assertIn('id = "android"', toml)
+        self.assertIn('id = "fastboot"', toml)
+
+    def test_gpt_file_auto_detects_sunuefi_root_and_lba(self):
+        esp = self.base / 'esp_sun'
+        (esp / 'Linux').mkdir(parents=True)
+        (esp / 'Linux/vmlinuz').write_bytes(b'kernel')
+        (esp / 'Linux/vmlinuz.dtb').write_bytes(b'dtb')
+        mac_blocks = 80 * (1 << 30) // 4096
+        gpt_path = self.make_gpt_file('sun.gpt', [
+            (1, 'sunuefi_esp', 100, 100 + 262143, gpt_layout.EFI_SYSTEM_GUID),
+            (2, 'sunuefi_root', 262244, 262244 + 8388607, LINUX_FS_GUID),
+            (3, 'macos', 8650852, 8650852 + mac_blocks - 1, LINUX_FS_GUID),
+        ], total_gib=512)
+        parsed = gpt_layout.read_gpt(gpt_path)
+        expected_lba = gpt_layout.plan_macos_layout(parsed)['data_store_lba']
+        r = run_deploy([*self.base_args(), '--esp-mount', esp, '--gpt-file', gpt_path, '--dry-run'])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('native-ufs-root-part=macos', r.stdout)
+        self.assertIn(f'data-persist=2 data-store-lba={expected_lba}', r.stdout)
+        self.assertIn('root = "sunuefi_root"', r.stdout)
+        self.assertIn(f'auto:gpt ({gpt_path})', r.stdout)
+
+    def test_gpt_file_auto_detects_linux_rootfs_and_explicit_overrides(self):
+        esp = self.base / 'esp_ubu'
+        (esp / 'Linux-yz').mkdir(parents=True)
+        (esp / 'Linux-yz/vmlinuz').write_bytes(b'kernel')
+        (esp / 'Linux-yz/vmlinuz.dtb').write_bytes(b'dtb')
+        mac_blocks = 80 * (1 << 30) // 4096
+        gpt_path = self.make_gpt_file('ubu.gpt', [
+            (1, 'esp', 100, 100 + 262143, gpt_layout.EFI_SYSTEM_GUID),
+            (2, 'linux_rootfs', 262244, 262244 + 8388607, LINUX_FS_GUID),
+            (3, 'macos', 8650852, 8650852 + mac_blocks - 1, LINUX_FS_GUID),
+        ], total_gib=512)
+        r_auto = run_deploy([*self.base_args(), '--esp-mount', esp, '--gpt-file', gpt_path, '--dry-run'])
+        self.assertEqual(r_auto.returncode, 0, r_auto.stderr)
+        self.assertIn('root = "linux_rootfs"', r_auto.stdout)
+
+        r_ovr = run_deploy([
+            *self.base_args(), '--esp-mount', esp, '--gpt-file', gpt_path,
+            '--root-part', 'macos', '--data-store-lba', '424242',
+            '--linux-root', 'custom_linux', '--dry-run',
+        ])
+        self.assertEqual(r_ovr.returncode, 0, r_ovr.stderr)
+        self.assertIn('data-persist=2 data-store-lba=424242', r_ovr.stdout)
+        self.assertIn('root = "custom_linux"', r_ovr.stdout)
+        self.assertIn('(explicit)', r_ovr.stdout)
+
+    def test_gpt_layout_protects_sunuefi_esp_and_efi_guid(self):
+        prot_name, _ = gpt_layout.is_protected_partition('sunuefi_esp', LINUX_FS_GUID)
+        self.assertTrue(prot_name)
+        prot_guid, _ = gpt_layout.is_protected_partition('custom_boot', gpt_layout.EFI_SYSTEM_GUID)
+        self.assertTrue(prot_guid)
+        mac_blocks = 64 * (1 << 30) // 4096
+        gpt_path = self.make_gpt_file('roles.gpt', [
+            (1, 'custom_efi', 100, 100 + 262143, gpt_layout.EFI_SYSTEM_GUID),
+            (2, 'linux_rootfs', 262244, 262244 + 8388607, LINUX_FS_GUID),
+            (3, 'windows', 8650852, 8650852 + 262143, gpt_layout.MICROSOFT_BASIC_DATA_GUID),
+            (4, 'macos', 8912996, 8912996 + mac_blocks - 1, LINUX_FS_GUID),
+        ], total_gib=512)
+        parsed = gpt_layout.read_gpt(gpt_path)
+        with self.assertRaises(SystemExit) as ctx:
+            gpt_layout.plan_macos_layout(parsed, partition_name='custom_efi')
+        self.assertIn('REFUSED:', str(ctx.exception))
+        plan = gpt_layout.plan_macos_layout(parsed)
+        self.assertEqual(plan['multiboot']['esp']['name'], 'custom_efi')
+        self.assertEqual(plan['multiboot']['linux_root']['name'], 'linux_rootfs')
+        self.assertEqual(plan['multiboot']['windows']['name'], 'windows')
+        self.assertEqual(plan['multiboot']['macos']['name'], 'macos')
+
+    def test_gpt_layout_wizard_capacity_tiers(self):
+        cases = (
+            (256, '256GB', 3, 'tight'),
+            (512, '512GB', 4, '4-OS'),
+            (1024, '1TB', 4, '4-OS'),
+        )
+        for gib, tier, os_count, token in cases:
+            with self.subTest(gib=gib):
+                # Deliberately omit macos partition to verify --wizard works standalone
+                gpt_path = self.make_gpt_file(f'wiz_{gib}.gpt', [
+                    (1, 'userdata', 100, 100 + 1000, LINUX_FS_GUID),
+                ], total_gib=gib)
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = gpt_layout.main(['--gpt-file', str(gpt_path), '--wizard'])
+                self.assertEqual(rc, 0)
+                data = json.loads(buf.getvalue())
+                self.assertTrue(data['read_only'])
+                self.assertEqual(data['capacity_tier'], tier)
+                self.assertEqual(data['recommended_os_count'], os_count)
+                self.assertIn(token, ' '.join(data['notes']))
+
+    def test_track_c_static_hygiene(self):
+        for path in (GPT_LAYOUT, DEPLOY_ESP, BUILD_AND_INSTALL_DOC):
+            text = path.read_text()
+            self.assertNotIn('piano-multiboot', text.lower(), path)
+            self.assertNotIn('SKI-NIGHT', text, path)
+            self.assertNotRegex(text, r'data-store-lba=\d{6,}', path)
+
+

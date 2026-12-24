@@ -931,3 +931,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/build-all-linux.sh`: `334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96` -> `e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31` (22290 bytes, Class A, `committed`)
 - `configs/profiles/piano-120hz-v2.toml`: `21323a0ad856f7f8e85de5fb00ced7e9cff7246c52e978c632f7eab4977ab595` -> `02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf` (5083 bytes, Class A, `committed`)
 - `tools/tests/test_profile_and_userland.py`: `b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4` -> `0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8` (21675 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Track C: Universal 3/4-OS ESP Auto-Installer & Read-Only Adaptive GPT Wizard
+- `docs/zh-CN/build-and-install.md`: `28b3ce38f95a5f90c98434b4e06bc66a3fb343d50a0c72ec8eb9d2d2d2a2f3d1` -> `4867b6c1bed136ea9eeecdc04c6b03209b126add2b33214bc8aa525f98b2bc03` (45755 bytes, Class A, `committed`)
+- `tooling/linux/gpt-layout.py`: `b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212` -> `773337af61d703adc930128640f3ba220817464eb79b1bdd4e30a06d65a1668e` (27030 bytes, Class A, `committed`)
