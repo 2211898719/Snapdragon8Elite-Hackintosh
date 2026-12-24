@@ -138,11 +138,11 @@ class TestSync204Patches(unittest.TestCase):
                 self.assertNotIn(sym, text, "%s: 0021 symbol leak %r" % (p.name, sym))
 
     def test_k273_numbering_reserved(self):
-        # 0021 is reserved for #8 (v0.7.2-rc2-combined); 0022 is #10's merged TrustCache chain patch
+        # 0021 (v0.7.2 outside-dram / excluded-holes) and 0022 (TrustCache secondary chain) are both merged
         names = {q.name for q in K273.glob("0*.patch")}
         for name in NEW_K273:
             self.assertIn(name, names)
-        self.assertFalse(any(n.startswith("0021-") for n in names), "0021 present (reserved for #8)")
+        self.assertIn("0021-vm-adopt-outside-dram-and-excluded-region1-holes.patch", names)
         self.assertIn("0022-trustcache-secondary-loadable-chain.patch", names)
 
     def test_0028_open_hunk_stripped_for_0078(self):

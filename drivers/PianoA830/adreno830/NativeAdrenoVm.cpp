@@ -1938,6 +1938,9 @@ void NativeAdrenoVm::pagedStats(NativeAdrenoVmPagedStats *out) const
     out->l2_blocks=pg_->space.counters.l2_blocks;
     out->l2_blocks_peak=pg_->space.counters.l2_blocks_peak;
     out->l2_splits=pg_->space.counters.l2_splits;
+    out->unique_mapped=__atomic_load_n(&unique_bytes_,__ATOMIC_RELAXED);
+    out->non_render_wired=__atomic_load_n(&native_adreno_gpu_non_render_wired_bytes,__ATOMIC_RELAXED);
+    out->l2_promotions=pg_->space.counters.l2_promotions;
     out->huge2m_en=NativeAdrenoMemory::huge2mUser()?1:0;
     out->huge2m_try=NativeAdrenoMemory::huge2mTries();
     out->huge2m_ok=NativeAdrenoMemory::huge2mSuccesses();

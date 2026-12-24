@@ -1590,7 +1590,7 @@ int sysctlGpuPaged(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 // ---- GPU-PAGED P1 (adreno830/NativeAdrenoVm.h paged mode; private P1-GATE.md) ----------------------------------------------------
 // piano-gpu-mem=paged (read at probe, before S3): no BO pool, tables on demand, one record per mapping; piano-gpu-mem-cap-mib and
 // piano-gpu-mem-ws-reserve-mib (0: 7168 / 1536); piano-gpu-pt-audit=N (the tick audits every N s; 0: only on request).
-// machdep.piano_gpu_pt (read-only): the mode, then the paged VM's figures (NativeAdrenoPagedLine rows 1-4).
+// machdep.piano_gpu_pt (read-only): the mode, then the paged VM's figures (NativeAdrenoPagedLine rows 1-5).
 // machdep.piano_gpu_pt_audit (root, write 1): the whole table tree audited now against the records (EIO when it finds a fault).
 bool gpuMemPagedArg()
 {
@@ -1603,7 +1603,7 @@ int sysctlGpuPt(struct sysctl_oid *,void *,int,struct sysctl_req *req)
   if(req->newptr)return EPERM;
   NativeAdrenoVmPagedStats s{};
   if(NativeAdrenoVm *vm=NativeAdrenoGpuContextVm())vm->pagedStats(&s);
-  for(unsigned row=0;row<5;++row) {
+  for(unsigned row=0;row<6;++row) {
     char line[200];
     const int count=NativeAdrenoPagedLine(row,s,line,sizeof(line)-1);
     if(count<=0)break;

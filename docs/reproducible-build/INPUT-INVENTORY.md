@@ -52,6 +52,49 @@ committed**. Special cases:
   `b47e0383…` (different revision). Restoring the backup `.o` is
   forbidden by PLAN principle 2; the v9 source + kits must be recovered
   and pinned. **backup-only / missing** (see gaps).
+
+  Dec 10, not in git history). An earlier HEAD had `NativeUfs.cpp`
+  `b47e0383…` (different revision); `inventory.json` pinned
+  `e269513c…`, then `3e04e65e…` (the write max-IO limits are published
+  alongside the read limits), then `bcdd375e…` (the GIC SPI 297
+  completion interrupt replaces the poll-only build), then `83fb6b5d…` (the
+  stage-1 coherent SMMU stream replaces the bypass-only stream setup), then `28359221…` (the
+  31+1 slot SDB async engine, the CPU QoS hold, the 150 ms auto-hibernate timer and the
+  clean-room reset with its SMMU fault circuit breaker), then `a3c3ba48…` (the engine's
+  interrupt-locked command path, the recovery slot's pure-poll ring, the real DME attribute
+  replay with the power-mode wait, and the suspend rollback), then `13ce37e1…` (the
+  engine-ownership gate that stops a fatal window from poisoning the transport, the recovery
+  thread's poison exemption, and the power-mode attribute replayed last with its stale
+  completion bit pre-cleared), then `3bfeb6eb…` (the zero-copy physical-page batch async
+  bridge: the per-slot PRDT table pool, the batch slot admission, and the physical-page
+  submit export the Data engine's fast path rides), then `e5f0dec9…` (the batch PRDT
+  indexing fix: the per-slot table was reached through `(*gSlotPrds)[slot]`, which
+  dereferences to row 0, corrected to `gSlotPrds[slot]` so the batch submit fills and its
+  requeue re-prepares the right slot's PRDTs), then `21ba5804…` (the callback publication
+  ordering fix: register_ready_cb and register_power_cb publish the context before the
+  callback with release stores, the ready fire site consumes the callback with seq_cst and
+  loads the context with acquire, and the power-hook readers load the callback before the
+  context -- a concurrent registration can no longer be observed with a callback but
+  without its context), then `ccafbc2c…` (the kext build's name-resolution fix: the four
+  register accesses inside the member functions named read32 and write32 -- the controller
+  mirror's ordered read and fenced write, the reset port's read, and the power-mode
+  attribute's result read -- now qualify the global register accessors so the members no
+  longer shadow them, and the write-only slot-bank mirror is gone so the unused-but-set
+  warning cannot fire), then `c194f8f1…` (the stage-1 stream alignment and deferred engine
+  init: the 1 GiB block descriptor drops the non-global bit, the coherent-CBAR rewrite and
+  the orphaned firmware-bank shutdown are gone -- the bank keeps the bypass CBAR
+  prepareUfsContext wrote and read back -- the ATOSNS-inverted CB_ATS1PR check is removed,
+  the queue and engine default-construct and bind at async init, the interrupt path calls
+  the kernel's armcpu_spi_mask, the link snapshot and the auto-hibernate timer became
+  boot-arg opt-ins, and the Wi-Fi bank's TLB flush writes the non-WZR dummy with a bounded
+  status spin), now `7181864a…` (the driver-side half of the 4,000 MB/s performance
+  round: the delivery threads rise to eight to match the 8-core reap, and readDirect's
+  PRDT table is heap-allocated so the 256-entry table never rides the kernel stack).
+  Restoring the
+  backup `.o` is forbidden
+  by PLAN principle 2; the v9 source + kits must be recovered and
+  pinned. **backup-only / missing** (see gaps).
+
 - **Sm8750Platform kits** — present only on the MacBook
   (`reference/UniXNU-sm8750-common/kits/`); Debian research tree has
   only `dts/`. GitHub: `IssacL04/UniXNU-sm8750-common`. **missing** on
@@ -535,7 +578,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `metal-v2/bin/darwin-a830-ld`: `39dfe5f06d56894a69aff09d50f21751ad0b73e8335b466e3c15986a89796196` -> `333cddab1f5a508a7821fb611989abb8980725bf01a15383a9bbecd54584d133` (Class A, `committed`)
 - `metal-v2/build-bundle-f1-a830-debian.sh`: `4c2f03a4e224b1d797bd675b7d1a4bd8fcc68ff9bf2c7d6db94998aab1cbee64` -> `48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363` (Class A, `committed`)
 - `tooling/ci/k27-kernel.sh`: `5c5c5523855a09745c93769839ac5afef49801f209bcaa04fa966cf9fd40309f` -> `94dee3ec9a90123e909d6a704ad809becc3d2540566e5df3443dc7806e3d7084` (Class A, `committed`)
-- `tooling/firmware/build-fd.sh`: `70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690` -> `362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba` (Class A, `committed`)
+- `tooling/firmware/build-fd.sh`: `70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690` -> `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` (Class A, `committed`)
 - `tooling/k27/build-native-gop-display.sh`: `0465d552120a530b4b76128f142abf8d197b2892aae47c6534ca8e3a62e95019` -> `4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8` (Class A, `committed`)
 - `tooling/k27/build-native-image.sh`: `de53387b5e1fe4f53aa6806403de7135c174ca670b80a9ca4d10506846401156` -> `b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f` (Class A, `committed`)
 - `tooling/k27/build-native-piano-a830.sh`: `f7a6ac3f07a5019e43ee0b44137c3b4deaedd472eb8dfab390c5bf016e1e43f9` -> `b3806278248ed374fdb681234645c87a00fa188a7cec75185209c2412ab041fe` (Class A, `committed`)
@@ -564,24 +607,24 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `README.md`: `9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5` -> `35c15b6d5da744b2051059ff19cf319bd61380ac74de7b12628a0e469cfcaa69` (Class A, `committed`)
 
 ### 2026-12-23 v0.7.1 Gate 6B BT MAC Allowlist Sync
-- `tools/check-kc-gates.py`: `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` -> `5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4` (Class A, `committed`) — add per-machine `/arm-io/piano-bt:bt-address` to `DEFAULT_ADT_DIFF_ALLOW`
+- `tools/check-kc-gates.py`: `eecbe69a4b15fe1994aee94d2118d58a09bdd76c12be0022bb80249fcbc032c5` -> `b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485` (Class A, `committed`) — add per-machine `/arm-io/piano-bt:bt-address` to `DEFAULT_ADT_DIFF_ALLOW`
 
 ### 2026-12-23 XNU 4K Desktop VM Parity, Shared Fixed-PAC AUTH Cache & GPU Memory Accounting Sync
-- `items[kernel.src.NativeAdrenoVm.cpp]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`): `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122` (Class A, `committed`)
+- `items[kernel.src.NativeAdrenoVm.cpp]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`): `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` (Class A, `committed`)
 - `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c` -> `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` (Class A, `committed`)
 - `items[test.kernel.run-host-tests.py]` (`drivers/PianoA830/adreno830/tests/run-host-tests.py`): `b7aba3ba8674b9d246b1316fac4acb4ff6befd41736ea53372c8540061cd3a42` -> `12eb14e140a1e3669e61f4bf00ad46e6f61fd2d3ebdd1be53a15af4f48a29153` (Class A, `committed`)
-- `items[header.kernel.NativeAdrenoVm.h]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.h`): `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244` (Class A, `committed`)
+- `items[header.kernel.NativeAdrenoVm.h]` (`drivers/PianoA830/adreno830/NativeAdrenoVm.h`): `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` (Class A, `committed`)
 - `docs/kb/runbooks/memory-diagnostics.md`: `None` -> `4fe3e70428bfb4d01e4088a7f9f1a85a853dfe7ce0a126cf483cb0a7e433c0ee` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/NativeAdrenoMapLines.h`: `f90da3ce59a050abf637fbdac469f7d7f3dfbc7630c34d0baad94885a6474e56` -> `529b0a90733be7ff04e52d497e7588dfc717fcdd3727d7382b0bce029e8c962a` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/NativeAdrenoPublish.cpp`: `502958ec766a9b565091537f08cad9bd1f0426df050c4b0a37454dd9788ba394` -> `1d4d9fc9fb299cd3de2d8dfb317eb1fbb5f4735d59d6ef8d47c3bce0f37edec3` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/NativeAdrenoUserClient.cpp`: `a4c97f6fd0f1e6a099c2dd616a85522411caf49ab0a7f0f11eed925aa3c99b31` -> `d791dccfae54143c93e6aa7789db5ecca9c8422860dd002898ade3e8424b37a0` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/NativeAdrenoUserClient.h`: `b2616fd7766ee3ea2a342038d59e0f0043ded1b1cbb6ed173b8159f97a7e94ff` -> `b79a37aed76094cfeb044379a264ca6f0ffa352f7a77d4dec4cc889a494a90ec` (Class A, `committed`)
-- `drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`: `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122` (Class A, `committed`)
-- `drivers/PianoA830/adreno830/NativeAdrenoVm.h`: `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`: `ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647` -> `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.h`: `ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09` -> `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/tests/run-host-tests.py`: `b7aba3ba8674b9d246b1316fac4acb4ff6befd41736ea53372c8540061cd3a42` -> `12eb14e140a1e3669e61f4bf00ad46e6f61fd2d3ebdd1be53a15af4f48a29153` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `86d6b0214172fd22cd952dce1e9e832c5949d25bf56391ad8dbd734f7ed91c75` -> `544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f` (Class A, `committed`)
 - `drivers/PianoA830/adreno830/tests/test_userclient.cpp`: `e11d9b848beb9e78975318c6ff4049492bedb6ad39957e123c248aca7e6f325c` -> `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` (Class A, `committed`)
-- `drivers/PianoA830/board/PianoA830.cpp`: `611290d34fc8c098b78de14de5e3584115a6a9fb9529ff233e6d0d5b6aa95f58` -> `59e695948606c7d059505f31595ad336730adf1d180545ddd47340e9233c61da` (Class A, `committed`)
+- `drivers/PianoA830/board/PianoA830.cpp`: `611290d34fc8c098b78de14de5e3584115a6a9fb9529ff233e6d0d5b6aa95f58` -> `1350c10da214eeef41e9991829beae181b44b7eab46ec99f04b544ca57904b97` (Class A, `committed`)
 - `k27/patches/k273/0018-vm-4k-free-page-and-compressor-reserve-parity.patch`: `None` -> `d4b075f14e8e806b1fbe74a9390ea58438d756989d2ab3bd9374466b154bbcc3` (Class A, `committed`)
 - `k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch`: `None` -> `c95fb4fd3f0b8778befad1df490860502e2a7521388d563d6ca953405c364c95` (Class A, `committed`)
 - `k27/patches/k273/0020-vm-desktop-sizing-and-kva-bounded-compressor.patch`: `None` -> `8a60e7039880c601d902af8a37d20655e9e748a505e84683195f184764ac962c` (Class A, `committed`)
@@ -589,9 +632,25 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/k27/vm-kva-policy/vm_compressor_kva_policy.h`: `None` -> `e00870bc650a2fb90278b66399cebba6b6ec39969a36d0b72c34b38bbb668a4c` (Class A, `committed`)
 - `tools/tests/test_vm_kva_policy.py`: `None` -> `e33d4620ba8030399cc49ab58246a51b8374aa38701c8c8310d7a440a0d8edf8` (Class A, `committed`)
 
-### 2026-12-23 Host Test SMMU Fault Callback & Arena Sizing Sync
-- `items[test.kernel.test_userclient.cpp]` (`drivers/PianoA830/adreno830/tests/test_userclient.cpp`): `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` -> `d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409` (Class A, `committed`)
-- `drivers/PianoA830/adreno830/tests/test_pagedvm.cpp`: `544dadee501570cb22b02c3ab3f6513a1c08f15a4d32f9bdaea2dcd53de5d40f` -> `ad910da0250d9e3fc1e586908a3c41f3b9374cdbbde10994bee04ca707f44047` (Class A, `committed`)
+### 2026-12-23 Adopted 22 GiB + Region0 Outside DRAM, SMMU L2 Block BBM Promotion & Camera Lazy Raw Buffer Sync
+- `drivers/PianoA830/adreno830/NativeAdrenoMemory.cpp`: `55ede4e995533934792b637c25202f2b2150624e7242af78345a456be9a3f2f2` -> `2ecfd888c044a28351314a11ad7ed34a574f3967753d71961d8174908fd1f74a` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoPagedLine.h`: `42aeb5424750e3284b4ec774c23a1c4af7cc4a9c50b9617c74b60d398fd76869` -> `2b3cbbba4369250bded8dfc4ee5a3acc51dd3fad75cd05ae3fd097b87cc5eb61` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`: `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` -> `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.h`: `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` -> `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_vm_paged2m.cpp`: `5d2a75e1a54d026ae7a2e7cd8d0ce2fa2eb2e52066bfbc7084430dc552bd34cf` -> `0c00c7e3fdab3167962ef5928f67f98176f3a06ef909710cea90920eff9778d9` (Class A, `committed`)
+- `drivers/PianoA830/board/PianoA830.cpp`: `1350c10da214eeef41e9991829beae181b44b7eab46ec99f04b544ca57904b97` -> `1350c10da214eeef41e9991829beae181b44b7eab46ec99f04b544ca57904b97` (Class A, `committed`)
+- `drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c`: `b23ef3f669583d851c77fe3ca2cbb3d7fe48b66e28508495b233f20cdbf2484f` -> `53092e697657a1ac46a1ecf6773a03d6626377d90c1c259c65d35bc3dd9f5903` (Class A, `committed`)
+- `drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.h`: `465cbb77b85694b9a21c9379a25a09d9003f7e843c5767e8cb5b80a78c66197e` -> `a94f9903a8f82cd6dea5ff479365d3792a612304896aa7c77381ced8d6b3340f` (Class A, `committed`)
+- `drivers/PianoCamera/PianoCamera.cpp`: `ca62978512bd7c9ec8c7383ab3e16a529c84866c4b6e7b32cbdc3f5c2cea756f` -> `a4606bde7c2a0d37200d535e826b35bcef63bfeb6b49209cca354dbb1b2dc988` (Class A, `committed`)
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `None` -> `31e3026c4f8e48cf6a5e2a3049f9a0dd0e96c77911801bfb412c07aed2ce771f` (Class A, `committed`)
+- `k27/patches/k273/0021-vm-adopt-outside-dram-and-excluded-region1-holes.patch`: `None` -> `bfffae805c8ec4ee7c3a3301248c137d54cf5320537d29ae33698ba7f6ef4e92` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `f1c41dad3fd86fc3c00d118417d61919c7a29253d7633f82ff60e8afcfd04828` -> `c761e8ba599f61d105c8790214ae91b73a3beed2e1ed6b547e1902b2d79e79a3` (Class A, `committed`)
+- `tooling/adt/adt_extra_ram.py`: `0ffbd797dc59790824d7014d9b59c61a95c08bc36d5ceff61f5f7cc9f0616a02` -> `622b70f758ca49efa21b0e2217996cbc3e7b7db20125c178e901d3cdfdd3234c` (Class A, `committed`)
+- `tooling/adt/check-ram-window.py`: `a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6` -> `a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6` (Class A, `committed`)
+- `tooling/adt/make-piano-adt.py`: `255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11` -> `2fcb56f08071977620bf59e3551f346a791b39eda8d556f7d096f67d1e139f8e` (Class A, `committed`)
+- `tools/check-kc-gates.py`: `04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d` -> `3108011a7eb645d502b7e559aa118591f602c7c370213a6542a2332427efdf4b` (Class A, `committed`)
+- `tools/tests/test_gpu_camera_memory_invariants.py`: `None` -> `65f52c8e287d415bfb3dbe0d210a1151fd8352815123cc45a4cca38a6cb7df45` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `None` -> `589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908` (Class A, `committed`)
 
 ### 2026-12-23 K273 VM Patch Guard & 8 GiB Zone VA Sync
 - `k27/patches/k273/0019-vm-share-authenticated-cache-mappings-fixed-pac.patch`: `c95fb4fd3f0b8778befad1df490960502e2a7521388d563d6ca953405c364c95` -> `cf8af12a6b250a51fa52f3717a6e3d8f8a6471551f9525c02d631e9a76ce394b` (Class A, `committed`)
@@ -691,7 +750,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `drivers/PianoA830/board/tests/test_gpu_qualification_top.cpp`: `ae8c3bac650e3e681e94429a7989669736dd79e21c6e89d434fa01d426fd4381` -> `d0c8bf0485c46fe3ea0384d25062721b6b8951d3e0e5c083fcc4359bd872eb96` (Class A, `committed`)
 - `k27/patches/k273/README.md`: `8cccc5068b849ce5dc58bb3776b6a47297106e994391aba8543cfd16d8b99ce4` -> `76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716` (Class A, `committed`)
 - `metal-v2/build-bundle-f1-a830-debian.sh`: `48d6eed930765fd4a6b75db752509956cd4c31c789e7b64344106b94d6944363` -> `8226956c95c43b294595b0963978c5168c6470235263195ba19b7ce83f2ef2a6` (Class A, `committed`)
-- `tooling/adt/make-piano-adt.py`: `255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11` -> `24258d75726f58d77ad7963de676c6f0d2a0c7784a202790495553fc38fba96a` (Class A, `committed`)
+- `tooling/adt/make-piano-adt.py`: `255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11` -> `ecfd952b8ee9345a6936a0dc5a7b83b8f6f69445b65420458d8aaf0af34ede47` (Class A, `committed`)
 - `tooling/k27/build-native-gop-display.sh`: `4c0b64322cd8ed6dcfa63257d81ccc48cacf7db0f121df13ded02b6f048071b8` -> `75835f557b4340b3d5e530800b6bc2eb19f55bb86ca73f2e37fbbf137bac394a` (Class A, `committed`)
 - `tooling/k27/build-native-kext.py`: `39b66c3e224e404ba68324088ba17bb8a61791933d04e93492f96bb0c1b3be16` -> `e07426859fb8fb4ca459b9487ef0a1bf5d01eadb8214b8de0d72c65cf2c8a86d` (Class A, `committed`)
 - `tooling/k27/build-native-piano-dwc3.sh`: `38c91bcb289231f90cd62051444112e3aa909f4586155bf7393898005bf6a26d` -> `bd8aff40a8ccf16513ca99276c31a358cf2eb00eddc5c9bedcde71d250dc958f` (Class A, `committed`)
@@ -701,7 +760,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/bootstrap-k27-linux.sh`: `029706cc8b16fd7b3d2cf5b223ced84151047091a656b7e2307e77c2444802a1` -> `a489e2cedf96d91714da4b3b7b13d33edd502b742abfc77b0aa263d19369ba12` (Class A, `committed`)
 - `tooling/linux/install-host-deps.sh`: `42b175ceb9c78f5d041c599886e601137cb1ba3b4dd606604a02833ede857d0e` -> `03b5a3c6a51ff56dc45346787aa159a8a9f7021d37d50153b8df0c58a58012fd` (Class A, `committed`)
 - `tooling/repro/fetch-ipsw.py`: `bf722f9ac2ba30bfcf1a587bf62ac1a2fb25a7b6b1dd925649e634a11dde4ac4` -> `436c86816e6280ab3af1e9d77613c1856a54c7d52fb5f8749d97a81786dc9b6c` (Class A, `committed`)
-- `tools/check-kc-gates.py`: `5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4` -> `5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4` (Class A, `committed`)
+- `tools/check-kc-gates.py`: `b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485` -> `b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485` (Class A, `committed`)
 - `tools/tests/test_adt_boot_gate.py`: `e49abed7037cdff5495a7fa02ecfdb35e9179423fa49fddef747a16cec727ef8` -> `99944680ffaed940006242975c5553c4e2dbda9a861dabbf58223a7ef3b3faa8` (Class A, `committed`)
 - `tools/tests/test_kc_gates.py`: `69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1` -> `69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1` (Class A, `committed`)
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `e6a9c87a45d638ed6562eb2d8d06e202748f3abf02b7ba2a295db3c35d7ddd1c` -> `2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223` (Class A, `committed`)
@@ -709,6 +768,42 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tools/tests/test_profile_and_userland.py`: `54952e3664fceac4ad7e6a9122094dbd5ca7056df0f39704bbfd0de6f0ce0579` -> `6e639b8bfd3d8999b21d3ccbc2c7b33918969ff1560dd5bc9eda8c5a9b3b8348` (Class A, `committed`)
 ### 2026-12-24 TrustCache Secondary-Chain And KC-Keep Re-Cut Sync
 - `configs/unixnu.lock`: `904849b6a9fe1306e4605502ff5f339531029538c15130f8f483435fabc8657d` -> `8da524912699baa42eb87964687f2830d4f4bbfa89eed611bbd3afbb5916efe1` (Class A, `committed`)
-- `k27/patches/k273/README.md`: `76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716` -> `4f91b85b27890d68dc57bd3def308a260388aa05ba033acbcf2782165cb9a652` (Class A, `committed`)
+- `k27/patches/k273/README.md`: `76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716` -> `aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf` (Class A, `committed`)
 - `tools/tests/test_linux_bootstrap_and_ci.py`: `2301ea24c3a0ddf7f94801dfe55286b6e07fea04c79614399486cc38e412e223` -> `7b22a81b24e49a393efe0ce5f8c1668a0e327104f479af2f6ba12fc3caddfb5f` (Class A, `committed`)
 - `tools/tests/test_linux_clean_clone_build.py`: `36b7446c552484f3738574745ffb8c622cfcfb5104aca11314d962ee52a2266a` -> `d61a596f3ccc7f4dfc37c9e15dffbdb0a603fa90a24bdb7d83109bae4e619285` (Class A, `committed`)
+### 2026-12-23 Dynamic UEFI Region1 Adopted Window Planner & 22 GiB Tooling/SMMU Alignment Sync
+- `drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c`: `53092e697657a1ac46a1ecf6773a03d6626377d90c1c259c65d35bc3dd9f5903` -> `74c049ca58ce5789328ff367c3e3aa6986b8a69ca80b83743c62b6f5117ee49d` (Class A, `committed`)
+- `firmware/patches/darwinboot/0004-DarwinBoot-window-up-to-21-GiB.patch`: `6b5cd2423306983baa0212734b240af16a8c8faea552cdac9caeb88194dc3b68` -> `8d030cbcc3b2468588e3aed079442b3b4c44e8ad15b153142f9dfa624002288f` (Class A, `committed`)
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `31e3026c4f8e48cf6a5e2a3049f9a0dd0e96c77911801bfb412c07aed2ce771f` -> `2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36` (Class A, `committed`)
+- `firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch`: `455e4571edeb6b238fd75b5febbd10474dc5d5a181a047066b938612f9205bb0` -> `455e4571edeb6b238fd75b5febbd10474dc5d5a181a047066b938612f9205bb0` (Class A, `committed`)
+- `tooling/adt/boot_args.py`: `20eeb9f6dba985902d353c990ce1ddd1f32ba10175672f51b6887dae62042118` -> `e81fcdd2c5cd8c877d27254ea97e68bc32ded732c6d0b5c91ec8f63a3106cb89` (Class A, `committed`)
+- `tooling/firmware/build-fd.sh`: `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` -> `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `589b3ab0a1b236f547050aa4672bbfff11f2fb2a2d3e8d811e72f20e69b72908` -> `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` (Class A, `committed`)
+
+### 2026-12-23 Combined Integration Sync (Memory Batch 2 Dynamic Region1 + UFS 4.0 M1-M4 Boot Fix)
+- `drivers/NativeUfs/NativeUfs.cpp`: synced to `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.cpp`: `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` -> `53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458` (Class A, `committed`)
+- `tooling/bootimg/build-ram-images.py`: `5ea73759451b798d904b233c79032731c91c8ad1490b64c35894b7893610ba45` -> `577a7ac05f05bf178f7c728c201975564edcf56f5d50ee3e30859edba8fbc031` (Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `73ac925186b50a40ce56d01f19b93dde2e3edb8f3072607f5b2998dbf410faab` -> `b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f` (Class A, `committed`)
+- `tooling/kc/build-kc-k27.sh`: `5cbcb8b574674c9e4a5ed33260382e59fbc373601c7a0fe122e8603ba8c14874` -> `e3b80931da8c15ae2212e30882a95e76e053d47d93f2239c1f29f099b56a916a` (Class A, `committed`)
+- `tooling/k27/kext/PianoUsbHostStackA2.json`: `09100160bb1cf3a66df67bbb16415dbb1e0bb38a04490a3bb9542f9dc7231f3b` -> `8fa84fd621e84866478e418ac8185fb521b292db1d7a2152bd33304857fc9ec7` (Class A, `committed`)
+- `tooling/k27/kext/PianoXhciHost.json`: `7edef622ad0e4c327c19285ade50c7a65d4f99873d977a1b7ed1a55249a16887` -> `a4e93b1aa54b6ef2149922150c73a0d38d5f43cd3e41bbe76712ae88a4e8ad0f` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/tests/test_userclient.cpp`: `70d6b9999d7a27daf59ce2cd7b6ae9760a0780e73234d676c32b8e0614ecf041` -> `d9e1f802e7d675bd6dd3c7a32e610242d7aa4a592981e0d78727c69689a39409` (Class A, `committed`)
+- `drivers/PianoA830/adreno830/NativeAdrenoVm.h`: `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` -> `8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b` (Class A, `committed`)
+- `tooling/adt/boot_args.py`: `e81fcdd2c5cd8c877d27254ea97e68bc32ded732c6d0b5c91ec8f63a3106cb89` -> `20eeb9f6dba985902d353c990ce1ddd1f32ba10175672f51b6887dae62042118` (Class A, `committed`)
+- `tools/check-kc-gates.py`: `04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d` -> `3108011a7eb645d502b7e559aa118591f602c7c370213a6542a2332427efdf4b` (Class A, `committed`)
+
+### 2026-12-24 DarwinBoot Per-Run Post-EBS Cache Flush (Skip Excluded Holes) & MemorySizeActual Sync
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `2639a37b5485ae38816071b8ed08ad431817faaebd84254c5c3f0bc56861bc36` -> `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `44d119814da8bc596c8d78f338e01ee4ec2dbc743cb98d2e4856826575ce0536` -> `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` (Class A, `committed`)
+
+### 2026-12-23 Stage-1 SMMU Alignment + Kernel SPI Mask + Deferred Engine Init Sync
+- `drivers/NativeUfs/NativeUfs.cpp`: `ccafbc2c3f7826a94aeb799a5149fbd5616682f590c77b52b75835e67a3dde4f` -> `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` (Class A, `committed`)
+- `tooling/k27/kext/NativeUfs.json`: `643f5e9a3073cab7533ad33f97d1d3274a30536562861059f03de1aaa9ea755f` -> `1b4c405319b9ebab6fa134fc6b2698fcaeba1ebc71d3b91d6d3b72463aed4838` (Class A, `committed`) — the kext descriptor declares the apps-SMMU owner library
+
+### 2026-12-24 UFS 4,000 MB/s PRDT + Write-Policy Sync
+- `drivers/NativeUfs/NativeUfs.cpp`: `c194f8f1e4364b62234b3ab0e1bf04efd0f9fbaa0eda50a369bb750f533bf04a` -> `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` (Class A, `committed`)
+
+### 2026-12-24 Mu-Silicium Entry-Arg HOB Live ABL FDT Lookup & Reusable CMA Parsing Sync
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f` -> `247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5` (Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071` -> `fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873` (Class A, `committed`)

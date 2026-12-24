@@ -82,7 +82,7 @@
       "id": "kernel.src.NativeAdrenoVm.cpp",
       "category": "kernel",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
-      "sha256": "82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122",
+      "sha256": "53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -371,7 +371,7 @@
       "id": "nativeufs.cpp.current",
       "category": "kext.NativeUfs",
       "path": "drivers/NativeUfs/NativeUfs.cpp",
-      "sha256": "e269513c8aab95f63c892d295fce189fb45395e08c3d11fcd92aee05e678235d",
+      "sha256": "7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); different revision from fix14-era (see gap)",
       "class": "A",
       "status": "committed",
@@ -1148,7 +1148,7 @@
       "id": "header.kernel.NativeAdrenoVm.h",
       "category": "header",
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.h",
-      "sha256": "baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244",
+      "sha256": "8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b",
       "previous_sha256": "9950799a89cf1153a970f6ece9e0bd37586597e4e984d0e9aa619fb1f255734d",
       "origin": "fix14-21g baseline + Round 5 rebase + RB-1..RB-4 + RB5c (2026-12-20)",
       "class": "A",
@@ -1346,7 +1346,7 @@
       "id": "script.boot_args.py",
       "category": "script",
       "path": "tooling/adt/boot_args.py",
-      "sha256": "577d546b4aa90d13e393fb24dbd8742339d9a4cac7a18357c1ce17451caa5320",
+      "sha256": "20eeb9f6dba985902d353c990ce1ddd1f32ba10175672f51b6887dae62042118",
       "origin": "tooling/adt/boot_args.py (monorepo, first-party); overlaid from the fix14-era tree",
       "class": "A",
       "status": "committed"
@@ -1355,7 +1355,7 @@
       "id": "gate.check-kc-gates.py",
       "category": "gate",
       "path": "tools/check-kc-gates.py",
-      "sha256": "5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4",
+      "sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
       "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
       "class": "A",
       "status": "committed",
@@ -1747,7 +1747,7 @@
     {
       "path": "tooling/firmware/build-fd.sh",
       "old_sha256": "70fffd0ee9a02e7ce6db4f44868af47c3bb181d9db2f7821b6d6cd4a17014690",
-      "new_sha256": "362638a0633d885bf6fad1732aacc76134bf53ae917ac2776d675ea090c360ba",
+      "new_sha256": "5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -1995,7 +1995,7 @@
     {
       "path": "tooling/k27/build-native-ufs.sh",
       "old_sha256": "548016851bd47c81768b5bf535a34d42de5fc0f3e04b218ff4c58ed6d3675ad1",
-      "new_sha256": "198da789d6ddc42b095a6d1ab1a36f6fdd28967473d6ea3df3f7f2c8808c8421",
+      "new_sha256": "210147b2cbd09557162c2c19d3a8dac39aa245096a104994f720d9ef62a30b94",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2179,7 +2179,7 @@
     {
       "path": "tools/check-kc-gates.py",
       "old_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
-      "new_sha256": "5996638565c45aafa33609f375d085e6101408b5ee775ab137e8a0079090afa4",
+      "new_sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2251,7 +2251,7 @@
     {
       "path": "firmware/patches/unixnu/0002-devicetree-owned-memory-up-to-13-GiB.patch",
       "old_sha256": "1b8e50da63aaa94b8eafe7ba8ae691b7f49fcdf3a1c5ac9fa26cf1370b6a476e",
-      "new_sha256": "f4653e277ed292bf762f3044c32ac74ecc0a647f4bcc3e49dea323a2904f4263",
+      "new_sha256": "455e4571edeb6b238fd75b5febbd10474dc5d5a181a047066b938612f9205bb0",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2259,7 +2259,7 @@
     {
       "path": "tooling/adt/check-ram-window.py",
       "old_sha256": "518e8df98c05f7f42af4ddc724b300688e4f2d93abc154d65d651d5258ce0b93",
-      "new_sha256": "83a9c9135c7bc5cf21c13fb33e6168c2ce1204d4a954c69dedf3d72602dd9bfa",
+      "new_sha256": "a5c20753231baf5964766476d1d4525424dc88b68ecf5a3cbb984c8ea5c77bc6",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2267,7 +2267,7 @@
     {
       "path": "tooling/adt/make-piano-adt.py",
       "old_sha256": "255ad7deb53f6db08fcb7ea471fa8afc4069b5baf7899f93ccf3fb8cd9700b11",
-      "new_sha256": "24258d75726f58d77ad7963de676c6f0d2a0c7784a202790495553fc38fba96a",
+      "new_sha256": "ecfd952b8ee9345a6936a0dc5a7b83b8f6f69445b65420458d8aaf0af34ede47",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2515,7 +2515,7 @@
     {
       "path": "k27/patches/k273/README.md",
       "old_sha256": "76f590f05da39bffd97de8113940b200f77c5ed8f98493a09bec5664f80e3716",
-      "new_sha256": "4f91b85b27890d68dc57bd3def308a260388aa05ba033acbcf2782165cb9a652",
+      "new_sha256": "aaad7b518ca97d8f10191e372fb05e555cc1b8333e00aedc2457b326cf2e0dbf",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2739,7 +2739,7 @@
     {
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.cpp",
       "old_sha256": "ab856a2060867b7240253f50268ccbae488d6de2a1a97c7a06993b79c083b647",
-      "new_sha256": "82958cb365238e3914abfc9400fa89a40deb812656942ccb7dcb841341c29122",
+      "new_sha256": "53a93297282c07dd16853e721bdad3942cb22cfe700e00323a4294aeaba0b458",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2747,7 +2747,7 @@
     {
       "path": "drivers/PianoA830/adreno830/NativeAdrenoVm.h",
       "old_sha256": "ead18060b91dc840d8abd2744e03f17c3f6b6f7c49082f3b2681ec15e9ba8e09",
-      "new_sha256": "baf6070aa9158af81161b9ceb42dd5e60be8534dc2afa7651f1b58c9aff38244",
+      "new_sha256": "8d8ddd7c94c7f748a8e61e452007dda2affe567dae99aeb32bab00c424a3c03b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2779,7 +2779,7 @@
     {
       "path": "drivers/PianoA830/board/PianoA830.cpp",
       "old_sha256": "611290d34fc8c098b78de14de5e3584115a6a9fb9529ff233e6d0d5b6aa95f58",
-      "new_sha256": "59e695948606c7d059505f31595ad336730adf1d180545ddd47340e9233c61da",
+      "new_sha256": "1350c10da214eeef41e9991829beae181b44b7eab46ec99f04b544ca57904b97",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3132,6 +3132,94 @@
       "path": "tools/tests/test_linux_zero_mac_install.py",
       "old_sha256": "886cdb771c83ba754066f1ea6e8b70b341feba51ed052e8ea804edcef08decab",
       "new_sha256": "6adb58accfd5250068c42d257370ed2dac2fc2491decda863193aecc478d80a6",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoMemory.cpp",
+      "old_sha256": "55ede4e995533934792b637c25202f2b2150624e7242af78345a456be9a3f2f2",
+      "new_sha256": "2ecfd888c044a28351314a11ad7ed34a574f3967753d71961d8174908fd1f74a",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/NativeAdrenoPagedLine.h",
+      "old_sha256": "42aeb5424750e3284b4ec774c23a1c4af7cc4a9c50b9617c74b60d398fd76869",
+      "new_sha256": "2b3cbbba4369250bded8dfc4ee5a3acc51dd3fad75cd05ae3fd097b87cc5eb61",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/adreno830/tests/test_vm_paged2m.cpp",
+      "old_sha256": "5d2a75e1a54d026ae7a2e7cd8d0ce2fa2eb2e52066bfbc7084430dc552bd34cf",
+      "new_sha256": "0c00c7e3fdab3167962ef5928f67f98176f3a06ef909710cea90920eff9778d9",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.c",
+      "old_sha256": "53092e697657a1ac46a1ecf6773a03d6626377d90c1c259c65d35bc3dd9f5903",
+      "new_sha256": "74c049ca58ce5789328ff367c3e3aa6986b8a69ca80b83743c62b6f5117ee49d",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoA830/kits/ArmSmmu4K/ArmSmmu4KPaged.h",
+      "old_sha256": "465cbb77b85694b9a21c9379a25a09d9003f7e843c5767e8cb5b80a78c66197e",
+      "new_sha256": "a94f9903a8f82cd6dea5ff479365d3792a612304896aa7c77381ced8d6b3340f",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "drivers/PianoCamera/PianoCamera.cpp",
+      "old_sha256": "ca62978512bd7c9ec8c7383ab3e16a529c84866c4b6e7b32cbdc3f5c2cea756f",
+      "new_sha256": "a4606bde7c2a0d37200d535e826b35bcef63bfeb6b49209cca354dbb1b2dc988",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
+      "old_sha256": "cc0e745d1e0208ea72a0fcc65a3664d0b78b4e198cd404c2ca12fa85a0044b7f",
+      "new_sha256": "247bc4029208908b5f608e68a010cfbee3113eb6fb4caaf58164df1eb44082a5",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "k27/patches/k273/0021-vm-adopt-outside-dram-and-excluded-region1-holes.patch",
+      "old_sha256": null,
+      "new_sha256": "bfffae805c8ec4ee7c3a3301248c137d54cf5320537d29ae33698ba7f6ef4e92",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/adt/adt_extra_ram.py",
+      "old_sha256": "0ffbd797dc59790824d7014d9b59c61a95c08bc36d5ceff61f5f7cc9f0616a02",
+      "new_sha256": "622b70f758ca49efa21b0e2217996cbc3e7b7db20125c178e901d3cdfdd3234c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_gpu_camera_memory_invariants.py",
+      "old_sha256": null,
+      "new_sha256": "65f52c8e287d415bfb3dbe0d210a1151fd8352815123cc45a4cca38a6cb7df45",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_memory_adoption_geometry.py",
+      "old_sha256": "117e698eb7a0d7ec4cede4af1335126d7cf71617b3edbe4591e379c1d015f071",
+      "new_sha256": "fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873",
       "source": "public-main",
       "class": "A",
       "status": "committed"
