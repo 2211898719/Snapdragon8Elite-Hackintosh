@@ -38,18 +38,21 @@ class MockNumber : public Mock {
 public:
     uint64_t value;
     unsigned bits;
-    static MockNumber *withNumber(uint64_t v, unsigned b) { return new MockNumber{v, b}; }
+    MockNumber(uint64_t v, unsigned b) : value(v), bits(b) {}
+    static MockNumber *withNumber(uint64_t v, unsigned b) { return new MockNumber(v, b); }
 };
 
 class MockString : public Mock {
 public:
     std::string text;
-    static MockString *withCString(const char *s) { return new MockString{s}; }
+    explicit MockString(const char *s) : text(s) {}
+    static MockString *withCString(const char *s) { return new MockString(s); }
 };
 
 class MockBoolean : public Mock {
 public:
     bool value;
+    explicit MockBoolean(bool v) : value(v) {}
 };
 
 class MockArray : public Mock {
@@ -66,10 +69,10 @@ public:
     ~MockDict() override { for (auto &entry : values) delete entry.second; }
     static MockDict *withCapacity(unsigned) { return new MockDict; }
     template <class T>
-    bool setObject(const char *key, T *value) {
+    bool setObject(const char *key, const T *value) {
         auto it = values.find(key);
         if (it != values.end()) delete it->second;
-        values[key] = value;
+        values[key] = static_cast<Mock *>(const_cast<T *>(value));
         return true;
     }
     MockNumber *number(const char *key) const {
@@ -96,6 +99,10 @@ MockDict *lookup_data_source(MockDict *control, uint32_t scope, uint32_t value) 
     if (!control) return nullptr;
     const MockNumber *cs = control->number("scope");
     if (!cs || cs->value != scope) return nullptr;
+    /* 'scci' chain: the control's current value must match the query before
+     * any selector name resolves (HALS_IOA2Control::GetPropertyData). */
+    const MockNumber *cur = control->number("value");
+    if (!cur || cur->value != value) return nullptr;
     MockArray *selectors = control->array("selectors");
     if (!selectors) return nullptr;
     for (Mock *item : selectors->items) {
@@ -115,7 +122,7 @@ bool check_direction(bool input) {
     MockArray controls;
     /* Heap-allocated: the control dict owns (and deletes) its values, exactly
      * like the kext's setObject retain / release contract. */
-    MockBoolean *read_only = new MockBoolean{true};
+    const MockBoolean *read_only = new MockBoolean(true);
     piano_audio_add_data_source<MockDict, MockNumber, MockString>(
         &controls, kControlId, input, read_only,
         [](MockDict *d, const char *key, uint32_t v) {
