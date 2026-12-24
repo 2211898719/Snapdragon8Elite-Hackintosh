@@ -626,7 +626,8 @@ static void level_tests(void)
           "initial after a repeated level: %u", t.initial);
     CHECK(Sm8750GpuLevelsCommon(both, 2, &t) == Sm8750SocInfoOk && t.count == 3 && t.levels[t.initial].khz == 200000,
           "common initial after a repeated level");
-    /* Only levels faster than the common top are appended: a same-frequency variant of it is no new level. */
+    /* A matched bin keeps its complete DT table: push() drops only a level equal in both khz and
+     * vlvl, so the same-frequency 0x48 variant is kept too. */
     const Sm8750GpuLevel short_levels[2] = {{100000, 0x30, 1, 1, 1, 0, 0}, {200000, 0x40, 2, 2, 2, 0, 0}};
     const Sm8750GpuLevel long_levels[4] = {{100000, 0x30, 1, 1, 1, 0, 0}, {200000, 0x40, 2, 2, 2, 0, 0},
                                            {200000, 0x48, 2, 2, 2, 0, 0}, {300000, 0x50, 3, 3, 3, 0, 0}};
@@ -634,9 +635,7 @@ static void level_tests(void)
         {Sm8750GpuBinHasSpeed, 0x10, {0, 0, 0, 0}, 0, 0, 2, 0, short_levels},
         {Sm8750GpuBinHasSpeed, 0x20, {0, 0, 0, 0}, 0, 0, 4, 0, long_levels},
     };
-    CHECK(Sm8750GpuLevelsSelect(uneven, 2, 0x20, 0, 1, &t) == Sm8750SocInfoOk && t.bin == 1 && t.fused && t.count == 3 &&
-              t.levels[1].vlvl == 0x40 && t.levels[2].khz == 300000 && t.levels[t.initial].khz == 200000,
-          "append only faster levels: %u", t.count);
+    CHECK(Sm8750GpuLevelsSelect(uneven, 2, 0x20, 0, 1, &t) == Sm8750SocInfoOk && t.bin == 1 && t.fused && t.count == 4 && t.levels[1].vlvl == 0x40 && t.levels[2].vlvl == 0x48 && t.levels[3].khz == 300000 && t.levels[t.initial].khz == 200000, "fused bin keeps complete DT table: %u", t.count);
 
     /* Bad tables are refused. */
     Sm8750GpuLevel lv[3] = {{100000, 0x30, 1, 1, 1, 0, 0}, {200000, 0x40, 1, 1, 1, 0, 0}, {150000, 0x50, 1, 1, 1, 0, 0}};

@@ -179,12 +179,11 @@ static void testFailedRecovery()
         CHECK(gStatus.lost.back()[0]==c.stage && gStatus.lost.back()[1]==0x41 && gStatus.lost.back()[3]==uint32_t(kIOReturnTimeout));
         CHECK(gOps.count("fenceSignal")==0 && gOps.count("gate:0")==0 && gRecovery.stats().failures==1);
     }
-    /* A failing forceOff is recorded but the restart goes on (KGSL ignores it too); GBIF timeouts as well. */
+    /* A failing forceOff without CX collapse fails closed (GPU lost) after recording the GBIF timeouts. */
     boot();
     gOps.fail["gmuForceOff"]=kIOReturnTimeout;
     gHw.gbifAck=false;gHw.rbbmGbifAck=false;
-    CHECK(gRecovery.recover(A830FaultHang,0)==kIOReturnSuccess && gRecovery.stats().gbifTimeouts==3);
-    CHECK(!gOps.lastArgs.rsccWake);
+    CHECK(gRecovery.recover(A830FaultHang,0)==kIOReturnTimeout && gRecovery.lost() && gRecovery.stats().gbifTimeouts==3);
 }
 
 static void testReports()
