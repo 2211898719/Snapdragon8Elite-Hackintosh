@@ -66,7 +66,7 @@ uint32_t piano_frpc_encode_outbufs(uint32_t n_outbufs, const PianoFrpcOutBuf *ou
 
     uint32_t pos = 0u;
     for (uint32_t i = 0; i < n_outbufs; ++i) {
-        if (pos + 4u > dst_cap) return 0u;
+        if (pos > dst_cap || 4u > dst_cap - pos) return 0u;
         const uint32_t sz = out_bufs[i].len;
         fr_wr32(dst + pos, sz);
         pos += 4u;
@@ -74,7 +74,7 @@ uint32_t piano_frpc_encode_outbufs(uint32_t n_outbufs, const PianoFrpcOutBuf *ou
             const uint32_t rem = pos & 7u;
             if (rem) {
                 const uint32_t pad = 8u - rem;
-                if (pos + pad > dst_cap) return 0u;
+                if (pad > dst_cap - pos) return 0u;
                 memset(dst + pos, 0, pad);
                 pos += pad;
             }

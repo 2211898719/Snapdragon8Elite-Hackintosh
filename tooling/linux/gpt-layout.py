@@ -267,15 +267,21 @@ def detect_multiboot_partitions(gpt: dict) -> dict:
     if esp is None:
         esp = next((p for p in parts if p['type_guid'].upper() == EFI_SYSTEM_GUID), None)
 
+    macos = next((p for p in parts if p['name'].strip().lower() == 'macos'), None)
+    if macos is None and 'linux_data' in by_low:
+        macos = by_low['linux_data']
+    macos_num = macos['number'] if macos else None
+
     linux_root = None
     for cand in ('sunuefi_root', 'linux_rootfs', 'linux_data'):
-        if cand in by_low:
+        if cand in by_low and by_low[cand]['number'] != macos_num:
             linux_root = by_low[cand]
             break
     if linux_root is None:
         linux_root = next(
             (p for p in parts
              if p['type_guid'].upper() == LINUX_FS_GUID
+             and p['number'] != macos_num
              and p['name'].strip().lower() not in ('macos', 'userdata')),
             None,
         )
@@ -287,9 +293,6 @@ def detect_multiboot_partitions(gpt: dict) -> dict:
              and p['name'].strip().lower().startswith('win'))),
         None,
     )
-    macos = next((p for p in parts if p['name'].strip().lower() == 'macos'), None)
-    if macos is None and 'linux_data' in by_low:
-        macos = by_low['linux_data']
 
     return {
         'esp': _part_summary(esp) if esp else None,

@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "334a37c2cbf061ec7c0b83abef274854ccbd25d37d668afbf5d03036152dba96",
-      "new_sha256": "e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31",
+      "old_sha256": "e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31",
+      "new_sha256": "072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3018,8 +3018,8 @@
     },
     {
       "path": "tooling/linux/gpt-layout.py",
-      "old_sha256": "b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212",
-      "new_sha256": "773337af61d703adc930128640f3ba220817464eb79b1bdd4e30a06d65a1668e",
+      "old_sha256": "773337af61d703adc930128640f3ba220817464eb79b1bdd4e30a06d65a1668e",
+      "new_sha256": "a4593060d30f39260b46933c513d4fdf5cdb8c0b39be5f582a22cd018878f782",
       "source": "public-main",
       "class": "A",
       "status": "committed"

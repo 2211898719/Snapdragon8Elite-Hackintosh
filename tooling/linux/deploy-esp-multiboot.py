@@ -325,9 +325,7 @@ def main():
             if kernel is None or blob is None:
                 raise SystemExit('--linux-kernel/--linux-dtb must live on the ESP (the menu resolves them below EFI/UniXNU)')
             linux = (kernel, blob, None)
-    elif esp is not None and root_dir.is_dir():
-        linux = detect_linux(esp, root_dir)
-    elif esp is not None and esp.is_dir():
+    elif esp is not None and (root_dir.is_dir() or esp.is_dir()):
         linux = detect_linux(esp, root_dir)
 
     windows = None

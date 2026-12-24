@@ -334,10 +334,10 @@ step_image() {
   elif [ -f "/usr/share/piano/sensors/vendor/sns_reg_config" ] \
        && [ -f "/usr/share/piano/sensors/odm/config/json.lst" ] \
        && { { [ -r "/usr/share/piano/sensors/registry-private" ] && [ -x "/usr/share/piano/sensors/registry-private" ]; } \
-            || [ -f "/etc/piano/sensor-registry.tar" ]; }; then
+            || [ -r "/etc/piano/sensor-registry.tar" ]; }; then
     local pack_out="$D/out/sensors/piano-sensors.pack"
     local pack_cmd=(python3 "$D/drivers/PianoSensors/tools/make-sensor-pack.py" --ubuntu-dir /usr/share/piano/sensors --out "$pack_out")
-    if [ -f "/etc/piano/sensor-registry.tar" ] \
+    if [ -r "/etc/piano/sensor-registry.tar" ] \
        && ! { [ -r "/usr/share/piano/sensors/registry-private" ] && [ -x "/usr/share/piano/sensors/registry-private" ]; }; then
       pack_cmd+=(--registry-tar /etc/piano/sensor-registry.tar)
     fi
