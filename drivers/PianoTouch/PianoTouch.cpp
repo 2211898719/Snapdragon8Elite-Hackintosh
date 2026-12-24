@@ -2345,7 +2345,8 @@ void PianoTouch::serve()
     const uint64_t since = now - fLastReadMs;
     // A frame announced without an edge we saw: the line still high two cycles after the last read started.
     const bool levelPending = !fEdgePending && fIrqArmed && since >= kNoEdgeMinMs && level(kIrq);
-    ReadCue cue{fEdgePending, levelPending, fIrqArmed, muted, rest, false, since};
+    const bool irqEdge = fEdgePending && fEdgeByIrq;
+    ReadCue cue{fEdgePending, levelPending, fIrqArmed, muted, rest && !irqEdge, false, since};
     const uint32_t expiredBefore = fStart.expired;
     cue.grace = fStart.holds(now);
     ReadOn on;
@@ -2426,6 +2427,8 @@ void PianoTouch::serve()
                (unsigned long long)(nowMs() - fWatchdog.lastMs), (unsigned long long)(fWatchdog.lastMs + kWatchdogRetryMs - nowMs()));
         }
       }
+    } else if (fEdgeByIrq && !fEdgePending) {
+      fEdgeByIrq = false;
     }
     const uint64_t pass = nowMs();
     // The controller quiet (TouchPace.h Quiet): it idles. Under the default rules it is then read only when it announces a frame;
@@ -2482,7 +2485,7 @@ void PianoTouch::serve()
       const bool systemOff = __atomic_load_n(&fSystemOff, __ATOMIC_ACQUIRE);
       const bool irqWait = !systemOff && fEdgeSeen && fIrqLive && fPin.live() && !fPollNextEdge;
       if (irqWait) {
-        if (fPin.latched()) continue;
+        if (fPin.latched()) { fEdgeByIrq = fPin.live(); continue; }
         const uint32_t seen = fPin.gen();
         fPin.arm();   // the handler masks it again when the edge comes
         if (fPin.wait(seen, pace.blindMs ? 20 : pace.idleMs)) {
