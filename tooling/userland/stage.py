@@ -936,7 +936,13 @@ def seed_display_overrides(mount, staging, built):
         source = mount / staging / f['staged']
         target = mount / f['dest'].lstrip('/')
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(target.parent, 0o755)
+        stop_dir = mount / 'Library/Displays'
+        cur = target.parent
+        while True:
+            os.chmod(cur, 0o755)
+            if cur == stop_dir or cur == mount:
+                break
+            cur = cur.parent
         if not (target.is_file() and target.read_bytes() == data):
             temporary = target.with_name(target.name + '.userland-new')
             temporary.unlink(missing_ok=True)

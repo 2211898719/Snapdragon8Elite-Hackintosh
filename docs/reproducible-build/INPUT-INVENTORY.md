@@ -883,3 +883,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/firmware/build-fd.sh`: `5a78111066ad65c760ecc31bdb4022cbce27608f25f0fe0cbb744fef99439f95` -> `98d6a7a79fa60a098b990f88d33a5967b36a475dd82165cdd019c00a80b12ddd` (2981 bytes, Class A, `committed`)
 - `tools/tests/test_oss_ecosystem_defaults.py`: `7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c` -> `b5f331a4fd36dee04fc560842e9176e9115eb27bf5d96f8f1f17284c8b4abd49` (19853 bytes, Class A, `committed`)
 - `firmware/patches/0003-pianoPkg-bds-unixnu-skip-esp-loader.patch`: `None` -> `5ad5f93b0fcb1b6685440df5997493c2cbd6b4ac34197a4feafa70cf53496800` (2795 bytes, Class A, `committed`)
+
+### 2026-12-24 Probe Strictness (#09/#12), Display Override Parent chmod & Stage Ledger Sync
+- `tooling/userland/stage.py`: `97915d4dc9d4c7dbca9b84d6ac603953a2f89485794403516ccce89435fd18ef` -> `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` (102014 bytes, Class A, `committed`)
+- `items[seed.stage-userland]` (`tooling/userland/stage.py`): `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` -> `02630d8e9cf29feb98ca7dddaa930cb34e70f40400c1180cab47cf5250ffe3ac` (102014 bytes, Class A, `committed`)

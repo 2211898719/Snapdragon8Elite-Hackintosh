@@ -97,11 +97,10 @@ fi
 # ---- 9. Metal V2 (restricted bundle flag + GPU tier ready) ----
 bundle_attr=$(ls -ldO /Library/GPUBundles/NativeAdrenoMetalV2.bundle 2>/dev/null || true)
 tier=$(sysctl machdep.piano_gpu_tier 2>/dev/null || true)
-mem_mode=$(sysctl -n kern.bootargs 2>/dev/null | grep -o 'piano-mem-mode=[a-z0-9]*' | head -1 | cut -d= -f2)
 gpu_ws=$(sysctl -n machdep.piano_gpu_v2_ws 2>/dev/null || true)
 gpu_busy=$(sysctl machdep.piano_gpu_busy 2>/dev/null || true)
 if printf '%s' "$bundle_attr" | grep -q "restricted" && { printf '%s' "$tier" | grep -q "state=ready" ||
-   { [ "$mem_mode" = adopted ] && printf '%s' "$tier" | grep -q "state=absent" && [ "$gpu_ws" = 1 ] && printf '%s' "$gpu_busy" | grep -q "submits "; }; }; then
+   { [ "$mem_mode" = adopted ] && printf '%s' "$tier" | grep -q "state=absent" && [ "$gpu_ws" = 1 ] && printf '%s' "$gpu_busy" | grep -Eq 'submits [1-9][0-9]*'; }; }; then
   add_result PASS "09 Metal V2" "bundle restricted + GPU ready (tier/ws/submits)"
 else
   add_result FAIL "09 Metal V2" "bundle flag or GPU tier not ready: ${bundle_attr:-<none>} / ${tier:-<none>}"
@@ -123,13 +122,20 @@ else
 fi
 
 # ---- 12. Persistent Data + APFS volume groups ----
+boot_args_all="$(sysctl -n kern.bootargs 2>/dev/null || true) $(ioreg -r -p IODeviceTree -n chosen -l -d 1 2>/dev/null || true)"
 ram_block=$(ioreg -rc NativeRamBlock -l 2>/dev/null || true)
-if printf '%s' "$ram_block" | grep -Eq '"Errors \(Read\)"[[:space:]]*=[[:space:]]*0([^0-9]|$)' \
+vg_out=$(bounded 5 /usr/sbin/diskutil apfs listVolumeGroups 2>/dev/null)
+vg_rc=$?
+if printf '%s' "$boot_args_all" | grep -Eq '(^|[[:space:]"])data-persist=2([[:space:]"]|$)' \
+   && printf '%s' "$ram_block" | grep -Eq '"Errors \(Read\)"[[:space:]]*=[[:space:]]*0([^0-9]|$)' \
    && printf '%s' "$ram_block" | grep -Eq '"Errors \(Write\)"[[:space:]]*=[[:space:]]*0([^0-9]|$)' \
-   && df /System/Volumes/Data >/dev/null 2>&1 && bounded 5 /usr/sbin/diskutil apfs listVolumeGroups >/dev/null 2>&1; then
-  add_result PASS "12 Persistent Data + APFS" "NativeRamBlock read/write errors=0 + Data mounted + listVolumeGroups ok"
+   && df /System/Volumes/Data >/dev/null 2>&1 \
+   && [ "$vg_rc" -eq 0 ] \
+   && printf '%s' "$vg_out" | grep -q "Volume Group" \
+   && ! printf '%s' "$vg_out" | grep -q "No APFS Volume Groups"; then
+  add_result PASS "12 Persistent Data + APFS" "data-persist=2 + NativeRamBlock read/write errors=0 + Data mounted + listVolumeGroups ok"
 else
-  add_result FAIL "12 Persistent Data + APFS" "NativeRamBlock errors, Data mount, or listVolumeGroups failed"
+  add_result FAIL "12 Persistent Data + APFS" "data-persist=2, NativeRamBlock errors, Data mount, or listVolumeGroups failed"
 fi
 
 # ---- structured table ----
