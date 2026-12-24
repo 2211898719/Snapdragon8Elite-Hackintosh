@@ -686,7 +686,7 @@
       "id": "script.build-native-image.sh",
       "category": "scripts",
       "path": "tooling/k27/build-native-image.sh",
-      "sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
+      "sha256": "3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree)",
       "class": "A",
       "status": "committed",
@@ -788,7 +788,7 @@
       "id": "kc.descriptor.inactive.PianoUsbHostStackA2",
       "category": "kc",
       "path": "tooling/k27/kext/PianoUsbHostStackA2.json",
-      "sha256": "8fa84fd621e84866478e418ac8185fb521b292db1d7a2152bd33304857fc9ec7",
+      "sha256": "3463b823260a5219fb7568f138de0efa7fa00fe5da040d1269bc8da29904abfa",
       "origin": "upstream lenzhang/UniXNU-xiaomipad8pro@5ba8df86 (absorbed into first-party tree); not in configs/k27-native-kexts.txt (gated/inactive for fix14-21g)",
       "class": "A",
       "status": "committed",
@@ -1355,7 +1355,7 @@
       "id": "gate.check-kc-gates.py",
       "category": "gate",
       "path": "tools/check-kc-gates.py",
-      "sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
+      "sha256": "1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a",
       "origin": "5 automatic KC/image binary hard gates (keep-set closure, NativeUfs symbol ABI, store guard, trustcache pairing, window cap)",
       "class": "A",
       "status": "committed",
@@ -1365,7 +1365,7 @@
       "id": "gate.test_kc_gates.py",
       "category": "gate",
       "path": "tools/tests/test_kc_gates.py",
-      "sha256": "69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1",
+      "sha256": "d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21",
       "origin": "host tests for tools/check-kc-gates.py",
       "class": "A",
       "status": "committed"
@@ -1770,8 +1770,8 @@
     },
     {
       "path": "tooling/k27/build-native-image.sh",
-      "old_sha256": "b2ede3ca09edd85c072c847719d3e123cb3e310eacd74283018d97fa98253c7f",
-      "new_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
+      "old_sha256": "9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d",
+      "new_sha256": "3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2066,8 +2066,8 @@
     },
     {
       "path": "tooling/k273/build-k273-image.sh",
-      "old_sha256": "4fdf905e4a063ff821e57e1c1b24d44e918fc03ab6a7dd75ff21fd870c1baddf",
-      "new_sha256": "5c349bad67a736adabff8c588a9963afbcd54b5b84ccc4cdf9e8b5f7d6883e34",
+      "old_sha256": "5c349bad67a736adabff8c588a9963afbcd54b5b84ccc4cdf9e8b5f7d6883e34",
+      "new_sha256": "6fe37821996363b97e4e226d33ab58151f0b6d42eccf3fef5f5e0c1848d6d0af",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2178,8 +2178,8 @@
     },
     {
       "path": "tools/check-kc-gates.py",
-      "old_sha256": "04f6970c0f14745acaa4a1e02b76f0e6652a02b5713aec2bec81e7ca4ece703d",
-      "new_sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
+      "old_sha256": "b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485",
+      "new_sha256": "1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2202,8 +2202,8 @@
     },
     {
       "path": "tools/tests/test_kc_gates.py",
-      "old_sha256": "54eb2e926d351a26a63d4393c9afd9959722e6c12dbb9c1e775235c63986f52c",
-      "new_sha256": "69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1",
+      "old_sha256": "69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1",
+      "new_sha256": "d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2282,8 +2282,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "740c4ce6fd15c93fd5464fe058f5725272584ecdd8de231edcfc7a994b5caf97",
-      "new_sha256": "9a6d884a6b35f88324ac670f5e49629c35e1c20e413fce10de77c696b4d88864",
+      "old_sha256": "9a6d884a6b35f88324ac670f5e49629c35e1c20e413fce10de77c696b4d88864",
+      "new_sha256": "13e462f0085229488b4be2fc61d8b237dfca69d7d8e452e8f4299c126504ad18",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "5e8db4bc4fc18df87a15a004073d8fa1153280d5353b7064d00a84481b80b2e1",
-      "new_sha256": "b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082",
+      "old_sha256": "b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082",
+      "new_sha256": "1815e47bdc250e0dc86146a75df30de27b65c15ce15c14616528b9ff4f5cef98",
       "source": "public-main",
       "class": "A",
       "status": "committed"

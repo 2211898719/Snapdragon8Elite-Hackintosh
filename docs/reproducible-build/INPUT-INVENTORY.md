@@ -840,3 +840,12 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-24 Switch Build Artifacts Metal V2 Runner Default to macos-26
 - `.github/workflows/build-artifacts.yml`: `e9ddc06a1771b88988393a777fe58cf31e12384d79091ea8c50f5fec16194aeb` -> `559ad118ebf054171e430176b645a3d30c0a00f79e267f7798143fe1a5cdcf88` (Class A, `committed`)
+
+### 2026-12-24 Unified Parity Release Sync (AUDIO-003 + Stencil8 + FairPlay UID1 + lifs IOBSD + Gate 4 A2 + Single-Volume Parity)
+- `configs/profiles/piano-120hz-v2.toml`: `9a6d884a6b35f88324ac670f5e49629c35e1c20e413fce10de77c696b4d88864` -> `13e462f0085229488b4be2fc61d8b237dfca69d7d8e452e8f4299c126504ad18` (Class A, `committed`)
+- `tooling/k27/build-native-image.sh`: `9fb87d887789dea1421ae04958dc179b2c462d33c9f07130e1af0c471e0fcc1d` -> `3df4a8e9ba22e615ca079ea622dbcbccdb6d6064aba7ae20bf0820deff7e008f` (Class A, `committed`)
+- `tooling/k27/kext/PianoUsbHostStackA2.json`: `8fa84fd621e84866478e418ac8185fb521b292db1d7a2152bd33304857fc9ec7` -> `3463b823260a5219fb7568f138de0efa7fa00fe5da040d1269bc8da29904abfa` (Class A, `committed`)
+- `tooling/k273/build-k273-image.sh`: `5c349bad67a736adabff8c588a9963afbcd54b5b84ccc4cdf9e8b5f7d6883e34` -> `6fe37821996363b97e4e226d33ab58151f0b6d42eccf3fef5f5e0c1848d6d0af` (Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `b2cd78735896e3133298ecffd61373ac86d349a25c68dbb7498bdf9fe502d082` -> `1815e47bdc250e0dc86146a75df30de27b65c15ce15c14616528b9ff4f5cef98` (Class A, `committed`)
+- `tools/check-kc-gates.py`: `b346e13cc7a3440b796f742706bb278239652bca0007a5d760a6bcf93f67a485` -> `1a5df35d13d293f0a97f08916f6641424609550b054fde0de5eb1bf57a79201a` (Class A, `committed`)
+- `tools/tests/test_kc_gates.py`: `69027ba11850284ffde98e14203628c8aadf93dac440820a1e1787e4a39e32c1` -> `d8ee86410cdb5b4b5862c4f3c2760b9a44c5d6a1601ec065864e24f58abc4f21` (Class A, `committed`)
