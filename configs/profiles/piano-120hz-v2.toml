@@ -30,6 +30,7 @@ args = [
   "native-ufs-root-part=macos" ,
   "panic_on_crash_disabled=1" ,
   "data-volatile-mib=3072" ,
+  "data-volatile-reserve-mib=512" ,
   "cs-native4k-skip=1" ,
   "native-gop-display-flip=1" ,
   "data-store-concurrent=2" ,

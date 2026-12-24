@@ -105,6 +105,14 @@ class EcosystemK27ArgsAndProfile(unittest.TestCase):
             self.assertNotIn('com.apple.identityservicesd', token)
             self.assertNotIn('com.apple.bluetoothd', token)
 
+    def test_profile_sets_safe_volatile_reserve(self):
+        args = self.profile_values['args']
+        self.assertIn('data-volatile-reserve-mib=512', args)
+        src = (ROOT / 'drivers/NativeRamBlock/NativeRamBlock.cpp').read_text()
+        body = src.split('static uint64_t volatileReservePages(', 1)[1].split('\n  }\n', 1)[0]
+        self.assertIn('if (pages > 131072) pages = 131072;', body)
+        self.assertNotIn('524288', body)
+
     def test_default_build_points_at_the_public_profile(self):
         source = (ROOT / 'tooling/bootimg/build-ram-images.py').read_text()
         # A bare build defaults to the daily-driver profile; --legacy-k27-args is the

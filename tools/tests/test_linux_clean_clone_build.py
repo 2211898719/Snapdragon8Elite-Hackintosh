@@ -381,5 +381,154 @@ class TestD18LinuxBuildScriptFixes(unittest.TestCase):
         self.assertIn(r"re.sub(r'(^|[;&|(]\s*)cc(?=\s)', r'\1clang', line)", text)
 
 
+class TestStepImageAutomation(unittest.TestCase):
+    """step_image() zero-manual-arg safeguards in tooling/linux/build-all-linux.sh."""
+
+    SCRIPT = REPO / "tooling/linux/build-all-linux.sh"
+
+    def _make_tmp_repo(self, tmp: Path) -> Path:
+        dst = tmp / "tooling/linux/build-all-linux.sh"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(self.SCRIPT.read_bytes())
+        dst.chmod(0o755)
+        return tmp
+
+    def _run_dry_image(self, repo: Path, extra_env=None, path_prefix=None):
+        import os
+        import subprocess
+        env = os.environ.copy()
+        for key in (
+            "K273_TREE", "PIANO_K27_TREE", "CC", "CXX",
+            "PIANO_BOOTARGS_LIVE_DIR", "PIANO_MACOS_PART_LAST",
+            "PIANO_DATA_PERSIST", "PIANO_K27_GPU_TIER_WC",
+            "UNIXNU_RESEARCH", "PARITY_OUT", "MACOS_SDK",
+            "PIANO_GPU_FW", "PIANO_KEYBOARD_FW", "PIANO_TOUCH_FW_DIR",
+            "PIANO_VIDEO_FW", "PIANO_AUDIO_PRESET",
+        ):
+            env.pop(key, None)
+        if path_prefix is not None:
+            env["PATH"] = f"{path_prefix}:{env.get('PATH', '')}"
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            ["bash", str(repo / "tooling/linux/build-all-linux.sh"), "--dry-run", "image"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    def test_image_falls_back_to_ci_k273_tree(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_tmp_repo(Path(td))
+            ci_script = repo / "out/ci/k273-tree/k27/kc-build273-piano.py"
+            ci_script.parent.mkdir(parents=True)
+            ci_script.write_text("# stub\n")
+            proc = self._run_dry_image(repo)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(f"K273_TREE={repo / 'out/ci/k273-tree'}", proc.stdout)
+
+            # When the default tree exists, the CI fallback is not injected.
+            default_script = repo / "out/k273/k27-tree-gpu-tier-wc/k27/kc-build273-piano.py"
+            default_script.parent.mkdir(parents=True)
+            default_script.write_text("# stub\n")
+            proc2 = self._run_dry_image(repo)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertNotIn("K273_TREE=", proc2.stdout)
+
+    def test_image_passes_sdk_tree_and_scoped_clang(self):
+        import tempfile
+        src = self.SCRIPT.read_text()
+        self.assertNotIn("export CC=", src)
+        self.assertNotIn("export CXX=", src)
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._make_tmp_repo(base / "repo")
+            (repo / "unixnu-research/k27-tree").mkdir(parents=True)
+            stub_bin = base / "bin"
+            stub_bin.mkdir()
+            for tool in ("clang", "clang++"):
+                p = stub_bin / tool
+                p.write_text("#!/bin/sh\nexit 0\n")
+                p.chmod(0o755)
+            fake_sdk = base / "MacOSX.sdk"
+            proc = self._run_dry_image(repo, {"MACOS_SDK": str(fake_sdk)}, path_prefix=stub_bin)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(f"MACOS_SDK={fake_sdk}", proc.stdout)
+            self.assertIn(f"PIANO_K27_TREE={repo / 'unixnu-research/k27-tree'}", proc.stdout)
+            self.assertIn("CC=clang", proc.stdout)
+            self.assertIn("CXX=clang++", proc.stdout)
+
+    def test_image_checks_unixnu_patches_and_firmware_env(self):
+        import subprocess
+        import tempfile
+        src = self.SCRIPT.read_text()
+        self.assertIn("piano_fw_env()", src)
+        for var in (
+            "PIANO_GPU_FW=/lib/firmware",
+            "PIANO_KEYBOARD_FW=/lib/firmware/nanosic/piano/MCU_Upgrade.bin",
+            "PIANO_TOUCH_FW_DIR=/lib/firmware/novatek/piano",
+            "PIANO_VIDEO_FW=/lib/firmware/qcom/sm8750/vpu35_4v.mbn",
+            "PIANO_AUDIO_PRESET=/lib/firmware/foursemi/piano/fs19xx.fsm",
+        ):
+            self.assertIn(var, src)
+        helper_body = src.split("piano_fw_env()", 1)[1].split("\n}\n", 1)[0]
+        self.assertNotIn("export ", helper_body)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_tmp_repo(Path(td))
+            unixnu = repo / "unixnu-research/UniXNU"
+            unixnu.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(unixnu)], check=True)
+            (unixnu / "hello.txt").write_text("base\n")
+            subprocess.run(["git", "-C", str(unixnu), "add", "hello.txt"], check=True)
+            subprocess.run(
+                ["git", "-C", str(unixnu), "-c", "user.name=t", "-c", "user.email=t@t",
+                 "commit", "-q", "-m", "base"],
+                check=True,
+            )
+            patch_dir = repo / "firmware/patches/unixnu"
+            patch_dir.mkdir(parents=True)
+            patch_file = patch_dir / "0001-test.patch"
+            (unixnu / "hello.txt").write_text("patched\n")
+            diff = subprocess.check_output(["git", "-C", str(unixnu), "diff"], text=True)
+            patch_file.write_text(diff)
+            subprocess.run(["git", "-C", str(unixnu), "checkout", "--", "hello.txt"], check=True)
+
+            # Unapplied patch triggers fetch-pins.py --only UniXNU in dry-run output.
+            proc = self._run_dry_image(repo)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("fetch-pins.py --only UniXNU", proc.stdout)
+
+            # Once applied, fetch-pins.py is not invoked.
+            subprocess.run(["git", "-C", str(unixnu), "apply", str(patch_file)], check=True)
+            proc2 = self._run_dry_image(repo)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            self.assertNotIn("fetch-pins.py --only UniXNU", proc2.stdout)
+
+    def test_image_persist2_live_dir_and_part_last_probe(self):
+        import tempfile
+        src = self.SCRIPT.read_text()
+        self.assertIn('"$K273_ROOT_PART" != windows', src)
+        self.assertIn("/sys/class/block/$part_name/start", src)
+        self.assertIn("/sys/class/block/$part_name/size", src)
+        self.assertIn("$disk_path/queue/logical_block_size", src)
+        self.assertIn("(start + size) * 512 / lbs - 1", src)
+        self.assertIn("PIANO_MACOS_PART_LAST=$last_lba", src)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_tmp_repo(Path(td))
+            live_dir = repo / "out/userland/full-parity/live"
+            live_dir.mkdir(parents=True)
+            (live_dir / "live.json").write_text("{}\n")
+            (live_dir / "userland-update.tar").write_bytes(b"")
+
+            proc_v = self._run_dry_image(repo, {"PIANO_DATA_PERSIST": "0"})
+            self.assertEqual(proc_v.returncode, 0, proc_v.stderr)
+            self.assertNotIn("PIANO_BOOTARGS_LIVE_DIR=", proc_v.stdout)
+
+            proc_p = self._run_dry_image(repo, {"PIANO_DATA_PERSIST": "2"})
+            self.assertEqual(proc_p.returncode, 0, proc_p.stderr)
+            self.assertIn(f"PIANO_BOOTARGS_LIVE_DIR={live_dir}", proc_p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

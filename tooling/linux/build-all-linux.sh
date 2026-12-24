@@ -230,6 +230,28 @@ CALIB
   fi
 }
 
+# piano_fw_env: populate FW_ENV with standard /lib/firmware fallbacks without exporting into
+# unrelated steps (e.g. step_metal). Ubuntu 26.04 hosts carry tablet firmware under /lib/firmware.
+piano_fw_env() {
+  FW_ENV=()
+  if [ -z "${PIANO_GPU_FW:-}" ] && [ ! -f "$D/../xiaomipad-8pro-mainline/firmware/qcom/gen80000_gmu.bin" ] \
+     && { [ -f /lib/firmware/qcom/gen80000_gmu.bin ] || [ -f /lib/firmware/gen80000_gmu.bin ]; }; then
+    FW_ENV+=("PIANO_GPU_FW=/lib/firmware")
+  fi
+  if [ -z "${PIANO_KEYBOARD_FW:-}" ] && [ -f /lib/firmware/nanosic/piano/MCU_Upgrade.bin ]; then
+    FW_ENV+=("PIANO_KEYBOARD_FW=/lib/firmware/nanosic/piano/MCU_Upgrade.bin")
+  fi
+  if [ -z "${PIANO_TOUCH_FW_DIR:-}" ] && [ -f /lib/firmware/novatek/piano/novatek_nt36532_piano_fw_boe.bin ]; then
+    FW_ENV+=("PIANO_TOUCH_FW_DIR=/lib/firmware/novatek/piano")
+  fi
+  if [ -z "${PIANO_VIDEO_FW:-}" ] && [ -f /lib/firmware/qcom/sm8750/vpu35_4v.mbn ]; then
+    FW_ENV+=("PIANO_VIDEO_FW=/lib/firmware/qcom/sm8750/vpu35_4v.mbn")
+  fi
+  if [ -z "${PIANO_AUDIO_PRESET:-}" ] && [ -f /lib/firmware/foursemi/piano/fs19xx.fsm ]; then
+    FW_ENV+=("PIANO_AUDIO_PRESET=/lib/firmware/foursemi/piano/fs19xx.fsm")
+  fi
+}
+
 step_kexts() {
   say "kexts (native drivers)"
   if [ ! -f "$D/out/inputs/piano-boot.dtb" ]; then
@@ -246,27 +268,13 @@ step_kexts() {
     echo "  python3 tooling/camera/sensor-tables.py manifest data/camera > data/camera/MANIFEST" >&2
   fi
   piano_touch_calibration
-  # Ubuntu 26.04 hosts carry the tablet firmware under /lib/firmware (the Mac tree keeps it at
-  # $D/../xiaomipad-8pro-mainline): adopt the standard paths when the dedicated ones are absent.
-  if [ -z "${PIANO_GPU_FW:-}" ] && [ ! -f "$D/../xiaomipad-8pro-mainline/firmware/qcom/gen80000_gmu.bin" ] \
-     && { [ -f /lib/firmware/qcom/gen80000_gmu.bin ] || [ -f /lib/firmware/gen80000_gmu.bin ]; }; then
-    export PIANO_GPU_FW=/lib/firmware
-  fi
-  if [ -z "${PIANO_KEYBOARD_FW:-}" ] && [ -f /lib/firmware/nanosic/piano/MCU_Upgrade.bin ]; then
-    export PIANO_KEYBOARD_FW=/lib/firmware/nanosic/piano/MCU_Upgrade.bin
-  fi
-  if [ -z "${PIANO_TOUCH_FW_DIR:-}" ] && [ -f /lib/firmware/novatek/piano/novatek_nt36532_piano_fw_boe.bin ]; then
-    export PIANO_TOUCH_FW_DIR=/lib/firmware/novatek/piano
-  fi
-  if [ -z "${PIANO_VIDEO_FW:-}" ] && [ -f /lib/firmware/qcom/sm8750/vpu35_4v.mbn ]; then
-    export PIANO_VIDEO_FW=/lib/firmware/qcom/sm8750/vpu35_4v.mbn
-  fi
+  piano_fw_env
   # On Linux, cc/c++ resolve to GCC (15+ on Ubuntu 26.04), whose -Wextra/-Werror rules diverge from
   # the Clang toolchain the host tests target (cf. build-native-gop-display.sh & scripts/ci/self-tests.py).
   local kexts_cc_env=()
   if [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; then kexts_cc_env+=("CC=clang"); fi
   if [ -z "${CXX:-}" ] && command -v clang++ >/dev/null 2>&1; then kexts_cc_env+=("CXX=clang++"); fi
-  run env ${kexts_cc_env[@]+"${kexts_cc_env[@]}"} \
+  run env ${FW_ENV[@]+"${FW_ENV[@]}"} ${kexts_cc_env[@]+"${kexts_cc_env[@]}"} \
     "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
     "WORK=$D/out/ci" "OUT=$D/out/ci/out" "MACOS_SDK=$MACOS_SDK" \
     bash tooling/ci/build-kexts.sh
@@ -312,6 +320,75 @@ step_image() {
   # PIANO_SEED/PIANO_TRUST override): it carries the full-parity userland (BT Path 1 + Dynamic Island + PianoStatus).
   if [ -f "$PARITY_OUT/scratch-data.img" ] && [ -f "$PARITY_OUT/kernel.macho.trustcache" ]; then
     image_env+=("PIANO_SEED=$PARITY_OUT/scratch-data.img" "PIANO_TRUST=$PARITY_OUT/kernel.macho.trustcache")
+  fi
+  # Fall back to the CI-built k273 tree when the default out/k273 tree is absent.
+  if [ -z "${K273_TREE:-}" ]; then
+    local tree_name=k27-tree
+    if [ "${PIANO_K27_GPU_TIER_WC:-1}" = 1 ]; then tree_name=k27-tree-gpu-tier-wc; fi
+    if [ ! -f "$D/out/k273/$tree_name/k27/kc-build273-piano.py" ] \
+       && [ -f "$D/out/ci/k273-tree/k27/kc-build273-piano.py" ]; then
+      image_env+=("K273_TREE=$D/out/ci/k273-tree")
+    fi
+  fi
+  image_env+=("MACOS_SDK=$MACOS_SDK")
+  if [ -z "${PIANO_K27_TREE:-}" ] && [ -d "$RESEARCH/k27-tree" ]; then
+    image_env+=("PIANO_K27_TREE=$RESEARCH/k27-tree")
+  fi
+  if [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; then
+    image_env+=("CC=clang")
+  fi
+  if [ -z "${CXX:-}" ] && command -v clang++ >/dev/null 2>&1; then
+    image_env+=("CXX=clang++")
+  fi
+  piano_fw_env
+  if [ "${#FW_ENV[@]}" -gt 0 ]; then
+    image_env+=("${FW_ENV[@]}")
+  fi
+  # Ensure UniXNU patches are applied idempotently before packing the image.
+  if [ -d "$RESEARCH/UniXNU/.git" ]; then
+    local missing_unixnu_patch=0 patch
+    for patch in "$D"/firmware/patches/unixnu/*.patch; do
+      [ -f "$patch" ] || continue
+      if ! git -C "$RESEARCH/UniXNU" apply --reverse --check "$patch" >/dev/null 2>&1; then
+        missing_unixnu_patch=1
+        break
+      fi
+    done
+    if [ "$missing_unixnu_patch" = 1 ]; then
+      run env "UNIXNU_RESEARCH=$RESEARCH" python3 scripts/fetch-pins.py --only UniXNU
+    fi
+  fi
+  # PIANO_DATA_PERSIST=2: auto-probe live overlay dir and read-only target partition last LBA.
+  if [ "$PIANO_DATA_PERSIST" = 2 ]; then
+    if [ -z "${PIANO_BOOTARGS_LIVE_DIR:-}" ]; then
+      local cand
+      for cand in "$PARITY_OUT/live" "$D/out/userland/full-parity-live" "$D/out/userland/live"; do
+        if [ -f "$cand/live.json" ] && [ -f "$cand/userland-update.tar" ]; then
+          image_env+=("PIANO_BOOTARGS_LIVE_DIR=$cand")
+          break
+        fi
+      done
+    fi
+    if [ "$K273_ROOT_PART" != windows ] && [ -z "${PIANO_MACOS_PART_LAST:-}" ] \
+       && [ -e "/dev/disk/by-partlabel/$K273_ROOT_PART" ]; then
+      local part_dev part_name disk_path start size lbs last_lba
+      part_dev=$(readlink -f "/dev/disk/by-partlabel/$K273_ROOT_PART" 2>/dev/null || true)
+      if [ -n "$part_dev" ]; then
+        part_name=$(basename "$part_dev")
+        disk_path=$(dirname "$(readlink -f "/sys/class/block/$part_name" 2>/dev/null || true)")
+        if [ -r "/sys/class/block/$part_name/start" ] \
+           && [ -r "/sys/class/block/$part_name/size" ] \
+           && [ -r "$disk_path/queue/logical_block_size" ]; then
+          start=$(cat "/sys/class/block/$part_name/start")
+          size=$(cat "/sys/class/block/$part_name/size")
+          lbs=$(cat "$disk_path/queue/logical_block_size")
+          if [ "$lbs" -gt 0 ] 2>/dev/null; then
+            last_lba=$(( (start + size) * 512 / lbs - 1 ))
+            image_env+=("PIANO_MACOS_PART_LAST=$last_lba")
+          fi
+        fi
+      fi
+    fi
   fi
   run env "${image_env[@]}" bash tooling/k273/build-k273-image.sh
 }

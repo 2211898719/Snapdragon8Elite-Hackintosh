@@ -867,3 +867,10 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-24 Scope Kext Host-Test CC/CXX to step_kexts Env
 - `tooling/linux/build-all-linux.sh`: `76d89ef865434237db9ff9779a0cda99e55f3b34f903f1357ffe7a59ba2ccf25` -> `005e4412fad2ea54540eaa9f9224c9c9408681ab2d398e9ab01286eb89506f61` (Class A, `committed`)
+
+### 2026-12-24 Volatile Boot Reserve 512 MiB Cap & step_image Zero-Arg Automation
+- `configs/profiles/piano-120hz-v2.toml`: `13e462f0085229488b4be2fc61d8b237dfca69d7d8e452e8f4299c126504ad18` -> `d8accd421c97b2f328e10d12c2b2ced775ce3e3c559addcd50ae763b770ea3ae` (4807 bytes, Class A, `committed`)
+- `tooling/k27/build-native-piano-audio.sh`: `87324825a0395520554abcbbb0f990f640b253482cbd6fb45f3c0480d4f055d7` -> `dcc983c1e815fd8bc449b6d4e586f8c05fb1d120648657e8ea4de4158c320e7f` (11790 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `005e4412fad2ea54540eaa9f9224c9c9408681ab2d398e9ab01286eb89506f61` -> `94cff54904da5e1793058c729053cedfbb7072e791d0b74871d20620f42ddf8f` (18349 bytes, Class A, `committed`)
+- `tools/tests/test_linux_clean_clone_build.py`: `e6ed2020db5b113bff81c1deb136a3a01a4b848fe7b4d215168fa8b2a98552a3` -> `62c1f8dd5a8a1ab548c73b681c184894b5e9edb6bcf6f7ad8b7d0f256737623f` (26813 bytes, Class A, `committed`)
+- `tools/tests/test_oss_ecosystem_defaults.py`: `d39fc9a5ea759ea0d9fa25d3586ffc4ec687685aaa9851e07bb596c4d361afd3` -> `7949744817d219b77d9e58c440b66e1887c5e9a50beb9b940eff48c91637845c` (19206 bytes, Class A, `committed`)
