@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "43964efa3cc2858fe480723b07e9743317f03df93aee2dcf3875268886b2673b",
-      "new_sha256": "76d89ef865434237db9ff9779a0cda99e55f3b34f903f1357ffe7a59ba2ccf25",
+      "old_sha256": "76d89ef865434237db9ff9779a0cda99e55f3b34f903f1357ffe7a59ba2ccf25",
+      "new_sha256": "005e4412fad2ea54540eaa9f9224c9c9408681ab2d398e9ab01286eb89506f61",
       "source": "public-main",
       "class": "A",
       "status": "committed"

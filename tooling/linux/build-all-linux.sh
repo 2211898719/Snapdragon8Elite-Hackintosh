@@ -263,9 +263,11 @@ step_kexts() {
   fi
   # On Linux, cc/c++ resolve to GCC (15+ on Ubuntu 26.04), whose -Wextra/-Werror rules diverge from
   # the Clang toolchain the host tests target (cf. build-native-gop-display.sh & scripts/ci/self-tests.py).
-  if [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; then export CC=clang; fi
-  if [ -z "${CXX:-}" ] && command -v clang++ >/dev/null 2>&1; then export CXX=clang++; fi
-  run env "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
+  local kexts_cc_env=()
+  if [ -z "${CC:-}" ] && command -v clang >/dev/null 2>&1; then kexts_cc_env+=("CC=clang"); fi
+  if [ -z "${CXX:-}" ] && command -v clang++ >/dev/null 2>&1; then kexts_cc_env+=("CXX=clang++"); fi
+  run env ${kexts_cc_env[@]+"${kexts_cc_env[@]}"} \
+    "K273_KC=$I/kc/kc273-mac17j.bin" "K27_DIR=$RESEARCH/k27-tree" \
     "WORK=$D/out/ci" "OUT=$D/out/ci/out" "MACOS_SDK=$MACOS_SDK" \
     bash tooling/ci/build-kexts.sh
 }
