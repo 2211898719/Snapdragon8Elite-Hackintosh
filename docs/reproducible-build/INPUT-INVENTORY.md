@@ -822,3 +822,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `tooling/linux/gpt-layout.py`: `937409077651aeace7f9bda8b8950f5f3baa29ae61e9bc8d893931b5d5cb299a` -> `b0afcbfab5c7c8f68f5308a7faf8d6c2177aa6989de3f7b49f62f9f9ce309212` (Class A, `committed`)
 - `tooling/userland/stage.py`: `0a53a081aa124d7634960b84e9aab2653fd40fc968f240ac9ba5a6d7f884242d` -> `2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9` (Class A, `committed`)
 - `tooling/userland/test-stage.py`: `bee88d005a12d41a03bb702fec7d6533eb618608aea67de9022ef04ae33a8e0f` -> `ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc` (Class A, `committed`)
+
+### 2026-12-24 OS DMG Probe Hardening + Clean-Clone Dry-Run Guard (review follow-up)
+- `tooling/k273/prepare-k27-tree.sh`: `4ae3e60800a962496e921ddbb46b9e4a40eecd78a7d71c31da8e1dbabc941b21` -> `a8cf7b0878a44d4bc158e10bdd99d76d7f00b7e5cd56134fb49ebe5fa6286b46` (Class A, `committed`)
+- `tooling/userland/stage.py`: `2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9` -> `16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd` (Class A, `committed`)
+- `tooling/userland/test-stage.py`: `ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc` -> `bb4c4c5ccb69dfb3dee251bd36bd5b4c88ddd402c63ead710af196a07959bc77` (Class A, `committed`)

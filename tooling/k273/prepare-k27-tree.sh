@@ -116,6 +116,7 @@ done
 for p in "$D"/k27/patches/k27/0*.patch; do
   [ -e "$p" ] || continue
   n=$(basename "$p" .patch); num=${n%%-*}
+  [ "$((10#$num))" -gt "$((10#${K27_TREE_TOP:-0066}))" ] || continue
   [ "$((10#$num))" -gt 0076 ] || continue
   if [ "$num" = 0077 ] && [ "$WC" != 1 ]; then continue; fi
   apply_k27_patch "$p" k27

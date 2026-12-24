@@ -775,7 +775,7 @@ def build_file(f, build_dir):
             # The wrapper carries -target/-isysroot/-B/-fuse-ld=lld itself through its MACOS_SDK/LLVM_BIN
             # env contract (the build-runtime.py / build-linux-camera.py contract): repeating -target/
             # -isysroot there breaks the ObjC relocations, and bare clang falls into GNU ld.bfd.
-            build_env = {**os.environ, 'MACOS_SDK': sdk,
+            build_env = {**os.environ, 'MACOS_SDK': sdk or '',
                          'LLVM_BIN': os.environ.get('LLVM_BIN', '/opt/unixnu-linux/llvm/bin')}
             command = [*cc, '-O2', '-Wall', '-Wextra', '-Werror',
                        *f['cflags'], *f['sources'], *[x for fw in f['frameworks'] for x in ('-framework', fw)], '-o', str(out)]

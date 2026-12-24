@@ -1251,7 +1251,26 @@ class CleanCloneBuildScriptsTests(unittest.TestCase):
         self.assertIn('NXSB', src)
         self.assertIn('mount -t apfs -o ro', src)
         self.assertIn('losetup -d', src)
+        self.assertIn('udevadm settle', src)
+        self.assertIn('for part in "${OS_LOOP}"p* "$OS_LOOP"; do', src)
+        self.assertIn('"${SUDO_CMD[@]}" python3 - "$part"', src)
+        self.assertIn('elif [ -d "$I/26C5035r" ]; then', src)
+        self.assertIn("sed -n '1p'", src)
         self.assertNotIn('SYSTEMOS_IMG', src)
+
+    def test_parity_dry_run_succeeds_without_26c5035r_dir(self):
+        # A clean clone without 26C5035r/ must not die on the top-level find pipeline
+        # (set -euo pipefail + unbound PIANO_OS_DMG); --dry-run stays rc 0 either way.
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, 'K273_INPUTS': td}
+            env.pop('PIANO_OS_DMG', None)
+            r = subprocess.run(['bash', str(STAGE_FULL_PARITY), '--dry-run'],
+                               cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('would mount', r.stdout)
+            r = subprocess.run(['bash', str(STAGE_FULL_PARITY), '--dry-run', '--systemos-mount', td],
+                               cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_native_image_skips_restage_with_explicit_seed_and_trust(self):
         src = BUILD_NATIVE_IMAGE.read_text()

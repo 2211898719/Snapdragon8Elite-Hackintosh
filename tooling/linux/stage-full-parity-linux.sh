@@ -54,11 +54,12 @@ done
 
 I=${K273_INPUTS:-$D/out/inputs/k273}
 R=$I/root
-if [ -z "${PIANO_OS_DMG:-}" ]; then
+PIANO_OS_DMG=${PIANO_OS_DMG:-}
+if [ -z "$PIANO_OS_DMG" ]; then
   if [ -f "$I/26C5035r/141-22233-021.dmg" ]; then
     PIANO_OS_DMG="$I/26C5035r/141-22233-021.dmg"
-  else
-    PIANO_OS_DMG=$(find "$I/26C5035r" -maxdepth 1 -name '*.dmg' 2> /dev/null | sort | head -n 1)
+  elif [ -d "$I/26C5035r" ]; then
+    PIANO_OS_DMG=$(find "$I/26C5035r" -maxdepth 1 -name '*.dmg' 2> /dev/null | sort | sed -n '1p')
   fi
 fi
 SEED=${SEED:-${PIANO_SEED:-$R/scratch-data.img}}
@@ -148,10 +149,11 @@ if [ "${NEED_ORIGINALS:-0}" = 1 ]; then
       { echo "error: no OS DMG found under $I/26C5035r/ (set PIANO_OS_DMG)" >&2; exit 1; }
     say "os-dmg (read-only apfs mount of $PIANO_OS_DMG)"
     OS_LOOP=$("${SUDO_CMD[@]}" losetup -f --show -r -P "$PIANO_OS_DMG")
+    "${SUDO_CMD[@]}" udevadm settle 2> /dev/null || true
     OS_DEV=
-    for part in "${OS_LOOP}"p*; do
+    for part in "${OS_LOOP}"p* "$OS_LOOP"; do
       [ -b "$part" ] || continue
-      if python3 - "$part" <<'PY'
+      if "${SUDO_CMD[@]}" python3 - "$part" <<'PY'
 import sys
 with open(sys.argv[1], 'rb') as fh:
     fh.seek(32)

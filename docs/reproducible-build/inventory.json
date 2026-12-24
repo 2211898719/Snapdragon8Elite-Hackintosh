@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9",
+      "sha256": "16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -2075,7 +2075,7 @@
     {
       "path": "tooling/k273/prepare-k27-tree.sh",
       "old_sha256": "be2dfb45b902cb509bb5b381d031945b02a2982234755b055eaf89eb03058968",
-      "new_sha256": "4ae3e60800a962496e921ddbb46b9e4a40eecd78a7d71c31da8e1dbabc941b21",
+      "new_sha256": "a8cf7b0878a44d4bc158e10bdd99d76d7f00b7e5cd56134fb49ebe5fa6286b46",
       "source": "fix/oss-linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -3107,7 +3107,7 @@
     {
       "path": "tooling/userland/stage.py",
       "old_sha256": "d838c49e24830ef2ae32440b5f64c400f05fb96d7ff02ca0e11878f5b24ab19a",
-      "new_sha256": "2826f6479b4cd45162612693260d3f67c0bd38bcdfe54802908e7a1bae340df9",
+      "new_sha256": "16cd63ba0bb77dde80d920bfff3008d21df9c56047ed45ea0f1eeb2422f5d0dd",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3115,7 +3115,7 @@
     {
       "path": "tooling/userland/test-stage.py",
       "old_sha256": "71cfea32f214c747c3be2686fc60a4c42399b3130c76884831811255097be080",
-      "new_sha256": "ddfe24aecda44e416c3e579bd33667b147d49f9f7a74e45716a1cd219723e0cc",
+      "new_sha256": "bb4c4c5ccb69dfb3dee251bd36bd5b4c88ddd402c63ead710af196a07959bc77",
       "source": "public-main",
       "class": "A",
       "status": "committed"
