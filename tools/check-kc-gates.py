@@ -68,12 +68,20 @@ LC_FILESET_ENTRY = 0x80000035
 LC_SYMTAB = 2
 N_STAB, N_EXT, N_TYPE, N_SECT, N_WEAK_DEF = 0xe0, 0x01, 0x0e, 0x0e, 0x0080
 
-MIN_KEEPING_DEFAULT = 60
+MIN_KEEPING_DEFAULT = 74
 MIN_TRUST_ENTRIES = 10000
-MANDATORY_BUNDLES = {
+MIN_BUNDLES_DEFAULT = 30
+# Legacy KC profile (only with --allow-no-usbhost explicitly): no USB-Host A2 bundles.
+MIN_BUNDLES_LEGACY = 29
+MIN_KEEPING_LEGACY = 60
+MANDATORY_BUNDLES_BASE = {
     "ARMPlatformStandIn", "PianoA830", "NativeUfs", "NativeRamBlock",
     "PianoDpu", "PianoPower", "PianoWifi", "PianoSensors",
+    "PianoAudio", "PianoTouch", "PianoBluetooth", "PianoCamera",
+    "PianoVideo", "SoftwareAES",
 }
+MANDATORY_BUNDLES_USBHOST_A2 = {"PianoXhciHost", "PianoUsbHostStackA2"}
+MANDATORY_BUNDLES = MANDATORY_BUNDLES_BASE | MANDATORY_BUNDLES_USBHOST_A2
 BUNDLE_ID_RE = re.compile(rb"com\.unixnu\.driver\.([A-Za-z0-9_]+)")
 
 
@@ -715,12 +723,20 @@ def _fileset_kernel_cpusubtype(kc):
     return None
 
 
-def gate4_kext_integrity(kc, kc_log_text=None, min_keeping=MIN_KEEPING_DEFAULT):
+def gate4_kext_integrity(kc, kc_log_text=None, min_keeping=MIN_KEEPING_DEFAULT, allow_no_usbhost=False):
+    mandatory = MANDATORY_BUNDLES
+    min_bundles = MIN_BUNDLES_DEFAULT
+    if allow_no_usbhost:
+        # Legacy KC without the USB-Host A2 bundles: the base-only mandatory
+        # list and the legacy counts (--allow-no-usbhost profile).
+        mandatory = MANDATORY_BUNDLES_BASE
+        min_bundles = MIN_BUNDLES_LEGACY
+        min_keeping = MIN_KEEPING_LEGACY
     found = {m.decode() for m in BUNDLE_ID_RE.findall(kc)}
-    missing = sorted(MANDATORY_BUNDLES - found)
-    details = [f"unique com.unixnu.driver.* bundles={len(found)} (need >=29), "
+    missing = sorted(mandatory - found)
+    details = [f"unique com.unixnu.driver.* bundles={len(found)} (need >={min_bundles}), "
                f"missing_mandatory={missing or 'none'}"]
-    ok = len(found) >= 29 and not missing
+    ok = len(found) >= min_bundles and not missing
     fileset_cpusubtypes = _fileset_kernel_cpusubtype(kc)
     if fileset_cpusubtypes is not None:
         root_cpusubtype, kernel_cpusubtype = fileset_cpusubtypes
@@ -820,6 +836,10 @@ def main(argv=None) -> int:
     ap.add_argument("--expect-bundle-cdhash", help="expected bundle CDHash (40 hex)")
     ap.add_argument("--kc-log", help="path to kc-build.log (Gate 4)")
     ap.add_argument("--min-keeping", type=int, default=MIN_KEEPING_DEFAULT)
+    ap.add_argument("--allow-no-usbhost", action="store_true",
+                    help="legacy KC without the USB-Host A2 bundles (PianoXhciHost/"
+                         "PianoUsbHostStackA2): mandatory = MANDATORY_BUNDLES_BASE, "
+                         ">= 29 bundles, keeping >= 60")
     ap.add_argument("--check-git-clean", metavar="REPO_DIR")
     ap.add_argument("--json", action="store_true", help="also print JSON report")
     ap.add_argument("--ram-img", help="path to a built RAM boot .img: runs Gate 6 "
@@ -941,7 +961,7 @@ def main(argv=None) -> int:
         run("Gate 4 kext & vtable integrity", False, "no --kc-log given")
     else:
         run("Gate 4 kext & vtable integrity",
-            *gate4_kext_integrity(kc, kc_log_text, args.min_keeping))
+            *gate4_kext_integrity(kc, kc_log_text, args.min_keeping, args.allow_no_usbhost))
 
     if trustcache is not None and args.expect_bundle_cdhash:
         try:
