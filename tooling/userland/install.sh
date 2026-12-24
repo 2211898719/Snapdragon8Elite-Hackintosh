@@ -224,6 +224,113 @@ GROOTS
   return "$grc"
 }
 
+# wifi_en0_parity: the reference unit's Wi-Fi owns en0; a stock seed's NetworkInterfaces.plist can
+# still carry the PianoNullEthernet placeholder as en0 with the IEEE80211 Wi-Fi pushed to en1+.
+# Drop the placeholder, remap the Wi-Fi entry to en0 (IOInterfaceUnit 0, IOBuiltin), point any
+# preferences.plist service that named the old BSD name at en0, and rewrite atomically in the
+# file's own plist format. Idempotent: a no-op once Wi-Fi is already en0. Best-effort; the caller
+# guards on Darwin --boot with NOCHOWN != 1 (PianoNullEthernet en0 promotion).
+wifi_en0_parity() {
+  command -v python3 > /dev/null 2>&1 || return 0
+  wifi_ni="$R/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist"
+  [ -f "$wifi_ni" ] || return 0
+  python3 - "$wifi_ni" "$R/Library/Preferences/SystemConfiguration/preferences.plist" <<'PIANO_WIFI_EN0_PY' || true
+import os, plistlib, stat, sys, tempfile
+
+ni_path, prefs_path = sys.argv[1], sys.argv[2]
+
+
+def load(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    fmt = plistlib.FMT_BINARY if raw[:6] == b'bplist' else plistlib.FMT_XML
+    return plistlib.loads(raw), fmt
+
+
+def save(path, obj, fmt):
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.piano-en0-', suffix='.plist')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(plistlib.dumps(obj, fmt=fmt))
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+try:
+    ni, ni_fmt = load(ni_path)
+except Exception as e:
+    print('wifi en0: NetworkInterfaces.plist unreadable (%s); left as-is' % e)
+    sys.exit(0)
+
+ifaces = ni.get('Interfaces')
+if not isinstance(ifaces, list):
+    print('wifi en0: no Interfaces array; nothing to do')
+    sys.exit(0)
+
+
+def bsd(e):
+    return e.get('BSD Name', '') if isinstance(e, dict) else ''
+
+
+def itype(e):
+    return e.get('SCNetworkInterfaceType', '') if isinstance(e, dict) else ''
+
+
+# en0 held by a non-IEEE80211 (Ethernet) entry == the stale PianoNullEthernet placeholder;
+# the IEEE80211 Wi-Fi we promote sits at en1+.
+stale_en0 = None
+wifi = None
+for e in ifaces:
+    if not isinstance(e, dict):
+        continue
+    if bsd(e) == 'en0' and itype(e) != 'IEEE80211':
+        stale_en0 = e
+    elif itype(e) == 'IEEE80211' and bsd(e) not in ('', 'en0') and wifi is None:
+        wifi = e
+
+if stale_en0 is None or wifi is None:
+    print('wifi en0: nothing to do (Wi-Fi already on en0 or no stale placeholder)')
+    sys.exit(0)
+
+old_bsd = bsd(wifi)
+wifi['BSD Name'] = 'en0'
+wifi['IOInterfaceUnit'] = 0
+wifi['IOBuiltin'] = True
+ni['Interfaces'] = [e for e in ifaces if e is not stale_en0]
+
+try:
+    save(ni_path, ni, ni_fmt)
+except Exception as e:
+    print('wifi en0: NetworkInterfaces.plist write failed (%s)' % e)
+    sys.exit(0)
+
+prefs_msg = ''
+if os.path.isfile(prefs_path):
+    try:
+        prefs, prefs_fmt = load(prefs_path)
+        svc = prefs.get('NetworkServices')
+        if isinstance(svc, dict):
+            hit = False
+            for s in svc.values():
+                iface = s.get('Interface') if isinstance(s, dict) else None
+                if isinstance(iface, dict) and iface.get('DeviceName') == old_bsd:
+                    iface['DeviceName'] = 'en0'
+                    hit = True
+            if hit:
+                save(prefs_path, prefs, prefs_fmt)
+                prefs_msg = '; preferences.plist DeviceName %s -> en0' % old_bsd
+    except Exception as e:
+        prefs_msg = '; preferences.plist left as-is (%s)' % e
+
+print('wifi en0: dropped stale %s en0 placeholder, remapped IEEE80211 Wi-Fi %s -> en0 '
+      '(IOInterfaceUnit 0, IOBuiltin)%s' % (itype(stale_en0), old_bsd, prefs_msg))
+PIANO_WIFI_EN0_PY
+}
+
 [ -f "$S/manifest.tsv" ] || { say "no manifest at $S/manifest.tsv"; exit 1; }
 # The launchd override and its rollback require both files from one coherent unit.
 passd_on=$(awk -F '\t' -v helper="$PASSD" -v agent="$PASSD_AGENT" '
@@ -449,6 +556,13 @@ done < "$S/manifest.tsv"
 result=ok
 [ "$FAILED" = 0 ] || result=failed
 say "$MODE done: $result (changed:${CHANGED% })"
+# Boot parity (reference unit): powermode 0 + the Wi-Fi en0 remap when the stale PianoNullEthernet
+# placeholder still owns en0. Darwin live boot only, never under PIANO_USERLAND_NOCHOWN=1 (host
+# tests and Linux): elsewhere a no-op. Best-effort (never fails the install).
+if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ]; then
+  /usr/bin/pmset -a powermode 0 > /dev/null 2>&1 || true
+  wifi_en0_parity
+fi
 if [ "$MODE" = --boot ] && [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ] && [ "$GPU_RESTRICT_CHANGED" = 1 ]; then
   killall -9 WindowServer 2> /dev/null || true
   say "GPUBundles restricted newly applied; kicked WindowServer once for login Metal V2"

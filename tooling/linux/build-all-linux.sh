@@ -68,6 +68,9 @@ K273_ROOT_PART=${K273_ROOT_PART:-macos}
 PARITY_OUT=${PARITY_OUT:-$D/out/userland/full-parity}
 REMOVE_AEA=${REMOVE_AEA:-1}
 PIANO_RAM_GB=${PIANO_RAM_GB:-24}
+# PIANO_MEM_MODE=adopted|standard: the reference hardware runs the 22 GiB HOB-FDT adopted window
+# (build-native-image.sh passes --memory-adoption); standard keeps the legacy XNU window.
+PIANO_MEM_MODE=${PIANO_MEM_MODE:-adopted}
 PIANO_DATA_PERSIST=${PIANO_DATA_PERSIST:-0}
 SUDO=${SUDO:-sudo}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
@@ -80,6 +83,14 @@ case "$PIANO_RAM_GB" in
   12) RAM_WINDOW=0x200000000 ;;
   *) echo "Error: PIANO_RAM_GB must be 24, 16, or 12 (got $PIANO_RAM_GB)" >&2; exit 2 ;;
 esac
+# adopted (the reference hardware's 22 GiB HOB-FDT window) overrides the standard baseline above;
+# 12G keeps 0x200000000 in both modes (build-native-image.sh passes --memory-adoption for adopted).
+if [ "$PIANO_MEM_MODE" = adopted ]; then
+  case "$PIANO_RAM_GB" in
+    24) RAM_WINDOW=0x57fe00000 ;;
+    16) RAM_WINDOW=0x37fe00000 ;;
+  esac
+fi
 
 say() { printf '== [build-all-linux] %s\n' "$*"; }
 
@@ -266,6 +277,13 @@ step_image() {
     "PIANO_METAL_V2_BUNDLE=$D/metal-v2/build-bundle/NativeAdrenoMetalV2.bundle"
   )
   [ "$PIANO_RAM_GB" = 24 ] && image_env+=("PIANO_EXTRA_RAM=1")
+  image_env+=("PIANO_MEM_MODE=$PIANO_MEM_MODE")
+  if [ "$PIANO_MEM_MODE" = adopted ]; then
+    image_env+=("PIANO_EXTRA_ARGS=piano-mem-mode=adopted ${PIANO_EXTRA_ARGS:-}")
+  fi
+  if [ -n "${PIANO_SINGLE_VOLUME_UUID:-}" ]; then
+    image_env+=("PIANO_SINGLE_VOLUME_UUID=$PIANO_SINGLE_VOLUME_UUID")
+  fi
   if [ -f "$D/private/bluetooth-address" ]; then
     image_env+=("PIANO_BT_ADDRESS_FILE=$D/private/bluetooth-address")
   fi
