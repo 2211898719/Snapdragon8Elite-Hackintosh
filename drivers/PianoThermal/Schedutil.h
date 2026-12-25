@@ -20,10 +20,14 @@ constexpr uint32_t kHandoffBoost = 384;
 constexpr uint32_t kRapidWakeBoost = 256;
 
 // Per-domain touch/keyboard/trackpad/mouse input boost (SM8750 SCMI OPP 13: 3072 MHz Perf / 3801.6 MHz Prime,
-// 200 ms window), strictly subordinate to thermalCapKhz / maxLevel.
+// 200 ms window) and app-launch exec boost (OPP 11: 2745.6 MHz Perf / OPP 14: 4089.6 MHz Prime), strictly
+// subordinate to thermalCapKhz / maxLevel.
 constexpr uint32_t kInputBoostFloorPerfKhz = 3072000;
 constexpr uint32_t kInputBoostFloorPrimeKhz = 3801600;
 constexpr uint32_t kInputBoostDurationMs = 200;
+constexpr uint32_t kLaunchBoostFloorPerfKhz = 2745600;
+constexpr uint32_t kLaunchBoostFloorPrimeKhz = 4089600;
+constexpr uint32_t kLaunchBoostDurationMs = 1500;
 
 constexpr uint32_t inputBoostTargetKhz(unsigned domain)
 {
@@ -147,6 +151,7 @@ class Tracker {
   uint64_t halfLife = 0;   // timestamp units
   uint64_t base = 0;       // a timestamp before the first switch
   uint64_t inputBoostUntilAbs = 0;
+  uint64_t launchBoostUntilAbs = 0;
   CoreLoad cores[kCores]{};
 
   // A switch on core `cpu` at `now`; nullptr for the idle thread.
@@ -362,13 +367,33 @@ class Tracker {
     return until != 0 && now < until;
   }
 
+  void noteLaunchBoost(uint64_t untilAbs)
+  {
+    uint64_t prev = __atomic_load_n(&launchBoostUntilAbs, __ATOMIC_RELAXED);
+    while (untilAbs > prev &&
+           !__atomic_compare_exchange_n(&launchBoostUntilAbs, &prev, untilAbs, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    }
+  }
+
+  void clearLaunchBoost()
+  {
+    __atomic_store_n(&launchBoostUntilAbs, 0ULL, __ATOMIC_RELEASE);
+  }
+
+  bool launchBoostActive(uint64_t now) const
+  {
+    const uint64_t until = __atomic_load_n(&launchBoostUntilAbs, __ATOMIC_ACQUIRE);
+    return until != 0 && now < until;
+  }
+
   // Max requested frequency across all cores in a shared-clock domain (sugov_next_freq_shared),
   // incorporating the interactive burst floor while staying strictly subordinate to thermalCapKhz.
-  // The optional inputFloorKhz raises the floor for the input-boost window only.
+  // The optional inputFloorKhz / launchFloorKhz raise the floor for their active boost windows only.
   uint32_t domainDemandKhz(uint64_t coreMask, uint64_t now, uint32_t curKhz, uint32_t maxKhz,
                            uint32_t thermalCapKhz = 0,
                            uint32_t interactiveFloorCapKhz = kInteractiveFloorKhz,
-                           uint32_t inputFloorKhz = 0) const
+                           uint32_t inputFloorKhz = 0,
+                           uint32_t launchFloorKhz = 0) const
   {
     uint32_t peak = 0;
     for (uint64_t m = coreMask; m; m &= m - 1) {
@@ -379,6 +404,7 @@ class Tracker {
     uint32_t floorKhz =
         (interactiveFloorCapKhz && domainInteractiveFloorKhz(coreMask, now)) ? interactiveFloorCapKhz : 0u;
     if (inputFloorKhz > floorKhz && inputBoostActive(now)) floorKhz = inputFloorKhz;
+    if (launchFloorKhz > floorKhz && launchBoostActive(now)) floorKhz = launchFloorKhz;
     const uint32_t cap = thermalCapKhz ? thermalCapKhz : maxKhz;
     return effectiveTargetKhz(cap, peak, floorKhz);
   }

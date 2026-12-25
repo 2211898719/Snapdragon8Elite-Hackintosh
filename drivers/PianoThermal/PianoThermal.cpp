@@ -253,7 +253,7 @@ void readArgs()
   gArgs.walt = bootArg("piano-cpufreq-walt", 0) ? 1 : 0;
   gArgs.riseMs = clampU(bootArg("piano-cpufreq-rise-ms", 1000), 10, 10000);
   gArgs.fullRiseMs = clampU(bootArg("piano-cpufreq-fullopp-rise-ms", 100), 10, 10000);
-  gArgs.fullReleaseC = clampU(bootArg("piano-cpufreq-fullopp-release", 95), 40, 118);
+  gArgs.fullReleaseC = clampU(bootArg("piano-cpufreq-fullopp-release", 87), 40, 118);
   gArgs.fullGate = bootArg("piano-cpufreq-fullopp-gate", 0) ? 1 : 0;
   gArgs.sweep = bootArg("piano-cpufreq-sweep", 0) ? 1 : 0;
   gArgs.fwCheckMs = clampU(bootArg("piano-cpufreq-fw-check-ms", 1000), 100, 60000);
@@ -856,7 +856,10 @@ int sysctlBoost(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
   if (status || !req->newptr) return status;
   if (value != 0 && value != 1) return EINVAL;
   __atomic_store_n(&gBoost, uint32_t(value), __ATOMIC_RELEASE);
-  if (value == 0) tracker.clearInputBoost();
+  if (value == 0) {
+    tracker.clearInputBoost();
+    tracker.clearLaunchBoost();
+  }
   return 0;
 }
 
@@ -881,6 +884,8 @@ int launchListener(kauth_cred_t, void *, kauth_action_t action, uintptr_t, uintp
   memcpy(gLastApp, name, sizeof gLastApp);   // for the log only; a racing writer can only mix two names
   __atomic_store_n(&gLaunchNs, nowNs(), __ATOMIC_RELEASE);
   __atomic_fetch_add(&gLaunches, 1u, __ATOMIC_RELAXED);
+  if (__atomic_load_n(&gBoost, __ATOMIC_ACQUIRE) && __atomic_load_n(&gInputFastAllowed, __ATOMIC_ACQUIRE))
+    boostLaunchNow();
   if (gKick) gKick();
   return KAUTH_RESULT_DEFER;
 }
@@ -1825,8 +1830,8 @@ void PianoThermal::updateEnvelope(const Monitor &m, uint64_t /*now*/)
     if (passivePeak > -2049) {
       hottestCpuDeciC_[c] = passivePeak;
       cpuEnv_[c].update(passivePeak);
-      if (c == 0)
-        __atomic_store_n(&schedState.sched[0].mtFloorThermalOk, passivePeak < envelope::cpuFairEnter ? 1u : 0u, __ATOMIC_RELEASE);
+      if (c < kDomains)
+        __atomic_store_n(&schedState.sched[c].mtFloorThermalOk, passivePeak < envelope::cpuFairEnter ? 1u : 0u, __ATOMIC_RELEASE);
     }
   }
   envelope::GpuScan gpuScan{};
@@ -1974,9 +1979,11 @@ void PianoThermal::cpuStart()
   }
   note("cpufreq: SCMI performance protocol %u.%u, %u domains", protocol_.version >> 16, protocol_.version & 0xffff, protocol_.domains);
   const CpuMode mode = CpuMode(gArgs.cpufreq);
-  uint64_t inDurAbs = 0;
+  uint64_t inDurAbs = 0, launchDurAbs = 0;
   if (gArgs.boosts && gArgs.inputMs) nanoseconds_to_absolutetime(uint64_t(gArgs.inputMs) * NSEC_PER_MSEC, &inDurAbs);
+  if (gArgs.boosts && gArgs.launchMs) nanoseconds_to_absolutetime(uint64_t(gArgs.launchMs) * NSEC_PER_MSEC, &launchDurAbs);
   __atomic_store_n(&schedState.inputBoostDurationAbs, inDurAbs, __ATOMIC_RELEASE);
+  __atomic_store_n(&schedState.launchBoostDurationAbs, launchDurAbs, __ATOMIC_RELEASE);
   for (unsigned d = 0; d < kDomains && d < protocol_.domains; ++d) {
     scmi::Domain &dom = domain_[d];
     r = scmi::describeDomain(channel_, protocol_.version, d, dom);
@@ -2079,13 +2086,18 @@ void PianoThermal::cpuStart()
     // 3801 MHz on the Prime cluster resolves to exact OPP 13 (3801600 kHz); 3802 would overshoot.
     const uint32_t rawInKhz = (d == 1 && gArgs.inputMhz[1] == 3801) ? schedutil::kInputBoostFloorPrimeKhz
                                                                     : gArgs.inputMhz[d] * 1000u;
+    const uint32_t rawLaunchKhz =
+        (d == 0 && gArgs.launchMhz[0] == 2745) ? schedutil::kLaunchBoostFloorPerfKhz
+        : (d == 1 && gArgs.launchMhz[1] == 4089) ? schedutil::kLaunchBoostFloorPrimeKhz
+                                                 : gArgs.launchMhz[d] * 1000u;
     __atomic_store_n(&schedState.inputBoostFloorKhz[d], rawInKhz, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.launchBoostFloorKhz[d], rawLaunchKhz, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[d].interactiveFloorKhz, 0u, __ATOMIC_RELEASE);
     if (d == 1) {
       __atomic_store_n(&schedState.sched[d].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].highFloorLevel, dom.sustained, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].mtFloorLevel, 0u, __ATOMIC_RELEASE);
-      __atomic_store_n(&schedState.sched[d].mtFloorThermalOk, 0u, __ATOMIC_RELEASE);
+      __atomic_store_n(&schedState.sched[d].mtFloorThermalOk, 1u, __ATOMIC_RELEASE);
       __atomic_store_n(&schedState.sched[d].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
     } else {
       __atomic_store_n(&schedState.sched[d].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
@@ -2482,7 +2494,8 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
          waltNow ? "on" : "off", perfMode ? "" : " (both need perf policy >= 1)");
   }
   const bool highNow = profile == Profile::performance;
-  const uint32_t iFloorNow = highNow ? schedutil::kInteractiveFloorKhz : 0u;
+  const bool interactiveAllowed = highNow || (perfMode && profile != Profile::powerSaver);
+  const uint32_t iFloorNow = interactiveAllowed ? schedutil::kInteractiveFloorKhz : 0u;
   __atomic_store_n(&schedState.sched[0].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
   __atomic_store_n(&schedState.sched[1].interactiveFloorKhz, iFloorNow, __ATOMIC_RELEASE);
   if (highNow) {
@@ -2498,12 +2511,14 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
     if (!c0Hold || !floorLvl) __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[1].downHoldAbs, c1Hold, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[1].highFloorLevel, domain_[1].sustained, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].mtFloorLevel, domain_[1].sustained, __ATOMIC_RELEASE);
   } else {
     __atomic_store_n(&schedState.sched[0].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].highFloorLevel, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].mtFloorLevel, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[0].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[1].downHoldAbs, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&schedState.sched[1].mtFloorLevel, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&schedState.sched[1].highSinceAbs, 0ULL, __ATOMIC_RELEASE);
   }
   const perf::SceneTable sceneNow = perf::sceneTable(perf::sceneFor(fullNow && highNow));
@@ -2525,7 +2540,10 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
   const bool boostsAllowed = perfMode && __atomic_load_n(&gBoost, __ATOMIC_ACQUIRE) && power == PowerSource::external &&
       skin_.valid && skin_.milliC < boostLimitMilli;
   __atomic_store_n(&gInputFastAllowed, boostsAllowed ? 1u : 0u, __ATOMIC_RELEASE);
-  if (!boostsAllowed) tracker.clearInputBoost();
+  if (!boostsAllowed) {
+    tracker.clearInputBoost();
+    tracker.clearLaunchBoost();
+  }
   const perf::BoostKind bk = boostsAllowed ? perf::boostAt(now, launchNs, gArgs.launchMs, inputNs, gArgs.inputMs) : perf::BoostKind::none;
   androidActive_ = selection.enabled;
   for (unsigned d = 0; d < kDomains; ++d) {
@@ -2765,7 +2783,8 @@ void PianoThermal::cpuTick(const Monitor &m, bool slow, bool loadTick)
                          : tracker.domainDemandKhz(schedState.domainMask[d], absNow, curKhz, schedState.maxKhz[d],
                                                    domain_[d].levels[effCeiling].khz,
                                                    __atomic_load_n(&ds.interactiveFloorKhz, __ATOMIC_ACQUIRE),
-                                                   __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED)));
+                                                   __atomic_load_n(&schedState.inputBoostFloorKhz[d], __ATOMIC_RELAXED),
+                                                   __atomic_load_n(&schedState.launchBoostFloorKhz[d], __ATOMIC_RELAXED)));
       // r8: context-switch PELT alone left NCC1 at 1017.6 MHz with a core 100 % busy; the measured busy share is a floor
       if (!critStop && !pinSweepMhz && loadTick && busy[d] >= 0) {
         const uint32_t bk = schedutil::busyFloorKhz(domain_[d], set_[d], busy[d]);

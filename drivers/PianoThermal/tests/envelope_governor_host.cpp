@@ -798,6 +798,61 @@ int main()
         CHECK(bgLoad.fiEst < schedutil::kUtilOne / 4);
         CHECK(tr.coreInteractiveFloorKhz(0, registered_callbacks::clockNow) == 0u);
         CHECK(ds.nextLevel < 15u);
+
+        // App-launch FastChannel boost (boostLaunchNow): immediate OPP 11 (2745.6 MHz Perf) / OPP 14 (4089.6 MHz Prime),
+        // strictly subordinate to thermal maxLevel ceiling.
+        registered_callbacks::IOSimpleLock primeLock;
+        uint32_t primeMmio = 0;
+        auto &primeDom = registered_callbacks::schedState.domains[1];
+        primeDom = makeDomain(kPrimeOpps);
+        registered_callbacks::schedState.fcLock[1] = &primeLock;
+        registered_callbacks::schedState.fcSet[1].chan = &primeMmio;
+        registered_callbacks::schedState.domainMask[1] = 0xC0ULL;
+        registered_callbacks::schedState.coreDomain[6] = 1;
+        registered_callbacks::schedState.coreDomain[7] = 1;
+        registered_callbacks::schedState.maxKhz[1] = primeDom.levels[15].khz;
+        auto &primeDs = registered_callbacks::schedState.sched[1];
+        primeDs.upRateLimitAbs = 500;
+        primeDs.downRateLimitAbs = 5000;
+        primeDs.maxLevel = 15;
+        primeDs.nextLevel = 0;
+        ds.maxLevel = 15;
+        ds.nextLevel = 0;
+        registered_callbacks::schedState.launchBoostDurationAbs = 1500000;
+        registered_callbacks::clockNow += 1000;
+        registered_callbacks::boostLaunchNow();
+        CHECK(tr.launchBoostActive(registered_callbacks::clockNow));
+        CHECK(ds.nextLevel == 11u && domain.levels[ds.nextLevel].khz == schedutil::kLaunchBoostFloorPerfKhz);
+        CHECK(primeDs.nextLevel == 14u && primeDom.levels[primeDs.nextLevel].khz == schedutil::kLaunchBoostFloorPrimeKhz);
+
+        // Thermal ceiling clamp overrides launch boost (e.g. Prime capped at OPP 7 = 2649.6 MHz)
+        primeDs.maxLevel = 7;
+        primeDs.nextLevel = 0;
+        registered_callbacks::clockNow += 1000;
+        registered_callbacks::boostLaunchNow();
+        CHECK(primeDs.nextLevel == 7u && primeMmio == primeDom.levels[7].key);
+        tr.clearLaunchBoost();
+        CHECK(!tr.launchBoostActive(registered_callbacks::clockNow));
+
+        // 2-core Prime High Power mtFloorLevel: lifts Prime to sustained OPP 14 when both Prime cores are active and < 80 C.
+        primeDs.maxLevel = 15;
+        primeDs.mtFloorLevel = 14;
+        primeDs.mtFloorThermalOk = 1;
+        schedutil::ThreadLoad pLoad0{registered_callbacks::clockNow, schedutil::kUtilOne / 16, schedutil::kUtilOne / 16, 0, 0};
+        schedutil::ThreadLoad pLoad1{registered_callbacks::clockNow, schedutil::kUtilOne / 16, schedutil::kUtilOne / 16, 0, 0};
+        registered_callbacks::perfcontrol_thread_data pW0{registered_callbacks::PERFCONTROL_CLASS_NONUI, &pLoad0};
+        registered_callbacks::perfcontrol_thread_data pW1{registered_callbacks::PERFCONTROL_CLASS_NONUI, &pLoad1};
+        registered_callbacks::clockNow += 1000;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 6, registered_callbacks::clockNow, 0, nullptr, &pW0, nullptr, nullptr);
+        CHECK(tr.domainActiveCount(0xC0ULL) == 1u && primeDs.nextLevel < 14u);
+        registered_callbacks::clockNow += 1000;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 7, registered_callbacks::clockNow, 0, nullptr, &pW1, nullptr, nullptr);
+        CHECK(tr.domainActiveCount(0xC0ULL) == 2u && primeDs.nextLevel == 14u);
+        primeDs.mtFloorThermalOk = 0;
+        primeDs.nextLevel = 0;
+        registered_callbacks::clockNow += 6000;
+        registered_callbacks::installed.csw(registered_callbacks::CONTEXT_SWITCH, 6, registered_callbacks::clockNow, 0, nullptr, &pW0, nullptr, nullptr);
+        CHECK(primeDs.nextLevel < 14u);
     }
     std::puts("envelope_governor_host: all passed");
     return 0;

@@ -1518,6 +1518,18 @@ int main(int argc, char **argv)
   testFullopp();
   testMemlat();
   {
+    // Verify fullopp release point 87 C (870 dC) maintains true 8 C hysteresis below 95 C stock trip
+    // and 3 C hysteresis below default 90 C ceiling without triggering emergency hot-clamp fallback.
+    ClusterTrips tripsFull90{900, 870, 0, 100};
+    ClusterTrips tripsFull95{950, 870, 0, 100};
+    const Sensor &cpu0 = kMap[0].sensors[kMap[0].cpuFirst];
+    const Sensor &cpu1 = kMap[1].sensors[kMap[1].cpuFirst];
+    CHECK(sensorHot(cpu0, tripsFull90) == 900 && sensorRelease(cpu0, tripsFull90) == 870);
+    CHECK(sensorHot(cpu1, tripsFull90) == 900 && sensorRelease(cpu1, tripsFull90) == 870);
+    CHECK(sensorHot(cpu0, tripsFull95) == 950 && sensorRelease(cpu0, tripsFull95) == 870);
+    CHECK(sensorHot(cpu1, tripsFull95) == 950 && sensorRelease(cpu1, tripsFull95) == 870);
+  }
+  {
     PolicyConfig cfg;
     cfg.warmDeci = 850;
     cfg.warmHystDeci = 50;
