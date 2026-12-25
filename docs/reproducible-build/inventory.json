@@ -1827,7 +1827,7 @@
     {
       "path": "tooling/k27/build-native-piano-dp.sh",
       "old_sha256": "9465da41894939eb1042d728029f2dcf03d1053ebb88ed20e1c0c84213264ccd",
-      "new_sha256": "9465da41894939eb1042d728029f2dcf03d1053ebb88ed20e1c0c84213264ccd",
+      "new_sha256": "c71d06ef122f50b7573391cc32ce0cca263e2a731f0f3cdc58f30a1211d7f5f7",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"

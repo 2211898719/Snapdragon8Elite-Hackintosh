@@ -13,13 +13,18 @@ set -euo pipefail
 D=$(cd "$(dirname "$0")/../.." && pwd)
 . "$D/tooling/k27/k27-tree.sh"; K=$PIANO_K27_TREE
 P=$D/drivers/PianoDp; O=$D/out/native-kexts/PianoDp
-INC=(-I "$P" -I "$D/drivers/PianoDpu" -I "$D/drivers/PianoUsbHost" -I "$D/drivers/PianoDwc3")
+INC=(-I "$P" -I "$D/drivers/PianoDpu" -I "$D/drivers/PianoUsbHost" -I "$D/drivers/PianoDwc3" -I "$D/drivers/include")
 mkdir -p "$O/host-tests"
 "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror "${INC[@]}" "$P/tests/dp_host.cpp" -o "$O/host-tests/dp_host"
 "$O/host-tests/dp_host" || { echo "Error: PianoDp host tests failed" >&2; exit 1; }
+for t in dp_hdmi_branch_host dp_audio_sdp_host qmp_combo_mux_host dp_controller_host; do
+  "${CXX:-c++}" -std=c++20 -Wall -Wextra -Werror -pthread -Wframe-larger-than=2048 -DTEST_PATCHED_DP=1 "${INC[@]}" "$P/tests/$t.cpp" -o "$O/host-tests/$t"
+  "$O/host-tests/$t" || { echo "Error: PianoDp $t tests failed" >&2; exit 1; }
+done
 # The portable headers hold no store: no str instruction and no assignment through a volatile pointer (the kext's only MMIO access is
 # PianoDp.cpp's ldr; it has no store helper at all).
-if grep -nE '"str|volatile[^;]*\*[^;]*[^=!<>]=[^=]' "$P/DpHw.h" "$P/DpSurvey.h" "$P/DpPort.h" "$P/DpFake.h"; then
+if grep -nE '"str|volatile[^;]*\*[^;]*[^=!<>]=[^=]' "$P/DpHw.h" "$P/DpSurvey.h" "$P/DpPort.h" "$P/DpFake.h" \
+   "$P/QmpComboArbiter.h" "$P/DpHdmiBranch.h" "$P/DpEdidQuirks.h" "$P/DpAudioSdp.h" "$P/DpController.h"; then
   echo "Error: a portable header has a store" >&2; exit 1
 fi
 if grep -nE '"str|wr32|volatile[^;]*\*[^;]*[^=!<>]=[^=]' "$P/PianoDp.cpp"; then
@@ -29,4 +34,4 @@ python3 "$D/tooling/k27/build-native-kext.py" PianoDp "$P/PianoDp.cpp" "$D/tooli
   --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}
 [ ! -f "$KERNEL" ] || python3 "$D/tooling/k27/check-kext-imports.py" "$O/objects.json" "$KERNEL" \
-  --library-prefix _piano_port_ --library-prefix _piano_adsp_ | cut -c1-200 >&2
+  --library-prefix _piano_port_ --library-prefix _piano_adsp_ --library-prefix _piano_dio4485_ --library-prefix _piano_usbc_ | cut -c1-200 >&2
