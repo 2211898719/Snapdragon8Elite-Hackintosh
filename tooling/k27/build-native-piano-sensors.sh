@@ -32,7 +32,7 @@ python3 "$D/tooling/k27/build-native-kext.py" PianoSensors "$P/PianoSensors.cpp"
   "$P/SensorsRpc.c" "$P/SensorsArena.c" "$P/SensorsPack.c" "$P/SensorsSsc.c" "$P/SensorsPb.c" "$P/SensorsClient.c" "$P/SensorsGuard.c" \
   "$P/SensorsPolicy.c" "$P/SensorsFixed.c" "$P/SensorsOrient.c" "$P/SensorsLoad.c" "$P/FatVolume.c" "$P/SensorsStream.c" "$P/SensorsAddon.c" \
   "$D/drivers/PianoAuto/AutoStream.c" "$D/drivers/PianoAuto/AutoLight.c" \
-  -I "$P" -I "$D/drivers/PianoAuto" -I "$D/drivers/include" -I "$HID" \
+  -I "$P" -I "$D/drivers/PianoAuto" -I "$D/drivers/include" -I "$HID" -I "$K/out/x12377/inc-gfx" -I "$K/out/x12377/storage-abi/include" \
   -D U:TARGET_OS_OSX -D TARGET_OS_OSX=1 \
   --obj "${K27_OBJ:-k27-native-obj}"
 KERNEL=${K27_KERNEL:-$K/out/k27/kernel-k27-0059-native.macho}

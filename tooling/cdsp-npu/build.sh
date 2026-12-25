@@ -11,8 +11,28 @@ cd "$D/tooling/cdsp-npu"
 
 SDK=${SDK:-${MACOS_SDK:-${UNIXNU_TOOLCHAIN:-/opt/unixnu-linux}/sdks/MacOSX26.1.sdk}}
 LLVM_BIN=${LLVM_BIN:-${UNIXNU_TOOLCHAIN:-/opt/unixnu-linux}/llvm/bin}
-LLD_BIN=${LLD_BIN:-$LLVM_BIN}
-HEXAGON_BIN=${HEXAGON_BIN:-$LLVM_BIN}
+if [[ -z "${LLD_BIN:-}" ]]; then
+  if [[ -x "$LLVM_BIN/ld64.lld" ]]; then
+    LLD_BIN="$LLVM_BIN"
+  elif lld_path=$(command -v ld64.lld 2>/dev/null); then
+    LLD_BIN=$(dirname "$lld_path")
+  else
+    LLD_BIN="$LLVM_BIN"
+  fi
+fi
+[[ -x "$LLD_BIN/ld64.lld" ]] || { echo "Error: ld64.lld not found in $LLD_BIN (set LLD_BIN to its directory)" >&2; exit 1; }
+if [[ -z "${HEXAGON_BIN:-}" ]]; then
+  hex_found=""
+  for cand in "$LLVM_BIN" "$(command -v clang >/dev/null 2>&1 && dirname "$(command -v clang)" || true)"; do
+    [[ -n "$cand" && -x "$cand/clang" ]] || continue
+    if "$cand/clang" --target=hexagon -mv73 -x c -c /dev/null -o /dev/null 2>/dev/null; then
+      hex_found="$cand"
+      break
+    fi
+  done
+  HEXAGON_BIN="${hex_found:-$LLVM_BIN}"
+fi
+[[ -x "$HEXAGON_BIN/clang" ]] || { echo "Error: Hexagon clang not found in $HEXAGON_BIN (set HEXAGON_BIN to its directory)" >&2; exit 1; }
 [[ -d "$SDK" ]] || { echo "Set MACOS_SDK to the extracted macOS SDK" >&2; exit 1; }
 DARWIN=(-target arm64-apple-macos14.0 -isysroot "$SDK" --ld-path="$LLD_BIN/ld64.lld" -O2)
 CC=("$LLVM_BIN/clang" "${DARWIN[@]}")
@@ -20,7 +40,7 @@ CXX=("$LLVM_BIN/clang++" "${DARWIN[@]}" -nostdinc++ -isystem "$SDK/usr/include/c
 IOKIT=(-framework CoreFoundation -framework IOKit)
 
 # Keep the verified v73 instruction subset on V79, including 128-byte HVX.
-PATH="$LLD_BIN:$HEXAGON_BIN:$PATH" "$HEXAGON_BIN/clang" --target=hexagon -mv73 -mhvx -mhvx-length=128b \
+PATH="$HEXAGON_BIN:$LLD_BIN:$PATH" "$HEXAGON_BIN/clang" --target=hexagon -mv73 -mhvx -mhvx-length=128b \
   -ffreestanding -nostdinc -isystem "$("$HEXAGON_BIN/clang" --target=hexagon -print-resource-dir)/include" \
   -O2 -fPIC -shared -nostdlib -fuse-ld=lld -Wl,--hash-style=sysv -T hexagon_skel.lds \
   -o "$OUT/libpiano_npu_skel.so" npu_skel.c

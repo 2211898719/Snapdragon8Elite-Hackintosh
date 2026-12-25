@@ -1890,8 +1890,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-sensors.sh",
-      "old_sha256": "2321984a1e8818177f87ee008a243fbc404d680c370923b6fd838a7e64f6fb2a",
-      "new_sha256": "1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979",
+      "old_sha256": "1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979",
+      "new_sha256": "7caf7f0b02d226daaf764ce2df6aa16c0ee70cdeaf7f31a3a6409a027e42151e",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea",
-      "new_sha256": "360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269",
+      "old_sha256": "360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269",
+      "new_sha256": "ccc23b83a0e4d426ffda3729f255748fc8cb97e0d3644ba1f9b329d284c35de9",
       "source": "public-main",
       "class": "A",
       "status": "committed"

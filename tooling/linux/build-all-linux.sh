@@ -339,17 +339,31 @@ step_cdsp_npu() {
     echo "note: CDSP/NPU build skipped (--skip-npu or PIANO_CDSP_NPU=0)"
     return 0
   fi
-  local hex_bin="${HEXAGON_BIN:-${LLVM_BIN:-$TOOLCHAIN/llvm/bin}}"
+  local llvm_bin="${LLVM_BIN:-$TOOLCHAIN/llvm/bin}"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "would run: env MACOS_SDK=$MACOS_SDK LLVM_BIN=${LLVM_BIN:-$TOOLCHAIN/llvm/bin} HEXAGON_BIN=$hex_bin bash tooling/cdsp-npu/build.sh $D/out/cdsp-npu"
+    local dry_env=("MACOS_SDK=$MACOS_SDK" "LLVM_BIN=$llvm_bin")
+    [ -n "${HEXAGON_BIN:-}" ] && dry_env+=("HEXAGON_BIN=$HEXAGON_BIN")
+    echo "would run: env ${dry_env[*]} bash tooling/cdsp-npu/build.sh $D/out/cdsp-npu"
     piano_dsp_runtime
     return 0
   fi
-  if [ ! -x "$hex_bin/clang" ] || [ ! -d "$MACOS_SDK" ]; then
-    echo "note: Hexagon clang ($hex_bin/clang) or MacOSX SDK ($MACOS_SDK) absent; skipping CDSP/NPU build"
+  local hex_bin="${HEXAGON_BIN:-}"
+  if [ -z "$hex_bin" ]; then
+    local cand sys_clang_dir=""
+    sys_clang_dir=$(command -v clang >/dev/null 2>&1 && dirname "$(command -v clang)" || true)
+    for cand in "$llvm_bin" "$sys_clang_dir"; do
+      [ -n "$cand" ] && [ -x "$cand/clang" ] || continue
+      if "$cand/clang" --target=hexagon -mv73 -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        hex_bin="$cand"
+        break
+      fi
+    done
+  fi
+  if [ -z "$hex_bin" ] || [ ! -x "$hex_bin/clang" ] || [ ! -d "$MACOS_SDK" ]; then
+    echo "note: Hexagon clang (${hex_bin:-auto}/clang) or MacOSX SDK ($MACOS_SDK) absent; skipping CDSP/NPU build"
     return 0
   fi
-  run env "MACOS_SDK=$MACOS_SDK" "LLVM_BIN=${LLVM_BIN:-$TOOLCHAIN/llvm/bin}" "HEXAGON_BIN=$hex_bin" \
+  run env "MACOS_SDK=$MACOS_SDK" "LLVM_BIN=$llvm_bin" "HEXAGON_BIN=$hex_bin" \
     bash tooling/cdsp-npu/build.sh "$D/out/cdsp-npu"
   piano_dsp_runtime
 }

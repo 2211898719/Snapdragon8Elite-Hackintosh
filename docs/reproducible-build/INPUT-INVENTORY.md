@@ -974,3 +974,7 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `drivers/PianoSensors/IOKit/hid/IOHIDEvent.h`: `6126eebe62108e9b0083194ee069a724e3bb3d814371b622680cf843b14d6c6a` (667 bytes, Class A, `committed`)
 - `drivers/PianoSensors/PianoSensors.cpp`: `be1f1e7c47d73bca620bed9f77f073a460984fed32afd72f0b705e5aa2dee9e6` (71737 bytes, Class A, `committed`)
 - `tooling/k27/kext/PianoSensors.json`: `5d753f3302d7c7d67fc28d99577aff7bdd4701b391f3d275e209324e14d50c34` (1112 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4-rc4: Sensors Graphics Includes & Linux LLD/Hexagon Toolchain Auto-Probe
+- `tooling/k27/build-native-piano-sensors.sh`: `1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979` -> `7caf7f0b02d226daaf764ce2df6aa16c0ee70cdeaf7f31a3a6409a027e42151e` (4038 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269` -> `ccc23b83a0e4d426ffda3729f255748fc8cb97e0d3644ba1f9b329d284c35de9` (25735 bytes, Class A, `committed`)
