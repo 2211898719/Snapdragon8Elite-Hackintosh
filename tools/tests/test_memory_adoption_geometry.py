@@ -897,12 +897,12 @@ class TestModeParsingMirror(unittest.TestCase):
 
     @staticmethod
     def kernel_enabled(cmdline):
-        # Mirror of DarwinOutsideKernelEnabled: default 1, last occurrence
-        # wins, a non-numeric value fails closed to 0.
+        # Mirror of DarwinOutsideKernelEnabled: default 0 (fail-closed), last
+        # occurrence wins, a non-numeric value fails closed to 0.
         key = b"piano-outside-kernel="
-        enabled = 1
+        enabled = 0
         if cmdline is None:
-            return 1
+            return 0
         for tok in cmdline.split(b" "):
             if not tok.startswith(key) or len(tok) <= len(key):
                 continue
@@ -933,8 +933,8 @@ class TestModeParsingMirror(unittest.TestCase):
         self.assertEqual(self.pil_enabled(b"x piano-outside-pil=0 y piano-outside-pil=1"), 1)
 
     def test_kernel(self):
-        self.assertEqual(self.kernel_enabled(None), 1)
-        self.assertEqual(self.kernel_enabled(b""), 1)
+        self.assertEqual(self.kernel_enabled(None), 0)
+        self.assertEqual(self.kernel_enabled(b""), 0)
         self.assertEqual(self.kernel_enabled(b"piano-outside-kernel=0"), 0)
         self.assertEqual(self.kernel_enabled(b"piano-outside-kernel=abc"), 0)
         self.assertEqual(self.kernel_enabled(b"piano-outside-kernel=1"), 1)

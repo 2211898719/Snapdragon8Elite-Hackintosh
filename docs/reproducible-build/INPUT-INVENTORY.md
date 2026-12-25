@@ -942,3 +942,9 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-25 v0.7.4 Linux Host Test & Compiler Fixes
 - `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `3797cf41ec539d38042943d0f37afe264b1f6f193ea4e788300df558167764c6` -> `74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d` (111408 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4-rc2: Fail-Closed Region0 Adoption, bindfs_vget Guard & RamBlock Telemetry
+- `configs/profiles/piano-120hz-v2.toml`: `02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf` -> `2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a` (5026 bytes, Class A, `committed`)
+- `tools/tests/test_profile_and_userland.py`: `0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8` -> `c0f2df8067ae849f4aeee20b328adb838a5bdf8d430d9679fc3d21c59bb9640c` (21824 bytes, Class A, `committed`)
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d` -> `a8b64a7b88c23b574dbc73375fc1c7362328e723932bb8e4cf8884e2c048441b` (111470 bytes, Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b` -> `e6c97da9b2aa50ea945a82f468006d6d6357c630db6e23a4b8f0d78ada252ab5` (61570 bytes, Class A, `committed`)

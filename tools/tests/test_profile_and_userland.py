@@ -39,8 +39,10 @@ class ProfileTests(unittest.TestCase):
                       'piano-video=6', 'piano-video-vt=1', 'piano-aks-ui=1', 'piano-bt=5',
                       'piano-audio=10', 'piano-keyboard-mt2=1', 'native-gop-display-dyn-refresh=1',
                       'piano-backlight-full-range=1', 'data-persist=2', 'native-ufs-root-part=macos',
-                      'piano-gpu-pt-2m=1', 'piano-outside-pil=1'):
+                      'piano-gpu-pt-2m=1'):
             self.assertIn(token, values['args'])
+        self.assertNotIn('piano-outside-pil=1', values['args'])
+        self.assertNotIn('piano-outside-kernel=1', values['args'])
         self.assertNotIn('piano-dpu-modes=60', values['args'])
         self.assertNotIn('piano-gpu-pt-2m=0', values['args'])
         for forbidden in ('piano-reset-after', 'data-store-lba=', 'bluetoothd', 'MLB', 'serial-number',
@@ -144,15 +146,16 @@ class ProfileTests(unittest.TestCase):
         self.assertLessEqual(merged_bytes, 4095)
 
     def test_adopted_pil_and_debug_still_fit(self):
-        # The memory-management keys: piano-gpu-pt-2m=1 and piano-outside-pil=1
-        # ship in the default profile (piano-outside-pil=1 is a no-op on
-        # legacy21g); stacked with piano-mem-mode=adopted (the --memory-adoption
-        # build path), the US wifi country and the debug flags, the loader lines
-        # and the merged boot-args stay inside their budgets with no duplicate key.
+        # The default profile keeps piano-gpu-pt-2m=1 enabled and leaves the
+        # experimental region0 reclaims (piano-outside-pil=1,
+        # piano-outside-kernel=1) opt-in; stacked with piano-mem-mode=adopted,
+        # the US wifi country and the debug flags, the loader lines and the
+        # merged boot-args stay inside their budgets with no duplicate key.
         profile = ROOT / 'configs/profiles/piano-120hz-v2.toml'
         values = tomllib.loads(profile.read_text())
         self.assertIn('piano-gpu-pt-2m=1', values['args'])
-        self.assertIn('piano-outside-pil=1', values['args'])
+        self.assertNotIn('piano-outside-pil=1', values['args'])
+        self.assertNotIn('piano-outside-kernel=1', values['args'])
         helper = load_module('profile_args_test', ROOT / 'tooling/adt/profile_args.py')
         builder = load_module('ram_builder_test', ROOT / 'tooling/bootimg/build-ram-images.py')
         boot = load_module('boot_args_test', ROOT / 'tooling/adt/boot_args.py')

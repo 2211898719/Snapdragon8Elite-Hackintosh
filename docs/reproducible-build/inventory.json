@@ -2282,8 +2282,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "21323a0ad856f7f8e85de5fb00ced7e9cff7246c52e978c632f7eab4977ab595",
-      "new_sha256": "02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf",
+      "old_sha256": "02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf",
+      "new_sha256": "2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,8 +2370,8 @@
     },
     {
       "path": "tools/tests/test_profile_and_userland.py",
-      "old_sha256": "b9fd2745ab4d474c24bdc014e2863f162105a5661e193b6d31ba1d60caf8c1c4",
-      "new_sha256": "0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8",
+      "old_sha256": "0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8",
+      "new_sha256": "c0f2df8067ae849f4aeee20b328adb838a5bdf8d430d9679fc3d21c59bb9640c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3186,8 +3186,8 @@
     },
     {
       "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
-      "old_sha256": "3797cf41ec539d38042943d0f37afe264b1f6f193ea4e788300df558167764c6",
-      "new_sha256": "74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d",
+      "old_sha256": "74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d",
+      "new_sha256": "a8b64a7b88c23b574dbc73375fc1c7362328e723932bb8e4cf8884e2c048441b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3218,8 +3218,8 @@
     },
     {
       "path": "tools/tests/test_memory_adoption_geometry.py",
-      "old_sha256": "fdd54742b9c974921a29549c00f9d2d5250285b87f2c5a2a42eb1b0bd166b873",
-      "new_sha256": "32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b",
+      "old_sha256": "32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b",
+      "new_sha256": "e6c97da9b2aa50ea945a82f468006d6d6357c630db6e23a4b8f0d78ada252ab5",
       "source": "public-main",
       "class": "A",
       "status": "committed"
