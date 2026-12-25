@@ -94,6 +94,11 @@ static bool a830_sds_enabled() {
     return s_on;
 }
 
+static bool a830_const_dirty_enabled() {
+    static const bool s_on = env_flag_default_on("NM_A830_CONST_DIRTY");
+    return s_on;
+}
+
 static bool a830_prune_memoryless_enabled() {
     static const bool s_on = env_flag_default_on("NM_A830_PRUNE_MEMORYLESS");
     return s_on;
@@ -661,8 +666,15 @@ static void fill_shader_from_render_payload(const NmRenderPipelinePayload &pl,
 struct StageConstShadow {
     uint32_t dwords[512u * 4u]{};
     uint64_t valid_bitmap[8]{};
+    uint64_t dirty_bitmap[8]{};
     uint64_t block_indirect_va[128]{};
+    uint64_t dirty_ind_bitmap[2]{};
     uint32_t max_vec4 = 0u;
+
+    void clear_dirty() {
+        std::memset(dirty_bitmap, 0, sizeof(dirty_bitmap));
+        std::memset(dirty_ind_bitmap, 0, sizeof(dirty_ind_bitmap));
+    }
 };
 
 struct GfxStateShadow {
@@ -671,8 +683,10 @@ struct GfxStateShadow {
     StageConstShadow vs_const{};
     StageConstShadow fs_const{};
     uint16_t vs_ubo_mask = 0u;
+    uint16_t vs_ubo_dirty_mask = 0u;
     uint32_t vs_ubo_desc[16][2]{};
     uint16_t fs_ubo_mask = 0u;
+    uint16_t fs_ubo_dirty_mask = 0u;
     uint32_t fs_ubo_desc[16][2]{};
 };
 
@@ -777,7 +791,8 @@ struct TileClipRect {
 static uint32_t build_const_spans_fixed(const StageConstShadow &sc,
                                         nmv2_pm4_cabi_const_span_t *out_fixed,
                                         uint32_t fixed_cap,
-                                        std::vector<nmv2_pm4_cabi_const_span_t> &overflow) {
+                                        std::vector<nmv2_pm4_cabi_const_span_t> &overflow,
+                                        bool dirty_only = false) {
     uint32_t cnt = 0u;
     overflow.clear();
     auto push_span = [&](const nmv2_pm4_cabi_const_span_t &sp) {
@@ -792,15 +807,20 @@ static uint32_t build_const_spans_fixed(const StageConstShadow &sc,
         ++cnt;
     };
     if (sc.max_vec4 == 0u) return 0u;
+    auto ind_active = [&](uint32_t blk) -> bool {
+        if (sc.block_indirect_va[blk] == 0ULL) return false;
+        if (!dirty_only) return true;
+        return ((sc.dirty_ind_bitmap[blk >> 6u] >> (blk & 63u)) & 1ULL) != 0ULL;
+    };
     /* 1. Remaining indirect 4-vec4 blocks FIRST (coalesce contiguous VA blocks) */
     const uint32_t block_lim = std::min<uint32_t>((sc.max_vec4 + 3u) >> 2u, 128u);
     uint32_t b = 0u;
     while (b < block_lim) {
-        if (sc.block_indirect_va[b] == 0ULL) { ++b; continue; }
+        if (!ind_active(b)) { ++b; continue; }
         const uint32_t start_b = b;
         const uint64_t base_va = sc.block_indirect_va[b];
         ++b;
-        while (b < block_lim &&
+        while (b < block_lim && ind_active(b) &&
                sc.block_indirect_va[b] == base_va + static_cast<uint64_t>(b - start_b) * 64ULL) {
             ++b;
         }
@@ -815,14 +835,21 @@ static uint32_t build_const_spans_fixed(const StageConstShadow &sc,
     const uint32_t vec_lim = std::min<uint32_t>(sc.max_vec4, 512u);
     uint32_t i = 0u;
     while (i < vec_lim) {
-        if (sc.valid_bitmap[i >> 6u] == 0ULL) {
+        const uint64_t word_mask = dirty_only
+            ? (sc.valid_bitmap[i >> 6u] & sc.dirty_bitmap[i >> 6u])
+            : sc.valid_bitmap[i >> 6u];
+        if (word_mask == 0ULL) {
             i = (i + 64u) & ~63u;
             continue;
         }
-        const bool set = ((sc.valid_bitmap[i >> 6u] >> (i & 63u)) & 1ULL) != 0ULL;
+        const bool set = ((word_mask >> (i & 63u)) & 1ULL) != 0ULL;
         if (!set) { ++i; continue; }
         const uint32_t start = i;
-        while (i < vec_lim && (((sc.valid_bitmap[i >> 6u] >> (i & 63u)) & 1ULL) != 0ULL)) {
+        while (i < vec_lim) {
+            const uint64_t wm = dirty_only
+                ? (sc.valid_bitmap[i >> 6u] & sc.dirty_bitmap[i >> 6u])
+                : sc.valid_bitmap[i >> 6u];
+            if (((wm >> (i & 63u)) & 1ULL) == 0ULL) break;
             ++i;
         }
         nmv2_pm4_cabi_const_span_t sp{};
@@ -954,11 +981,15 @@ struct EmitContext {
         gfx.vs_const.max_vec4 = 0u;
         std::memset(gfx.vs_const.valid_bitmap, 0, sizeof(gfx.vs_const.valid_bitmap));
         std::memset(gfx.vs_const.block_indirect_va, 0, sizeof(gfx.vs_const.block_indirect_va));
+        gfx.vs_const.clear_dirty();
         gfx.fs_const.max_vec4 = 0u;
         std::memset(gfx.fs_const.valid_bitmap, 0, sizeof(gfx.fs_const.valid_bitmap));
         std::memset(gfx.fs_const.block_indirect_va, 0, sizeof(gfx.fs_const.block_indirect_va));
+        gfx.fs_const.clear_dirty();
         gfx.vs_ubo_mask = 0u;
+        gfx.vs_ubo_dirty_mask = 0u;
         gfx.fs_ubo_mask = 0u;
+        gfx.fs_ubo_dirty_mask = 0u;
         pass_seq = 0u;
     }
 };
@@ -1564,7 +1595,8 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
                                                uint32_t pass_idx,
                                                uint32_t &draw_idx,
                                                uint8_t skip_pso_immutable = 0u,
-                                               uint8_t skip_sp_config = 0u) {
+                                               uint8_t skip_sp_config = 0u,
+                                               uint8_t skip_vfd = 0u) {
     if (!ensure_stream_scratch_capacity(ctx, estimate_draw_ib_dwords(ctx, draw, vfd_st, fb_info) + 32u)) {
         return NMV2_ERR_CAPACITY;
     }
@@ -1589,13 +1621,16 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
     }
     ctx.gfx.bl_dirty_mask = 0u;
 
-    /* 2. Build CABI delayed state payload on stack-first spans (0 heap allocs per draw!) */
+    /* 2. Build CABI delayed state payload on stack-first spans (0 heap allocs per draw!).
+     * When skip_sp_config == 1, SP_UPDATE_CNTL is omitted so SP constant RAM & UBO tables
+     * persist from the previous draw; emit only dirty constant spans and dirty UBO slots. */
+    const bool const_dirty_only = (skip_sp_config != 0u) && a830_const_dirty_enabled();
     nmv2_pm4_cabi_const_span_t vs_spans_fixed[32];
     nmv2_pm4_cabi_const_span_t fs_spans_fixed[32];
     const uint32_t vs_span_cnt = build_const_spans_fixed(
-        ctx.gfx.vs_const, vs_spans_fixed, 32u, ctx.vs_spans_overflow);
+        ctx.gfx.vs_const, vs_spans_fixed, 32u, ctx.vs_spans_overflow, const_dirty_only);
     const uint32_t fs_span_cnt = build_const_spans_fixed(
-        ctx.gfx.fs_const, fs_spans_fixed, 32u, ctx.fs_spans_overflow);
+        ctx.gfx.fs_const, fs_spans_fixed, 32u, ctx.fs_spans_overflow, const_dirty_only);
 
     nmv2_pm4_cabi_draw_state_t cabi{};
     if (pipe_st && pipe_st->valid) {
@@ -1603,6 +1638,7 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
     }
     cabi.skip_pso_immutable = skip_pso_immutable;
     cabi.skip_sp_config = skip_sp_config;
+    cabi.skip_vfd = (const_dirty_only && skip_vfd != 0u) ? 1u : 0u;
     /* MAPS-B5: dynamic clip state (viewport flags / SET_DEPTH_BIAS) over the PSO template. */
     if (ctx.dyn_neg1_to_1_valid) {
         cabi.depth_clip_neg1_to_1 =
@@ -1623,9 +1659,13 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
         : ((fs_span_cnt <= 32u) ? fs_spans_fixed : ctx.fs_spans_overflow.data());
     cabi.fs_const_span_count = fs_span_cnt;
     cabi.fs_const_max_vec4 = ctx.gfx.fs_const.max_vec4;
-    cabi.vs_ubo_mask = ctx.gfx.vs_ubo_mask;
+    cabi.vs_ubo_mask = const_dirty_only
+        ? static_cast<uint16_t>(ctx.gfx.vs_ubo_mask & ctx.gfx.vs_ubo_dirty_mask)
+        : ctx.gfx.vs_ubo_mask;
     std::memcpy(cabi.vs_ubo_desc, ctx.gfx.vs_ubo_desc, sizeof(cabi.vs_ubo_desc));
-    cabi.fs_ubo_mask = ctx.gfx.fs_ubo_mask;
+    cabi.fs_ubo_mask = const_dirty_only
+        ? static_cast<uint16_t>(ctx.gfx.fs_ubo_mask & ctx.gfx.fs_ubo_dirty_mask)
+        : ctx.gfx.fs_ubo_mask;
     std::memcpy(cabi.fs_ubo_desc, ctx.gfx.fs_ubo_desc, sizeof(cabi.fs_ubo_desc));
 
     if (vfd_st && vfd_st->attr_count > 0u) {
@@ -1678,6 +1718,10 @@ static nmv2_status_t emit_configured_draw_a830(EmitContext &ctx,
      * bases, so the hoisted compute constants are no longer guaranteed to be current. */
     if (st == NMV2_OK) ctx.sp_const_regs_emitted = false;
     if (st == NMV2_OK) {
+        ctx.gfx.vs_const.clear_dirty();
+        ctx.gfx.fs_const.clear_dirty();
+        ctx.gfx.vs_ubo_dirty_mask = 0u;
+        ctx.gfx.fs_ubo_dirty_mask = 0u;
         if (fb_ntex > 0u && fb_base_patch_off != UINT32_MAX && fb_load_patch_off != UINT32_MAX) {
             const uint32_t ib2_cnt = fb_ntex * 16u;
             NmPm4Ib2Patch p_base{};
@@ -1771,6 +1815,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
     bool has_explicit_scissor = false;
     uint32_t tile_pending_barrier_mask = 0u;
     uint32_t emitted_pso_ci = UINT32_MAX;
+    uint32_t emitted_vfd_ci = UINT32_MAX;
     uint32_t emitted_vs_max_vec4 = 0u;
     uint32_t emitted_fs_max_vec4 = 0u;
 
@@ -1858,6 +1903,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
         }
         if (st != NM_EMIT_OK) return st;
         emitted_pso_ci = kNoCi;
+        emitted_vfd_ci = kNoCi;
         emitted_vs_max_vec4 = 0u;
         emitted_fs_max_vec4 = 0u;
         /* Fresh segment: pass flag + LOAD continuation of the pass + the Gen8 sysmem VPC
@@ -1957,6 +2003,7 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 fs.per_sample_shading = (nm_rp.sample_count > 1u) && fs.uses_fb_fetch;
                 /* 4 Carbon Amendment 1: reset active VFD attr count across pipeline switches (preserves vb_* slots) */
                 vfd_st.attr_count = 0u;
+                emitted_vfd_ci = kNoCi;
 
                 draw.vs = &vs;
                 draw.vs_iova = pl.vs_va;
@@ -2386,14 +2433,22 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     const uint32_t b0 = dst_off >> 2u;
                     const uint32_t bn = num_vec4s >> 2u;
                     for (uint32_t bi = 0u; bi < bn; ++bi) {
-                        sc.block_indirect_va[b0 + bi] = src_va + static_cast<uint64_t>(bi) * 64ULL;
+                        const uint32_t blk = b0 + bi;
+                        const uint64_t new_va = src_va + static_cast<uint64_t>(bi) * 64ULL;
+                        const bool had_direct =
+                            ((sc.valid_bitmap[blk >> 4u] >> ((blk & 15u) * 4u)) & 0xFULL) != 0ULL;
+                        if (sc.block_indirect_va[blk] != new_va || had_direct) {
+                            sc.dirty_ind_bitmap[blk >> 6u] |= (1ULL << (blk & 63u));
+                        }
+                        sc.block_indirect_va[blk] = new_va;
                         /* fix16 R2-B2: latest indirect command per 4-vec4 block (b0+bn <= 128). */
-                        act_ind_const_ci[const_row][b0 + bi] = ci;
+                        act_ind_const_ci[const_row][blk] = ci;
                     }
                     /* Clear overlapping direct bitmap slots so indirect is authoritative */
                     for (uint32_t k = 0u; k < num_vec4s; ++k) {
                         const uint32_t idx = dst_off + k;
                         sc.valid_bitmap[idx >> 6u] &= ~(1ULL << (idx & 63u));
+                        sc.dirty_bitmap[idx >> 6u] &= ~(1ULL << (idx & 63u));
                     }
                     if (dst_off + num_vec4s > sc.max_vec4) sc.max_vec4 = dst_off + num_vec4s;
                 } else if (c.payload_bytes > 0u) {
@@ -2401,16 +2456,30 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                     if (dst_off >= 512u || vec4s > 512u || dst_off + vec4s > 512u) {
                         return fail_at(NM_EMIT_ERR_INVALID_ARGUMENT, __FILE__, __LINE__, ci, c.opcode, "gfx const");
                     }
-                    std::memset(&sc.dwords[dst_off * 4u], 0, static_cast<size_t>(vec4s) * 16u);
-                    std::memcpy(&sc.dwords[dst_off * 4u], payload_base + c.payload_offset, c.payload_bytes);
+                    const uint8_t *src_bytes = payload_base + c.payload_offset;
                     for (uint32_t k = 0u; k < vec4s; ++k) {
                         const uint32_t idx = dst_off + k;
-                        sc.valid_bitmap[idx >> 6u] |= (1ULL << (idx & 63u));
+                        uint32_t new_dw[4]{};
+                        const uint32_t byte_off = k * 16u;
+                        if (byte_off < c.payload_bytes) {
+                            const uint32_t copy_n = std::min<uint32_t>(16u, c.payload_bytes - byte_off);
+                            std::memcpy(new_dw, src_bytes + byte_off, copy_n);
+                        }
+                        const uint64_t bit = (1ULL << (idx & 63u));
+                        const bool had_ind = (sc.block_indirect_va[idx >> 2u] != 0ULL);
+                        const bool was_valid = (sc.valid_bitmap[idx >> 6u] & bit) != 0ULL;
+                        if (had_ind || !was_valid ||
+                            std::memcmp(&sc.dwords[idx * 4u], new_dw, 16u) != 0) {
+                            std::memcpy(&sc.dwords[idx * 4u], new_dw, 16u);
+                            sc.dirty_bitmap[idx >> 6u] |= bit;
+                        }
+                        sc.valid_bitmap[idx >> 6u] |= bit;
                     }
                     /* Direct spans are authoritative: drop indirect for fully-covered 4-vec4 blocks */
                     for (uint32_t blk = dst_off >> 2u; blk <= (dst_off + vec4s - 1u) >> 2u; ++blk) {
                         if (((sc.valid_bitmap[blk >> 4u] >> ((blk & 15u) * 4u)) & 0xFULL) == 0xFULL) {
                             sc.block_indirect_va[blk] = 0ULL;
+                            sc.dirty_ind_bitmap[blk >> 6u] &= ~(1ULL << (blk & 63u));
                             /* fix16 R2-B2: direct span is authoritative for fully-covered
                              * blocks — drop the stale indirect-command tracking (same rule
                              * as block_indirect_va above; blk <= 127 by the <=512 bound). */
@@ -2441,11 +2510,23 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                 const uint32_t dw0 = pm4_a830_pack_ubo_dw0(va);
                 const uint32_t dw1 = pm4_a830_pack_ubo_dw1(va, vec4s);
                 if (stage == 4u) {
-                    ctx.gfx.fs_ubo_mask |= static_cast<uint16_t>(1u << idx);
+                    const uint16_t bit = static_cast<uint16_t>(1u << idx);
+                    if ((ctx.gfx.fs_ubo_mask & bit) == 0u ||
+                        ctx.gfx.fs_ubo_desc[idx][0] != dw0 ||
+                        ctx.gfx.fs_ubo_desc[idx][1] != dw1) {
+                        ctx.gfx.fs_ubo_dirty_mask |= bit;
+                    }
+                    ctx.gfx.fs_ubo_mask |= bit;
                     ctx.gfx.fs_ubo_desc[idx][0] = dw0;
                     ctx.gfx.fs_ubo_desc[idx][1] = dw1;
                 } else {
-                    ctx.gfx.vs_ubo_mask |= static_cast<uint16_t>(1u << idx);
+                    const uint16_t bit = static_cast<uint16_t>(1u << idx);
+                    if ((ctx.gfx.vs_ubo_mask & bit) == 0u ||
+                        ctx.gfx.vs_ubo_desc[idx][0] != dw0 ||
+                        ctx.gfx.vs_ubo_desc[idx][1] != dw1) {
+                        ctx.gfx.vs_ubo_dirty_mask |= bit;
+                    }
+                    ctx.gfx.vs_ubo_mask |= bit;
                     ctx.gfx.vs_ubo_desc[idx][0] = dw0;
                     ctx.gfx.vs_ubo_desc[idx][1] = dw1;
                 }
@@ -2578,14 +2659,16 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                                          ctx.gfx.vs_const.max_vec4 <= emitted_vs_max_vec4 &&
                                          ctx.gfx.fs_const.max_vec4 <= emitted_fs_max_vec4)
                                             ? 1u : 0u;
+                const uint8_t skip_vfd = (same_pso && emitted_vfd_ci == act_vfd_ci) ? 1u : 0u;
                 const uint32_t saved_b = draw.memory_barrier_mask;
                 draw.memory_barrier_mask |= tile_pending_barrier_mask;
                 tile_pending_barrier_mask = 0u;
                 const nmv2_status_t st = emit_configured_draw_a830(
-                    ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp);
+                    ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp, skip_vfd);
                 draw.memory_barrier_mask = saved_b;
                 if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw");
                 emitted_pso_ci = act_pso_ci;
+                emitted_vfd_ci = act_vfd_ci;
                 emitted_vs_max_vec4 = std::max<uint32_t>(emitted_vs_max_vec4, ctx.gfx.vs_const.max_vec4);
                 emitted_fs_max_vec4 = std::max<uint32_t>(emitted_fs_max_vec4, ctx.gfx.fs_const.max_vec4);
                 break;
@@ -2642,14 +2725,16 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                                          ctx.gfx.vs_const.max_vec4 <= emitted_vs_max_vec4 &&
                                          ctx.gfx.fs_const.max_vec4 <= emitted_fs_max_vec4)
                                             ? 1u : 0u;
+                const uint8_t skip_vfd = (same_pso && emitted_vfd_ci == act_vfd_ci) ? 1u : 0u;
                 const uint32_t saved_b = draw.memory_barrier_mask;
                 draw.memory_barrier_mask |= tile_pending_barrier_mask;
                 tile_pending_barrier_mask = 0u;
                 const nmv2_status_t st = emit_configured_draw_a830(
-                    ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp);
+                    ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp, skip_vfd);
                 draw.memory_barrier_mask = saved_b;
                 if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_idx");
                 emitted_pso_ci = act_pso_ci;
+                emitted_vfd_ci = act_vfd_ci;
                 emitted_vs_max_vec4 = std::max<uint32_t>(emitted_vs_max_vec4, ctx.gfx.vs_const.max_vec4);
                 emitted_fs_max_vec4 = std::max<uint32_t>(emitted_fs_max_vec4, ctx.gfx.fs_const.max_vec4);
                 break;
@@ -2714,14 +2799,16 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                                              ctx.gfx.vs_const.max_vec4 <= emitted_vs_max_vec4 &&
                                              ctx.gfx.fs_const.max_vec4 <= emitted_fs_max_vec4)
                                                 ? 1u : 0u;
+                    const uint8_t skip_vfd = (same_pso && emitted_vfd_ci == act_vfd_ci) ? 1u : 0u;
                     const uint32_t saved_b = draw.memory_barrier_mask;
                     draw.memory_barrier_mask |= tile_pending_barrier_mask;
                     tile_pending_barrier_mask = 0u;
                     const nmv2_status_t st = emit_configured_draw_a830(
-                        ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp);
+                        ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp, skip_vfd);
                     draw.memory_barrier_mask = saved_b;
                     if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_ind");
                     emitted_pso_ci = act_pso_ci;
+                    emitted_vfd_ci = act_vfd_ci;
                     emitted_vs_max_vec4 = std::max<uint32_t>(emitted_vs_max_vec4, ctx.gfx.vs_const.max_vec4);
                     emitted_fs_max_vec4 = std::max<uint32_t>(emitted_fs_max_vec4, ctx.gfx.fs_const.max_vec4);
                 }
@@ -2822,14 +2909,16 @@ static NmEmitStatus replay_pass_commands(EmitContext &ctx,
                                              ctx.gfx.vs_const.max_vec4 <= emitted_vs_max_vec4 &&
                                              ctx.gfx.fs_const.max_vec4 <= emitted_fs_max_vec4)
                                                 ? 1u : 0u;
+                    const uint8_t skip_vfd = (same_pso && emitted_vfd_ci == act_vfd_ci) ? 1u : 0u;
                     const uint32_t saved_b = draw.memory_barrier_mask;
                     draw.memory_barrier_mask |= tile_pending_barrier_mask;
                     tile_pending_barrier_mask = 0u;
                     const nmv2_status_t st = emit_configured_draw_a830(
-                        ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp);
+                        ctx, draw, fb_info, &pipe_st, &vfd_st, pass_idx, draw_idx, skip_imm, skip_sp, skip_vfd);
                     draw.memory_barrier_mask = saved_b;
                     if (st != NMV2_OK) return fail_at(map_nmv2_status(st), __FILE__, __LINE__, ci, c.opcode, "emit_draw_indi");
                     emitted_pso_ci = act_pso_ci;
+                    emitted_vfd_ci = act_vfd_ci;
                     emitted_vs_max_vec4 = std::max<uint32_t>(emitted_vs_max_vec4, ctx.gfx.vs_const.max_vec4);
                     emitted_fs_max_vec4 = std::max<uint32_t>(emitted_fs_max_vec4, ctx.gfx.fs_const.max_vec4);
                 }

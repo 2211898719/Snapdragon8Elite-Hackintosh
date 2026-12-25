@@ -6105,53 +6105,55 @@ nmv2_status_t nmv2_pm4_emit_draw_with_cabi_state(nmv2_pm4_stream_t *stream, cons
         } /* !skip_pso_imm */
 
         /* 5. VFD vertex buffers + fetch/dest + sysvals (vertex_id / instance_id) */
-        uint32_t vtx_regid  = cabi->vfd_vertex_regid & 0xFFu;
-        uint32_t inst_regid = cabi->vfd_instance_regid & 0xFFu;
-        uint32_t attr_cnt   = (cabi->has_cabi_vfd && cabi->vfd_attr_count <= 16u)
-                                  ? cabi->vfd_attr_count : 0u;
-        if (attr_cnt > 0u) {
-            uint32_t bind_cnt = (cabi->vfd_binding_count <= 16u) ? cabi->vfd_binding_count : 16u;
-            for (uint32_t bi = 0u; bi < bind_cnt; bi++) {
-                if (cabi->vfd_vb_va[bi] == 0ULL) continue;
-                uint32_t vb_regs[4] = {
-                    (uint32_t)(cabi->vfd_vb_va[bi] & 0xFFFFFFFFu),
-                    (uint32_t)(cabi->vfd_vb_va[bi] >> 32),
-                    cabi->vfd_vb_size[bi],
-                    cabi->vfd_vb_stride[bi]
-                };
-                st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_VERTEX_BUFFER_BASE(bi), vb_regs, 4u);
-                if (st != NMV2_OK) return st;
+        if (!cabi->skip_vfd) {
+            uint32_t vtx_regid  = cabi->vfd_vertex_regid & 0xFFu;
+            uint32_t inst_regid = cabi->vfd_instance_regid & 0xFFu;
+            uint32_t attr_cnt   = (cabi->has_cabi_vfd && cabi->vfd_attr_count <= 16u)
+                                      ? cabi->vfd_attr_count : 0u;
+            if (attr_cnt > 0u) {
+                uint32_t bind_cnt = (cabi->vfd_binding_count <= 16u) ? cabi->vfd_binding_count : 16u;
+                for (uint32_t bi = 0u; bi < bind_cnt; bi++) {
+                    if (cabi->vfd_vb_va[bi] == 0ULL) continue;
+                    uint32_t vb_regs[4] = {
+                        (uint32_t)(cabi->vfd_vb_va[bi] & 0xFFFFFFFFu),
+                        (uint32_t)(cabi->vfd_vb_va[bi] >> 32),
+                        cabi->vfd_vb_size[bi],
+                        cabi->vfd_vb_stride[bi]
+                    };
+                    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_VERTEX_BUFFER_BASE(bi), vb_regs, 4u);
+                    if (st != NMV2_OK) return st;
+                }
+                for (uint32_t ai = 0u; ai < attr_cnt; ai++) {
+                    uint32_t fetch[2] = {
+                        cabi->vfd_fetch_instr[ai],
+                        cabi->vfd_fetch_step_rate[ai]
+                    };
+                    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_FETCH_INSTR_INSTR(ai), fetch, 2u);
+                    if (st != NMV2_OK) return st;
+                    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_DEST_CNTL_INSTR(ai),
+                                           cabi->vfd_dest_cntl[ai]);
+                    if (st != NMV2_OK) return st;
+                }
             }
-            for (uint32_t ai = 0u; ai < attr_cnt; ai++) {
-                uint32_t fetch[2] = {
-                    cabi->vfd_fetch_instr[ai],
-                    cabi->vfd_fetch_step_rate[ai]
-                };
-                st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_FETCH_INSTR_INSTR(ai), fetch, 2u);
-                if (st != NMV2_OK) return st;
-                st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_DEST_CNTL_INSTR(ai),
-                                       cabi->vfd_dest_cntl[ai]);
-                if (st != NMV2_OK) return st;
-            }
+            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_CNTL_0,
+                                   (attr_cnt & 0x3Fu) | ((attr_cnt & 0x3Fu) << 8));
+            if (st != NMV2_OK) return st;
+            uint32_t sideband_cnt = ((vtx_regid != 0xFCu) ? 1u : 0u) +
+                                    ((inst_regid != 0xFCu) ? 1u : 0u);
+            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_PC_VS_INPUT_CNTL,
+                                   nmv2_a8xx_pc_vs_input_cntl(attr_cnt, sideband_cnt));
+            if (st != NMV2_OK) return st;
+            uint32_t vfd_sys[6] = {
+                vtx_regid | (inst_regid << 8) | 0xFCFC0000u,
+                0x0000FCFCu,
+                0xFCFCFCFCu,
+                0x000000FCu,
+                0x0000FCFCu,
+                (cabi->primid_loc != 255u) ? 1u : 0u
+            };
+            st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_CNTL_1, vfd_sys, 6u);
+            if (st != NMV2_OK) return st;
         }
-        st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_CNTL_0,
-                               (attr_cnt & 0x3Fu) | ((attr_cnt & 0x3Fu) << 8));
-        if (st != NMV2_OK) return st;
-        uint32_t sideband_cnt = ((vtx_regid != 0xFCu) ? 1u : 0u) +
-                                ((inst_regid != 0xFCu) ? 1u : 0u);
-        st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_PC_VS_INPUT_CNTL,
-                               nmv2_a8xx_pc_vs_input_cntl(attr_cnt, sideband_cnt));
-        if (st != NMV2_OK) return st;
-        uint32_t vfd_sys[6] = {
-            vtx_regid | (inst_regid << 8) | 0xFCFC0000u,
-            0x0000FCFCu,
-            0xFCFCFCFCu,
-            0x000000FCu,
-            0x0000FCFCu,
-            (cabi->primid_loc != 255u) ? 1u : 0u
-        };
-        st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_CNTL_1, vfd_sys, 6u);
-        if (st != NMV2_OK) return st;
     } else {
     /* 4. VS -> VPC -> PS Linkage */
     uint32_t link_regid[32] = { 0 };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // fix13 Stage 1 §2A/§2E: A830 FlexRender/GMEM planner host tests.
 #include "pm4_a830/descriptors_a830.h"
+#include "pm4_a830/gmem_a830.h"
 #include "pm4_a830/pm4_a830_cabi.h"
 #include "pm4_a830/pm4_a830_regs_ext.h"
 #include "native_metal/command_batch.h"
@@ -2464,6 +2465,187 @@ static int run_case_large_linear_sysmem_fbf_drain() {
     return failures;
 }
 
+static int run_case_a830_12mib_gmem_plan_and_draw_state_coalescing() {
+    int failures = 0;
+    auto check = [&](const char *what, int64_t got, int64_t want) {
+        if (got != want) {
+            std::printf("FAIL [a830_gmem_and_coalesce] %s: got=%lld want=%lld\n",
+                        what, (long long)got, (long long)want);
+            ++failures;
+        }
+    };
+
+    // 1) Adreno 830 12 MiB GMEM planner: 3200x2136 BGRA8 + Depth32 picks 960x512 (96x32 aligned, 20 tiles).
+    NmRenderPassBeginPayload rp{};
+    rp.color_count = 1u;
+    rp.has_depth_stencil = 1u;
+    rp.render_width = 3200u;
+    rp.render_height = 2136u;
+    rp.sample_count = 1u;
+    rp.render_mode = NM_RENDER_MODE_GMEM;
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    rp.colors[0].layout = NM_LAYOUT_LINEAR;
+    rp.depth_stencil.pixel_format = NM_FMT_DEPTH32_FLOAT;
+    rp.depth_stencil.layout = NM_LAYOUT_LINEAR;
+
+    NmA830GmemTilePlan plan830{};
+    check("a830 3200x2136 plan rc", nm_a830_plan_gmem_tiles(&rp, &plan830), NM_EMIT_OK);
+    check("a830 bin_w 960 (96-aligned)", plan830.bin_w, 960u);
+    check("a830 bin_h 512 (32-aligned)", plan830.bin_h, 512u);
+    check("a830 total_tiles 20 (down from 35)", plan830.total_tiles, 20u);
+
+    // R8_UNORM (min_cpp == 1) enforces 64B pitch alignment -> bin_w % 192 == 0.
+    rp.has_depth_stencil = 0u;
+    rp.colors[0].pixel_format = NM_FMT_R8_UNORM;
+    NmA830GmemTilePlan planR8{};
+    check("a830 R8 plan rc", nm_a830_plan_gmem_tiles(&rp, &planR8), NM_EMIT_OK);
+    check("a830 R8 bin_w % 192 == 0", planR8.bin_w % 192u, 0u);
+
+    // Legacy A740 chip_id keeps <= 512x512 3 MiB planner behavior.
+    rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+    NmA830GmemTilePlan plan740{};
+    check("a740 compat plan rc",
+          nm_a830_plan_gmem_tiles_mrt_for_chip(NM_ADRENO740_CHIP_ID, &rp, nullptr, 0u, &plan740),
+          NM_EMIT_OK);
+    check("a740 bin_w 512", plan740.bin_w, 512u);
+    check("a740 bin_h 512", plan740.bin_h, 512u);
+
+    // 2) Consecutive draws sharing PSO + VFD + UBO + unchanged constants coalesce ST6_CONSTANTS / ST6_UBO / VFD,
+    //    while mutating a constant before a later draw emits the new CP_LOAD_STATE6_GEOM cleanly.
+    auto build_multi_draw_batch = [](uint32_t draw_count, bool mutate_last_const) {
+        BatchBuilder bb;
+        const uint32_t w = 256u, h = 256u, stride = 256u * 4u;
+        const uint64_t sz = static_cast<uint64_t>(stride) * h;
+        bb.add_resource(0x70000000ULL, sz, NM_FMT_BGRA8_UNORM, w, h, stride);
+        bb.add_resource(0x71000000ULL, 65536ULL, NM_FMT_NONE, 65536u, 1u, 65536u);
+        bb.add_resource(0x72000000ULL, 4096ULL, NM_FMT_NONE, 4096u, 1u, 4096u);
+
+        NmRenderPassBeginPayload pass{};
+        pass.color_count = 1u;
+        pass.render_width = w;
+        pass.render_height = h;
+        pass.sample_count = 1u;
+        pass.render_mode = NM_RENDER_MODE_SYSMEM;
+        pass.colors[0].va = 0x70000000ULL;
+        pass.colors[0].size_bytes = sz;
+        pass.colors[0].width = w;
+        pass.colors[0].height = h;
+        pass.colors[0].stride_bytes = stride;
+        pass.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        pass.colors[0].layout = NM_LAYOUT_LINEAR;
+        pass.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+        pass.colors[0].store_action = NM_STORE_ACTION_STORE;
+        pass.colors[0].sample_count = 1u;
+        bb.add_cmd(NM_CMD_BEGIN_PASS, append_payload(bb.payload, pass), static_cast<uint32_t>(sizeof(pass)));
+
+        NmRenderPipelinePayload pl{};
+        pl.vs_va = 0x100000ULL;
+        pl.fs_va = 0x200000ULL;
+        pl.vs_instrlen = 2u;
+        pl.fs_instrlen = 2u;
+        pl.vs_full_regs = 16u;
+        pl.fs_full_regs = 16u;
+        pl.vs_constlen_vec4s = 32u;
+        pl.fs_constlen_vec4s = 16u;
+        pl.vs_out_count = 1u;
+        pl.color_write_mask = 0xFu;
+        pl.mrt0_format = NM_FMT_BGRA8_UNORM;
+        pl.sample_count = 1u;
+        bb.add_cmd(NM_CMD_BIND_RENDER_PIPELINE, append_payload(bb.payload, pl), static_cast<uint32_t>(sizeof(pl)));
+
+        NmVertexInputPayload vi{};
+        vi.binding_count = 2u;
+        vi.attr_count = 2u;
+        vi.bindings[0].va = 0x71000000ULL;
+        vi.bindings[0].size_bytes = 32768u;
+        vi.bindings[0].stride = 16u;
+        vi.bindings[1].va = 0x71008000ULL;
+        vi.bindings[1].size_bytes = 32768u;
+        vi.bindings[1].stride = 16u;
+        vi.attrs[0].buffer_index = 0u;
+        vi.attrs[0].vertex_format = NM_VTX_FMT_FLOAT4;
+        vi.attrs[0].dst_regid = 0u;
+        vi.attrs[1].buffer_index = 1u;
+        vi.attrs[1].vertex_format = NM_VTX_FMT_FLOAT4;
+        vi.attrs[1].dst_regid = 4u;
+        bb.add_cmd(NM_CMD_SET_VERTEX_BUFFERS, append_payload(bb.payload, vi), static_cast<uint32_t>(sizeof(vi)));
+
+        bb.add_cmd(NM_CMD_SET_SHADER_UBO, 0u, 0u, 1ULL /*VS*/, 0ULL /*slot 0*/, 0x72000000ULL, 256ULL);
+
+        uint32_t consts[32u * 4u]{};
+        for (uint32_t k = 0u; k < 32u * 4u; ++k) consts[k] = 0x3F800000u + k;
+        const uint32_t c_off = append_payload(bb.payload, consts);
+        for (uint32_t d = 0u; d < draw_count; ++d) {
+            if (d == draw_count - 1u && mutate_last_const) {
+                uint32_t changed[4] = {0xDEADBEEFu, 1u, 2u, 3u};
+                const uint32_t ch_off = append_payload(bb.payload, changed);
+                bb.add_cmd(NM_CMD_SET_GRAPHICS_CONSTANTS, ch_off, sizeof(changed), 1ULL /*VS*/, 0ULL);
+            } else {
+                // Re-upload identical constants & UBO before every draw (common Metal setVertexBytes pattern)
+                bb.add_cmd(NM_CMD_SET_GRAPHICS_CONSTANTS, c_off, sizeof(consts), 1ULL /*VS*/, 0ULL);
+                bb.add_cmd(NM_CMD_SET_SHADER_UBO, 0u, 0u, 1ULL /*VS*/, 0ULL, 0x72000000ULL, 256ULL);
+            }
+            bb.add_cmd(NM_CMD_DRAW_PRIMITIVES, 0u, 0u, NM_PRIM_TRIANGLE_LIST, (uint64_t)3ULL << 32u, 1ULL);
+        }
+        bb.add_cmd(NM_CMD_END_PASS, 0u, 0u);
+        return bb.finalize();
+    };
+
+    auto count_geom_loads = [](const NmPm4SegmentedResult &r, int *out_vfd_vb0_writes = nullptr) -> int {
+        int n = 0;
+        int vfd = 0;
+        for (uint32_t i = 0u; i < r.word_count; ++i) {
+            const uint32_t hdr = r.words[i];
+            const uint32_t type = (hdr >> 28u) & 0xFu;
+            if (type == 7u) {
+                const uint32_t op = (hdr >> 16u) & 0x7Fu;
+                const uint32_t pay = hdr & 0x3FFFu;
+                if (op == NMV2_CP_LOAD_STATE6_GEOM) ++n;
+                i += pay;
+            } else if (type == 4u) {
+                const uint32_t reg = (hdr >> 8u) & 0x3FFFFu;
+                const uint32_t pay = hdr & 0x7Fu;
+                if (reg == NMV2_REG_A6XX_VFD_VERTEX_BUFFER_BASE(0)) ++vfd;
+                i += pay;
+            }
+        }
+        if (out_vfd_vb0_writes) *out_vfd_vb0_writes = vfd;
+        return n;
+    };
+
+    auto b1 = build_multi_draw_batch(1u, false);
+    auto b5_same = build_multi_draw_batch(5u, false);
+    auto b5_mut = build_multi_draw_batch(5u, true);
+    NmPm4SegmentedResult r1{}, r5_same{}, r5_mut{};
+    check("1-draw rc", nm_pm4_a830_emit_batch_inprocess(b1.data(), b1.size(), 0u, nullptr, &r1), NM_EMIT_OK);
+    check("5-draw same rc", nm_pm4_a830_emit_batch_inprocess(b5_same.data(), b5_same.size(), 0u, nullptr, &r5_same), NM_EMIT_OK);
+    check("5-draw mut rc", nm_pm4_a830_emit_batch_inprocess(b5_mut.data(), b5_mut.size(), 0u, nullptr, &r5_mut), NM_EMIT_OK);
+
+    // Draw #0 emits 1 UBO load + 1 const span load = 2 CP_LOAD_STATE6_GEOM packets and 1 VFD setup;
+    // Draws #1..#4 with identical constants, UBO, and VFD emit ZERO extra CP_LOAD_STATE6_GEOM or VFD setups!
+    int vfd1 = 0, vfd5_same = 0;
+    const int loads1 = count_geom_loads(r1, &vfd1);
+    const int loads5_same = count_geom_loads(r5_same, &vfd5_same);
+    const int loads5_mut = count_geom_loads(r5_mut, nullptr);
+    check("5-draw identical elides redundant CP_LOAD_STATE6_GEOM", loads5_same, loads1);
+    check("5-draw identical elides redundant VFD_VERTEX_BUFFER_BASE", vfd5_same, vfd1);
+    check("5-draw mutated emits exactly +1 CP_LOAD_STATE6_GEOM", loads5_mut, loads1 + 1);
+    check("single mutated vec4 emits minimal 8-dword ST6 span (not full 132-dword bank)",
+          r5_mut.word_count - r5_same.word_count, 8u);
+    // Per-draw marginal PM4 overhead drops from >300 dwords (uncoalesced) to <155 dwords (-169 dwords/draw).
+    const uint32_t marginal_dwords = (r5_same.word_count > r1.word_count) ? (r5_same.word_count - r1.word_count) / 4u : 999u;
+    check("marginal PM4 dwords per coalesced draw < 155", marginal_dwords < 155u ? 1 : 0, 1);
+
+    nm_pm4_a830_result_free(&r1);
+    nm_pm4_a830_result_free(&r5_same);
+    nm_pm4_a830_result_free(&r5_mut);
+    if (failures == 0) {
+        std::printf("[PASS] a830_12mib_gmem_plan_and_draw_state_coalescing: 960x512 20-tile 12MiB GMEM plan & VFD/UBO/const coalescing (%u dw/draw)\n",
+                    marginal_dwords);
+    }
+    return failures;
+}
+
 int main() {
     int astcFailures = 0;
     /* ASTC 4x4 @256x256: 64 blocks/row * 16B = 1024B pitch, 64 block rows -> exactly 64 KiB. */
@@ -2535,6 +2717,7 @@ int main() {
     failures += run_case_wave3_blit_coherency_and_nil_mrt();
     failures += run_case_wave4_ib2_depth16_scissor_memoryless();
     failures += run_case_large_linear_sysmem_fbf_drain();
+    failures += run_case_a830_12mib_gmem_plan_and_draw_state_coalescing();
     {
         nm_pm4_a830_reset_pass_emit_stats();
         NmPm4FlexStats flZero{};

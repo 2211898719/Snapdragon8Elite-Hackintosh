@@ -238,44 +238,93 @@ NmEmitStatus nm_a830_plan_gmem_tiles_mrt_for_chip_ex(uint32_t chip_id,
     if (total_cpp == 0u) total_cpp = 4u;
 
     const uint32_t budget = gmem_budget_for_chip(chip_id);
-    const uint32_t w_cap = align_up_u32(rp->render_width, NM_A830_GMEM_TILE_ALIGN_W);
-    const uint32_t h_cap = align_up_u32(rp->render_height, NM_A830_GMEM_TILE_ALIGN_H);
+    const bool is_gen8_a830 = (chip_id != NM_ADRENO740_CHIP_ID && chip_id != NM_ADRENO750_CHIP_ID);
 
-    /* Choose largest 32x16-aligned tile fitting comfortably in usable GMEM (preferring square/wide tiles). */
-    uint32_t bin_w = (w_cap < 512u) ? w_cap : 512u;
-    uint32_t bin_h = (h_cap < 512u) ? h_cap : 512u;
     auto fits = [&](uint32_t w, uint32_t h, uint32_t *used_out) -> bool {
         uint64_t off = 0ULL;
         const uint64_t area = static_cast<uint64_t>(w) * h;
         for (uint32_t i = 0u; i < rp->color_count; ++i) {
             if (color_eff_cpp[i] == 0u) continue;
             off = align_up_u32(static_cast<uint32_t>(off), NM_A830_GMEM_OFFSET_ALIGN);
-            off += area * color_eff_cpp[i];
+            const uint64_t bytes = area * color_eff_cpp[i];
+            off += is_gen8_a830 ? align_up_u32(static_cast<uint32_t>(bytes), NM_A830_GMEM_OFFSET_ALIGN) : bytes;
         }
         if (depth_eff_cpp > 0u) {
             off = align_up_u32(static_cast<uint32_t>(off), NM_A830_GMEM_OFFSET_ALIGN);
-            off += area * depth_eff_cpp;
+            const uint64_t bytes = area * depth_eff_cpp;
+            off += is_gen8_a830 ? align_up_u32(static_cast<uint32_t>(bytes), NM_A830_GMEM_OFFSET_ALIGN) : bytes;
         }
         if (stencil_eff_cpp > 0u) {
             off = align_up_u32(static_cast<uint32_t>(off), NM_A830_GMEM_OFFSET_ALIGN);
-            off += area * stencil_eff_cpp;
+            const uint64_t bytes = area * stencil_eff_cpp;
+            off += is_gen8_a830 ? align_up_u32(static_cast<uint32_t>(bytes), NM_A830_GMEM_OFFSET_ALIGN) : bytes;
         }
         if (used_out) *used_out = (off > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(off);
         return off <= budget;
     };
 
+    uint32_t bin_w = 0u;
+    uint32_t bin_h = 0u;
     uint32_t used = 0u;
-    while (!fits(bin_w, bin_h, &used)) {
-        if (bin_h > NM_A830_GMEM_TILE_ALIGN_H) {
-            bin_h = (bin_h / 2u >= NM_A830_GMEM_TILE_ALIGN_H)
-                ? align_up_u32(bin_h / 2u, NM_A830_GMEM_TILE_ALIGN_H)
-                : NM_A830_GMEM_TILE_ALIGN_H;
-        } else if (bin_w > NM_A830_GMEM_TILE_ALIGN_W) {
-            bin_w = (bin_w / 2u >= NM_A830_GMEM_TILE_ALIGN_W)
-                ? align_up_u32(bin_w / 2u, NM_A830_GMEM_TILE_ALIGN_W)
-                : NM_A830_GMEM_TILE_ALIGN_W;
-        } else {
-            return NM_EMIT_ERR_OUT_OF_CAPACITY;
+    if (is_gen8_a830) {
+        /* Adreno 830 Gen8 12 MiB GMEM (0x9CC000 usable) hardware bin candidate table
+         * (tile_align_w = 96, tile_align_h = 32, 64B pitch alignment across all attachments).
+         * Cuts 3200x2136 tile counts from 35 unaligned 512x512 bins to 20 960x512 bins (-42.9%). */
+        static constexpr uint32_t kCandW[17] = {
+            960u, 768u, 768u, 576u, 768u, 576u, 384u, 576u,
+            384u, 384u, 288u, 288u, 192u, 192u,  96u,  96u, 96u
+        };
+        static constexpr uint32_t kCandH[17] = {
+            512u, 512u, 384u, 512u, 256u, 384u, 512u, 256u,
+            256u, 128u, 256u, 128u, 128u,  64u,  96u,  64u, 32u
+        };
+        uint32_t min_cpp = 0u;
+        for (uint32_t i = 0u; i < rp->color_count; ++i) {
+            if (color_eff_cpp[i] > 0u && (min_cpp == 0u || color_eff_cpp[i] < min_cpp)) {
+                min_cpp = color_eff_cpp[i];
+            }
+        }
+        if (depth_eff_cpp > 0u && (min_cpp == 0u || depth_eff_cpp < min_cpp)) min_cpp = depth_eff_cpp;
+        if (stencil_eff_cpp > 0u && (min_cpp == 0u || stencil_eff_cpp < min_cpp)) min_cpp = stencil_eff_cpp;
+        if (min_cpp == 0u) min_cpp = 4u;
+
+        bool found = false;
+        for (uint32_t c = 0u; c < 17u; ++c) {
+            const uint32_t tw = kCandW[c];
+            const uint32_t th = kCandH[c];
+            if (((tw * min_cpp) % 64u) != 0u) continue;
+            if (min_cpp == 1u && (tw % 192u) != 0u) continue;
+            if (rp->render_width <= 96u && tw > 96u && ((96u * min_cpp) % 64u) == 0u) continue;
+            if (rp->render_width <= 192u && tw > 192u) continue;
+            if (rp->render_height <= 32u && th > 32u && ((96u * min_cpp) % 64u) == 0u) continue;
+            if (rp->render_height <= 64u && th > 64u) continue;
+            if (rp->render_width <= 384u && tw > 384u) continue;
+            if (rp->render_height <= 256u && th > 256u) continue;
+            if (fits(tw, th, &used)) {
+                bin_w = tw;
+                bin_h = th;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return NM_EMIT_ERR_OUT_OF_CAPACITY;
+    } else {
+        const uint32_t w_cap = align_up_u32(rp->render_width, NM_A830_GMEM_TILE_ALIGN_W);
+        const uint32_t h_cap = align_up_u32(rp->render_height, NM_A830_GMEM_TILE_ALIGN_H);
+        bin_w = (w_cap < 512u) ? w_cap : 512u;
+        bin_h = (h_cap < 512u) ? h_cap : 512u;
+        while (!fits(bin_w, bin_h, &used)) {
+            if (bin_h > NM_A830_GMEM_TILE_ALIGN_H) {
+                bin_h = (bin_h / 2u >= NM_A830_GMEM_TILE_ALIGN_H)
+                    ? align_up_u32(bin_h / 2u, NM_A830_GMEM_TILE_ALIGN_H)
+                    : NM_A830_GMEM_TILE_ALIGN_H;
+            } else if (bin_w > NM_A830_GMEM_TILE_ALIGN_W) {
+                bin_w = (bin_w / 2u >= NM_A830_GMEM_TILE_ALIGN_W)
+                    ? align_up_u32(bin_w / 2u, NM_A830_GMEM_TILE_ALIGN_W)
+                    : NM_A830_GMEM_TILE_ALIGN_W;
+            } else {
+                return NM_EMIT_ERR_OUT_OF_CAPACITY;
+            }
         }
     }
 
@@ -285,18 +334,21 @@ NmEmitStatus nm_a830_plan_gmem_tiles_mrt_for_chip_ex(uint32_t chip_id,
         if (color_eff_cpp[i] == 0u) continue;
         gmem_off = align_up_u32(gmem_off, NM_A830_GMEM_OFFSET_ALIGN);
         out_plan->color_gmem_offset[i] = gmem_off;
-        gmem_off += tile_area * color_eff_cpp[i];
+        const uint32_t bytes = tile_area * color_eff_cpp[i];
+        gmem_off += is_gen8_a830 ? align_up_u32(bytes, NM_A830_GMEM_OFFSET_ALIGN) : bytes;
     }
     out_plan->color0_gmem_offset = (rp->color_count > 0u) ? out_plan->color_gmem_offset[0] : 0u;
     if (depth_eff_cpp > 0u) {
         gmem_off = align_up_u32(gmem_off, NM_A830_GMEM_OFFSET_ALIGN);
         out_plan->depth_gmem_offset = gmem_off;
-        gmem_off += tile_area * depth_eff_cpp;
+        const uint32_t bytes = tile_area * depth_eff_cpp;
+        gmem_off += is_gen8_a830 ? align_up_u32(bytes, NM_A830_GMEM_OFFSET_ALIGN) : bytes;
     }
     if (stencil_eff_cpp > 0u) {
         gmem_off = align_up_u32(gmem_off, NM_A830_GMEM_OFFSET_ALIGN);
         out_plan->stencil_gmem_offset = gmem_off;
-        gmem_off += tile_area * stencil_eff_cpp;
+        const uint32_t bytes = tile_area * stencil_eff_cpp;
+        gmem_off += is_gen8_a830 ? align_up_u32(bytes, NM_A830_GMEM_OFFSET_ALIGN) : bytes;
     }
 
     out_plan->bin_w = bin_w;
