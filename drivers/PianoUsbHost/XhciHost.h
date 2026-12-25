@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "UsbHostSurvey.h"
+#include "UsbHostPinDPolicy.h"
 
 namespace pianousbhost {
 
@@ -233,6 +234,7 @@ struct QmpOrientResult {
   bool ok = false;
   bool switched = false;
   bool skippedDp = false;
+  bool pinDPreserved = false;
   bool usedBcr = false;
   bool restoredSnap = false;
   uint32_t beforeTypec = 0, afterTypec = 0;
@@ -245,7 +247,8 @@ struct QmpOrientResult {
 };
 
 template <class Hal>
-QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot *snap = nullptr, bool allowBcrRetry = true)
+QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot *snap = nullptr,
+                                     bool allowBcrRetry = true, bool allowPinD = false)
 {
   using namespace pianohw;
   QmpOrientResult r;
@@ -262,17 +265,20 @@ QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot
   r.beforeTypec = qrd(kDpComTypec) & 0xffu;
   r.pcsStatus1 = qrd(kPcs + kPcsStatus1) & 0xffu;
   r.serdesBefore = qrd(kQmpUsb3Serdes) & 0xffu;
-  if (r.beforeMode & kPhyModeDp) {
+  const bool dpLive = (r.beforeMode & kPhyModeDp) != 0;
+  const QmpPinDPlan pinPlan = planQmpPinD(dpLive ? pind_const::kLeaseDp : 0u, r.beforeMode, r.beforeTypec, reverse, allowPinD);
+  if (dpLive && !pinPlan.allowed) {
     r.skippedDp = true;
     r.afterMode = r.beforeMode;
     r.afterTypec = r.beforeTypec;
     r.serdesAfter = r.serdesBefore;
-    r.why = "DP mode active";
+    r.why = pinPlan.orientationConflict ? "DP orientation conflict" : "DP mode active";
     return r;
   }
   const uint32_t wantTypec = kTypecPortSelectMux | (reverse ? kTypecPortSelectVal : 0u);
   if ((r.beforeTypec & kTypecMask) == wantTypec && (r.beforeMode & kPhyModeUsb3) && !(r.pcsStatus1 & kPcsPhyStatus)) {
     r.ok = true;
+    r.pinDPreserved = dpLive;
     r.afterMode = r.beforeMode;
     r.afterTypec = r.beforeTypec;
     r.serdesAfter = r.serdesBefore;
@@ -296,8 +302,8 @@ QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot
     qwr(kPcs + kPcsPowerDown, (qrd(kPcs + kPcsPowerDown) & 0xffu) & ~1u);
     h.delayUs(20);
 
-    // Optional GCC BCR reset pulse (mirrors Linux qmp_combo_com_exit + qmp_combo_com_init).
-    if (pulseBcr) {
+    // Optional GCC BCR reset pulse (NEVER pulse shared BCR when DP2 is live on Pin D!).
+    if (pulseBcr && pinPlan.pulseDpBcr) {
       h.wr(kGcc + kGccUsb3PhyPrimBcr, 1u);
       h.wr(kGcc + kGccUsb3DpPhyPrimBcr, 1u);
       r.stores += 2;
@@ -309,15 +315,26 @@ QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot
       r.usedBcr = true;
     }
 
-    // 2. Re-program DP_COM Type-C orientation in USB3-only mode and release USB3 PCS reset override.
-    qwr(kDpComPowerDown, (qrd(kDpComPowerDown) & 0xffu) | 1u);
-    qwr(kDpComSwReset, (qrd(kDpComSwReset) & 0xffu) | 1u);
-    qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) | kOvrdAll);
-    qwr(kDpComTypec, wantTypec);
-    qwr(kDpComPhyMode, kPhyModeUsb3);
-    qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) & ~kOvrdUsb3);
-    qwr(kDpComSwi, (qrd(kDpComSwi) & 0xffu) & ~3u);
-    qwr(kDpComSwReset, (qrd(kDpComSwReset) & 0xffu) & ~1u);
+    // 2. Program DP_COM: preserve live DP2 half on Pin D (zero DP_COM_SW_RESET / zero DP reset bits [1:0]),
+    //    or full USB3-only DP_COM init when DP is inactive.
+    if (pinPlan.writeComPowerAndReset) {
+      qwr(kDpComPowerDown, (qrd(kDpComPowerDown) & 0xffu) | 1u);
+      qwr(kDpComSwReset, (qrd(kDpComSwReset) & 0xffu) | 1u);
+      qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) | kOvrdAll);
+      qwr(kDpComTypec, wantTypec);
+      qwr(kDpComPhyMode, pinPlan.targetPhyMode);
+      qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) & ~kOvrdUsb3);
+      qwr(kDpComSwi, (qrd(kDpComSwi) & 0xffu) & ~3u);
+      qwr(kDpComSwReset, (qrd(kDpComSwReset) & 0xffu) & ~1u);
+    } else {
+      // Pin D concurrent attach alongside live DP2: ensure Type-C mux matches if not yet latched,
+      // promote PHY_MODE_CTRL to 0x3 (USB3 + DP), and release ONLY USB3 reset override [3:2].
+      qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) | kOvrdUsb3);
+      if (!(r.beforeTypec & kTypecPortSelectMux)) qwr(kDpComTypec, wantTypec);
+      if ((qrd(kDpComPhyMode) & 0xffu) != pinPlan.targetPhyMode) qwr(kDpComPhyMode, pinPlan.targetPhyMode);
+      qwr(kDpComResetOvrd, (qrd(kDpComResetOvrd) & 0xffu) & ~kOvrdUsb3);
+      r.pinDPreserved = true;
+    }
     h.delayUs(20);
 
     // 3. Power QMP USB3 PCS on, restore UEFI-calibrated SerDes/TX/RX/PCS registers, and start PHY.
@@ -339,7 +356,7 @@ QmpOrientResult qmpSwitchOrientation(Hal &h, bool reverse, const QmpUsb3Snapshot
   };
 
   bool locked = attempt(false, 5000);
-  if (!locked && allowBcrRetry && snap && snap->valid) {
+  if (!locked && allowBcrRetry && pinPlan.pulseDpBcr && snap && snap->valid) {
     locked = attempt(true, 10000);
   }
   r.afterMode = qrd(kDpComPhyMode) & 0xffu;

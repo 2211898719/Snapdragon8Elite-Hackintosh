@@ -652,6 +652,8 @@ HostPolicy policy()
   return p;
 }
 
+volatile uint32_t gPinDSession = 0;
+
 bool hostSwitchLogged(SwitchResult &sw)
 {
   if (!gHostDeadline || nowMs() >= gHostDeadline) {
@@ -662,13 +664,15 @@ bool hostSwitchLogged(SwitchResult &sw)
     const Clocks cOrient = surveyClocks(load);
     if (cOrient.phyOn && (cOrient.pipe & 1u) && (cOrient.clkrefUsb3 & 1u)) {
       const bool wantReverse = (load(tlmmIo(kGpioOrientation)) & 1u) != 0;
+      const bool allowPinD = __atomic_load_n(&gPinDSession, __ATOMIC_ACQUIRE) != 0;
       captureQmpSnapshotOnce();
-      const QmpOrientResult qr = qmpSwitchOrientation(gHal, wantReverse, gQmpSnap.valid ? &gQmpSnap : nullptr, true);
+      const QmpOrientResult qr = qmpSwitchOrientation(gHal, wantReverse, gQmpSnap.valid ? &gQmpSnap : nullptr, true, allowPinD);
       if (qr.switched || !qr.ok) {
-        note("host switch: QMP orientation %s (%s): typec %02x->%02x mode %02x->%02x pcsStatus1 %02x wait %u us serdes0 %02x->%02x snap %u/%u bcr %u stores %u (%s)",
+        note("host switch: QMP orientation %s (%s): typec %02x->%02x mode %02x->%02x pcsStatus1 %02x wait %u us serdes0 %02x->%02x snap %u/%u pinD %u bcr %u stores %u (%s)",
              wantReverse ? "reverse" : "normal", qr.ok ? "READY" : qr.skippedDp ? "SKIPPED-DP" : "FAILED",
              qr.beforeTypec, qr.afterTypec, qr.beforeMode, qr.afterMode, qr.pcsStatus1, qr.waitUs,
-             qr.serdesBefore, qr.serdesAfter, unsigned(qr.restoredSnap), gQmpSnap.nonZero, unsigned(qr.usedBcr), qr.stores, qr.why);
+             qr.serdesBefore, qr.serdesAfter, unsigned(qr.restoredSnap), gQmpSnap.nonZero,
+             unsigned(qr.pinDPreserved), unsigned(qr.usedBcr), qr.stores, qr.why);
       }
     }
   }
@@ -2002,9 +2006,13 @@ void portManager(IOService *self)
     return raw;
   };
   uint64_t brokerEpoch = 0;
+  uint32_t sharedUorToken = 0;
+  uint64_t sharedBrokerToken = 0;
+  pianousbc::DrSwapState lastDrSwapState = pianousbc::DrSwapState::Off;
+  pianousbc::DrSwapReason lastDrSwapReason = pianousbc::DrSwapReason::None;
   pianousbc::UsbcDrSwapBroker drSwap(gArgs.debounce ? gArgs.debounce : pianousbc::UsbcDrSwapBroker::kDefaultDebounceMs);
   constexpr pianousbhost::Dwc3HostQuirks kHostQuirks{};
-  if (shared && gArgs.uor) note("ucsi: SET_UOR disabled: PianoPower owns the mailbox");
+  if (shared && gArgs.uor) note("ucsi: SET_UOR routed through PianoPower shared UCSI relay");
   stage(41, "port manager: running (event-driven)");
   bool first = true;   // the properties from the start ("waiting for PianoPower's DSP channel")
   for (;;) {
@@ -2115,11 +2123,32 @@ void portManager(IOService *self)
     }
     // A diagnostic request is allowed once only after CDC + ssh baseline;
     // it does not claim to have negotiated VBUS or a Type-C host partner.
-    if (viewDirty) {
-      ++brokerEpoch;
+    if (viewDirty) ++brokerEpoch;
+    PianoUsbcPolicy livePolicy{};
+    piano_usbc_policy_get(&livePolicy, now);
+    if (shared && sharedUorToken) {
+      uint32_t doneGen = 0, doneCci = 0;
+      uint16_t doneErr = 0;
+      const int uorRc = piano_usbc_uor_result(sharedUorToken, &doneGen, &doneCci, &doneErr);
+      if (uorRc != 0) {
+        drSwap.complete(pianousbc::DrSwapCompletion{
+            sharedBrokerToken, brokerEpoch, doneGen, doneCci, doneErr, false, uorRc < 0}, now);
+        sharedUorToken = 0;
+        sharedBrokerToken = 0;
+      }
+    }
+    const bool effHostOn = !livePolicy.expired &&
+        pianousbc::policyGet(livePolicy, PIANO_USBC_SW_HOST,
+                             gArgs.handoff == 6 ? 2 : (gArgs.handoff == 5 ? 1 : 0)) > 0;
+    const bool sinkHost = !livePolicy.expired &&
+        pianousbc::policyGet(livePolicy, PIANO_USBC_SW_SINKHOST,
+                             (gArgs.handoff == 6 && gArgs.sinkHost) ? 1 : 0) != 0;
+    {
       pianousbc::DrSwapInputs dsi{};
       dsi.nowMs = now;
       dsi.ucsiReady = ready && w.ucsiReady;
+      dsi.policy = livePolicy;
+      dsi.plan.version = PIANO_USBC_PLAN_VERSION;
       dsi.plan.epoch = brokerEpoch;
       dsi.plan.generation = shared ? previous.generation : generation;
       dsi.plan.valid = w.ucsiReady && w.ucsi.valid ? 1u : 0u;
@@ -2129,16 +2158,50 @@ void portManager(IOService *self)
       dsi.plan.data = (v.role.role == Role::host) ? 1u : (v.connected ? 2u : 0u);
       dsi.plan.mux = w.panSeen ? w.pan.mux : 0u;
       dsi.plan.dp_svid = w.panSeen ? w.pan.svid : 0u;
+      dsi.plan.orientation = uint8_t(v.orientation >= 0 ? v.orientation + 1 : 0);
       dsi.bootStrict = gArgs.handoff == 6;
       dsi.bootHost = gArgs.handoff == 6;
-      dsi.bootDrSwap = !shared && gArgs.uor == 1;
-      (void)drSwap.step(dsi);
-      self->setProperty("piano-usbhost-drswap", pianousbc::drSwapStateName(drSwap.state()));
-      self->setProperty("piano-usbhost-drswap-why", pianousbc::drSwapReasonName(drSwap.reason()));
+      dsi.bootDrSwap = gArgs.uor == 1;
+      const pianousbc::DrSwapCommand swapCmd = drSwap.step(dsi);
+      if (swapCmd.cancel) {
+        sharedUorToken = 0;
+        sharedBrokerToken = 0;
+      }
+      if (swapCmd.emit) {
+        if (shared) {
+          uint32_t tok = 0;
+          const int rc = piano_usbc_request_uor(swapCmd.control, swapCmd.generation, &tok);
+          if (rc == 0 && tok != 0) {
+            sharedUorToken = tok;
+            sharedBrokerToken = swapCmd.token;
+            note("ucsi: DR-Swap SET_UOR %#llx submitted via PianoPower (token %u epoch %llu)",
+                 (unsigned long long)swapCmd.control, tok, (unsigned long long)swapCmd.epoch);
+          } else {
+            drSwap.complete(pianousbc::DrSwapCompletion{
+                swapCmd.token, swapCmd.epoch, swapCmd.generation, 0, 0, false, true}, now);
+          }
+        } else if (ucsiOn) {
+          const bool queued = c.request(swapCmd.control);
+          drSwap.complete(pianousbc::DrSwapCompletion{
+              swapCmd.token, swapCmd.epoch, swapCmd.generation,
+              queued ? pianousbc::kUcsiCciCommandComplete : 0u, 0, false, !queued}, now);
+        }
+      }
+      dsi.plan.drswap_state = uint8_t(drSwap.state());
+      dsi.plan.drswap_attempts = drSwap.epochAttempts();
+      dsi.plan.drswap_error = drSwap.lastError();
+      dsi.plan.admitted = uint8_t((effHostOn && dsi.plan.data == 1 ? PIANO_USBC_FN_USB2HOST : 0u) |
+                                  (dsi.plan.dp_svid == kSvidDp ? PIANO_USBC_FN_DP : 0u));
+      piano_usbc_plan_set(&dsi.plan);
+      if (viewDirty || drSwap.state() != lastDrSwapState || drSwap.reason() != lastDrSwapReason) {
+        lastDrSwapState = drSwap.state();
+        lastDrSwapReason = drSwap.reason();
+        self->setProperty("piano-usbhost-drswap", pianousbc::drSwapStateName(lastDrSwapState));
+        self->setProperty("piano-usbhost-drswap-why", pianousbc::drSwapReasonName(lastDrSwapReason));
+      }
     }
     const bool diagnostic = __atomic_load_n(&gLoanRequest, __ATOMIC_ACQUIRE) == 1;
-    const bool sinkHost = gArgs.handoff == 6 && gArgs.sinkHost;
-    const bool hostWitness = sinkHost ? hostGate(ready && w.ucsiReady, v) : hostGate(ready && w.ucsiReady, v, false);
+    const bool hostWitness = effHostOn && (sinkHost ? hostGate(ready && w.ucsiReady, v) : hostGate(ready && w.ucsiReady, v, false));
     const bool detached = ready && w.ucsiReady && !w.ucsi.connected; // only a confirmed detach rearms a loan
     // A UFP partner the gate keeps in device mode (we sink without piano-usbhost-sinkhost=1, or an unknown direction): once per change.
     const int gateWhy = gArgs.handoff != 6 || !ready || !v.connected || v.role.role != Role::host
@@ -2168,14 +2231,16 @@ void portManager(IOService *self)
       } else if (gLoan.diagnostic) a = SwitchAction::none;
     }
     if (a == SwitchAction::toHost && gLoan.canBegin()) {
+      const int32_t polDeadlineS = pianousbc::policyGet(
+          livePolicy, PIANO_USBC_SW_HOST_DEADLINE_S, gArgs.back ? int32_t(gArgs.back) : 0);
       const uint32_t budgetMs = diagnostic
           ? ((gArgs.diagnosticSeconds && gArgs.diagnosticSeconds <= 3600) ? gArgs.diagnosticSeconds * 1000 : 60000u)
-          : (gArgs.back ? gArgs.back * 1000 : 0u);
+          : (polDeadlineS > 0 && polDeadlineS <= 3600 ? uint32_t(polDeadlineS) * 1000u : 0u);
       if (gArgs.handoff == 6 && !sharedDomain(diagnostic)) {
         rs.defer(nowMs() + 2000);
       } else if (gLoan.begin(nowMs(), budgetMs, diagnostic)) {
         note("usb-a2b loan BEGIN budget-s %u diagnostic %u VBUS-witness %d power %s sinkhost %u [PianoUsbHost2V1]",
-             budgetMs / 1000, diagnostic, v.vbus, powerName(v.vbus), gArgs.sinkHost);
+             budgetMs / 1000, diagnostic, v.vbus, powerName(v.vbus), unsigned(sinkHost));
         __atomic_store_n(&gLoanRequest, 2u, __ATOMIC_RELEASE);
         uint32_t st = dwc3Ask(pianousb::kAskRelease, 2000);
         // Not done in time: cancelled. A release the USB thread already took is waited out, and a released controller is lent
@@ -2209,10 +2274,14 @@ void portManager(IOService *self)
         gNubPowerInputs.diagnostic = diagnostic;
         gNubPower = selectNubPowerProfile(gNubPowerInputs);
         (void)kHostQuirks.uxExitInPx;
+        const bool pinDNow = w.panSeen && w.pan.mux == 3u &&
+            pianousbc::policyGet(livePolicy, PIANO_USBC_SW_LANES, 0) != 4;
+        __atomic_store_n(&gPinDSession, pinDNow ? 1u : 0u, __ATOMIC_RELEASE);
         if (!free) loanFailure("gadget-release");
         else if (!stillEligible) loanFailure("role-witness-changed");
         const bool ok = free && stillEligible && liveUp(gLive);
         if (!ok) {
+          __atomic_store_n(&gPinDSession, 0u, __ATOMIC_RELEASE);
           gLoan.returning();
           bool reclaimed = st == pianousb::kHoDevice;
           if ((free && gReturnSafe) || st == pianousb::kHoUnsafe)
@@ -2223,6 +2292,7 @@ void portManager(IOService *self)
         rs.done(a, ok);
       }
     } else if (a == SwitchAction::toDevice && gLoan.returning()) {
+      __atomic_store_n(&gPinDSession, 0u, __ATOMIC_RELEASE);
       const bool stopped = liveDown(gLive);
       const bool reclaimed = stopped && dwc3Ask(pianousb::kAskReclaim, 5000) == pianousb::kHoDevice;
       gLoan.returned(stopped, stopped, reclaimed);
@@ -2239,6 +2309,9 @@ void portManager(IOService *self)
     const auto earliest = [&deadline](uint64_t t) { if (t && (!deadline || t < deadline)) deadline = t; };
     if (gLoan.canBegin() && !testLoan) earliest(rs.deadline());
     if (gLive.active) { earliest(gLive.nextPoll); earliest(gLoan.deadline); }
+    earliest(drSwap.nextDeadlineMs());
+    if (livePolicy.lease_s && !livePolicy.expired && livePolicy.remaining_ms)
+      earliest(now + livePolicy.remaining_ms);
     if (inStaleGrace) earliest(lastStaleStartMs + kSharedPollGraceMs);
     if (diagnostic && gLoan.phase == LoanPhase::idle) {
       const uint64_t at = __atomic_load_n(&gLoanRequestAt, __ATOMIC_ACQUIRE);
