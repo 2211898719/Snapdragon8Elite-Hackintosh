@@ -47,7 +47,7 @@ constexpr uint32_t kMonFallbackFreqMhz = 5745u;
 constexpr uint32_t kMonSettleMs = 25u;
 constexpr uint32_t kMonCmdTimeoutMs = 250u;
 constexpr uint32_t kMonUrgentTimeoutMs = 15u;
-constexpr uint32_t kMonMaxErrDrain = 64u;
+constexpr uint32_t kMonMaxErrDrain = 256u;
 constexpr uint32_t kMonMaxLinkChain = 4u;
 constexpr uint32_t kReinjectDedupSlots = 64u;
 constexpr uint32_t kReinjectDedupWindowMs = 250u;
@@ -114,8 +114,13 @@ constexpr uint32_t kAwdlDataHdrBytes = 6u;   // {0x03, 0x04, seq_le16[2], 0x00, 
 constexpr uint32_t kAwdlLlcSnapBytes = 8u;
 constexpr uint32_t kAwdlActionDedupSlots = 16u;
 constexpr uint64_t kAwdlActionDedupWindowMs = 50u;
-constexpr uint32_t kAwdlTxRingSlots = 64u;
-constexpr uint32_t kAwdlRxRingSlots = 64u;
+constexpr uint32_t kAwdlTxRingSlots = 256u;
+constexpr uint32_t kAwdlRxRingSlots = 256u;
+constexpr uint32_t kAwdlRxBatchSlots = 64u;
+constexpr uint32_t kAwdlTxPipelineSlots = 8u;
+constexpr uint32_t kAwdlTxDmaSlotBytes = 2048u;
+constexpr uint32_t kAwdlBaDmaSlotIdx = kAwdlTxPipelineSlots;
+constexpr uint32_t kAwdlTxDmaBytes = (kAwdlTxPipelineSlots + 1u) * kAwdlTxDmaSlotBytes;
 constexpr uint32_t kAwdlAfTxSlots = 16u;
 constexpr uint32_t kAwdlPeerStaleMs = 20000u;
 
@@ -1659,6 +1664,7 @@ struct P2pRocEngine {
     uint8_t channel = 0;
     uint8_t socialIdx = 0;
     uint8_t flagProfile = kRocProfileFull;
+    uint8_t txSlot = 0;
     PreemptReason stopReason = PreemptReason::kNone;
     bool stopIsTimeout = false;
   };
@@ -1677,12 +1683,20 @@ struct P2pRocEngine {
     uint8_t txSocialMask = 0u;
     uint8_t staSocialIdx = 0xffu;
     uint8_t syncDueKind = NW_AWDL_SYNC_NONE;
+    uint8_t maxTxInFlight = uint8_t(kAwdlTxPipelineSlots);
     PreemptReason preempt = PreemptReason::kNone;
     uint32_t userTxFreq = 0u;
     uint32_t userTxSeq = 0u;
     uint32_t protoSlotFreqMhz = 0u;
     uint32_t slotDwellMs = 0u;
     uint64_t nowMs = 0;
+  };
+
+  struct TxFlightSlot {
+    bool active = false;
+    uint32_t descId = 0u;
+    uint32_t userSeq = 0u;
+    uint64_t sentAtMs = 0u;
   };
 
   RocState state = RocState::kDisabled;
@@ -1715,8 +1729,11 @@ struct P2pRocEngine {
   uint32_t scanSeq = 0;
   uint32_t txSeq = 0;
   uint32_t lastTxDescId = 0;
+  uint32_t syncTxDescId = 0;
   uint32_t activeUserTxDescId = 0;
   uint32_t activeUserTxSeq = 0;
+  uint8_t txInFlightCount = 0;
+  TxFlightSlot txSlots[kAwdlTxPipelineSlots] = {};
 
   uint64_t vdevSettleUntilMs = 0;
   uint64_t nextRocAtMs = 0;
@@ -1787,15 +1804,94 @@ struct P2pRocEngine {
     psfSentThisRoc = false;
   }
 
+  void clearTxFlights()
+  {
+    for (uint32_t i = 0u; i < kAwdlTxPipelineSlots; ++i) txSlots[i] = TxFlightSlot{};
+    txInFlightCount = 0u;
+    txInFlight = false;
+    lastTxDescId = 0u;
+    syncTxDescId = 0u;
+    activeUserTxDescId = 0u;
+    activeUserTxSeq = 0u;
+  }
+
+  uint8_t clampTxLimit(uint8_t limit) const
+  {
+    if (limit == 0u) return 1u;
+    return limit > uint8_t(kAwdlTxPipelineSlots) ? uint8_t(kAwdlTxPipelineSlots) : limit;
+  }
+
+  uint8_t findFreeTxSlot(uint8_t limit = uint8_t(kAwdlTxPipelineSlots)) const
+  {
+    const uint8_t eff = clampTxLimit(limit);
+    if (txInFlightCount >= eff) return 0xffu;
+    for (uint8_t i = 0u; i < eff; ++i) {
+      if (!txSlots[i].active) return i;
+    }
+    return 0xffu;
+  }
+
+  bool hasFreeTxSlot(uint8_t limit = uint8_t(kAwdlTxPipelineSlots)) const
+  {
+    return findFreeTxSlot(limit) < uint8_t(kAwdlTxPipelineSlots);
+  }
+
+  void expireTimedOutTx(uint64_t nowMs)
+  {
+    bool hadSlotEntry = false;
+    bool anySlotActive = false;
+    for (uint32_t i = 0u; i < kAwdlTxPipelineSlots; ++i) {
+      if (!txSlots[i].active) continue;
+      hadSlotEntry = true;
+      if (nowMs >= txSlots[i].sentAtMs + kTxTimeoutMs) {
+        if (txSlots[i].descId == syncTxDescId) syncTxDescId = 0u;
+        if (txSlots[i].descId == activeUserTxDescId) {
+          activeUserTxDescId = 0u;
+          activeUserTxSeq = 0u;
+        }
+        txSlots[i] = TxFlightSlot{};
+        if (txInFlightCount > 0u) --txInFlightCount;
+        ++txTimeouts;
+      } else {
+        anySlotActive = true;
+      }
+    }
+    if (hadSlotEntry) {
+      txInFlight = anySlotActive;
+    } else if (txInFlight && txInFlightCount == 0u && nowMs >= txSentAtMs + kTxTimeoutMs) {
+      txInFlight = false;
+      syncTxDescId = 0u;
+      activeUserTxDescId = 0u;
+      activeUserTxSeq = 0u;
+      ++txTimeouts;
+    }
+  }
+
+  void recordTxSlotSent(uint8_t slot, uint32_t descId, uint32_t userSeq, bool isSync, uint64_t nowMs)
+  {
+    const uint8_t idx = slot < uint8_t(kAwdlTxPipelineSlots) ? slot : 0u;
+    if (!txSlots[idx].active) ++txInFlightCount;
+    txSlots[idx].active = true;
+    txSlots[idx].descId = descId;
+    txSlots[idx].userSeq = userSeq;
+    txSlots[idx].sentAtMs = nowMs;
+    txInFlight = true;
+    lastTxDescId = descId;
+    txSentAtMs = nowMs;
+    if (isSync) {
+      syncTxDescId = descId;
+    } else {
+      activeUserTxDescId = descId;
+      activeUserTxSeq = userSeq;
+    }
+  }
+
   void forceDisabled()
   {
     state = RocState::kDisabled;
     teardownWanted = false;
     urgentTeardown = false;
-    txInFlight = false;
-    lastTxDescId = 0u;
-    activeUserTxDescId = 0u;
-    activeUserTxSeq = 0u;
+    clearTxFlights();
     clearRocState();
   }
 
@@ -1854,12 +1950,7 @@ struct P2pRocEngine {
   {
     lastStaAssoc = ctx.staAssociated;
     if (!macReady) return Action{};
-    if (txInFlight && ctx.nowMs >= txSentAtMs + kTxTimeoutMs) {
-      txInFlight = false;
-      activeUserTxDescId = 0u;
-      activeUserTxSeq = 0u;
-      ++txTimeouts;
-    }
+    expireTimedOutTx(ctx.nowMs);
 
     const bool wantStop = (ctx.wantedMode == kModeOff) || (ctx.preempt == PreemptReason::kSleepOrStop);
     if (wantStop) {
@@ -1978,52 +2069,57 @@ struct P2pRocEngine {
     if (state == RocState::kRocStarting || state == RocState::kRocOnChannel) {
       if (ctx.preempt != PreemptReason::kNone) return makeStopAction(ctx.preempt, false);
       if (ctx.nowMs >= rocDeadlineMs) return makeStopAction(PreemptReason::kNone, true);
-      if (state == RocState::kRocOnChannel && ctx.hasTxBuf && !txInFlight && activeSocialIdx < 3u &&
-          (ctx.txSocialMask & uint8_t(1u << activeSocialIdx)) != 0u) {
+      const uint8_t freeSlot = findFreeTxSlot(ctx.maxTxInFlight);
+      if (state == RocState::kRocOnChannel && ctx.hasTxBuf && freeSlot < uint8_t(kAwdlTxPipelineSlots) &&
+          activeSocialIdx < 3u && (ctx.txSocialMask & uint8_t(1u << activeSocialIdx)) != 0u) {
+        if ((ctx.wantedMode == kModeUserBridge || ctx.wantedMode == kModeActivePsf) && syncTxDescId == 0u) {
+          if (ctx.syncDueKind == NW_AWDL_SYNC_PSF && (lastPsfTxMs == 0u || ctx.nowMs > lastPsfTxMs)) {
+            Action a;
+            a.kind = Action::Kind::kSendPsfTx;
+            a.freqMhz = activeFreqMhz;
+            a.channel = kSocialChans[activeSocialIdx];
+            a.txSlot = freeSlot;
+            a.descId = nextDescId();
+            a.dot11Seq = dot11Seq;
+            a.txCounter = txCounter;
+            a.awSeq = awSeq;
+            return a;
+          }
+          if (ctx.syncDueKind == NW_AWDL_SYNC_MIF && (lastMifTxMs == 0u || ctx.nowMs > lastMifTxMs)) {
+            Action a;
+            a.kind = Action::Kind::kSendMifTx;
+            a.freqMhz = activeFreqMhz;
+            a.channel = kSocialChans[activeSocialIdx];
+            a.txSlot = freeSlot;
+            a.descId = nextDescId();
+            a.dot11Seq = dot11Seq;
+            a.txCounter = txCounter;
+            a.awSeq = awSeq;
+            return a;
+          }
+        }
         if (ctx.wantedMode == kModeUserBridge && ctx.hasUserTx && ctx.userTxFreq == activeFreqMhz) {
           Action a;
           a.kind = Action::Kind::kSendUserTx;
           a.freqMhz = activeFreqMhz;
           a.channel = kSocialChans[activeSocialIdx];
+          a.txSlot = freeSlot;
           a.descId = nextDescId();
           a.userSeq = ctx.userTxSeq;
           return a;
         }
-        if (ctx.wantedMode == kModeUserBridge || ctx.wantedMode == kModeActivePsf) {
-          if (ctx.syncDueKind == NW_AWDL_SYNC_PSF) {
-            Action a;
-            a.kind = Action::Kind::kSendPsfTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
-          if (ctx.syncDueKind == NW_AWDL_SYNC_MIF) {
-            Action a;
-            a.kind = Action::Kind::kSendMifTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
-          if (ctx.wantedMode == kModeActivePsf && !psfSentThisRoc &&
-              (lastPsfTxMs == 0u || ctx.nowMs >= lastPsfTxMs + kPsfMinIntervalMs)) {
-            Action a;
-            a.kind = Action::Kind::kSendPsfTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
+        if (ctx.wantedMode == kModeActivePsf && !txInFlight && !psfSentThisRoc &&
+            (lastPsfTxMs == 0u || ctx.nowMs >= lastPsfTxMs + kPsfMinIntervalMs)) {
+          Action a;
+          a.kind = Action::Kind::kSendPsfTx;
+          a.freqMhz = activeFreqMhz;
+          a.channel = kSocialChans[activeSocialIdx];
+          a.txSlot = freeSlot;
+          a.descId = nextDescId();
+          a.dot11Seq = dot11Seq;
+          a.txCounter = txCounter;
+          a.awSeq = awSeq;
+          return a;
         }
       }
     }
@@ -2062,9 +2158,7 @@ struct P2pRocEngine {
       if (act.stopReason != PreemptReason::kNone) ++rocPreempted;
       return;
     case Action::Kind::kSendPsfTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, 0u, true, nowMs);
       lastPsfTxMs = nowMs;
       psfSentThisRoc = true;
       ++txSeq;
@@ -2074,20 +2168,14 @@ struct P2pRocEngine {
       ++awSeq;
       return;
     case Action::Kind::kSendMifTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, 0u, true, nowMs);
       lastMifTxMs = nowMs;
       ++txSeq;
       ++txSent;
       ++dot11Seq;
       return;
     case Action::Kind::kSendUserTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      activeUserTxDescId = act.descId;
-      activeUserTxSeq = act.userSeq;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, act.userSeq, false, nowMs);
       ++txSeq;
       ++txSent;
       return;
@@ -2187,7 +2275,25 @@ struct P2pRocEngine {
     if (!isActive() || (c.descId & kTxDescMask) != kTxDescBase) return false;
     if (c.status == kWmiMgmtTxStatusOk) ++txAcked;
     else ++txFailed;
-    if (c.descId == lastTxDescId) txInFlight = false;
+    if (c.descId == syncTxDescId) syncTxDescId = 0u;
+    if (c.descId == activeUserTxDescId) {
+      activeUserTxDescId = 0u;
+      activeUserTxSeq = 0u;
+    }
+    bool matchedSlot = false;
+    for (uint32_t i = 0u; i < kAwdlTxPipelineSlots; ++i) {
+      if (txSlots[i].active && txSlots[i].descId == c.descId) {
+        txSlots[i] = TxFlightSlot{};
+        if (txInFlightCount > 0u) --txInFlightCount;
+        matchedSlot = true;
+        break;
+      }
+    }
+    if (matchedSlot) {
+      txInFlight = (txInFlightCount > 0u);
+    } else if (txInFlightCount == 0u && c.descId == lastTxDescId) {
+      txInFlight = false;
+    }
     return true;
   }
 };
@@ -2372,6 +2478,13 @@ struct AwdlHwRuntime {
   {
     if (!protoInited || !cc) return;
     nw_awdl_proto_set_country(&proto, cc);
+    syncFromProto();
+  }
+
+  void setStaFreqHint(uint32_t staFreqMhz)
+  {
+    if (!protoInited) return;
+    nw_awdl_proto_set_sta_freq(&proto, staFreqMhz);
     syncFromProto();
   }
 

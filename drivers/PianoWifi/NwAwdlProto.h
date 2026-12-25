@@ -101,12 +101,16 @@ extern "C" {
 #define NW_AWDL_ROC_DISCOVERY_GAP_MS    192u
 #define NW_AWDL_ROC_ACTIVE_GAP_MS       56u
 #define NW_AWDL_ROC_ESCALATED_GAP_MS    32u
+#define NW_AWDL_ROC_BURST_GAP_MS        16u
+#define NW_AWDL_ROC_COCHAN_GAP_MS       8u
 #define NW_AWDL_ROC_STA_HIGH_GAP_MS     1000u
 #define NW_AWDL_ROC_STA_BULK_GAP_MS     8000u
 #define NW_AWDL_ROC_BOOST_MS            3000u
 #define NW_AWDL_ROC_CH6_MIN_GAP_MS      4000u
 #define NW_AWDL_ROC_MIN_DWELL_MS        36u
 #define NW_AWDL_ROC_MAX_DWELL_MS        66u
+#define NW_AWDL_ROC_MAX_CONSEC_SLOTS    4u
+#define NW_AWDL_ROC_BURST_MAX_DWELL_MS  264u
 
 /* AWDL TLV types */
 #define NW_AWDL_TLV_SERVICE_REQUEST     0x01u
@@ -294,6 +298,7 @@ struct nw_awdl_proto {
   uint32_t peer_count;
   uint32_t preferred_5g_freq_mhz;
   uint32_t configured_5g_freq_mhz;
+  uint32_t sta_freq_mhz;
   uint32_t current_slot_freq_mhz;
   uint32_t sync_rx_seq;
   uint32_t last_diff_sync_seq;
@@ -369,6 +374,7 @@ int nw_awdl_proto_init(struct nw_awdl_proto *proto, const uint8_t self_mac[6], u
 void nw_awdl_proto_set_mac(struct nw_awdl_proto *proto, const uint8_t self_mac[6]);
 void nw_awdl_proto_set_enabled(struct nw_awdl_proto *proto, bool enabled, uint32_t oper_mode, uint64_t now_ms);
 void nw_awdl_proto_set_country(struct nw_awdl_proto *proto, const char cc[2]);
+void nw_awdl_proto_set_sta_freq(struct nw_awdl_proto *proto, uint32_t sta_freq_mhz);
 void nw_awdl_proto_set_hostname(struct nw_awdl_proto *proto, const char *name);
 uint8_t nw_awdl_proto_master_channel(const struct nw_awdl_proto *proto);
 uint8_t nw_awdl_proto_secondary_channel(const struct nw_awdl_proto *proto);

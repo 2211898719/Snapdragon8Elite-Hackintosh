@@ -449,6 +449,28 @@ static void reset_default_schedules(struct nw_awdl_proto *proto) {
 
     proto->preferred_5g_freq_mhz = NW_AWDL_SOCIAL_CH_149_MHZ;
   }
+
+  if (proto->sta_freq_mhz != 0u) {
+    uint8_t sta_ch = nw_awdl_freq_to_chan(proto->sta_freq_mhz);
+    if ((sta_ch == 44u || sta_ch == 149u) && is_country_social_channel(proto, sta_ch)) {
+      uint8_t alt_5g = (sta_ch == 44u) ? 149u : 44u;
+      bool has_alt_5g = is_country_social_channel(proto, alt_5g);
+      proto->idle_chanseq[0] = sta_ch;
+      proto->idle_chanseq[2] = sta_ch;
+      proto->idle_chanseq[8] = 6u;
+      proto->idle_chanseq[10] = has_alt_5g ? alt_5g : sta_ch;
+
+      proto->active_chanseq[0] = sta_ch;
+      proto->active_chanseq[1] = sta_ch;
+      proto->active_chanseq[2] = sta_ch;
+      proto->active_chanseq[3] = sta_ch;
+      proto->active_chanseq[8] = 6u;
+      proto->active_chanseq[9] = sta_ch;
+      proto->active_chanseq[10] = sta_ch;
+      proto->active_chanseq[11] = has_alt_5g ? alt_5g : sta_ch;
+      proto->preferred_5g_freq_mhz = proto->sta_freq_mhz;
+    }
+  }
 }
 
 static void reset_self_election(struct nw_awdl_proto *proto) {
@@ -528,9 +550,20 @@ void nw_awdl_proto_set_country(struct nw_awdl_proto *proto, const char cc[2]) {
     bool changed = (proto->country_code[0] != cc[0] || proto->country_code[1] != cc[1]);
     proto->country_code[0] = cc[0];
     proto->country_code[1] = cc[1];
-    if (changed && !proto->custom_chanseq) {
+    if (changed && !proto->custom_chanseq && nw_awdl_proto_is_master(proto)) {
       reset_default_schedules(proto);
     }
+  }
+}
+
+void nw_awdl_proto_set_sta_freq(struct nw_awdl_proto *proto, uint32_t sta_freq_mhz) {
+  if (!proto) return;
+  uint8_t ch = nw_awdl_freq_to_chan(sta_freq_mhz);
+  uint32_t norm = (ch == 44u || ch == 149u) ? nw_awdl_chan_to_freq(ch) : 0u;
+  if (proto->sta_freq_mhz == norm) return;
+  proto->sta_freq_mhz = norm;
+  if (!proto->custom_chanseq && nw_awdl_proto_is_master(proto)) {
+    reset_default_schedules(proto);
   }
 }
 
@@ -754,9 +787,13 @@ uint32_t nw_awdl_proto_consecutive_slot_dwell_ms(const struct nw_awdl_proto *pro
   uint64_t delta_us = (now_us >= proto->aw_epoch_us) ? (now_us - proto->aw_epoch_us) : 0ULL;
   uint64_t into_aw_us = delta_us % NW_AWDL_AW_US;
   uint64_t left_us = (uint64_t)(NW_AWDL_SLOT_AWS - (aw % NW_AWDL_SLOT_AWS)) * NW_AWDL_AW_US - into_aw_us;
+  for (uint8_t extra = 1u; extra < NW_AWDL_ROC_MAX_CONSEC_SLOTS; ++extra) {
+    if (seq[(slot + extra) % NW_AWDL_CHANSEQ_LEN] != ch) break;
+    left_us += NW_AWDL_SLOT_US;
+  }
   uint64_t dwell = (left_us + 999u) / 1000ULL;
   if (dwell < 20u) dwell = 20u;
-  if (dwell > NW_AWDL_SLOT_US / 1000u + 1u) dwell = NW_AWDL_SLOT_US / 1000u + 1u;
+  if (dwell > NW_AWDL_ROC_BURST_MAX_DWELL_MS) dwell = NW_AWDL_ROC_BURST_MAX_DWELL_MS;
   return (uint32_t)dwell;
 }
 
@@ -1813,7 +1850,12 @@ struct nw_awdl_roc_pacing_plan nw_awdl_compute_roc_pacing(const struct nw_awdl_r
   plan.dwell_ms = NW_AWDL_ROC_MAX_DWELL_MS;
   if (!in) return plan;
 
-  if (in->escalated) {
+  const bool sta_light = !in->sta_associated || (!in->sta_high_throughput && !in->sta_bulk_transfer);
+  if (in->same_channel_as_sta && (in->escalated || in->has_pending_tx)) {
+    plan.gap_ms = NW_AWDL_ROC_COCHAN_GAP_MS;
+  } else if (in->escalated && in->has_pending_tx && sta_light) {
+    plan.gap_ms = NW_AWDL_ROC_BURST_GAP_MS;
+  } else if (in->escalated) {
     plan.gap_ms = NW_AWDL_ROC_ESCALATED_GAP_MS;
   } else if (in->has_pending_tx || in->has_active_peers) {
     plan.gap_ms = NW_AWDL_ROC_ACTIVE_GAP_MS;
@@ -1833,9 +1875,13 @@ struct nw_awdl_roc_pacing_plan nw_awdl_compute_roc_pacing(const struct nw_awdl_r
     }
   }
 
+  const bool allow_multi_slot_dwell =
+      (in->same_channel_as_sta && (in->escalated || in->has_pending_tx || in->has_active_peers)) ||
+      ((in->escalated || in->has_pending_tx) && sta_light);
+  const uint32_t max_dwell = allow_multi_slot_dwell ? NW_AWDL_ROC_BURST_MAX_DWELL_MS : NW_AWDL_ROC_MAX_DWELL_MS;
   uint32_t dwell = in->slot_dwell_ms ? in->slot_dwell_ms : NW_AWDL_ROC_MAX_DWELL_MS;
   if (dwell < NW_AWDL_ROC_MIN_DWELL_MS) dwell = NW_AWDL_ROC_MIN_DWELL_MS;
-  if (dwell > NW_AWDL_ROC_MAX_DWELL_MS) dwell = NW_AWDL_ROC_MAX_DWELL_MS;
+  if (dwell > max_dwell) dwell = max_dwell;
   plan.dwell_ms = dwell;
   return plan;
 }

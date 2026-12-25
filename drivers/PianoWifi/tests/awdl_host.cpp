@@ -803,6 +803,145 @@ static void testAwdlV2InterfaceAndRoleContract()
   CHECK(!en0WifiIdentityActive(0u, false));
 }
 
+static void testAwdlThroughputAndCoChannelPipeline()
+{
+  // 1) Multi-slot consecutive dwell & STA 5 GHz co-channel Master schedule alignment.
+  uint8_t selfMac[6] = {};
+  piano_awdl_derive_mac(kPrimaryMac, selfMac);
+  nw_awdl_proto proto = {};
+  CHECK(nw_awdl_proto_init(&proto, selfMac, 1000u) == 0);
+  nw_awdl_proto_set_country(&proto, "US");
+  nw_awdl_proto_set_enabled(&proto, true, NW_AWDL_OPER_MODE_USER_BRIDGE, 1000u);
+
+  // Unescalated idle_chanseq[0..3] = {44, 0, 44, 0} -> single-slot dwell (~66 ms).
+  const uint32_t idleDwell = nw_awdl_proto_consecutive_slot_dwell_ms(&proto, 1000u);
+  CHECK(idleDwell >= 65u && idleDwell <= NW_AWDL_ROC_MAX_DWELL_MS);
+
+  // Align Master schedule to STA on ch 149 (5745 MHz) in US -> active_chanseq[0..3] = {149,149,149,149}.
+  nw_awdl_proto_set_sta_freq(&proto, 5745u);
+  CHECK(proto.preferred_5g_freq_mhz == 5745u);
+  CHECK(proto.active_chanseq[0] == 149u && proto.active_chanseq[1] == 149u &&
+        proto.active_chanseq[2] == 149u && proto.active_chanseq[3] == 149u);
+  CHECK(proto.active_chanseq[8] == 6u && proto.active_chanseq[9] == 149u &&
+        proto.active_chanseq[10] == 149u && proto.active_chanseq[11] == 44u);
+
+  // Trigger escalation via large data TX -> 4 consecutive ch 149 slots yield ~262-264 ms continuous dwell!
+  uint8_t bigEth[1024] = {};
+  buildIpv6Eth(bigEth, kPeerMacA, selfMac, 6u, 960u, 0u, 8770u, 52000u, 0x18u);
+  CHECK(nw_awdl_proto_note_tx_eth(&proto, bigEth, sizeof(bigEth), 1000u));
+  CHECK(nw_awdl_proto_is_escalated(&proto, 1000u));
+  const uint32_t burstDwell = nw_awdl_proto_consecutive_slot_dwell_ms(&proto, 1000u);
+  CHECK(burstDwell >= 260u && burstDwell <= NW_AWDL_ROC_BURST_MAX_DWELL_MS);
+
+  // 2) Co-channel (8 ms gap), off-channel burst (16 ms gap), and busy-STA protection (66 ms dwell cap).
+  nw_awdl_roc_pacing_input pin = {};
+  pin.sta_associated = true;
+  pin.has_pending_tx = true;
+  pin.escalated = true;
+  pin.same_channel_as_sta = true;
+  pin.slot_dwell_ms = burstDwell;
+  nw_awdl_roc_pacing_plan plan = nw_awdl_compute_roc_pacing(&pin);
+  CHECK(plan.gap_ms == NW_AWDL_ROC_COCHAN_GAP_MS);
+  CHECK(plan.dwell_ms == burstDwell);
+
+  pin.same_channel_as_sta = false;
+  pin.sta_high_throughput = false;
+  plan = nw_awdl_compute_roc_pacing(&pin);
+  CHECK(plan.gap_ms == NW_AWDL_ROC_BURST_GAP_MS);
+  CHECK(plan.dwell_ms == burstDwell);
+
+  pin.sta_high_throughput = true;
+  plan = nw_awdl_compute_roc_pacing(&pin);
+  CHECK(plan.gap_ms == NW_AWDL_ROC_ESCALATED_GAP_MS);
+  CHECK(plan.dwell_ms == NW_AWDL_ROC_MAX_DWELL_MS);
+
+  // 3) 8-slot pipelined P2pRocEngine TX burst + due MIF interleaving + out-of-order completion & timeout.
+  P2pRocEngine roc;
+  roc.setDirectMac(selfMac);
+  P2pRocEngine::TickContext ctx;
+  ctx.wantedMode = kModeUserBridge;
+  ctx.hasTxBuf = true;
+  ctx.maxTxInFlight = uint8_t(kAwdlTxPipelineSlots);
+  ctx.txSocialMask = kAllSocialMask;
+  ctx.rxSocialMask = kAllSocialMask;
+  ctx.staAssociated = true;
+  ctx.staSocialIdx = 2u;  // 5745 MHz
+  ctx.protoSlotFreqMhz = 5745u;
+  ctx.slotDwellMs = burstDwell;
+  ctx.escalated = true;
+  ctx.hasUserTx = true;
+  ctx.userTxFreq = 5745u;
+  ctx.nowMs = 3000u;
+
+  auto a = roc.step(ctx);
+  CHECK(a.kind == P2pRocEngine::Action::Kind::kSendVdevCreate);
+  roc.onCommandSent(a, ctx.nowMs);
+  ctx.nowMs += kVdevSettleMs;
+  a = roc.step(ctx);
+  CHECK(a.kind == P2pRocEngine::Action::Kind::kSendRocStart && a.freqMhz == 5745u && a.dwellMs == burstDwell);
+  roc.onCommandSent(a, ctx.nowMs);
+  WmiScanEvent sev = {};
+  sev.type = kWmiScanEvForeignChannel;
+  sev.scanId = a.scanId;
+  CHECK(roc.onScanEvent(sev, ctx.nowMs + 2u));
+  ctx.nowMs += 3u;
+
+  // Fill 7 user TX slots, then interleave a due MIF sync frame in slot 7!
+  uint32_t descIds[kAwdlTxPipelineSlots] = {};
+  for (uint32_t i = 0u; i < kAwdlTxPipelineSlots - 1u; ++i) {
+    ctx.userTxSeq = i + 1u;
+    a = roc.step(ctx);
+    CHECK(a.kind == P2pRocEngine::Action::Kind::kSendUserTx && a.txSlot == i);
+    roc.onCommandSent(a, ctx.nowMs);
+    descIds[i] = a.descId;
+  }
+  ctx.syncDueKind = NW_AWDL_SYNC_MIF;
+  a = roc.step(ctx);
+  CHECK(a.kind == P2pRocEngine::Action::Kind::kSendMifTx && a.txSlot == kAwdlTxPipelineSlots - 1u);
+  roc.onCommandSent(a, ctx.nowMs);
+  descIds[kAwdlTxPipelineSlots - 1u] = a.descId;
+  CHECK(roc.txInFlight && roc.txInFlightCount == kAwdlTxPipelineSlots && !roc.hasFreeTxSlot());
+  // Pipeline full -> next step emits kNone until a slot completes or times out.
+  ctx.syncDueKind = NW_AWDL_SYNC_NONE;
+  CHECK(roc.step(ctx).kind == P2pRocEngine::Action::Kind::kNone);
+
+  // Out-of-order completion of slot 3 immediately frees slot 3 for a new user TX!
+  MgmtTxComplete mtc = {};
+  mtc.descId = descIds[3];
+  mtc.status = kWmiMgmtTxStatusOk;
+  CHECK(roc.onMgmtTxComplete(mtc));
+  CHECK(roc.txInFlight && roc.txInFlightCount == kAwdlTxPipelineSlots - 1u && roc.hasFreeTxSlot());
+  ctx.userTxSeq = 99u;
+  a = roc.step(ctx);
+  CHECK(a.kind == P2pRocEngine::Action::Kind::kSendUserTx && a.txSlot == 3u);
+  roc.onCommandSent(a, ctx.nowMs);
+  descIds[3] = a.descId;
+
+  // Complete slots 0..6, leave slot 7 to expire via kTxTimeoutMs.
+  for (uint32_t i = 0u; i < kAwdlTxPipelineSlots - 1u; ++i) {
+    mtc.descId = descIds[i];
+    CHECK(roc.onMgmtTxComplete(mtc));
+  }
+  CHECK(roc.txInFlight && roc.txInFlightCount == 1u);
+  ctx.hasUserTx = false;
+  ctx.nowMs += kTxTimeoutMs + 1u;
+  (void)roc.step(ctx);
+  CHECK(!roc.txInFlight && roc.txInFlightCount == 0u && roc.txTimeouts == 1u);
+
+  // 4) 256-slot heap TX & RX ring burst capacity without overflow drops.
+  std::unique_ptr<AwdlHwRuntime> rt(new AwdlHwRuntime{});
+  rt->resetAll(kPrimaryMac);
+  rt->setStaFreqHint(5745u);
+  CHECK(kAwdlTxRingSlots == 256u && kAwdlRxRingSlots == 256u);
+  for (uint32_t i = 0u; i < kAwdlTxRingSlots; ++i) {
+    uint8_t pkt[96] = {};
+    buildIpv6Eth(pkt, kPeerMacA, rt->selfMac, 17u, 40u, 0u, uint16_t(10000u + i), 8770u, 0u);
+    CHECK(rt->enqueueTxEth(pkt, sizeof(pkt), 4000u + i));
+    CHECK(rt->enqueueRxEth(pkt, sizeof(pkt), 4000u + i));
+  }
+  CHECK(rt->txCount == 256u && rt->rxCount == 256u && rt->rxDropped == 0u);
+}
+
 }  // namespace
 
 int main()
@@ -814,9 +953,10 @@ int main()
   testIcmpv6AndBlindBreath();
   testApple80211En0Gating();
   testAwdlV2InterfaceAndRoleContract();
+  testAwdlThroughputAndCoChannelPipeline();
 
   if (gFailures == 0) {
-    std::printf("awdl_host: ALL PASS (%d checks across 7 suites, 0 failures)\n", gChecks);
+    std::printf("awdl_host: ALL PASS (%d checks across 8 suites, 0 failures)\n", gChecks);
     return 0;
   }
   std::printf("awdl_host: FAILED (%d/%d checks failed)\n", gFailures, gChecks);
