@@ -1175,10 +1175,125 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
         r = subprocess.run(['sh', '-n', str(script)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         text = script.read_text()
+        self.assertIn('plutil_raw()', text)
+        self.assertIn('valid_uuid_dir()', text)
         self.assertIn('install_sysext_seed()', text)
-        self.assertIn('/usr/bin/plutil -extract extensions raw "$SEED_DST/db.plist"', text)
+        self.assertIn('/usr/bin/plutil -extract "$1" raw -o - "$2"', text)
+        self.assertIn('/bin/launchctl bootout system/com.apple.sysextd >/dev/null 2>&1 || true', text)
         self.assertIn('0) ;;', text)
+        self.assertIn("''|*[!0-9]*)", text)
         self.assertIn('never overwrite db.plist wholesale', text)
+        self.assertIn('"$CAM_APP" activate 15 >/dev/null 2>&1 &', text)
+        self.assertIn('"$CAM_APP" activate 10 >/dev/null 2>&1 &', text)
+
+        # Behaviorally exercise every branch of install_sysext_seed() in pure POSIX sh with a Python plutil stub.
+        import plistlib
+        funcs = text.split('plutil_raw() {', 1)[1].split('\ninstall_sysext_seed ||', 1)[0]
+        funcs = 'plutil_raw() {' + funcs
+        cam_id = 'com.unixnu.PianoCamera.Extension'
+        seed_uid = '11111111-2222-3333-4444-555555555555'
+        old_uid = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
+        seed_cd = 'a' * 40
+        old_cd = 'b' * 40
+
+        def write_db(path, exts):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(plistlib.dumps({'version': 1, 'extensions': exts}, fmt=plistlib.FMT_XML))
+
+        with tempfile.TemporaryDirectory(prefix='sysextd-guard-') as td:
+            tdp = Path(td)
+            stub_plutil = tdp / 'plutil'
+            stub_plutil.write_text(
+                '#!/usr/bin/env python3\n'
+                'import plistlib, sys\n'
+                'path_expr, plist_path = sys.argv[2], sys.argv[6]\n'
+                'with open(plist_path, "rb") as f:\n'
+                '    cur = plistlib.load(f)\n'
+                'for part in path_expr.split("."):\n'
+                '    if isinstance(cur, dict):\n'
+                '        cur = cur[part]\n'
+                '    elif isinstance(cur, list):\n'
+                '        cur = cur[int(part)]\n'
+                'print(len(cur) if isinstance(cur, list) else cur)\n'
+            )
+            stub_plutil.chmod(0o755)
+            stub_noop = tdp / 'noop'
+            stub_noop.write_text('#!/bin/sh\nexit 0\n')
+            stub_noop.chmod(0o755)
+            patched_funcs = (
+                funcs.replace('/usr/bin/plutil', str(stub_plutil))
+                .replace('/bin/launchctl', str(stub_noop))
+                .replace('/usr/sbin/chown', str(stub_noop))
+                .replace('/usr/bin/find', str(stub_noop))
+            )
+
+            def run_case(name, dst_exts=None, dst_raw=None, create_dirs=()):
+                case = tdp / name
+                src = case / 'src'
+                dst = case / 'dst'
+                src.mkdir(parents=True)
+                dst.mkdir(parents=True)
+                write_db(src / 'db.plist', [{'uniqueID': seed_uid, 'identifier': cam_id,
+                                             'stagedCdhash': seed_cd, 'state': 'activated_enabled'}])
+                (src / seed_uid / 'Contents/MacOS').mkdir(parents=True)
+                (src / seed_uid / 'Contents/MacOS' / cam_id).write_bytes(b'new-bin')
+                if dst_exts is not None:
+                    write_db(dst / 'db.plist', dst_exts)
+                elif dst_raw is not None:
+                    (dst / 'db.plist').write_bytes(dst_raw)
+                for d in create_dirs:
+                    (dst / d).mkdir(parents=True, exist_ok=True)
+                harness = (
+                    f'set -eu\nSEED_SRC="{src}"\nSEED_DST="{dst}"\nCAM_EXT_ID="{cam_id}"\nactivate_mode=""\n'
+                    f'{patched_funcs}\ninstall_sysext_seed\nprintf "MODE=%s\\n" "$activate_mode"\n'
+                )
+                res = subprocess.run(['sh', '-c', harness], capture_output=True, text=True, check=True)
+                return dst, res.stdout
+
+            # 1) Idempotent short-circuit: matching single extension + valid dir -> zero copy, empty activate_mode.
+            dst, out = run_case('idempotent', dst_exts=[{'uniqueID': seed_uid, 'identifier': cam_id,
+                                                         'stagedCdhash': seed_cd, 'state': 'activated_enabled'}],
+                                create_dirs=[seed_uid])
+            self.assertIn('MODE=\n', out)
+            self.assertNotIn('installed pre-baked', out)
+            self.assertFalse((dst / seed_uid / 'Contents').exists())
+
+            # 2) Single-extension upgrade: old cdhash/UUID -> cleans old UUID dir and installs new seed.
+            dst, out = run_case('upgrade', dst_exts=[{'uniqueID': old_uid, 'identifier': cam_id,
+                                                      'stagedCdhash': old_cd, 'state': 'activated_enabled'}],
+                                create_dirs=[old_uid])
+            self.assertIn('installed pre-baked', out)
+            self.assertFalse((dst / old_uid).exists())
+            self.assertTrue((dst / seed_uid / 'Contents/MacOS' / cam_id).is_file())
+            self.assertEqual(plistlib.loads((dst / 'db.plist').read_bytes())['extensions'][0]['stagedCdhash'], seed_cd)
+
+            # 3) Missing db.plist -> installs pre-baked seed.
+            dst, out = run_case('missing')
+            self.assertIn('installed pre-baked', out)
+            self.assertTrue((dst / seed_uid / 'Contents/MacOS' / cam_id).is_file())
+
+            # 4) Empty extensions array (ext_count == 0) -> installs pre-baked seed.
+            dst, out = run_case('empty', dst_exts=[])
+            self.assertIn('installed pre-baked', out)
+            self.assertTrue((dst / 'db.plist').is_file())
+
+            # 5) Multi-extension preserve -> never overwrites db.plist; sets activate_mode=replace when stale cam present.
+            multi = [
+                {'uniqueID': '99999999-0000-0000-0000-000000000000', 'identifier': 'com.example.other',
+                 'stagedCdhash': 'c' * 40, 'state': 'activated_enabled'},
+                {'uniqueID': old_uid, 'identifier': cam_id,
+                 'stagedCdhash': old_cd, 'state': 'activated_enabled'},
+            ]
+            dst, out = run_case('multi_stale', dst_exts=multi, create_dirs=[old_uid])
+            self.assertNotIn('installed pre-baked', out)
+            self.assertIn('MODE=replace\n', out)
+            self.assertEqual(len(plistlib.loads((dst / 'db.plist').read_bytes())['extensions']), 2)
+
+            # 6) Corrupt db.plist -> warning logged, file untouched, no activate.
+            dst, out = run_case('corrupt', dst_raw=b'not-a-valid-plist')
+            self.assertIn('warning: unfamiliar', out)
+            self.assertIn('MODE=\n', out)
+            self.assertEqual((dst / 'db.plist').read_bytes(), b'not-a-valid-plist')
 
     def test_piano_camera_capture_in_trustcache_on_linux_runtime(self):
         root = camera_linux_root(self.base, self.head)

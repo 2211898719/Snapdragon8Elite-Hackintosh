@@ -677,8 +677,8 @@ index 0000000..9b6d1be
 +  {0x89e00000ULL, 0x11200000ULL}     // modem, 274 MiB
 +};
 +
-+// The post-EBS reclaimable "Kernel" region (piano-outside-kernel=1, default 1
-+// under an adopted window; opt-out via piano-outside-kernel=0): pianoPkg's
++// The post-EBS reclaimable "Kernel" region (default 0 (fail-closed); opt-in
++// via piano-outside-kernel=1): pianoPkg's
 +// MemoryMapLib.c marks 0xA8000000 + 256 MiB as EfiReservedMemoryType for
 +// Android boot.img staging. Under an adopted window (Address >= Region 1),
 +// DarwinBoot copies every payload into Region 1 before ExitBootServices, so

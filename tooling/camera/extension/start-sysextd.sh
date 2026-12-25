@@ -50,15 +50,71 @@ CAM_EXT_ID=com.unixnu.PianoCamera.Extension
 CAM_APP=/Applications/PianoCamera.app/Contents/MacOS/PianoCamera
 activate_mode=""
 
+plutil_raw() {
+    /usr/bin/plutil -extract "$1" raw -o - "$2" 2>/dev/null || echo ""
+}
+
+valid_uuid_dir() {
+    case "$1" in
+        ''|*[!0-9A-Fa-f-]*) return 1 ;;
+        *) [ -d "$SEED_DST/$1" ] ;;
+    esac
+}
+
 install_sysext_seed() {
     [ -f "$SEED_SRC/db.plist" ] || return 0
+    seed_uid=$(plutil_raw extensions.0.uniqueID "$SEED_SRC/db.plist")
+    seed_cdhash=$(plutil_raw extensions.0.stagedCdhash "$SEED_SRC/db.plist")
+    [ -n "$seed_uid" ] && [ -n "$seed_cdhash" ] || return 0
+
+    old_uid_to_clean=""
     if [ -f "$SEED_DST/db.plist" ]; then
-        ext_count=$(/usr/bin/plutil -extract extensions raw "$SEED_DST/db.plist" 2>/dev/null || echo "")
+        ext_count=$(plutil_raw extensions "$SEED_DST/db.plist")
         case "$ext_count" in
             0) ;;
+            ''|*[!0-9]*)
+                echo "piano-camera-sysextd: warning: unfamiliar $SEED_DST/db.plist; never overwrite db.plist wholesale"
+                return 0
+                ;;
+            1)
+                dst_id=$(plutil_raw extensions.0.identifier "$SEED_DST/db.plist")
+                dst_uid=$(plutil_raw extensions.0.uniqueID "$SEED_DST/db.plist")
+                dst_cdhash=$(plutil_raw extensions.0.stagedCdhash "$SEED_DST/db.plist")
+                dst_state=$(plutil_raw extensions.0.state "$SEED_DST/db.plist")
+                if [ "$dst_id" = "$CAM_EXT_ID" ]; then
+                    if [ "$dst_cdhash" = "$seed_cdhash" ] && [ "$dst_state" = "activated_enabled" ] \
+                       && [ "$dst_uid" = "$seed_uid" ] && valid_uuid_dir "$seed_uid"; then
+                        return 0
+                    fi
+                    if [ "$dst_uid" != "$seed_uid" ] && valid_uuid_dir "$dst_uid"; then
+                        old_uid_to_clean="$dst_uid"
+                    fi
+                else
+                    # Preserve existing third-party extensions; never overwrite db.plist wholesale.
+                    activate_mode="request"
+                    return 0
+                fi
+                ;;
             *)
                 # Preserve existing third-party extensions; never overwrite db.plist wholesale.
-                if /usr/bin/grep -q "$CAM_EXT_ID" "$SEED_DST/db.plist" 2>/dev/null; then
+                idx=0
+                found_cam=0
+                while [ "$idx" -lt "$ext_count" ]; do
+                    entry_id=$(plutil_raw "extensions.$idx.identifier" "$SEED_DST/db.plist")
+                    if [ "$entry_id" = "$CAM_EXT_ID" ]; then
+                        found_cam=1
+                        entry_uid=$(plutil_raw "extensions.$idx.uniqueID" "$SEED_DST/db.plist")
+                        entry_cdhash=$(plutil_raw "extensions.$idx.stagedCdhash" "$SEED_DST/db.plist")
+                        entry_state=$(plutil_raw "extensions.$idx.state" "$SEED_DST/db.plist")
+                        if [ "$entry_cdhash" = "$seed_cdhash" ] && [ "$entry_state" = "activated_enabled" ] \
+                           && [ -n "$entry_uid" ] && valid_uuid_dir "$entry_uid"; then
+                            return 0
+                        fi
+                        break
+                    fi
+                    idx=$((idx + 1))
+                done
+                if [ "$found_cam" = 1 ]; then
                     activate_mode="replace"
                 else
                     activate_mode="request"
@@ -66,6 +122,11 @@ install_sysext_seed() {
                 return 0
                 ;;
         esac
+    fi
+
+    /bin/launchctl bootout system/com.apple.sysextd >/dev/null 2>&1 || true
+    if [ -n "$old_uid_to_clean" ]; then
+        /bin/rm -rf "${SEED_DST:?}/$old_uid_to_clean"
     fi
     /bin/mkdir -p "$SEED_DST" "$SEED_DST/.staging"
     /bin/cp -R "$SEED_SRC/"* "$SEED_DST/"
@@ -116,10 +177,10 @@ fi
 /bin/launchctl kickstart -k system/com.apple.cmio.registerassistantservice >/dev/null 2>&1 || true
 
 if [ "$activate_mode" = "replace" ] && [ -x "$CAM_APP" ]; then
-    "$CAM_APP" activate 15 >/dev/null 2>&1 || true
+    "$CAM_APP" activate 15 >/dev/null 2>&1 &
 elif [ "$activate_mode" = "request" ] && [ -x "$CAM_APP" ]; then
     echo "piano-camera-sysextd: existing extensions present; submitting non-blocking camera activation"
-    "$CAM_APP" activate 10 >/dev/null 2>&1 || true
+    "$CAM_APP" activate 10 >/dev/null 2>&1 &
 fi
 
 console_uid=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)

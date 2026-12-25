@@ -952,3 +952,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-25 v0.7.4-rc2: Zero-Click Camera SystemExtension Baking & PianoCameraCapture Trustcache
 - `items[seed.stage-userland]` (`tooling/userland/stage.py`): `82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330` -> `f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb` (103760 bytes, Class A, `committed`)
 - `tooling/userland/stage.py`: `82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330` -> `f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb` (103760 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4-rc2: Idempotent start-sysextd.sh & 0005 Comment Sync
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `a8b64a7b88c23b574dbc73375fc1c7362328e723932bb8e4cf8884e2c048441b` -> `82f35e8a3f14d63a278e5a5e461cebd97c2592f7071a5923355d5f4e1f9bdbba` (111435 bytes, Class A, `committed`)
