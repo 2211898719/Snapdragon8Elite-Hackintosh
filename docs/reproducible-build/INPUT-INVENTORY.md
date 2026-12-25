@@ -955,3 +955,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-25 v0.7.4-rc2: Idempotent start-sysextd.sh & 0005 Comment Sync
 - `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `a8b64a7b88c23b574dbc73375fc1c7362328e723932bb8e4cf8884e2c048441b` -> `82f35e8a3f14d63a278e5a5e461cebd97c2592f7071a5923355d5f4e1f9bdbba` (111435 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4-rc3: NativeUfs Snapshot Async Callback & Context Before hostSlotGive
+- `drivers/NativeUfs/NativeUfs.cpp` (`nativeufs.cpp.current`): `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` -> `6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7` (232332 bytes, Class A, `committed`)

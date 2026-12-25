@@ -1647,16 +1647,22 @@ static void hostStoreAsyncDone (void *ref, int status, uint32_t ocs, bool live)
   // The final verdict: completed and the response well-formed with a zero status. The submit's QoS hold is
   // released here (not on the requeue returns above -- the requeue re-submits, or fails and releases it there).
   const int ok = (status == kUfsAsyncOk && scsi == 0) ? 1 : 0;
+  // Snapshot callback and context before returning the slot so concurrent reuse cannot overwrite gStoreAsync[slot].
+  const auto done = sa->done;
+  void *const ctx = sa->ctx;
   __atomic_and_fetch (&gOutstanding, ~slot.bit, __ATOMIC_RELEASE);
   hostCpuQosEnd ();
   hostSlotGive (slot, true);
-  if (sa->done) sa->done (sa->ctx, ok, live);
+  if (done) done (ctx, ok, live);
 }
 
 static void hostStoreRequeueRun (void *param, void *ref)
 {
   const unsigned slot = static_cast<unsigned> ((uintptr_t) ref);
   UfsStoreAsync &sa = gStoreAsync[slot];
+  // Snapshot callback and context before any hostSlotGive so concurrent reuse cannot overwrite gStoreAsync[slot].
+  const auto done = sa.done;
+  void *const ctx = sa.ctx;
   const UfsSlot s = ufsSlot (slot);
   uint32_t timeoutUs = 1000000;
   if (sa.opcode == 0x2a) timeoutUs = 2000000;
@@ -1666,7 +1672,7 @@ static void hostStoreRequeueRun (void *param, void *ref)
   if (gHost.poisoned || !gHost.ready || !hostClearUcd (s)) {
     hostCpuQosEnd ();   // the submit's hold, released once (the requeue failed before re-submitting)
     hostSlotGive (s, true);
-    if (sa.done) sa.done (sa.ctx, 0, false);
+    if (done) done (ctx, 0, false);
     return;
   }
   // Fill the command descriptor and CDB first, then the request fields and the cache maintenance: the flush must
@@ -1681,7 +1687,7 @@ static void hostStoreRequeueRun (void *param, void *ref)
   if (!prepared) {
     hostCpuQosEnd ();
     hostSlotGive (s, true);
-    if (sa.done) sa.done (sa.ctx, 0, false);
+    if (done) done (ctx, 0, false);
     return;
   }
   uint64_t deadline = 0;
@@ -1691,7 +1697,7 @@ static void hostStoreRequeueRun (void *param, void *ref)
     __atomic_and_fetch (&gOutstanding, ~s.bit, __ATOMIC_RELEASE);
     hostCpuQosEnd ();
     hostSlotGive (s, true);
-    if (sa.done) sa.done (sa.ctx, 0, false);
+    if (done) done (ctx, 0, false);
   }
 }
 
