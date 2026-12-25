@@ -44,6 +44,40 @@ else
     fi
 fi
 
+SEED_SRC="$ROOT/sysext-seed"
+SEED_DST=/Library/SystemExtensions
+CAM_EXT_ID=com.unixnu.PianoCamera.Extension
+CAM_APP=/Applications/PianoCamera.app/Contents/MacOS/PianoCamera
+activate_mode=""
+
+install_sysext_seed() {
+    [ -f "$SEED_SRC/db.plist" ] || return 0
+    if [ -f "$SEED_DST/db.plist" ]; then
+        ext_count=$(/usr/bin/plutil -extract extensions raw "$SEED_DST/db.plist" 2>/dev/null || echo "")
+        case "$ext_count" in
+            0) ;;
+            *)
+                # Preserve existing third-party extensions; never overwrite db.plist wholesale.
+                if /usr/bin/grep -q "$CAM_EXT_ID" "$SEED_DST/db.plist" 2>/dev/null; then
+                    activate_mode="replace"
+                else
+                    activate_mode="request"
+                fi
+                return 0
+                ;;
+        esac
+    fi
+    /bin/mkdir -p "$SEED_DST" "$SEED_DST/.staging"
+    /bin/cp -R "$SEED_SRC/"* "$SEED_DST/"
+    /usr/sbin/chown -R root:wheel "$SEED_DST"
+    /usr/bin/find "$SEED_DST" -type d -exec /bin/chmod 755 {} +
+    /usr/bin/find "$SEED_DST" -type f -exec /bin/chmod 644 {} +
+    /usr/bin/find "$SEED_DST" -path '*/Contents/MacOS/*' -type f -exec /bin/chmod 755 {} +
+    echo "piano-camera-sysextd: installed pre-baked camera SystemExtension db.plist"
+}
+
+install_sysext_seed || echo "piano-camera-sysextd: warning: sysext-seed install skipped"
+
 booted=0
 i=0
 while [ "$i" -lt 5 ]; do
@@ -80,6 +114,13 @@ fi
 
 /bin/sleep 2
 /bin/launchctl kickstart -k system/com.apple.cmio.registerassistantservice >/dev/null 2>&1 || true
+
+if [ "$activate_mode" = "replace" ] && [ -x "$CAM_APP" ]; then
+    "$CAM_APP" activate 15 >/dev/null 2>&1 || true
+elif [ "$activate_mode" = "request" ] && [ -x "$CAM_APP" ]; then
+    echo "piano-camera-sysextd: existing extensions present; submitting non-blocking camera activation"
+    "$CAM_APP" activate 10 >/dev/null 2>&1 || true
+fi
 
 console_uid=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)
 case "$console_uid" in

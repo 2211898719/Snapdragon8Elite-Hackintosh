@@ -216,6 +216,16 @@ def camera_linux_root(tmp, head):
                 seed += 1
                 path.write_bytes(build_signed_macho(seed)[0])
                 path.chmod(0o755)
+            elif rel.endswith('Info.plist') and '.systemextension/' in rel:
+                import plistlib
+                path.write_bytes(plistlib.dumps({
+                    'CFBundleIdentifier': ext,
+                    'CFBundleExecutable': ext,
+                    'CFBundleShortVersionString': '1.0',
+                    'CFBundleVersion': '1',
+                    'CMIOExtension': {'CMIOExtensionMachServiceName': f'VAELT5D9YC.{ext}.service'},
+                }, fmt=plistlib.FMT_XML))
+                path.chmod(0o644)
             else:
                 path.write_bytes(b'<synthetic/>')
                 path.chmod(0o644)
@@ -1012,7 +1022,8 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
         _, plan = self.add(root)
         unit = next(u for u in plan['units'] if u['name'] == 'piano-camera-sysextd')
         self.assertTrue(unit['on'] and unit['default_on'] and unit['pinned'])
-        got = {f['dest']: (f['mode'], f['trust'], f['kind']) for f in unit['files']}
+        got = {f['dest']: (f['mode'], f['trust'], f['kind']) for f in unit['files']
+               if not f['dest'].startswith('/private/var/piano/camera-sysextd/sysext-seed/')}
         self.assertEqual(got, {
             '/private/var/piano/camera-sysextd/Helpers/sysextd': ('0755', True, 'file'),
             '/private/var/piano/camera-sysextd/sysextd.sha256': ('0400', False, 'file'),
@@ -1028,10 +1039,11 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
             '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/MacOS/com.unixnu.PianoCamera.Extension': ('0755', True, 'file'),
             '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
             '/Applications/PianoCameraCapture.app/Contents/Info.plist': ('0644', False, 'file'),
-            '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture': ('0755', False, 'file'),
+            '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture': ('0755', True, 'file'),
             '/Applications/PianoCameraCapture.app/Contents/_CodeSignature/CodeResources': ('0644', False, 'file'),
         })
         self.assertEqual(stage.dest_kind('/private/var/piano/camera-sysextd/Helpers/sysextd'), 'file')
+        self.assertEqual(stage.dest_kind('/private/var/piano/camera-sysextd/sysext-seed/db.plist'), 'file')
 
     def test_inactive_when_env_unset(self):
         root = camera_linux_root(self.base, self.head)
@@ -1105,6 +1117,7 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
             '/usr/local/libexec/piano-camera-sysextd-mount',
             '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera',
             '/Applications/PianoCamera.app/Contents/Library/SystemExtensions/com.unixnu.PianoCamera.Extension.systemextension/Contents/MacOS/com.unixnu.PianoCamera.Extension',
+            '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture',
         })
         for dest in ('/usr/local/libexec/piano-camera-sysextd-start',
                      '/Library/LaunchDaemons/com.unixnu.piano-camera-sysextd.plist',
@@ -1112,8 +1125,69 @@ class CameraLinuxRuntimeTests(unittest.TestCase):
                      '/Applications/PianoCamera.app/Contents/PkgInfo',
                      '/Applications/PianoCamera.app/Contents/Resources/AppIcon.icns',
                      '/Applications/PianoCamera.app/Contents/_CodeSignature/CodeResources',
-                     '/Applications/PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture'):
+                     '/private/var/piano/camera-sysextd/sysext-seed/db.plist'):
             self.assertNotIn(dest, trusted)
+
+    def test_archive_cmio_extras_roundtrips_through_unarchive(self):
+        bake = load_module('camera_bake_under_test', ROOT / 'tooling/camera/extension/bake-sysext.py')
+        service = f'VAELT5D9YC.{bake.EXT}.service'
+        blob = bake.archive_cmio_extras(service)
+        info = {'CMIOExtension': {'CMIOExtensionMachServiceName': service}}
+        self.assertEqual(bake.unarchive(blob), bake.expected_extras(info))
+
+    def test_prepare_linux_runtime_deterministic_and_valid_schema(self):
+        import plistlib
+        bake = load_module('camera_bake_under_test', ROOT / 'tooling/camera/extension/bake-sysext.py')
+        root = camera_linux_root(self.base, self.head)
+        report = json.loads((root / 'report.json').read_text())
+        first = bake.prepare_linux_runtime(root, report)
+        second = bake.prepare_linux_runtime(root, report)
+        self.assertEqual(first['record']['unique_id'], second['record']['unique_id'])
+        db_bytes, db_mode = first['tree']['/Library/SystemExtensions/db.plist']
+        self.assertEqual(db_mode, 0o644)
+        db = plistlib.loads(db_bytes)
+        self.assertEqual(db['version'], 1)
+        self.assertEqual(len(db['extensions']), 1)
+        rec = db['extensions'][0]
+        self.assertEqual(rec['state'], 'activated_enabled')
+        ext_key = f'PianoCamera.app/Contents/Library/SystemExtensions/{bake.EXTNAME}/Contents/MacOS/{bake.EXT}'
+        self.assertEqual(rec['stagedCdhash'], report['files'][ext_key]['cdhash'])
+        self.assertEqual(first['modes']['/Library/SystemExtensions'], 0o755)
+        exec_path = f'{first["record"]["staged_path"]}/Contents/MacOS/{bake.EXT}'
+        self.assertEqual(first['tree'][exec_path][1], 0o755)
+        info_path = f'{first["record"]["staged_path"]}/Contents/Info.plist'
+        self.assertEqual(first['tree'][info_path][1], 0o644)
+
+    def test_add_camera_linux_runtime_sets_camera_bake_and_sysext_seed(self):
+        root = camera_linux_root(self.base, self.head)
+        _, plan = self.add(root)
+        self.assertIn('camera_bake', plan)
+        self.assertIn('camera_bake_module', plan)
+        self.assertTrue(plan.get('camera_bake_live_safe'))
+        unit = next(u for u in plan['units'] if u['name'] == 'piano-camera-sysextd')
+        dests = {f['dest'] for f in unit['files']}
+        self.assertIn('/private/var/piano/camera-sysextd/sysext-seed/db.plist', dests)
+        seed_entries = [f for f in unit['files'] if f['dest'].startswith('/private/var/piano/camera-sysextd/sysext-seed/')]
+        self.assertTrue(all(not f['trust'] for f in seed_entries))
+
+    def test_start_sysextd_sh_syntax_and_seed_install_guard(self):
+        script = ROOT / 'tooling/camera/extension/start-sysextd.sh'
+        r = subprocess.run(['sh', '-n', str(script)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = script.read_text()
+        self.assertIn('install_sysext_seed()', text)
+        self.assertIn('/usr/bin/plutil -extract extensions raw "$SEED_DST/db.plist"', text)
+        self.assertIn('0) ;;', text)
+        self.assertIn('never overwrite db.plist wholesale', text)
+
+    def test_piano_camera_capture_in_trustcache_on_linux_runtime(self):
+        root = camera_linux_root(self.base, self.head)
+        report = json.loads((root / 'report.json').read_text())
+        _, plan = self.add(root)
+        built = stage.build_all(plan, self.base / 'build')
+        trusted_cdhashes = {h for f, _ in built for h in (f.get('cdhashes') or ([f['cdhash']] if f['cdhash'] else []))}
+        want_capture = report['files']['PianoCameraCapture.app/Contents/MacOS/PianoCameraCapture']['cdhash']
+        self.assertIn(want_capture, trusted_cdhashes)
 
 
 class StillWallpaperOptInTests(unittest.TestCase):
