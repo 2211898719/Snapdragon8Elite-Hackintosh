@@ -15,6 +15,8 @@ DISABLED_BAK="${PIANO_LAUNCHD_DISABLED_BAK:-/private/var/db/piano-ane-backup-dis
 WAIT_TIMEOUT="${PIANO_ANE_WAIT_TIMEOUT:-40}"
 LAUNCHCTL_BIN="${PIANO_LAUNCHCTL_BIN:-launchctl}"
 SYSCTL_BIN="${PIANO_SYSCTL_BIN:-sysctl}"
+CDSP_CTL_BIN="${PIANO_CDSP_CTL_BIN:-/usr/local/bin/piano-cdsp-ctl}"
+PKILL_BIN="${PIANO_PKILL_BIN:-pkill}"
 
 rollback_apple_ane() {
     "$SYSCTL_BIN" -w debug.piano_ane_chipid=0 >/dev/null 2>&1 || true
@@ -78,6 +80,10 @@ if [ ! -f "$DISABLED_BAK" ] && [ -f "$DISABLED_DB" ]; then
     cp -p "$DISABLED_DB" "$DISABLED_BAK" || true
 fi
 
+if [ -x "$CDSP_CTL_BIN" ]; then
+    "$CDSP_CTL_BIN" boot >/dev/null 2>&1 || true
+fi
+
 "$LAUNCHCTL_BIN" bootout system/com.apple.aned >/dev/null 2>&1 || true
 "$LAUNCHCTL_BIN" bootout system/com.apple.aneuserd >/dev/null 2>&1 || true
 "$LAUNCHCTL_BIN" disable system/com.apple.aned >/dev/null 2>&1 || true
@@ -105,4 +111,5 @@ if [ "$running" != "1" ]; then
 fi
 
 "$SYSCTL_BIN" -w debug.piano_ane_chipid=1 >/dev/null 2>&1 || true
+"$PKILL_BIN" -x mediaanalysisd >/dev/null 2>&1 || true
 echo "piano-ane-bootstrap: com.piano.aned running and debug.piano_ane_chipid=1 enabled"

@@ -1866,6 +1866,7 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
         self.assertNotIn('PathState', plist['KeepAlive'])
 
     def test_ane_bootstrap_all_early_exits_roll_back_stock_ane(self):
+        import socket
         boot_sh = ROOT / 'tooling/cdsp-npu/ane_system/piano-ane-bootstrap.sh'
         with tempfile.TemporaryDirectory(prefix='ane-rollback-') as td:
             tdp = Path(td)
@@ -1875,22 +1876,42 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
             aned_bin = tdp / 'piano-aned'
             aned_bin.write_text('#!/bin/sh\nexit 0\n')
             aned_bin.chmod(0o755)
+            event_log = tdp / 'events.log'
             stub_lc = tdp / 'stub-launchctl'
-            stub_lc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LC_LOG"\nexit 0\n')
+            stub_lc.write_text(
+                '#!/bin/sh\n'
+                'printf "launchctl %s\\n" "$*" >> "$STUB_EVENT_LOG"\n'
+                'if [ "${1:-}" = print ] && [ "${2:-}" = system/com.piano.aned ]; then\n'
+                '  printf "state = running\\n"\n'
+                'fi\n'
+                'exit 0\n'
+            )
             stub_lc.chmod(0o755)
             stub_sc = tdp / 'stub-sysctl'
-            stub_sc.write_text('#!/bin/sh\nexit 0\n')
+            stub_sc.write_text('#!/bin/sh\nprintf "sysctl %s\\n" "$*" >> "$STUB_EVENT_LOG"\nexit 0\n')
             stub_sc.chmod(0o755)
-            lc_log = tdp / 'lc.log'
+            stub_ctl = tdp / 'stub-cdsp-ctl'
+            stub_ctl.write_text('#!/bin/sh\nprintf "cdsp-ctl %s\\n" "$*" >> "$STUB_EVENT_LOG"\nexit 0\n')
+            stub_ctl.chmod(0o755)
+            stub_pkill = tdp / 'stub-pkill'
+            stub_pkill.write_text('#!/bin/sh\nprintf "pkill %s\\n" "$*" >> "$STUB_EVENT_LOG"\nexit 0\n')
+            stub_pkill.chmod(0o755)
+            stub_stat = tdp / 'stub-ane-stat'
+            stub_stat.write_text('#!/bin/sh\nprintf "npud  : online pid=1 uptime=1s hmx=1 mhz=1200\\n"\n')
+            stub_stat.chmod(0o755)
 
             base_env = {
                 **os.environ,
                 'PIANO_ANE_DISABLED_FILE': str(disabled),
                 'PIANO_DSP_DIR': str(dsp),
                 'PIANO_ANED_BIN': str(aned_bin),
+                'PIANO_ANED_PLIST': str(tdp / 'com.piano.aned.plist'),
+                'PIANO_ANE_STAT_BIN': str(stub_stat),
                 'PIANO_LAUNCHCTL_BIN': str(stub_lc),
                 'PIANO_SYSCTL_BIN': str(stub_sc),
-                'STUB_LC_LOG': str(lc_log),
+                'PIANO_CDSP_CTL_BIN': str(stub_ctl),
+                'PIANO_PKILL_BIN': str(stub_pkill),
+                'STUB_EVENT_LOG': str(event_log),
                 'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=2',
                 'PIANO_ANE_WAIT_TIMEOUT': '1',
                 'PIANO_NPUD_SOCK': str(tdp / 'missing.sock'),
@@ -1898,15 +1919,17 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
 
             def check_branch(label, env, setup=None, teardown=None):
                 with self.subTest(branch=label):
-                    lc_log.unlink(missing_ok=True)
+                    event_log.unlink(missing_ok=True)
                     if setup:
                         setup()
                     try:
                         res = subprocess.run(['/bin/sh', str(boot_sh)], env=env, capture_output=True, text=True)
                         self.assertEqual(res.returncode, 0, res.stderr)
-                        calls = lc_log.read_text() if lc_log.exists() else ''
-                        self.assertIn('disable system/com.piano.aned', calls)
-                        self.assertIn('enable system/com.apple.aned', calls)
+                        calls = event_log.read_text() if event_log.exists() else ''
+                        self.assertIn('launchctl disable system/com.piano.aned', calls)
+                        self.assertIn('launchctl enable system/com.apple.aned', calls)
+                        self.assertNotIn('cdsp-ctl boot', calls)
+                        self.assertNotIn('pkill -x mediaanalysisd', calls)
                     finally:
                         if teardown:
                             teardown()
@@ -1922,6 +1945,26 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
                 (dsp / 'libpiano_npu_skel.so').write_bytes(b'sk')
 
             check_branch('hmx_timeout', base_env, setup=write_dsp)
+
+            # Happy path: hmx=1 + com.piano.aned running -> verify exact call ordering.
+            sock_path = tdp / 'npud.sock'
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv.bind(str(sock_path))
+                srv.listen(1)
+                event_log.unlink(missing_ok=True)
+                ok_env = {**base_env, 'PIANO_NPUD_SOCK': str(sock_path)}
+                res = subprocess.run(['/bin/sh', str(boot_sh)], env=ok_env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                lines = event_log.read_text().splitlines()
+                ctl_idx = next(i for i, l in enumerate(lines) if l == 'cdsp-ctl boot')
+                boot_idx = next(i for i, l in enumerate(lines) if l.startswith('launchctl bootstrap system ') and l.endswith('com.piano.aned.plist'))
+                chipid_idx = next(i for i, l in enumerate(lines) if l == 'sysctl -w debug.piano_ane_chipid=1')
+                pkill_idx = next(i for i, l in enumerate(lines) if l == 'pkill -x mediaanalysisd')
+                self.assertLess(ctl_idx, boot_idx)
+                self.assertLess(chipid_idx, pkill_idx)
+            finally:
+                srv.close()
 
 
 
