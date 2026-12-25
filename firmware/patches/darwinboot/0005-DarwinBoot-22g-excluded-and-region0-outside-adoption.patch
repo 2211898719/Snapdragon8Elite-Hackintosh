@@ -587,7 +587,7 @@ new file mode 100644
 index 0000000..9b6d1be
 --- /dev/null
 +++ b/DarwinBootPkg/Driver/MemoryAdoption.h
-@@ -0,0 +1,976 @@
+@@ -0,0 +1,975 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#ifndef DARWINBOOT_MEMORY_ADOPTION_H
 +#define DARWINBOOT_MEMORY_ADOPTION_H
@@ -677,8 +677,8 @@ index 0000000..9b6d1be
 +  {0x89e00000ULL, 0x11200000ULL}     // modem, 274 MiB
 +};
 +
-+// The post-EBS reclaimable "Kernel" region (default 0 (fail-closed); opt-in
-+// via piano-outside-kernel=1): pianoPkg's
++// The post-EBS reclaimable "Kernel" region (piano-outside-kernel=1, default 1
++// under an adopted window; opt-out via piano-outside-kernel=0): pianoPkg's
 +// MemoryMapLib.c marks 0xA8000000 + 256 MiB as EfiReservedMemoryType for
 +// Android boot.img staging. Under an adopted window (Address >= Region 1),
 +// DarwinBoot copies every payload into Region 1 before ExitBootServices, so
@@ -762,16 +762,15 @@ index 0000000..9b6d1be
 +  return enabled;
 +}
 +
-+// piano-outside-kernel=: the default is 0 (fail-closed; the post-EBS
-+// reclaimable Kernel region is only adopted under an adopted window when
-+// opted in with piano-outside-kernel=1); the last occurrence wins. A valid
-+// decimal value sets it (nonzero -> 1, 0 -> 0); a non-number fails closed
-+// to 0. NULL returns 0.
++// piano-outside-kernel=: the default is 1 (the post-EBS reclaimable Kernel
++// region is adopted under an adopted window unless turned off); the last
++// occurrence wins. A valid decimal value sets it (nonzero -> 1, 0 -> 0); a
++// non-number fails closed to 0. NULL returns 1.
 +static inline int DarwinOutsideKernelEnabled(const char *cmdline) {
 +  static const char Key[] = "piano-outside-kernel=";
 +  const unsigned long long KeyLen = sizeof(Key) - 1;
-+  int enabled = 0;
-+  if (cmdline == NULL) { return 0; }
++  int enabled = 1;
++  if (cmdline == NULL) { return 1; }
 +  for (const char *p = cmdline; *p != '\0'; ) {
 +    while (*p == ' ') { p++; }
 +    const char *tok = p;
@@ -1855,9 +1854,9 @@ index 0000000..c209546
 +  assert(DarwinOutsidePilEnabled("piano-outside-pil=1"));
 +  assert(DarwinOutsidePilEnabled("piano-outside-pil=2"));
 +  assert(DarwinOutsidePilEnabled("x piano-outside-pil=0 y piano-outside-pil=1"));
-+  // piano-outside-kernel=: default 0 (fail-closed); last occurrence wins; non-number fails closed.
-+  assert(!DarwinOutsideKernelEnabled(NULL));
-+  assert(!DarwinOutsideKernelEnabled(""));
++  // piano-outside-kernel=: default 1; last occurrence wins; non-number fails closed.
++  assert(DarwinOutsideKernelEnabled(NULL));
++  assert(DarwinOutsideKernelEnabled(""));
 +  assert(!DarwinOutsideKernelEnabled("piano-outside-kernel=0"));
 +  assert(!DarwinOutsideKernelEnabled("piano-outside-kernel=abc"));
 +  assert(DarwinOutsideKernelEnabled("piano-outside-kernel=1"));

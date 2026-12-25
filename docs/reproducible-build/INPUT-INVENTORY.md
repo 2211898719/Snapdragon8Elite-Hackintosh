@@ -964,3 +964,13 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `configs/profiles/piano-120hz-v2.toml`: `2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a` -> `1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75` (5045 bytes, Class A, `committed`)
 - `tooling/linux/build-all-linux.sh`: `072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea` -> `360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269` (25226 bytes, Class A, `committed`)
 - `tooling/userland/stage.py`: `f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb` -> `c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c` (108570 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Native PianoAlsService Auto-Brightness Toggle & +530 MiB Region0 Reclaim
+- `tooling/k27/build-native-piano-sensors.sh`: `2321984a1e8818177f87ee008a243fbc404d680c370923b6fd838a7e64f6fb2a` -> `1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979` (3972 bytes, Class A, `committed`)
+- `configs/profiles/piano-120hz-v2.toml`: `1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75` -> `31c2021001df13894cdd57148b93c0aa9431c3fdf1867962d0111d7f819ba3ab` (5073 bytes, Class A, `committed`)
+- `tools/tests/test_profile_and_userland.py`: `c0f2df8067ae849f4aeee20b328adb838a5bdf8d430d9679fc3d21c59bb9640c` -> `d07777e88ba3b47d1d2b8d390176d7c7e71886f137b7d8ab707b007d4d0472a9` (21686 bytes, Class A, `committed`)
+- `firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch`: `82f35e8a3f14d63a278e5a5e461cebd97c2592f7071a5923355d5f4e1f9bdbba` -> `74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d` (111408 bytes, Class A, `committed`)
+- `tools/tests/test_memory_adoption_geometry.py`: `e6c97da9b2aa50ea945a82f468006d6d6357c630db6e23a4b8f0d78ada252ab5` -> `32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b` (61556 bytes, Class A, `committed`)
+- `drivers/PianoSensors/IOKit/hid/IOHIDEvent.h`: `6126eebe62108e9b0083194ee069a724e3bb3d814371b622680cf843b14d6c6a` (667 bytes, Class A, `committed`)
+- `drivers/PianoSensors/PianoSensors.cpp`: `be1f1e7c47d73bca620bed9f77f073a460984fed32afd72f0b705e5aa2dee9e6` (71737 bytes, Class A, `committed`)
+- `tooling/k27/kext/PianoSensors.json`: `5d753f3302d7c7d67fc28d99577aff7bdd4701b391f3d275e209324e14d50c34` (1112 bytes, Class A, `committed`)

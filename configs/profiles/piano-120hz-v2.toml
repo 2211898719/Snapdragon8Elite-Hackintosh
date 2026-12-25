@@ -115,7 +115,6 @@ args = [
   "piano-keyboard-backlight=50" ,
   "piano-keyboard-backlight-idle=30" ,
   "piano-backlight-native=1" ,
-  "piano-backlight-auto=1" ,
   "piano-audio=10" ,
   "piano-audio-gain=231" ,
   "piano-audio-ceiling=1" ,
@@ -160,8 +159,9 @@ args = [
   "piano-power-hv=1" ,
   "piano-power-hv-caps=1" ,
   "piano-gpu-pt-2m=1" ,
-  # piano-outside-pil=1 and piano-outside-kernel=1 are opt-in experimental region0 reclaims
-  # (default off for v0.7.3-equivalent stability; pil-tail 70 MiB stays blacklisted for DSP DMA).
+  # piano-outside-pil=1: no-op on legacy21g; under piano-mem-mode=adopted enables 4-way-verified
+  # unused PIL reclamation (modem 274 MiB; pil-tail 70 MiB stays blacklisted for DSP DMA), opt-out via piano-outside-pil=0.
+  "piano-outside-pil=1" ,
   "piano-gpu-app-inflight=2" ,
   "piano-cdsp=2" ,
 ]

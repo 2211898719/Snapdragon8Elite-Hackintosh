@@ -1890,8 +1890,8 @@
     },
     {
       "path": "tooling/k27/build-native-piano-sensors.sh",
-      "old_sha256": "b3e4c7ce32b1c81a1585ac00a308abfcb3163de2223c19def3fc4c170a4ca33b",
-      "new_sha256": "2321984a1e8818177f87ee008a243fbc404d680c370923b6fd838a7e64f6fb2a",
+      "old_sha256": "2321984a1e8818177f87ee008a243fbc404d680c370923b6fd838a7e64f6fb2a",
+      "new_sha256": "1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979",
       "source": "f4b02c7975877f9825035b59d6962baa53d8e4a0",
       "class": "A",
       "status": "committed"
@@ -2282,8 +2282,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a",
-      "new_sha256": "1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75",
+      "old_sha256": "1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75",
+      "new_sha256": "31c2021001df13894cdd57148b93c0aa9431c3fdf1867962d0111d7f819ba3ab",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -2370,8 +2370,8 @@
     },
     {
       "path": "tools/tests/test_profile_and_userland.py",
-      "old_sha256": "0aadf4ce214ba88925277165b380212471669b24bb4ec54bf9c161a95c53d7d8",
-      "new_sha256": "c0f2df8067ae849f4aeee20b328adb838a5bdf8d430d9679fc3d21c59bb9640c",
+      "old_sha256": "c0f2df8067ae849f4aeee20b328adb838a5bdf8d430d9679fc3d21c59bb9640c",
+      "new_sha256": "d07777e88ba3b47d1d2b8d390176d7c7e71886f137b7d8ab707b007d4d0472a9",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3186,8 +3186,8 @@
     },
     {
       "path": "firmware/patches/darwinboot/0005-DarwinBoot-22g-excluded-and-region0-outside-adoption.patch",
-      "old_sha256": "a8b64a7b88c23b574dbc73375fc1c7362328e723932bb8e4cf8884e2c048441b",
-      "new_sha256": "82f35e8a3f14d63a278e5a5e461cebd97c2592f7071a5923355d5f4e1f9bdbba",
+      "old_sha256": "82f35e8a3f14d63a278e5a5e461cebd97c2592f7071a5923355d5f4e1f9bdbba",
+      "new_sha256": "74a7bb0ecea73485b198167b716e18633625f8c361eea4cee86fc7b3c65d804d",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3218,8 +3218,8 @@
     },
     {
       "path": "tools/tests/test_memory_adoption_geometry.py",
-      "old_sha256": "32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b",
-      "new_sha256": "e6c97da9b2aa50ea945a82f468006d6d6357c630db6e23a4b8f0d78ada252ab5",
+      "old_sha256": "e6c97da9b2aa50ea945a82f468006d6d6357c630db6e23a4b8f0d78ada252ab5",
+      "new_sha256": "32ef636c6af4b9118e96f4fa99c8afb1b00c84f99962919d4ee0e19b5f0cb26b",
       "source": "public-main",
       "class": "A",
       "status": "committed"

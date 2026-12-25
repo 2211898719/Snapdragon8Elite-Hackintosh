@@ -149,6 +149,45 @@ class TestSensorPackLinux(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("generic default", proc.stdout)
 
+    def test_piano_als_service_static_contracts(self):
+        import json
+
+        hid_h = (REPO / "drivers/PianoSensors/IOKit/hid/IOHIDEvent.h").read_text()
+        self.assertIn("kIOHIDEventTypeAmbientLightSensor = 12", hid_h)
+        self.assertIn("ambientLightSensorEvent", hid_h)
+
+        desc = json.loads((REPO / "tooling/k27/kext/PianoSensors.json").read_text())
+        self.assertEqual(desc["libraries"].get("com.apple.iokit.IOHIDFamily"), "2.0.0")
+        self.assertEqual(desc["libraries"].get("com.unixnu.driver.ARMPlatformStandIn"), "1.0.0")
+        self.assertNotIn("ErhaiAdsp", json.dumps(desc))
+        self.assertEqual(desc["vtable"]["class"], "PianoAlsService")
+        self.assertEqual(desc["vtable"]["base"], "IOHIDEventService")
+        self.assertEqual(desc["vtable"]["slots"], 326)
+        self.assertEqual(desc["vtable"]["ignore_slots"], [16])
+
+        build_sh = (REPO / "tooling/k27/build-native-piano-sensors.sh").read_text()
+        self.assertIn("HID=$K/out/x12377/inc-hid", build_sh)
+        self.assertLess(build_sh.index('-I "$P"'), build_sh.index('-I "$HID"'))
+        self.assertIn("-D U:TARGET_OS_OSX -D TARGET_OS_OSX=1", build_sh)
+        for prefix in ("__ZN17IOHIDEventService", "__ZN10IOHIDEvent", "_sm8750_apps_smmu_owner"):
+            self.assertIn(prefix, build_sh)
+
+        cpp = SENSORS_CPP.read_text()
+        for marker in (
+            "class PianoAlsService : public IOHIDEventService",
+            "UInt32 PianoAlsService::getPrimaryUsagePage() { return 65280u; }",
+            "UInt32 PianoAlsService::getPrimaryUsage() { return 4u; }",
+            '"CurrentLuxValue"',
+            "void syncAlsService()",
+            "void stopAlsService()",
+            "!gEngine->ch[SS_LIGHT].found",
+            "Sm8750AppsSmmuGuard",
+            "gAlsService && gAlsService->isOpen()",
+        ):
+            self.assertIn(marker, cpp)
+        for banned in ("ErhaiKeyboard", "ErhaiAdsp", "PS_SMMU_BASE"):
+            self.assertNotIn(banned, cpp)
+
 
 if __name__ == "__main__":
     unittest.main()
