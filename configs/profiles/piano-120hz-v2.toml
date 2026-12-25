@@ -163,4 +163,5 @@ args = [
   # piano-outside-pil=1 and piano-outside-kernel=1 are opt-in experimental region0 reclaims
   # (default off for v0.7.3-equivalent stability; pil-tail 70 MiB stays blacklisted for DSP DMA).
   "piano-gpu-app-inflight=2" ,
+  "piano-cdsp=2" ,
 ]

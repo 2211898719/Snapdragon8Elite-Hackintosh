@@ -1689,3 +1689,165 @@ class MultibootInstallerAndWizardTests(unittest.TestCase):
             self.assertNotRegex(text, r'data-store-lba=\d{6,}', path)
 
 
+class CdspNpuOutOfBoxTests(unittest.TestCase):
+    """Offline tests for Hexagon V79 CDSP/NPU build flags, staging, launchd guards and profile placement."""
+
+    def test_cdsp_npu_build_sh_freestanding(self):
+        text = (ROOT / 'tooling/cdsp-npu/build.sh').read_text()
+        self.assertIn('-ffreestanding', text)
+        self.assertIn('-nostdinc', text)
+        self.assertIn('-print-resource-dir', text)
+
+    def test_stage_cdsp_npu_runtime(self):
+        import plistlib
+
+        def make_runtime(base, with_dsp=True):
+            rt = base / ('rt_dsp' if with_dsp else 'rt_nodsp')
+            rt.mkdir(parents=True, exist_ok=True)
+            expected_machos = {}
+            for idx, name in enumerate(('libcdsprpc.dylib', 'piano-npud', 'piano-cdsp-ctl',
+                                        'piano-ane-stat', 'piano-cdsp-bench', 'piano-aned'), start=41):
+                data, cd = build_signed_macho(idx)
+                p = rt / name
+                p.write_bytes(data)
+                p.chmod(0o755)
+                expected_machos[name] = cd.hex()
+            (rt / 'libpiano_npu_skel.so').write_bytes(b'\x7fELF-skel')
+            if with_dsp:
+                dsp = rt / 'dsp'
+                dsp.mkdir()
+                for dsp_name in ('fastrpc_shell_unsigned_3', 'libc++.so.1', 'libc++abi.so.1', 'fastrpc_shell_3'):
+                    (dsp / dsp_name).write_bytes(b'\x7fELF-' + dsp_name.encode())
+            return rt, expected_machos
+
+        with tempfile.TemporaryDirectory(prefix='cdsp-npu-stage-') as td:
+            base = Path(td)
+            for with_dsp in (True, False):
+                with self.subTest(with_dsp=with_dsp):
+                    rt, expected = make_runtime(base, with_dsp=with_dsp)
+                    # Source plists must never set Disabled by hand (stage.py check_jobs enforces it).
+                    for plist_name in ('com.piano.npud.plist', 'com.piano.ane-bootstrap.plist', 'com.piano.aned.plist'):
+                        src_plist = plistlib.loads((ROOT / 'tooling/cdsp-npu/ane_system' / plist_name).read_bytes())
+                        self.assertNotIn('Disabled', src_plist, plist_name)
+                    with mock.patch.dict(os.environ, {'PIANO_CDSP_NPU_DIR': str(rt)}):
+                        plan = stage.add_cdsp_npu_runtime({'units': []})
+                    self.assertEqual([u['name'] for u in plan['units']],
+                                     ['piano-cdsp-npu', 'piano-ane-bootstrap', 'piano-aned'])
+                    aned_unit = next(u for u in plan['units'] if u['name'] == 'piano-aned')
+                    self.assertFalse(aned_unit['on'])
+                    self.assertFalse(aned_unit['default_on'])
+                    built = stage.build_all(plan, base / f'build_{with_dsp}')
+                    trusted = {f['dest']: f['cdhash'] for f, _ in built if f['trust']}
+                    self.assertEqual(set(trusted), {
+                        '/usr/local/lib/libcdsprpc.dylib',
+                        '/usr/local/libexec/piano-npud',
+                        '/usr/local/bin/piano-cdsp-ctl',
+                        '/usr/local/bin/piano-ane-stat',
+                        '/usr/local/bin/piano-cdsp-bench',
+                        '/usr/local/libexec/piano-aned',
+                    })
+                    self.assertEqual(set(trusted.values()), set(expected.values()))
+                    for f, data in built:
+                        if f['dest'].endswith(('.so', '.sh', 'piano-npud-start', 'piano-ane-bootstrap',
+                                               'piano-ane-rollback', '.plist',
+                                               'fastrpc_shell_unsigned_3', 'libc++.so.1',
+                                               'libc++abi.so.1', 'fastrpc_shell_3')):
+                            self.assertFalse(f['trust'], f['dest'])
+                        if f['dest'] == '/Library/LaunchDaemons/com.piano.aned.plist':
+                            self.assertTrue(plistlib.loads(data).get('Disabled'))
+                        if f['dest'] in ('/Library/LaunchDaemons/com.piano.npud.plist',
+                                         '/Library/LaunchDaemons/com.piano.ane-bootstrap.plist'):
+                            self.assertNotIn('Disabled', plistlib.loads(data))
+                    if with_dsp:
+                        self.assertIn('/usr/local/lib/dsp/fastrpc_shell_unsigned_3', {f['dest'] for f, _ in built})
+                    else:
+                        self.assertNotIn('/usr/local/lib/dsp/fastrpc_shell_unsigned_3', {f['dest'] for f, _ in built})
+
+    def test_npud_start_and_ane_bootstrap_shell_guards(self):
+        npud_sh = ROOT / 'tooling/cdsp-npu/ane_system/piano-npud-start.sh'
+        boot_sh = ROOT / 'tooling/cdsp-npu/ane_system/piano-ane-bootstrap.sh'
+        for sh_path in (npud_sh, boot_sh):
+            syn = subprocess.run(['/bin/sh', '-n', str(sh_path)], capture_output=True, text=True)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        with tempfile.TemporaryDirectory(prefix='npu-guards-') as td:
+            tdp = Path(td)
+            disabled = tdp / 'piano-ane-disabled'
+            dsp = tdp / 'dsp'
+            dsp.mkdir()
+            npud_bin = tdp / 'piano-npud'
+            npud_bin.write_text('#!/bin/sh\necho NPUD_EXEC\n')
+            npud_bin.chmod(0o755)
+            aned_bin = tdp / 'piano-aned'
+            aned_bin.write_text('#!/bin/sh\nexit 0\n')
+            aned_bin.chmod(0o755)
+
+            base_env = {
+                **os.environ,
+                'PIANO_ANE_DISABLED_FILE': str(disabled),
+                'PIANO_DSP_DIR': str(dsp),
+                'PIANO_NPUD_BIN': str(npud_bin),
+                'PIANO_ANED_BIN': str(aned_bin),
+                'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=2',
+                'PIANO_CDSP_READY_SKIP': '1',
+                'PIANO_ANE_WAIT_TIMEOUT': '1',
+            }
+
+            # 1) Kill-switch present -> both exit 0 without executing daemons.
+            disabled.write_text('1')
+            r1 = subprocess.run(['/bin/sh', str(npud_sh)], env=base_env, capture_output=True, text=True)
+            r2 = subprocess.run(['/bin/sh', str(boot_sh)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertNotIn('NPUD_EXEC', r1.stdout)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn('disabled', r2.stdout)
+            disabled.unlink()
+
+            # 2) piano-cdsp=0 -> both exit 0 without launching.
+            env_off = {**base_env, 'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=2 piano-cdsp=0'}
+            r1 = subprocess.run(['/bin/sh', str(npud_sh)], env=env_off, capture_output=True, text=True)
+            r2 = subprocess.run(['/bin/sh', str(boot_sh)], env=env_off, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertNotIn('NPUD_EXEC', r1.stdout)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn('keeping stock ANE', r2.stdout)
+
+            # 3) Missing DSP files -> both exit 0 without launching.
+            r1 = subprocess.run(['/bin/sh', str(npud_sh)], env=base_env, capture_output=True, text=True)
+            r2 = subprocess.run(['/bin/sh', str(boot_sh)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertNotIn('NPUD_EXEC', r1.stdout)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn('missing DSP runtime', r2.stdout)
+
+            # 4) All guards satisfied -> npud-start execs piano-npud; bootstrap waits and exits 0 safely without socket.
+            (dsp / 'fastrpc_shell_unsigned_3').write_bytes(b'sh')
+            (dsp / 'libpiano_npu_skel.so').write_bytes(b'sk')
+            r1 = subprocess.run(['/bin/sh', str(npud_sh)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn('NPUD_EXEC', r1.stdout)
+            r2 = subprocess.run(['/bin/sh', str(boot_sh)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn('not ready', r2.stdout)
+
+    def test_profile_cdsp_in_tail(self):
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            from pip._vendor import tomli as tomllib
+        profile = ROOT / 'configs/profiles/piano-120hz-v2.toml'
+        values = tomllib.loads(profile.read_text())
+        self.assertIn('piano-cdsp=2', values['args'])
+        helper = load_module('npu_profile_args', ROOT / 'tooling/adt/profile_args.py')
+        builder = load_module('npu_ram_builder', ROOT / 'tooling/bootimg/build-ram-images.py')
+        boot = load_module('npu_boot_args', ROOT / 'tooling/adt/boot_args.py')
+        args = helper.load_profile(profile, {'PIANO_DATA_STORE_LBA': '123456'})
+        base = builder.deny_exec(args, (), [])
+        _one, smp, tail = builder.boot_entry_args(boot, base)
+        self.assertIn('piano-cdsp=2', tail)
+        self.assertLessEqual(len(smp.encode()), 1013)
+        merged_bytes = len(smp.encode()) + (1 + len(' '.join(tail).encode()) if tail else 0)
+        self.assertLessEqual(merged_bytes, 4095)
+
+
+

@@ -1215,7 +1215,7 @@
       "id": "seed.stage-userland",
       "category": "seed",
       "path": "tooling/userland/stage.py",
-      "sha256": "f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb",
+      "sha256": "c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c",
       "origin": "userland staging; --gpu-bundle unit; --live mode = ESP layer, Debian-compatible (pure Python)",
       "class": "A",
       "status": "committed"
@@ -2282,8 +2282,8 @@
     },
     {
       "path": "configs/profiles/piano-120hz-v2.toml",
-      "old_sha256": "02aa32e3012e36784bb83936486d0f114d55c3a78ea3b3ec6dd25507fecde8bf",
-      "new_sha256": "2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a",
+      "old_sha256": "2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a",
+      "new_sha256": "1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3002,8 +3002,8 @@
     },
     {
       "path": "tooling/linux/build-all-linux.sh",
-      "old_sha256": "e8dde1f3ea3aafcd713a8d8648515e3623037f3ac4a3df11aee51c545a2f0d31",
-      "new_sha256": "072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea",
+      "old_sha256": "072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea",
+      "new_sha256": "360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3106,8 +3106,8 @@
     },
     {
       "path": "tooling/userland/stage.py",
-      "old_sha256": "82bfb035e4940507ad2bccd75855ac1c6066d97c000bf70717290dd3e5fe3330",
-      "new_sha256": "f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb",
+      "old_sha256": "f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb",
+      "new_sha256": "c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c",
       "source": "public-main",
       "class": "A",
       "status": "committed"

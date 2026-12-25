@@ -21,6 +21,7 @@ IOKIT=(-framework CoreFoundation -framework IOKit)
 
 # Keep the verified v73 instruction subset on V79, including 128-byte HVX.
 PATH="$LLD_BIN:$HEXAGON_BIN:$PATH" "$HEXAGON_BIN/clang" --target=hexagon -mv73 -mhvx -mhvx-length=128b \
+  -ffreestanding -nostdinc -isystem "$("$HEXAGON_BIN/clang" --target=hexagon -print-resource-dir)/include" \
   -O2 -fPIC -shared -nostdlib -fuse-ld=lld -Wl,--hash-style=sysv -T hexagon_skel.lds \
   -o "$OUT/libpiano_npu_skel.so" npu_skel.c
 

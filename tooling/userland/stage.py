@@ -100,6 +100,7 @@ from boot_args import merged_reader_destinations  # noqa: E402
 FORMAT = 3   # optional captured camera approval and signed apps exist before launchd
 INSTALLER = D / 'tooling/userland/install.sh'
 DIRS = {'/Library/LaunchDaemons': 'daemon', '/Library/LaunchAgents': 'agent', '/usr/local/bin': 'file', '/usr/local/libexec': 'file',
+        '/usr/local/lib': 'file', '/usr/local/lib/dsp': 'file',
         '/usr/local/share/piano/wallpaper': 'file'}   # the last: the still wallpaper's data files (unit piano-still-wallpaper)
 # A Metal plugin bundle's files (IOGPU looks for <MetalPluginName>.bundle in /Library/GPUBundles first; docs/data-store.md section 5):
 # Contents/Info.plist, Contents/MacOS/<file>, Contents/Resources/<file>.
@@ -649,6 +650,88 @@ def add_camera_linux_runtime(plan):
     if problems:
         raise SystemExit('Camera Linux runtime:\n  ' + '\n  '.join(problems))
     plan['units'].append(unit)
+    return plan
+
+
+def add_cdsp_npu_runtime(plan):
+    """Opt-in Hexagon V79 CDSP/NPU runtime (PIANO_CDSP_NPU_DIR); splits into 3 units so each has at most one launchd job.
+
+    Unit piano-aned stays on=False / default_on=False so stage.py writes Disabled=true automatically
+    and piano-ane-bootstrap promotes it only after piano-npud reports hmx=1.
+    """
+    supplied = os.environ.get('PIANO_CDSP_NPU_DIR')
+    if not supplied:
+        return plan
+    raw_dir = Path(supplied).expanduser()
+    if raw_dir.is_symlink() or not raw_dir.is_dir():
+        raise SystemExit(f'PIANO_CDSP_NPU_DIR: not a directory: {supplied}')
+    root = raw_dir.resolve(strict=True)
+    if root.is_relative_to(D) and not root.is_relative_to(D / 'out'):
+        raise SystemExit('PIANO_CDSP_NPU_DIR must be outside the repository or under out/')
+
+    ane_sys = D / 'tooling/cdsp-npu/ane_system'
+    existing = {f['dest'] for u in plan['units'] for f in u['files']}
+    problems = []
+
+    def stage_entry(unit, src, dest, mode, trust, staged_name, *, require_macho=False):
+        if src.is_symlink() or not src.is_file():
+            raise SystemExit(f'CDSP/NPU runtime file missing or symlink: {src}')
+        if dest in existing:
+            raise SystemExit(f'CDSP/NPU runtime destination already staged: {dest}')
+        if require_macho:
+            if trust_helpers().cdhash_bytes(src.read_bytes(), str(src)) is None:
+                raise SystemExit(f'CDSP/NPU Mach-O is not signed: {src}')
+        existing.add(dest)
+        unit['files'].append(check_file({'source': str(src), 'dest': dest, 'build': 'copy',
+                                         'mode': mode, 'trust': trust,
+                                         'staged': f'files/{unit["name"]}/{staged_name}'}, unit, problems))
+
+    npu_unit = {'name': 'piano-cdsp-npu',
+                'about': 'Hexagon V79 CDSP/NPU reverse FastRPC daemon, CLI tools and HVX skeleton',
+                'on': True, 'default_on': True, 'planned': False, 'files': []}
+    for name, dest in (
+        ('libcdsprpc.dylib', '/usr/local/lib/libcdsprpc.dylib'),
+        ('piano-npud', '/usr/local/libexec/piano-npud'),
+        ('piano-cdsp-ctl', '/usr/local/bin/piano-cdsp-ctl'),
+        ('piano-ane-stat', '/usr/local/bin/piano-ane-stat'),
+        ('piano-cdsp-bench', '/usr/local/bin/piano-cdsp-bench'),
+    ):
+        stage_entry(npu_unit, root / name, dest, '0755', True, name, require_macho=True)
+    stage_entry(npu_unit, root / 'libpiano_npu_skel.so', '/usr/local/lib/dsp/libpiano_npu_skel.so',
+                '0644', False, 'libpiano_npu_skel.so')
+    dsp_dir = root / 'dsp'
+    if dsp_dir.is_dir() and not dsp_dir.is_symlink():
+        for dsp_name in ('fastrpc_shell_unsigned_3', 'libc++.so.1', 'libc++abi.so.1', 'fastrpc_shell_3'):
+            cand = dsp_dir / dsp_name
+            if cand.exists() or cand.is_symlink():
+                stage_entry(npu_unit, cand, f'/usr/local/lib/dsp/{dsp_name}',
+                            '0644', False, f'dsp/{dsp_name}')
+    stage_entry(npu_unit, ane_sys / 'piano-npud-start.sh', '/usr/local/libexec/piano-npud-start',
+                '0755', False, 'piano-npud-start')
+    stage_entry(npu_unit, ane_sys / 'com.piano.npud.plist', '/Library/LaunchDaemons/com.piano.npud.plist',
+                '0644', False, 'com.piano.npud.plist')
+
+    boot_unit = {'name': 'piano-ane-bootstrap',
+                 'about': 'fail-safe one-shot promoter for com.piano.aned after HMX readiness',
+                 'on': True, 'default_on': True, 'planned': False, 'files': []}
+    stage_entry(boot_unit, ane_sys / 'piano-ane-bootstrap.sh', '/usr/local/libexec/piano-ane-bootstrap',
+                '0755', False, 'piano-ane-bootstrap')
+    stage_entry(boot_unit, ane_sys / 'com.piano.ane-bootstrap.plist',
+                '/Library/LaunchDaemons/com.piano.ane-bootstrap.plist', '0644', False, 'com.piano.ane-bootstrap.plist')
+
+    aned_unit = {'name': 'piano-aned',
+                 'about': 'Hexagon-backed ANE daemon (Disabled by default; enabled by piano-ane-bootstrap)',
+                 'on': False, 'default_on': False, 'planned': False, 'files': []}
+    stage_entry(aned_unit, root / 'piano-aned', '/usr/local/libexec/piano-aned',
+                '0755', True, 'piano-aned', require_macho=True)
+    stage_entry(aned_unit, ane_sys / 'com.piano.aned.plist', '/Library/LaunchDaemons/com.piano.aned.plist',
+                '0644', False, 'com.piano.aned.plist')
+    stage_entry(aned_unit, ane_sys / 'rollback-aned.sh', '/usr/local/libexec/piano-ane-rollback',
+                '0755', False, 'piano-ane-rollback')
+
+    if problems:
+        raise SystemExit('CDSP/NPU runtime:\n  ' + '\n  '.join(problems))
+    plan['units'].extend((npu_unit, boot_unit, aned_unit))
     return plan
 
 
@@ -1779,7 +1862,7 @@ def main():
                    help='a built PianoStatus.app as one more unit (/Applications/PianoStatus.app), its Mach-O trusted '
                         '(default: $PIANO_STATUS_APP when set)')
     a = p.parse_args()
-    plan = add_piano_status_app(add_dynamic_island_runtime(add_camera_linux_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle))))), a.piano_status_app)
+    plan = add_cdsp_npu_runtime(add_piano_status_app(add_dynamic_island_runtime(add_camera_linux_runtime(add_camera_package(add_bluetooth_runtime(add_hal_bundles(add_gpu_bundles(load_manifest(a.manifest, a.on, a.off), a.gpu_bundle), a.hal_bundle))))), a.piano_status_app))
     if a.plan:
         show_plan(plan)
     elif a.live:

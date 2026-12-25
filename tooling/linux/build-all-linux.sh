@@ -38,11 +38,13 @@ cd "$D"
 
 DRY_RUN=0
 CHECK_ONLY=0
+SKIP_NPU=0
 STEPS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
+    --skip-npu) SKIP_NPU=1; shift ;;
     -h|--help)
       sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -72,6 +74,7 @@ PIANO_RAM_GB=${PIANO_RAM_GB:-24}
 # (build-native-image.sh passes --memory-adoption); standard keeps the legacy XNU window.
 PIANO_MEM_MODE=${PIANO_MEM_MODE:-adopted}
 PIANO_DATA_PERSIST=${PIANO_DATA_PERSIST:-0}
+PIANO_CDSP_NPU=${PIANO_CDSP_NPU:-1}
 SUDO=${SUDO:-sudo}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 
@@ -286,11 +289,80 @@ step_metal() {
     bash metal-v2/build-bundle-f1-a830-debian.sh
 }
 
+piano_dsp_runtime() {
+  local out_dir="$D/out/cdsp-npu/dsp"
+  local dsp_dir="${PIANO_DSP_DIR:-}"
+  if [ "$dsp_dir" = none ] || [ "$dsp_dir" = 0 ]; then
+    echo "note: PIANO_DSP_DIR disabled; skipping dsp runtime extraction"
+    return 0
+  fi
+  if [ -n "$dsp_dir" ]; then
+    if [ ! -d "$dsp_dir" ]; then
+      echo "warning: PIANO_DSP_DIR missing: $dsp_dir (skipping dsp runtime copy)" >&2
+      return 0
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+      echo "would copy dsp runtime from $dsp_dir to $out_dir"
+    else
+      mkdir -p "$out_dir"
+      local f
+      for f in fastrpc_shell_unsigned_3 libc++.so.1 libc++abi.so.1 fastrpc_shell_3; do
+        [ -f "$dsp_dir/$f" ] && cp -f "$dsp_dir/$f" "$out_dir/$f" && chmod 0644 "$out_dir/$f"
+      done
+    fi
+    return 0
+  fi
+  local dsp_img="${PIANO_DSP_IMG:-}"
+  if [ -z "$dsp_img" ]; then
+    if [ -e /dev/disk/by-partlabel/dsp_a ]; then
+      dsp_img=/dev/disk/by-partlabel/dsp_a
+    elif [ -e /dev/disk/by-partlabel/dsp_b ]; then
+      dsp_img=/dev/disk/by-partlabel/dsp_b
+    fi
+  fi
+  if [ -n "$dsp_img" ] && [ -e "$dsp_img" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      echo "would run: python3 tooling/cdsp-npu/extract_dsp_ext4.py $dsp_img $out_dir"
+    else
+      mkdir -p "$out_dir"
+      "${SUDO_CMD[@]}" python3 tooling/cdsp-npu/extract_dsp_ext4.py "$dsp_img" "$out_dir" \
+        || echo "warning: extract_dsp_ext4.py failed on $dsp_img; continuing without DSP runtime" >&2
+    fi
+  else
+    echo "note: no dsp_a/dsp_b image or PIANO_DSP_DIR found; skipping DSP runtime extraction"
+  fi
+}
+
+step_cdsp_npu() {
+  say "cdsp-npu (Hexagon V79 skeleton + userland daemons)"
+  if [ "$SKIP_NPU" = 1 ] || [ "$PIANO_CDSP_NPU" = 0 ]; then
+    echo "note: CDSP/NPU build skipped (--skip-npu or PIANO_CDSP_NPU=0)"
+    return 0
+  fi
+  local hex_bin="${HEXAGON_BIN:-${LLVM_BIN:-$TOOLCHAIN/llvm/bin}}"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "would run: env MACOS_SDK=$MACOS_SDK LLVM_BIN=${LLVM_BIN:-$TOOLCHAIN/llvm/bin} HEXAGON_BIN=$hex_bin bash tooling/cdsp-npu/build.sh $D/out/cdsp-npu"
+    piano_dsp_runtime
+    return 0
+  fi
+  if [ ! -x "$hex_bin/clang" ] || [ ! -d "$MACOS_SDK" ]; then
+    echo "note: Hexagon clang ($hex_bin/clang) or MacOSX SDK ($MACOS_SDK) absent; skipping CDSP/NPU build"
+    return 0
+  fi
+  run env "MACOS_SDK=$MACOS_SDK" "LLVM_BIN=${LLVM_BIN:-$TOOLCHAIN/llvm/bin}" "HEXAGON_BIN=$hex_bin" \
+    bash tooling/cdsp-npu/build.sh "$D/out/cdsp-npu"
+  piano_dsp_runtime
+}
+
 step_parity() {
   say "parity (full-parity userland: PianoStatus.app + Bluetooth Path 1 + Dynamic Island)"
   local args=()
+  local parity_env=("K273_INPUTS=$I" "MACOS_SDK=$MACOS_SDK")
+  if [ "$SKIP_NPU" = 0 ] && [ "$PIANO_CDSP_NPU" != 0 ] && [ -f "$D/out/cdsp-npu/piano-npud" ]; then
+    parity_env+=("PIANO_CDSP_NPU_DIR=$D/out/cdsp-npu")
+  fi
   [ "$DRY_RUN" = 1 ] && args+=(--dry-run)
-  run env "K273_INPUTS=$I" "MACOS_SDK=$MACOS_SDK" \
+  run env "${parity_env[@]}" \
     bash tooling/linux/stage-full-parity-linux.sh ${args[@]+"${args[@]}"}
 }
 
@@ -402,6 +474,9 @@ if len(installed) < 8 or not common.same_seed(actual, installed):
     sys.exit(1)
 PY
   fi
+  if [ "$SKIP_NPU" = 0 ] && [ "$PIANO_CDSP_NPU" != 0 ] && [ -f "$D/out/cdsp-npu/piano-npud" ]; then
+    image_env+=("PIANO_CDSP_NPU_DIR=$D/out/cdsp-npu")
+  fi
   # Fall back to the CI-built k273 tree when the default out/k273 tree is absent.
   if [ -z "${K273_TREE:-}" ]; then
     local tree_name=k27-tree
@@ -501,13 +576,15 @@ fi
 
 if [ "${#STEPS[@]}" -eq 0 ]; then
   # kernel runs before systemos/seed/root so k27-tree (overlay/systemos-shims, apfs-volumes.py) is always present on clean hosts
-  STEPS=(host sdk inputs kernel systemos seed root fd kexts metal parity image gates)
+  STEPS=(host sdk inputs kernel systemos seed root fd kexts metal cdsp-npu parity image gates)
 fi
 
 for s in "${STEPS[@]}"; do
   case "$s" in
     host|sdk|inputs|systemos|seed|root|kernel|fd|kexts|metal|parity|image|gates)
       "step_$s" ;;
+    cdsp-npu|cdsp_npu)
+      step_cdsp_npu ;;
     *)
       echo "build-all-linux.sh: unknown step: $s" >&2
       exit 2 ;;

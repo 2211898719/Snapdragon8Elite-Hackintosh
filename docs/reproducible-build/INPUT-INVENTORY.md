@@ -958,3 +958,9 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 
 ### 2026-12-25 v0.7.4-rc3: NativeUfs Snapshot Async Callback & Context Before hostSlotGive
 - `drivers/NativeUfs/NativeUfs.cpp` (`nativeufs.cpp.current`): `7181864ab5254c1302e1db1338494b803ac525ebb8deba932c09228d08b30cea` -> `6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7` (232332 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Hexagon V79 CDSP/NPU & Fail-Safe ANE Out-of-Box
+- `items[seed.stage-userland]` (`tooling/userland/stage.py`): `f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb` -> `c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c` (108570 bytes, Class A, `committed`)
+- `configs/profiles/piano-120hz-v2.toml`: `2d1982e1576713d85a71496505d0347415cdd53de0e1609164cddf66b34ff44a` -> `1a32da60711a30cf737518b49781e36555add260599bfda9fddd86fd6adedf75` (5045 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `072d8e44478295afb66c9e243df04a3085610950e0feff3e37d9b4354b4c0cea` -> `360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269` (25226 bytes, Class A, `committed`)
+- `tooling/userland/stage.py`: `f9f76e0b34fa864a63889e328b082473087b3a458aff1d629f191d24dec2c0cb` -> `c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c` (108570 bytes, Class A, `committed`)
