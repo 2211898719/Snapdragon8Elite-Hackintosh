@@ -2416,6 +2416,28 @@ static void ensureAneDeviceTreeNode(void)
         __atomic_store_n(&sAneNodePublished, 0, __ATOMIC_RELEASE);
         return;
     }
+    IORegistryEntry *dtRoot = armIo->copyParentEntry(gIODTPlane);
+    if (dtRoot) {
+        if (!dtRoot->getProperty("platform-name")) {
+            static const char kPlatformName[] = "t8132";
+            OSData *dPlat = OSData::withBytes(kPlatformName, sizeof(kPlatformName));
+            if (dPlat) {
+                dtRoot->setProperty("platform-name", dPlat);
+                dPlat->release();
+                IOLog("[piano-ane] published IODeviceTree:/ platform-name=t8132\n");
+            }
+        }
+        dtRoot->release();
+    }
+    if (!armIo->getProperty("compatible")) {
+        static const char kArmIoCompat[] = "arm-io,t8132";
+        OSData *dArmCompat = OSData::withBytes(kArmIoCompat, sizeof(kArmIoCompat));
+        if (dArmCompat) {
+            armIo->setProperty("compatible", dArmCompat);
+            dArmCompat->release();
+            IOLog("[piano-ane] published IODeviceTree:/arm-io compatible=arm-io,t8132\n");
+        }
+    }
     IOService *aneNode = new IOService;
     if (aneNode && aneNode->init()) {
         aneNode->setName("ane");

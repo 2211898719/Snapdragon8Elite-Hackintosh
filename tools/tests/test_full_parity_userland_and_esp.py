@@ -1966,5 +1966,27 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
             finally:
                 srv.close()
 
+    def test_ensure_ane_dt_node_publishes_hardware_platform(self):
+        # SiriTTS NeuralTTSUtils::is_ane_available() passes MGCopyAnswer("HardwarePlatform")
+        # directly to CFStringCompare without a NULL check; ensureAneDeviceTreeNode() must
+        # idempotently publish platform-name ("t8132") on IODeviceTree:/ and compatible
+        # ("arm-io,t8132") on IODeviceTree:/arm-io when enabling the ANE node.
+        src = (ROOT / 'drivers/PianoCdsp/PianoCdspService.cpp').read_text()
+        start = src.index('static void ensureAneDeviceTreeNode(void)')
+        end = src.index('\n}\n', start)
+        body = src[start:end]
+        for marker in (
+            'copyParentEntry(gIODTPlane)',
+            'dtRoot->getProperty("platform-name")',
+            '"t8132"',
+            'dtRoot->setProperty("platform-name", dPlat)',
+            'dtRoot->release()',
+            'armIo->getProperty("compatible")',
+            '"arm-io,t8132"',
+            'armIo->setProperty("compatible", dArmCompat)',
+        ):
+            self.assertIn(marker, body)
+
+
 
 
