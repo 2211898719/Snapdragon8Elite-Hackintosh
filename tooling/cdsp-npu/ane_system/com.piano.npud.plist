@@ -14,11 +14,6 @@
     <dict>
         <key>SuccessfulExit</key>
         <false/>
-        <key>PathState</key>
-        <dict>
-            <key>/private/var/db/piano-ane-disabled</key>
-            <false/>
-        </dict>
     </dict>
     <key>ThrottleInterval</key>
     <integer>30</integer>

@@ -1781,6 +1781,13 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
             aned_bin = tdp / 'piano-aned'
             aned_bin.write_text('#!/bin/sh\nexit 0\n')
             aned_bin.chmod(0o755)
+            stub_lc = tdp / 'stub-launchctl'
+            stub_lc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LC_LOG"\nexit 0\n')
+            stub_lc.chmod(0o755)
+            stub_sc = tdp / 'stub-sysctl'
+            stub_sc.write_text('#!/bin/sh\nexit 0\n')
+            stub_sc.chmod(0o755)
+            lc_log = tdp / 'lc.log'
 
             base_env = {
                 **os.environ,
@@ -1788,6 +1795,9 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
                 'PIANO_DSP_DIR': str(dsp),
                 'PIANO_NPUD_BIN': str(npud_bin),
                 'PIANO_ANED_BIN': str(aned_bin),
+                'PIANO_LAUNCHCTL_BIN': str(stub_lc),
+                'PIANO_SYSCTL_BIN': str(stub_sc),
+                'STUB_LC_LOG': str(lc_log),
                 'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=2',
                 'PIANO_CDSP_READY_SKIP': '1',
                 'PIANO_ANE_WAIT_TIMEOUT': '1',
@@ -1848,6 +1858,70 @@ class CdspNpuOutOfBoxTests(unittest.TestCase):
         self.assertLessEqual(len(smp.encode()), 1013)
         merged_bytes = len(smp.encode()) + (1 + len(' '.join(tail).encode()) if tail else 0)
         self.assertLessEqual(merged_bytes, 4095)
+
+    def test_npud_plist_keepalive_has_no_pathstate(self):
+        import plistlib
+        plist = plistlib.loads((ROOT / 'tooling/cdsp-npu/ane_system/com.piano.npud.plist').read_bytes())
+        self.assertEqual(plist['KeepAlive'], {'SuccessfulExit': False})
+        self.assertNotIn('PathState', plist['KeepAlive'])
+
+    def test_ane_bootstrap_all_early_exits_roll_back_stock_ane(self):
+        boot_sh = ROOT / 'tooling/cdsp-npu/ane_system/piano-ane-bootstrap.sh'
+        with tempfile.TemporaryDirectory(prefix='ane-rollback-') as td:
+            tdp = Path(td)
+            disabled = tdp / 'piano-ane-disabled'
+            dsp = tdp / 'dsp'
+            dsp.mkdir()
+            aned_bin = tdp / 'piano-aned'
+            aned_bin.write_text('#!/bin/sh\nexit 0\n')
+            aned_bin.chmod(0o755)
+            stub_lc = tdp / 'stub-launchctl'
+            stub_lc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LC_LOG"\nexit 0\n')
+            stub_lc.chmod(0o755)
+            stub_sc = tdp / 'stub-sysctl'
+            stub_sc.write_text('#!/bin/sh\nexit 0\n')
+            stub_sc.chmod(0o755)
+            lc_log = tdp / 'lc.log'
+
+            base_env = {
+                **os.environ,
+                'PIANO_ANE_DISABLED_FILE': str(disabled),
+                'PIANO_DSP_DIR': str(dsp),
+                'PIANO_ANED_BIN': str(aned_bin),
+                'PIANO_LAUNCHCTL_BIN': str(stub_lc),
+                'PIANO_SYSCTL_BIN': str(stub_sc),
+                'STUB_LC_LOG': str(lc_log),
+                'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=2',
+                'PIANO_ANE_WAIT_TIMEOUT': '1',
+                'PIANO_NPUD_SOCK': str(tdp / 'missing.sock'),
+            }
+
+            def check_branch(label, env, setup=None, teardown=None):
+                with self.subTest(branch=label):
+                    lc_log.unlink(missing_ok=True)
+                    if setup:
+                        setup()
+                    try:
+                        res = subprocess.run(['/bin/sh', str(boot_sh)], env=env, capture_output=True, text=True)
+                        self.assertEqual(res.returncode, 0, res.stderr)
+                        calls = lc_log.read_text() if lc_log.exists() else ''
+                        self.assertIn('disable system/com.piano.aned', calls)
+                        self.assertIn('enable system/com.apple.aned', calls)
+                    finally:
+                        if teardown:
+                            teardown()
+
+            check_branch('disabled_file', base_env,
+                         setup=lambda: disabled.write_text('1'),
+                         teardown=lambda: disabled.unlink(missing_ok=True))
+            check_branch('cdsp_off', {**base_env, 'PIANO_BOOTARGS_OVERRIDE': 'smp=1 piano-cdsp=0'})
+            check_branch('missing_dsp_or_aned', base_env)
+
+            def write_dsp():
+                (dsp / 'fastrpc_shell_unsigned_3').write_bytes(b'sh')
+                (dsp / 'libpiano_npu_skel.so').write_bytes(b'sk')
+
+            check_branch('hmx_timeout', base_env, setup=write_dsp)
 
 
 

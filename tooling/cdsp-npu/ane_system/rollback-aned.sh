@@ -11,6 +11,7 @@ if sysctl -n debug.piano_ane_chipid >/dev/null 2>&1; then
     sudo sysctl -w debug.piano_ane_chipid=0 >/dev/null
 fi
 sudo launchctl bootout system/com.piano.aned 2>/dev/null || true
+sudo launchctl disable system/com.piano.aned 2>/dev/null || true
 if sudo launchctl print system/com.piano.aned >/dev/null 2>&1; then
     echo 'piano-aned is still loaded. Stop it before restoring the Apple services.' >&2
     exit 1

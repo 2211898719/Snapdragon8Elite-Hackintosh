@@ -16,8 +16,19 @@ WAIT_TIMEOUT="${PIANO_ANE_WAIT_TIMEOUT:-40}"
 LAUNCHCTL_BIN="${PIANO_LAUNCHCTL_BIN:-launchctl}"
 SYSCTL_BIN="${PIANO_SYSCTL_BIN:-sysctl}"
 
+rollback_apple_ane() {
+    "$SYSCTL_BIN" -w debug.piano_ane_chipid=0 >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" bootout system/com.piano.aned >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" disable system/com.piano.aned >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" enable system/com.apple.aned >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" enable system/com.apple.aneuserd >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" bootstrap system /System/Library/LaunchDaemons/com.apple.aned.plist >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" bootstrap system /System/Library/LaunchDaemons/com.apple.aneuserd.plist >/dev/null 2>&1 || true
+}
+
 if [ -e "$DISABLED_FILE" ]; then
     echo "piano-ane-bootstrap: disabled via $DISABLED_FILE"
+    rollback_apple_ane
     exit 0
 fi
 
@@ -35,11 +46,13 @@ for tok in $ARGS; do
 done
 if [ "$cdsp_mode" != "2" ]; then
     echo "piano-ane-bootstrap: piano-cdsp=${cdsp_mode:-unset} (need 2); keeping stock ANE"
+    rollback_apple_ane
     exit 0
 fi
 
 if [ ! -f "$DSP_DIR/fastrpc_shell_unsigned_3" ] || [ ! -f "$DSP_DIR/libpiano_npu_skel.so" ] || [ ! -x "$ANED_BIN" ]; then
     echo "piano-ane-bootstrap: missing DSP runtime or $ANED_BIN; keeping stock ANE"
+    rollback_apple_ane
     exit 0
 fi
 
@@ -57,21 +70,13 @@ while [ "$waited" -lt "$WAIT_TIMEOUT" ]; do
 done
 if [ "$ready" != "1" ]; then
     echo "piano-ane-bootstrap: piano-npud HMX not ready after ${WAIT_TIMEOUT}s; keeping stock ANE"
+    rollback_apple_ane
     exit 0
 fi
 
 if [ ! -f "$DISABLED_BAK" ] && [ -f "$DISABLED_DB" ]; then
     cp -p "$DISABLED_DB" "$DISABLED_BAK" || true
 fi
-
-rollback_apple_ane() {
-    "$SYSCTL_BIN" -w debug.piano_ane_chipid=0 >/dev/null 2>&1 || true
-    "$LAUNCHCTL_BIN" bootout system/com.piano.aned >/dev/null 2>&1 || true
-    "$LAUNCHCTL_BIN" enable system/com.apple.aned >/dev/null 2>&1 || true
-    "$LAUNCHCTL_BIN" enable system/com.apple.aneuserd >/dev/null 2>&1 || true
-    "$LAUNCHCTL_BIN" bootstrap system /System/Library/LaunchDaemons/com.apple.aned.plist >/dev/null 2>&1 || true
-    "$LAUNCHCTL_BIN" bootstrap system /System/Library/LaunchDaemons/com.apple.aneuserd.plist >/dev/null 2>&1 || true
-}
 
 "$LAUNCHCTL_BIN" bootout system/com.apple.aned >/dev/null 2>&1 || true
 "$LAUNCHCTL_BIN" bootout system/com.apple.aneuserd >/dev/null 2>&1 || true
