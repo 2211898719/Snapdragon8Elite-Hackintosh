@@ -14,8 +14,10 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 import zipfile
 
@@ -41,6 +43,34 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _fetch_raw_github_via_git(url: str, dst: Path) -> bool:
+    """Fallback when raw.githubusercontent.com returns 503: sparse-fetch single blob via github.com git."""
+    m = re.fullmatch(r"https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([0-9a-fA-F]{40})/(.+)", url)
+    if not m or not shutil.which("git"):
+        return False
+    owner, repo, commit, rel_path = m.groups()
+    repo_url = f"https://github.com/{owner}/{repo}.git"
+    with tempfile.TemporaryDirectory(prefix="piano-ui-git-") as tmp:
+        rdir = Path(tmp) / "repo"
+        rdir.mkdir()
+        cmds = [
+            ["git", "-C", str(rdir), "init", "-q"],
+            ["git", "-C", str(rdir), "remote", "add", "origin", repo_url],
+            ["git", "-C", str(rdir), "sparse-checkout", "init", "--no-cone"],
+            ["git", "-C", str(rdir), "sparse-checkout", "set", f"/{rel_path}"],
+            ["git", "-C", str(rdir), "fetch", "-q", "--filter=blob:none", "--depth", "1", "origin", commit],
+            ["git", "-C", str(rdir), "checkout", "-q", "FETCH_HEAD"],
+        ]
+        for cmd in cmds:
+            if subprocess.run(cmd).returncode != 0:
+                return False
+        fetched = rdir / rel_path
+        if not fetched.is_file():
+            return False
+        shutil.copyfile(fetched, dst)
+        return True
+
+
 def ensure_input(pin: dict, inputs: Path, fetch: bool) -> Path:
     dest = inputs / pin["filename"]
     if dest.is_file():
@@ -54,7 +84,17 @@ def ensure_input(pin: dict, inputs: Path, fetch: bool) -> Path:
         )
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    urllib.request.urlretrieve(pin["url"], tmp)
+    curl_bin = shutil.which("curl")
+    fetched_ok = False
+    if curl_bin:
+        rc = subprocess.run(
+            [curl_bin, "-fL", "--retry", "2", "--connect-timeout", "10", "-C", "-", "-o", str(tmp), pin["url"]]
+        ).returncode
+        fetched_ok = rc == 0
+    if not fetched_ok:
+        tmp.unlink(missing_ok=True)
+        if not _fetch_raw_github_via_git(pin["url"], tmp):
+            urllib.request.urlretrieve(pin["url"], tmp)
     got = sha256(tmp)
     if got != pin["sha256"]:
         tmp.unlink(missing_ok=True)

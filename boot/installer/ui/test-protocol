@@ -69,6 +69,7 @@ def main() -> int:
         key(0, 304),  # '1'
         {"tap": "继续"},
         dict(first["account"], error="password"),
+        {"tap": "开机自动登录：已关闭"},
         {"tap": "使用默认账户"},
         dict(wifi, error=None),
         {"tap": "刷新"},
