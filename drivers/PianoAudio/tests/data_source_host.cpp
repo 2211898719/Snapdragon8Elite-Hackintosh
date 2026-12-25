@@ -123,12 +123,14 @@ bool check_direction(bool input) {
     /* Heap-allocated: the control dict owns (and deletes) its values, exactly
      * like the kext's setObject retain / release contract. */
     const MockBoolean *read_only = new MockBoolean(true);
+    const MockBoolean *multi_sel = new MockBoolean(false);
     piano_audio_add_data_source<MockDict, MockNumber, MockString>(
         &controls, kControlId, input, read_only,
         [](MockDict *d, const char *key, uint32_t v) {
             MockNumber *n = MockNumber::withNumber(v, 32);
             return d->setObject(key, n);
-        });
+        },
+        multi_sel);
     if (controls.items.size() != 1) return false;
     auto *control = dynamic_cast<MockDict *>(controls.items[0]);
     if (!control) return false;
@@ -140,6 +142,7 @@ bool check_direction(bool input) {
     const MockNumber *scope_n = control->number("scope");
     const MockNumber *value_n = control->number("value");
     const MockBoolean *ro = control->boolean("read only");
+    const MockBoolean *ms = control->boolean("multi-selector");
     if (!id || id->value <= 2) return false;
     if (!base || base->value != kBaseClass) return false;
     if (!cls || cls->value != kClassId) return false;
@@ -147,6 +150,13 @@ bool check_direction(bool input) {
     if (!scope_n || scope_n->value != scope) return false;
     if (!value_n || value_n->value != source) return false;
     if (!ro || ro->value != true) return false;
+    if (!ms || ms->value != false) return false;
+
+    /* Selector-2 idempotent write guard: only the fixed active route is accepted. */
+    if (piano_audio_data_source_value(input ? 1 : 0) != source) return false;
+    if (!piano_audio_data_source_accepts(input ? 1 : 0, source)) return false;
+    if (piano_audio_data_source_accepts(input ? 1 : 0, input ? kSourceSpk : kSourceMic)) return false;
+    if (piano_audio_data_source_accepts(input ? 1 : 0, 0)) return false;
 
     MockArray *props = control->array("property selectors");
     if (!props || props->items.size() != 3) return false;
@@ -188,10 +198,23 @@ int main() {
     /* Both directions always run (no short-circuit between them). */
     const bool outp_ok = check_direction(false);
     const bool inpt_ok = check_direction(true);
-    if (!outp_ok || !inpt_ok) {
+    /* SiriFoundation SOAudioDevice + SOAudioSource suitabilityScore contract:
+     * - Built-in ('bltn') + 'imic' -> 100 (101 when default input), >= 100 required by Siri
+     * - Built-in ('bltn') + missing 'dsrc' (0) + default input -> 1 < 100 (AUDIO-003 symptom!)
+     * - Virtual ('virt') + 'imic' + default input -> 1 < 100 (transport overwrites sourceType) */
+    constexpr uint32_t kTransportBuiltIn = PIANO_AUDIO_TRANSPORT_BUILTIN;
+    constexpr uint32_t kTransportVirtual = 0x76697274U; /* 'virt' */
+    const bool siri_ok =
+        piano_audio_siri_suitability(kTransportBuiltIn, kSourceMic, false, false) == 100U &&
+        piano_audio_siri_suitability(kTransportBuiltIn, kSourceMic, false, true) == 101U &&
+        piano_audio_siri_suitability(kTransportBuiltIn, kSourceMic, true, false) == 50U &&
+        piano_audio_siri_suitability(kTransportBuiltIn, 0U, false, true) == 1U &&
+        piano_audio_siri_suitability(kTransportVirtual, kSourceMic, false, true) == 1U &&
+        piano_audio_siri_suitability(kTransportBuiltIn, kSourceSpk, false, true) == 1U;
+    if (!outp_ok || !inpt_ok || !siri_ok) {
         std::fprintf(stderr, "audio data source: FAIL\n");
         return 1;
     }
-    std::printf("audio data source: PASS (named, read-only, scoped Mic and Speaker)\n");
+    std::printf("audio data source: PASS (named, read-only, single-selector Mic/Speaker + Siri Suitability >= 100)\n");
     return 0;
 }

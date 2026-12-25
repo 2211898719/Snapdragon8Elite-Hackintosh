@@ -78,7 +78,8 @@ int main(int argc, char **argv)
     }
     const UInt32 count = st ? 0 : bytes / sizeof *ids;
     printf("control_list_read phase=%s status=%d count=%u\n", phase, (int)st, (unsigned)count);
-    int wrote_level = 0, wrote_mute = 0, invalid = 0, has_level = 0, has_mute = 0;
+    const UInt32 want_dsrc = input ? 'imic' : 'ispk';
+    int wrote_level = 0, wrote_mute = 0, invalid = 0, has_level = 0, has_mute = 0, has_dsrc = 0;
     for (UInt32 i = 0; i < count; ++i) {
         UInt32 cls = 0, base = 0, scope = 0, element = 0;
         const OSStatus cs = u32(ids[i], kAudioObjectPropertyClass, &cls);
@@ -113,6 +114,15 @@ int main(int argc, char **argv)
                     (level >= 0 && (fabs(scalar - level / 100.0) > .011 || fabs(db - (-36 + .36 * level)) > .03));
             }
             if (cls == kAudioMuteControlClassID) {has_mute = 1; invalid |= ms || (mute >= 0 && muted != (UInt32)mute);}
+            if (cls == kAudioDataSourceControlClassID) {
+                UInt32 item = 0; n = sizeof item;
+                const OSStatus is = get(ids[i], kAudioSelectorControlPropertyCurrentItem, kAudioObjectPropertyScopeGlobal, 0, &n, &item);
+                char it[5], b2[5], sc2[5]; fourcc(item, it); fourcc(base, b2); fourcc(scope, sc2);
+                printf("datasource_control phase=%s id=%u status=%d item=0x%08x(%s) base=0x%08x(%s) scope=0x%08x(%s)\n",
+                       phase, (unsigned)ids[i], (int)is, (unsigned)item, it, (unsigned)base, b2, (unsigned)scope, sc2);
+                has_dsrc = 1;
+                invalid |= is || base != kAudioSelectorControlClassID || item != want_dsrc;
+            }
         }
         char c[5], b[5], sc[5]; fourcc(cls, c); fourcc(base, b); fourcc(scope, sc);
         printf("control phase=%s id=%u class=0x%08x(%s) base=0x%08x(%s) scope_status=%d scope=0x%08x(%s) element_status=%d element=%u class_status=%d base_status=%d scalar_status=%d scalar=%.9g db_status=%d db=%.9g\n",
@@ -120,11 +130,22 @@ int main(int argc, char **argv)
                (int)es, (unsigned)element, (int)cs, (int)bs, (int)vs, (double)scalar, (int)dbs, (double)db);
     }
     free(ids);
-    if (st || (level >= 0 && !wrote_level) || (mute >= 0 && !wrote_mute) || invalid || (input && (!has_level || !has_mute))) {
-        printf("control_validation phase=%s FAIL wrote_level=%d wrote_mute=%d invalid=%d\n", phase, wrote_level, wrote_mute, invalid);
+    UInt32 dev_src = 0, tran = 0; UInt32 dn = sizeof dev_src;
+    const OSStatus dss = get(dev, kAudioDevicePropertyDataSource, direction, 0, &dn, &dev_src);
+    const OSStatus trs = u32(dev, kAudioDevicePropertyTransportType, &tran);
+    const UInt32 eff_src = (!trs && tran && tran != kAudioDeviceTransportTypeBuiltIn) ? tran : (!dss ? dev_src : 0);
+    const unsigned suitability = input ? (eff_src == 'imic' ? 100u : 1u) : (eff_src == 'ispk' ? 100u : 0u);
+    {
+        char srcc[5], trc[5]; fourcc(dev_src, srcc); fourcc(tran, trc);
+        printf("device_datasource phase=%s direction=%s status=%d source=0x%08x(%s) transport_status=%d transport=0x%08x(%s) siri_suitability=%u\n",
+               phase, input ? "input" : "output", (int)dss, (unsigned)dev_src, srcc, (int)trs, (unsigned)tran, trc, suitability);
+    }
+    invalid |= dss || trs || dev_src != want_dsrc || tran != kAudioDeviceTransportTypeBuiltIn;
+    if (st || (level >= 0 && !wrote_level) || (mute >= 0 && !wrote_mute) || invalid || !has_dsrc || (input && (!has_level || !has_mute))) {
+        printf("control_validation phase=%s FAIL wrote_level=%d wrote_mute=%d has_dsrc=%d invalid=%d\n", phase, wrote_level, wrote_mute, has_dsrc, invalid);
         return 4;
     }
-    printf("control_validation phase=%s PASS wrote_level=%d wrote_mute=%d\n", phase, wrote_level, wrote_mute);
+    printf("control_validation phase=%s PASS wrote_level=%d wrote_mute=%d has_dsrc=%d\n", phase, wrote_level, wrote_mute, has_dsrc);
     for (UInt32 element = 0; element < 3; ++element) {
         Float32 v = 0; UInt32 n = sizeof v;
         st = get(dev, kAudioDevicePropertyVolumeScalar, direction, element, &n, &v);
