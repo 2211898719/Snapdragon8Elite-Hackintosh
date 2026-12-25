@@ -110,7 +110,7 @@ enum {
     PianoContractStatus, PianoContractPdos0, PianoContractPdos4,
     PianoContractVerify, PianoContractAck, PianoContractCommit, PianoContractNotifyRead,
     PianoContractClearReset, PianoContractReset, PianoContractEnableBasic, PianoContractEnableEvents,
-    PianoContractRejected
+    PianoContractRejected, PianoContractCommand, PianoContractCommandError
 };
 typedef struct {
     /* Published snapshot. valid means PD sink + complete source list + decoded
@@ -137,6 +137,13 @@ typedef struct {
     uint32_t stage_flags, stage_rdo, stage_pdo[7];
     uint32_t notifies, failures, timeouts, reads, writes, read_replies, write_replies, resets;
     uint64_t command, sent_ms, command_ms, poll_ms, notify_ms, reset_ms, enabled;
+    /* Bounded external command slot (SET_UOR 0x09 on connector 1, DFP, AcceptSwaps=0 only).
+     * CCI NOT_SUPPORTED / ERROR are reported via ext_done_seq/ext_cci/ext_error without
+     * invalidating or quarantining PD charging telemetry. */
+    uint64_t ext_cmd;
+    uint32_t ext_done_seq, ext_cci;
+    uint16_t ext_error;
+    uint8_t ext_wanted;
     /* Firmware source list (see the header comment). pdo_fallback survives a
      * relink; the offer does not. pdo_origin is PIANO_CONTRACT_PDO_* of the
      * published valid snapshot (0 when invalid). */
@@ -210,6 +217,18 @@ static inline void piano_contract_link(PianoChargeContract *c, int up) {
     c->stage = up ? PianoContractProbe : PianoContractIdle;
 }
 static inline void piano_contract_refresh(PianoChargeContract *c) { c->wanted = 1; }
+/* Bounded external command slot: strictly allowlists UCSI SET_UOR (0x09) on
+ * our primary connector for DFP (1<<23) with AcceptSwaps=0 (bit 25 clear). */
+static inline int piano_contract_submit_command(PianoChargeContract *c, uint64_t cmd) {
+    uint64_t allowed;
+    if (!c || !c->linked || c->quarantined || !c->initialized || !c->version || c->last_error) return 0;
+    if (c->ext_wanted || c->stage == PianoContractCommand || c->stage == PianoContractCommandError) return 0;
+    allowed = 0x09ull | ((uint64_t)c->connector << 16) | ((uint64_t)1 << 23);
+    if (cmd != allowed) return 0;
+    c->ext_cmd = cmd;
+    c->ext_wanted = 1;
+    return 1;
+}
 static inline void piano_contract_allow_firmware_pdos(PianoChargeContract *c, int allow) {
     c->pdo_fallback = (uint8_t)(allow != 0);
     if (!allow) { c->offer_n = c->offer_misses = 0; }
@@ -290,6 +309,8 @@ static inline uint64_t piano_contract_stage_command(const PianoChargeContract *c
         case PianoContractStatus: case PianoContractVerify: return 0x12u | con;
         case PianoContractPdos0: return 0x10u | con | ((uint64_t)1 << 23) | ((uint64_t)3 << 32) | ((uint64_t)1 << 34);
         case PianoContractPdos4: return 0x10u | con | ((uint64_t)1 << 23) | ((uint64_t)4 << 24) | ((uint64_t)2 << 32) | ((uint64_t)1 << 34);
+        case PianoContractCommand: return c->ext_cmd;
+        case PianoContractCommandError: return 0x07ull;
         case PianoContractAck: return c->command;
         default: return 0;
     }
@@ -324,10 +345,15 @@ static inline uint32_t piano_contract_next(PianoChargeContract *c, uint64_t now_
         piano_contract_timeout(c, now_ms); return 0;
     }
     if (c->stage == PianoContractIdle) {
-        if (!c->wanted) return 0;
-        c->wanted = 0; c->verify_retries = 0; c->stage = c->last_error ? PianoContractProbe : PianoContractStatus;
-        if (!c->version) c->stage = PianoContractProbe;
-        c->stage_pdos = 0; c->wire = 0;
+        if (!c->wanted) {
+            if (c->ext_wanted && c->initialized && c->version && !c->last_error) {
+                c->ext_wanted = 0; c->stage = PianoContractCommand; c->wire = 0;
+            } else return 0;
+        } else {
+            c->wanted = 0; c->verify_retries = 0; c->stage = c->last_error ? PianoContractProbe : PianoContractStatus;
+            if (!c->version) c->stage = PianoContractProbe;
+            c->stage_pdos = 0; c->wire = 0;
+        }
     }
     if (c->wire == 2 && now_ms < c->poll_ms) return 0;
     opcode = c->stage == PianoContractProbe || c->stage == PianoContractNotifyRead || c->wire == 2 ? PIANO_CONTRACT_READ : PIANO_CONTRACT_WRITE;
@@ -503,6 +529,25 @@ static inline int piano_contract_receive(PianoChargeContract *c, uint64_t now_ms
      * zero/old CONTROL in a READ. Only the serialized CCI command/ACK
      * completion advances us. Keep the original deadline across CCI=0 polls;
      * a transport timeout still quarantines late, unsequenced responses. */
+    if (c->stage == PianoContractCommand && !(cci & ((1u << 26) | (1u << 27)))) {
+        if (cci & (1u << 25)) {
+            c->ext_cci = cci; c->ext_error = 0; ++c->ext_done_seq;
+            piano_contract_ack_stage(c, PianoContractIdle, 0);
+            return notify_resolved ? 2 : 1;
+        }
+        if (cci & (1u << 30)) {
+            c->ext_cci = cci; c->ext_error = 0;
+            c->stage = PianoContractCommandError; c->wire = 0;
+            return notify_resolved ? 2 : 1;
+        }
+    }
+    if (c->stage == PianoContractCommandError && !(cci & ((1u << 26) | (1u << 27)))) {
+        if (cci & ((1u << 25) | (1u << 30))) {
+            c->ext_error = 0; ++c->ext_done_seq;
+            piano_contract_ack_stage(c, PianoContractIdle, 0);
+            return notify_resolved ? 2 : 1;
+        }
+    }
     if (cci & ((1u << 25) | (1u << 26) | (1u << 27) | (1u << 30))) {
         piano_contract_fail(c, PIANO_CONTRACT_CCI, 0); return -1;
     }
@@ -602,6 +647,13 @@ static inline int piano_contract_receive(PianoChargeContract *c, uint64_t now_ms
             piano_contract_fail(c, PIANO_CONTRACT_PAYLOAD, 0); return -1;
         }
         next = !offset && n == 4 ? PianoContractPdos4 : PianoContractVerify;
+    } else if (c->stage == PianoContractCommand) {
+        c->ext_cci = cci; c->ext_error = 0; ++c->ext_done_seq;
+        next = PianoContractStatus;
+    } else if (c->stage == PianoContractCommandError) {
+        c->ext_error = payload >= 2 ? (uint16_t)(message[0] | ((uint16_t)message[1] << 8)) : 0;
+        ++c->ext_done_seq;
+        next = PianoContractIdle;
     } else { piano_contract_fail(c, PIANO_CONTRACT_CCI, 0); return -1; }
     piano_contract_ack_stage(c, next, c->connector_event && (c->stage == PianoContractStatus || c->stage == PianoContractVerify));
     return notify_resolved ? 2 : 1;

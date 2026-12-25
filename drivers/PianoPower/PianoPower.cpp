@@ -453,10 +453,16 @@ IOLock *ensureMuxLock()
 
 bool dpMuxEnabledNow()
 {
-  if (__atomic_load_n(&gDpMuxBootInit, __ATOMIC_ACQUIRE))
-    return __atomic_load_n(&gDpMuxBootEnabled, __ATOMIC_ACQUIRE) != 0;
-  uint32_t v = 0;
-  return PE_parse_boot_argn("piano-dp-mux", &v, sizeof v) && v == 1;
+  bool bootOn = false;
+  if (__atomic_load_n(&gDpMuxBootInit, __ATOMIC_ACQUIRE)) {
+    bootOn = __atomic_load_n(&gDpMuxBootEnabled, __ATOMIC_ACQUIRE) != 0;
+  } else {
+    uint32_t v = 0;
+    bootOn = PE_parse_boot_argn("piano-dp-mux", &v, sizeof v) && v == 1;
+  }
+  PianoUsbcPolicy pol{};
+  piano_usbc_policy_get(&pol, nowMs());
+  return pianousbc::policyGet(pol, PIANO_USBC_SW_DP, bootOn ? 1 : 0) > 0;
 }
 
 void muxSda(void *, bool release) { wr32(gMuxSda.page.va, gpioCfg(gMuxSda, !release)); }
@@ -554,6 +560,8 @@ class PianoPower : public IOService {
   uint64_t fContractRefresh = 0;
   bool fContractWasFresh = false;
   uint32_t fContractSeenGeneration = 0;
+  uint32_t fUorTokenInFlight = 0;
+  uint32_t fUorDoneSeqSeen = 0;
   // piano-power-pdo-mca: the firmware list offered, and the contracts it made, each logged on change (bounded)
   uint8_t fPdoOfferLogs = 0, fPdoOfferLoggedN = 0xff, fPdoContractLogs = 0, fPdoContractLoggedValid = 0xff;
   uint32_t fPdoContractLoggedRdo = 0;
@@ -2598,6 +2606,27 @@ void PianoPower::pumpMca(uint64_t now)
 {
   uint8_t out[PIANO_CONTRACT_REQUEST_MAX];
   if (fPolicyOn && gArgs.ucsi) {
+    if (fContract.ext_done_seq != fUorDoneSeqSeen) {
+      fUorDoneSeqSeen = fContract.ext_done_seq;
+      if (fUorTokenInFlight) {
+        piano_usbc_relay_complete_uor(fUorTokenInFlight, fContract.generation, fContract.ext_cci, fContract.ext_error);
+        fUorTokenInFlight = 0;
+      }
+    }
+    piano_usbc_relay_cancel_uor(fContract.generation);
+    if (!fUorTokenInFlight && fContract.initialized && !fContract.quarantined &&
+        !__atomic_load_n(&gOtgActive, __ATOMIC_ACQUIRE) && !__atomic_load_n(&gCpSessionActive, __ATOMIC_ACQUIRE)) {
+      uint64_t uorCmd = 0;
+      uint32_t uorTok = 0;
+      if (piano_usbc_relay_take_uor(&uorCmd, fContract.generation, &uorTok)) {
+        if (piano_contract_submit_command(&fContract, uorCmd)) {
+          fUorTokenInFlight = uorTok;
+          fUorDoneSeqSeen = fContract.ext_done_seq;
+        } else {
+          piano_usbc_relay_complete_uor(uorTok, fContract.generation, 1u << 30, 0);
+        }
+      }
+    }
     if (now >= fContractRefresh) {piano_contract_refresh(&fContract); fContractRefresh = now + 5000;}
     const uint32_t n = piano_contract_next(&fContract, now, out);
     if (n && piano_adsp_send(fChannel, out, n)) { fContract.timeout_layer = 1; piano_contract_timeout(&fContract, now); }
@@ -2768,6 +2797,9 @@ void PianoPower::serviceMca(uint64_t now)
                           : "the charger is not reachable now: requests stop");
     piano_mca_link(&fMca, ready);
     piano_contract_link(&fContract, ready);
+    fUorTokenInFlight = 0;
+    fUorDoneSeqSeen = 0;
+    piano_usbc_relay_cancel_uor(ready ? fContract.generation : 0u);
     if (gArgs.mcaScan) {
       piano_mca_scan_sched_reset(&gMcaScanSched);
       gMcaScanAbi = gMcaScanLatchedAbi = PIANO_MCA_ABI_UNKNOWN;
@@ -3387,6 +3419,7 @@ void PianoPower::run()
   surveyAdsp();
   probeGauges();
   probeCp();
+  piano_usbc_register_sysctls();
   probeMux();
   if (gArgs.level >= 2 && gArgs.mipps) mippsLoadKeys();
   else setProperty("PianoMipps", gMippsText);

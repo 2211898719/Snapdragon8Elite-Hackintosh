@@ -61,6 +61,10 @@ int piano_usbc_relay_receive(const uint8_t *data, uint32_t length);
 int piano_usbc_relay_pending(void);
 int piano_usbc_relay_attached(void);
 void piano_usbc_relay_observe(const PianoUsbcObservation *snapshot);
+int piano_usbc_relay_take_uor(uint64_t *cmd_out, uint32_t active_generation, uint32_t *token_out);
+void piano_usbc_relay_complete_uor(uint32_t token, uint32_t generation, uint32_t cci, uint16_t error);
+void piano_usbc_relay_cancel_uor(uint32_t active_generation);
+void piano_usbc_register_sysctls(void);
 
 #ifdef __cplusplus
 }

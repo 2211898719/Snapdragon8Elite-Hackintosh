@@ -31,6 +31,7 @@
 #ifndef PIANO_USBC_CONTRACT_H
 #define PIANO_USBC_CONTRACT_H
 #include <stdint.h>
+#include "PianoUsbcArbiter.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -91,6 +92,17 @@ void piano_usbc_observation(PianoUsbcObservation *out);
 /* Attach one wake callback notified (with no relay lock held) whenever USB-C observation or relay state changes.
  * Returns 0 if attached, -1 if already claimed, -2 if wake is NULL. */
 int piano_usbc_wake_attach(void (*wake)(void *context), void *context);
+
+/* Shared-mailbox bounded SET_UOR (0x09, connector 1, DFP, AcceptSwaps=0) request & completion poll.
+ * piano_usbc_request_uor returns 0 on accept (*token_out > 0), -1 busy, -2 bad command, -3 generation/not-ready.
+ * piano_usbc_uor_result returns 1 when token completed (*cci_out / *error_out populated), 0 if still in flight, -1 cancelled/expired. */
+int piano_usbc_request_uor(uint64_t uor_control, uint32_t expected_generation, uint32_t *token_out);
+int piano_usbc_uor_result(uint32_t token, uint32_t *generation_out, uint32_t *cci_out, uint16_t *error_out);
+
+/* Shared machdep.piano_usbc.* runtime safety policy & connector plan telemetry. */
+void piano_usbc_policy_get(PianoUsbcPolicy *out, uint64_t now_ms);
+void piano_usbc_plan_set(const PianoUsbcPlan *plan);
+void piano_usbc_plan_get(PianoUsbcPlan *out);
 
 #ifdef __cplusplus
 }
