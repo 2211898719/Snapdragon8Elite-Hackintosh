@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Offline CLI builder for ``piano-installer.img`` and ESP ``EFI/piano-installer/*`` payloads."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tooling/offline"))
+import installer_img_builder  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out", type=Path, required=True, help="Output directory for piano-installer.img & esp-installer/")
+    ap.add_argument("--from-bootimg", type=Path, help="Existing mainline Linux RAM boot.img (e.g. boot-ram-maintenance.img)")
+    ap.add_argument("--kernel", type=Path, help="Explicit Linux arm64 Image (when not using --from-bootimg)")
+    ap.add_argument("--initramfs", type=Path, help="Explicit base initramfs cpio(.gz/.zst)")
+    ap.add_argument("--dtb", type=Path, help="Explicit piano.dtb (overrides or supplements --from-bootimg)")
+    ap.add_argument("--ui-bin", type=Path, help="Compiled aarch64 LVGL binary (boot/installer/ui/build output)")
+    ap.add_argument("--apfs-ko", type=Path, help="Optional linux-apfs-rw apfs.ko matching the RAM installer kernel")
+    ap.add_argument("--extra-bin", type=Path, action="append", default=[], help="Extra aarch64 static helper binary")
+    ap.add_argument("--cmdline", help="Custom Linux kernel command line")
+    ap.add_argument("--version", default="0.7.4")
+    ap.add_argument("--macos-build", default="27.3 (26C5035r)")
+    args = ap.parse_args(argv)
+
+    report = installer_img_builder.build_installer_images(
+        args.out,
+        base_bootimg=args.from_bootimg,
+        kernel_path=args.kernel,
+        initramfs_path=args.initramfs,
+        dtb_path=args.dtb,
+        ui_bin_path=args.ui_bin,
+        apfs_ko_path=args.apfs_ko,
+        extra_bins=args.extra_bin,
+        cmdline=args.cmdline,
+        version=args.version,
+        macos_build=args.macos_build,
+        repo_root=ROOT,
+    )
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

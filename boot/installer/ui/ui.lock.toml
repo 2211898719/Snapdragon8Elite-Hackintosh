@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Pinned open-source inputs for boot/installer/ui/build (zero downloads unless --fetch is requested).
+# Supply pre-downloaded files via `--inputs DIR` for completely offline builds.
+
+[lvgl]
+version = "9.6.1"
+commit = "a57f5f6880774798fed780267f0c7f7ed28e4973"
+url = "https://github.com/lvgl/lvgl/releases/download/v9.6.1/lvgl-v9.6.1-lite.zip"
+filename = "lvgl-v9.6.1-lite.zip"
+sha256 = "c71a380f5cd5f693193de28a97f88d0bd9355253c222f4f51c55e405a60db2ac"
+
+[[cjson]]
+url = "https://raw.githubusercontent.com/DaveGamble/cJSON/c859b25da02955fef659d658b8f324b5cde87be3/cJSON.c"
+filename = "cJSON.c"
+sha256 = "298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d"
+
+[[cjson]]
+url = "https://raw.githubusercontent.com/DaveGamble/cJSON/c859b25da02955fef659d658b8f324b5cde87be3/cJSON.h"
+filename = "cJSON.h"
+sha256 = "25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee"
+
+[[cjson]]
+url = "https://raw.githubusercontent.com/DaveGamble/cJSON/c859b25da02955fef659d658b8f324b5cde87be3/LICENSE"
+filename = "cJSON-LICENSE"
+sha256 = "a36dda207c36db5818729c54e7ad4e8b0c6fba847491ba64f372c1a2037b6d5c"
+
+[[font]]
+url = "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf"
+filename = "NotoSansCJKsc-Regular.otf"
+sha256 = "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+
+[[font]]
+url = "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/LICENSE"
+filename = "NotoSansCJK-LICENSE"
+sha256 = "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"

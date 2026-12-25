@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Allow non-root access to Xiaomi Pad 8 Pro (piano) RAM installer USB ACM port and keep ModemManager away.
+SUBSYSTEM=="tty", ATTRS{manufacturer}=="XiaoMiPad8Pro", ATTRS{product}=="Piano macOS Installer", MODE="0660", GROUP="dialout", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTRS{manufacturer}=="XiaoMiPad8Pro", ATTRS{product}=="Piano macOS Installer", MODE="0660", GROUP="plugdev", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"

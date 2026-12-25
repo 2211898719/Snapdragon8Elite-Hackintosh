@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build the Xiaomi Pad 8 Pro (piano) LVGL touch installer front end.
+
+Offline-first: reads pinned LVGL, cJSON, and Noto Sans CJK SC inputs from ``--inputs DIR`` (no network
+downloads unless ``--fetch`` is explicitly passed).
+
+  build --host [--inputs DIR] [--fetch] OUTDIR          headless build for this host (protocol tests)
+  build --device [--sysroot DIR] [--inputs DIR] OUTDIR  static aarch64-linux-gnu build for installer.img
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import urllib.request
+import zipfile
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        from pip._vendor import tomli as tomllib
+
+UI = Path(__file__).resolve().parent
+LOCK = tomllib.loads((UI / "ui.lock.toml").read_text(encoding="utf-8"))
+LVGL = f"lvgl-v{LOCK['lvgl']['version']}-lite"
+FONT = "NotoSansCJKsc-Regular.otf"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_input(pin: dict, inputs: Path, fetch: bool) -> Path:
+    dest = inputs / pin["filename"]
+    if dest.is_file():
+        got = sha256(dest)
+        if got != pin["sha256"]:
+            raise SystemExit(f"{dest}: sha256 {got} != pinned {pin['sha256']}")
+        return dest
+    if not fetch:
+        raise SystemExit(
+            f"missing cached input {dest} (offline mode; copy it into {inputs} or pass --fetch)"
+        )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    urllib.request.urlretrieve(pin["url"], tmp)
+    got = sha256(tmp)
+    if got != pin["sha256"]:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f"downloaded {pin['filename']}: sha256 {got} != pinned {pin['sha256']}")
+    tmp.replace(dest)
+    return dest
+
+
+def prepare(out: Path, inputs: Path, fetch: bool) -> None:
+    inputs.mkdir(parents=True, exist_ok=True)
+    pins = [LOCK["lvgl"], *LOCK["cjson"], *LOCK["font"]]
+    for pin in pins:
+        ensure_input(pin, inputs, fetch)
+    src = out / "src"
+    stamp = src / ".stamp"
+    key = "\n".join(p["sha256"] for p in pins)
+    if not stamp.is_file() or stamp.read_text(encoding="utf-8") != key:
+        shutil.rmtree(src, ignore_errors=True)
+        src.mkdir(parents=True)
+        with zipfile.ZipFile(inputs / LOCK["lvgl"]["filename"]) as zf:
+            zf.extractall(src)
+        (src / "cjson").mkdir()
+        for name in ("cJSON.c", "cJSON.h"):
+            shutil.copyfile(inputs / name, src / "cjson" / name)
+        stamp.write_text(key, encoding="utf-8")
+
+
+def write_ninja(obj: Path, src: Path, ui: Path, cc: str, cflags: str, ldflags: str) -> None:
+    lvgl = src / LVGL
+    sources = sorted(f"{lvgl}/{p.relative_to(lvgl).as_posix()}" for p in (lvgl / "src").rglob("*.c"))
+    sources += [f"{src}/cjson/cJSON.c", f"{ui}/main.c", f"{ui}/ui.c"]
+    flags = (
+        f"-std=gnu11 -O2 -g0 -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE "
+        f"-I{ui} -I{lvgl} -I{src}/cjson {cflags}"
+    )
+    lines = [
+        f"rule cc\n  command = {cc} {flags} -MD -MF $out.d -c $in -o $out\n  depfile = $out.d\n",
+        f"rule link\n  command = {cc} -o $out $in {ldflags}\n",
+    ]
+    objs = []
+    for i, source in enumerate(sources):
+        o = f"o/{i:04d}-{Path(source).stem}.o"
+        objs.append(o)
+        lines.append(f"build {o}: cc {source}\n")
+    lines.append(f"build piano-installer-ui: link {' '.join(objs)}\n")
+    obj.mkdir(parents=True, exist_ok=True)
+    (obj / "build.ninja").write_text("".join(lines), encoding="utf-8")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--host", action="store_true", help="Build headless binary for current host")
+    mode.add_argument("--device", action="store_true", help="Build static aarch64 binary for piano installer.img")
+    ap.add_argument("--inputs", type=Path, help="Directory holding cached LVGL, cJSON, and font files")
+    ap.add_argument("--sysroot", type=Path, help="Optional aarch64 sysroot for --device cross-compilation")
+    ap.add_argument("--fetch", action="store_true", help="Allow downloading missing pinned inputs")
+    ap.add_argument("outdir", type=Path)
+    args = ap.parse_args()
+
+    out = args.outdir.resolve()
+    inputs = (args.inputs or out / "inputs").resolve()
+    prepare(out, inputs, args.fetch)
+
+    if args.host:
+        obj = out / "obj-host"
+        cc = os.environ.get("CC", "cc")
+        write_ninja(obj, out / "src", UI, cc, "", "-lm -lpthread")
+        subprocess.run(["ninja", "-C", str(obj)], check=True)
+        (out / "host").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(obj / "piano-installer-ui", out / "host/piano-installer-ui")
+        print(out / "host/piano-installer-ui")
+    else:
+        obj = out / "obj-arm64"
+        cc = os.environ.get("CC", "clang --target=aarch64-linux-gnu")
+        if args.sysroot:
+            cc += f" --sysroot={args.sysroot.resolve()}"
+        write_ninja(
+            obj,
+            out / "src",
+            UI,
+            cc,
+            "-DPIANO_UI_DEVICE",
+            "-static -fuse-ld=lld -Wl,--gc-sections -Wl,-s -Wl,--build-id=none -lm -lpthread",
+        )
+        subprocess.run(["ninja", "-C", str(obj)], check=True)
+        shutil.copy2(obj / "piano-installer-ui", out / "piano-installer-ui")
+        shutil.copyfile(inputs / FONT, out / FONT)
+        print(out / "piano-installer-ui")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

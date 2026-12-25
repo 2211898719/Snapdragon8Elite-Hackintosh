@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Maintainer CLI to package or verify a Xiaomi Pad 8 Pro (piano) universal offline macOS bundle."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tooling/offline"))
+import bundle  # noqa: E402
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = ap.add_subparsers(dest="subcmd")
+
+    p_pack = sub.add_parser("pack", help="Package a universal offline installer or update bundle")
+    p_pack.add_argument("--out", type=Path, required=True, help="Output bundle directory")
+    p_pack.add_argument("--adt", type=Path, required=True, help="Built piano ADT (will be automatically sanitized)")
+    p_pack.add_argument("--trust", type=Path, required=True, help="kernel.macho.trustcache")
+    p_pack.add_argument("--seed", type=Path, required=True, help="DBRDISK1 packed Data seed (scratch-data.img)")
+    p_pack.add_argument("--uefi-boot", type=Path, required=True, help="Stage 1 UEFI boot image (boot-piano-uefi.img)")
+    p_pack.add_argument("--selector", type=Path, required=True, help="Stage 0 selector binary (selector.bin)")
+    p_pack.add_argument("--kc", type=Path, help="Unified kernel collection (kernel.macho)")
+    p_pack.add_argument("--kc-os3", type=Path, help="HyperOS 3 kernel collection variant")
+    p_pack.add_argument("--kc-os4", type=Path, help="HyperOS 4 kernel collection variant")
+    p_pack.add_argument("--root-img", type=Path, help="Read-only SHNGROOT disk image (root.img or root.img.zst)")
+    p_pack.add_argument("--installer-img", type=Path, help="Bootable RAM installer image (piano-installer.img)")
+    p_pack.add_argument("--esp-installer-dir", type=Path, help="Directory with Image/initramfs.img/piano.dtb/cmdline")
+    p_pack.add_argument("--firmware-dir", type=Path, help="Optional kext firmware directory (out/firmware)")
+    p_pack.add_argument("--profile", type=Path, help="Boot profile TOML (defaults to piano-120hz-v2.toml)")
+    p_pack.add_argument("--logo-bmp", type=Path, help="Optional boot splash BMP")
+    p_pack.add_argument("--bin-dir", type=Path, help="Optional platform-tools directory (bin/<os>/fastboot)")
+    p_pack.add_argument("--version", default="0.7.4", help="Bundle release version label")
+    p_pack.add_argument("--macos-build", default="27.3 (26C5035r)", help="macOS build version string")
+    p_pack.add_argument("--update-only", action="store_true", help="Build a lightweight payload update bundle (no root.img)")
+    p_pack.add_argument("--compress-root", action="store_true", help="Compress raw root.img to root.img.zst with zstd")
+    p_pack.add_argument("--no-embed-runtime", action="store_true", help="Do not copy self-contained runtime/launchers")
+
+    p_ver = sub.add_parser("verify", help="Verify an offline bundle directory's SHA-256s and privacy sanitization")
+    p_ver.add_argument("bundle_dir", type=Path, help="Offline bundle directory containing install.json")
+    p_ver.add_argument("--fast", action="store_true", help="Check sizes/ADT/seed structure without rehashing multi-GB root.img")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] not in ("pack", "verify", "-h", "--help"):
+        argv = ["pack", *argv]
+    ap = _build_parser()
+    args = ap.parse_args(argv)
+    if not args.subcmd:
+        ap.print_help()
+        return 1
+
+    if args.subcmd == "verify":
+        manifest = bundle.verify_bundle(args.bundle_dir, verify_hashes=not args.fast)
+        print(
+            f"OK: verified {manifest['kind']} offline bundle v{manifest['version']} "
+            f"({len(manifest['artifacts'])} core artifacts, sanitized ADT verified)."
+        )
+        return 0
+
+    manifest = bundle.pack_bundle(
+        args.out,
+        adt_path=args.adt,
+        trust_path=args.trust,
+        seed_path=args.seed,
+        uefi_boot_path=args.uefi_boot,
+        selector_path=args.selector,
+        kc_path=args.kc,
+        kc_os3_path=args.kc_os3,
+        kc_os4_path=args.kc_os4,
+        root_img_path=args.root_img,
+        installer_img_path=args.installer_img,
+        esp_installer_dir=args.esp_installer_dir,
+        firmware_dir=args.firmware_dir,
+        profile_path=args.profile,
+        logo_bmp_path=args.logo_bmp,
+        bin_dir=args.bin_dir,
+        version=args.version,
+        macos_build=args.macos_build,
+        update_only=args.update_only,
+        compress_root=args.compress_root,
+        embed_runtime=not args.no_embed_runtime,
+        repo_root=ROOT,
+    )
+    print(json.dumps({"out": str(args.out), "kind": manifest["kind"], "version": manifest["version"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

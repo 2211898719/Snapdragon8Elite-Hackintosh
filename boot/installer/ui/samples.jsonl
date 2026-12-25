@@ -1,0 +1,17 @@
+{"screen":"welcome","device":{"model":"PIANO","ram_gb":24,"disk_gb":1024,"battery":86,"charging":true,"unlocked":true,"systems":["android"]},"version":"0.7.4","macos":"27.3 (26C5035r)","installed":null,"modes":["install"]}
+{"screen":"welcome","device":{"model":"PIANO","ram_gb":24,"disk_gb":1024,"battery":64,"charging":false,"unlocked":true,"systems":["android","linux","macos"]},"version":"0.7.4","macos":"27.3 (26C5035r)","installed":{"version":"0.7.3","layout":"android-linux-macos"},"modes":["update","reinstall-macos","install","restore-android"]}
+{"screen":"layouts","disk_gb":1024,"options":[{"id":"android-macos","parts":[["android",80],["macos",855]]},{"id":"android-linux-macos","parts":[["android",80],["linux",140],["macos",715]]},{"id":"macos","parts":[["android",8],["macos",927]]},{"id":"linux-macos","parts":[["android",8],["linux",140],["macos",787]]}],"selected":"android-macos","region":"zh_CN","regions":["zh_CN","zh_TW","en_US","en_GB","ja_JP","ko_KR"]}
+{"screen":"account","auto_login":true,"error":null}
+{"screen":"account","auto_login":false,"error":"user"}
+{"screen":"wifi","networks":[{"ssid":"Home-5G","signal":4,"secure":true},{"ssid":"咖啡馆 Wi‑Fi","signal":3,"secure":false},{"ssid":"우리집 네트워크","signal":2,"secure":true},{"ssid":"カフェ_Guest","signal":1,"secure":true}],"connecting":null,"error":"auth","download_gib":0.0}
+{"screen":"wifi","networks":[{"ssid":"Home-5G","signal":4,"secure":true}],"connecting":"Home-5G","error":null,"download_gib":13.3}
+{"screen":"confirm","mode":"install","erase":["android_data"],"keep":["android_system"],"sizes":[["macos",855],["android",80]],"minutes":8,"reserved":[]}
+{"screen":"confirm","mode":"install","erase":["android_data","linux_data"],"keep":["android_system"],"sizes":[["macos",715],["linux",140],["android",80]],"minutes":10,"reserved":["linux"]}
+{"screen":"progress","mode":"install","percent":45,"eta_s":240,"steps":[{"id":"check","state":"done"},{"id":"partition","state":"done"},{"id":"download","state":"active","done_bytes":4294967296,"total_bytes":9663676416,"rate_bps":280000000},{"id":"assemble","state":"pending"},{"id":"boot","state":"pending"}]}
+{"screen":"done","mode":"install","reboot_in":10,"reserved":[],"unmarked":false}
+{"screen":"done","mode":"install","reboot_in":0,"reserved":["linux"],"unmarked":true}
+{"screen":"confirm","mode":"restore-android","erase":["all"],"keep":["android_system"],"sizes":[],"minutes":1,"reserved":[]}
+{"screen":"progress","mode":"restore-android","percent":60,"eta_s":20,"steps":[{"id":"check","state":"done"},{"id":"boot","state":"active"},{"id":"partition","state":"pending"}]}
+{"screen":"done","mode":"restore-android","reboot_in":10,"reserved":[],"unmarked":false}
+{"screen":"error","step":"assemble","detail":"SHA-256 mismatch while verifying root.img readback on /dev/disk/by-partlabel/macos","log":"EFI/piano-installer/install.log"}
+{"screen":"error","step":"partition","detail":"sgdisk: unrecognized partition after userdata","log":null}

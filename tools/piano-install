@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Cross-platform (Windows / macOS / Linux) offline installer CLI & interactive wizard for Xiaomi Pad 8 Pro (piano).
+
+Supports:
+- ``wizard``            : Interactive menu for double-click launchers (`install_windows.bat` / `.command` / `.sh`)
+- ``install``           : Fresh multi-OS / standalone macOS installation (dry-run preview unless ``--execute``)
+- ``reinstall-macos``   : Reinstall macOS inside existing ``macos`` partition keeping Android & Linux untouched
+- ``update``            : Lossless macOS kernel/kext/menu upgrade preserving Data & ``Payloads/previous`` rollback
+- ``restore-android``   : Restore stock HyperOS ``boot_a`` and reclaim UFS space back into ``userdata``
+- ``boot-touch-ui``     : Boot ``piano-installer.img`` into the on-tablet 3200x2136 LVGL touch GUI without PC scripting
+- ``inspect``           : Probe tablet RAM, UFS GPT layout, HyperOS slot, and battery state
+- ``pack-personal-ram`` : Offline pure-Python synthesis of personalized ``boot-piano-macos-personal.img``
+- ``verify-bundle``     : Verify offline bundle integrity and privacy sanitization locally
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import getpass
+import json
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tooling/offline"))
+import account_settings  # noqa: E402
+import adt_personalize  # noqa: E402
+import bundle  # noqa: E402
+import installer_core  # noqa: E402
+import layout_planner  # noqa: E402
+import transport  # noqa: E402
+
+
+def _default_bundle_dir() -> Path | None:
+    """Auto-detect bundle directory when invoked from `<bundle>/runtime/tools/piano-install` or cwd."""
+    candidates = [
+        ROOT.parent,  # <bundle>/runtime -> <bundle>
+        Path.cwd(),
+    ]
+    for cand in candidates:
+        if (cand / "install.json").is_file():
+            return cand
+    return None
+
+
+def _default_work_dir(bundle_dir: Path | None) -> Path:
+    base = bundle_dir if bundle_dir else Path.cwd()
+    return base / "piano-work"
+
+
+@contextmanager
+def _connect_tablet_session(
+    *,
+    bundle_dir: Path | None,
+    installer_img: Path | None,
+    fastboot_bin: str | None,
+    serial: str | None,
+    port: str | None,
+    lock_touch_ui: bool = True,
+):
+    """Connect to an already-running RAM installer port or `fastboot boot` into `piano-installer.img` first."""
+    transport.preflight_host()
+    baseline_win = set(transport.discover_windows_com_ports()) if sys.platform == "win32" else set()
+    fb = None
+
+    if port:
+        ch = transport.open_command_channel(port=port, timeout=60.0, serial=serial)
+    else:
+        # Check if an installer USB ACM port is already online before probing fastboot.
+        existing_ports = (
+            transport.discover_windows_com_ports()
+            if sys.platform == "win32"
+            else transport.discover_posix_ports(serial)
+        )
+        if len(existing_ports) == 1 and not serial:
+            ch = transport.open_command_channel(port=existing_ports[0], timeout=30.0)
+        else:
+            fb_exe = transport.find_fastboot(bundle_dir, fastboot_bin)
+            fb = transport.Fastboot.discover_single_device(executable=fb_exe, serial=serial)
+            fb.check_abl_ready()
+            img = installer_img
+            if img is None and bundle_dir is not None:
+                cand = Path(bundle_dir) / "payloads/piano-installer.img"
+                if cand.is_file():
+                    img = cand
+            if img is None or not Path(img).is_file():
+                raise FileNotFoundError(
+                    "RAM installer image (piano-installer.img) not found in bundle payloads/ or --installer-img."
+                )
+            print(f"Booting tablet into RAM installer ({img})...", flush=True)
+            fb.boot(img)
+            ch = transport.open_command_channel(
+                port=None,
+                timeout=120.0,
+                serial=fb.serial,
+                baseline_win_ports=baseline_win,
+            )
+
+    try:
+        if lock_touch_ui:
+            ch.run("mkdir -p /run/piano && echo host > /run/piano/installer-host", quiet=True)
+        yield ch, fb
+    finally:
+        if lock_touch_ui:
+            try:
+                ch.run("rm -f /run/piano/installer-host", quiet=True)
+            except Exception:
+                pass
+        ch.close()
+
+
+def _resolve_account_from_args(args) -> tuple[dict, str]:
+    region = getattr(args, "region", None) or account_settings.DEFAULT_REGION
+    if getattr(args, "recipe", None):
+        doc = account_settings.load_recipe(args.recipe)
+        reg = doc.get("region", region)
+        if "user" in doc and "password" in doc:
+            return (
+                {
+                    "user": doc["user"],
+                    "password": doc["password"],
+                    "auto_login": bool(doc.get("auto_login", True)),
+                },
+                reg,
+            )
+        return {"use_default": True, "auto_login": bool(doc.get("auto_login", True))}, reg
+
+    if getattr(args, "default_account", False):
+        return {"use_default": True, "auto_login": not getattr(args, "no_auto_login", False)}, region
+
+    if getattr(args, "user", None):
+        if getattr(args, "password_stdin", False):
+            pw = sys.stdin.readline().rstrip("\r\n")
+        else:
+            pw = getpass.getpass(f"Set macOS password for '{args.user}': ")
+            pw2 = getpass.getpass("Confirm macOS password: ")
+            if pw != pw2:
+                raise ValueError("passwords do not match")
+        fault = account_settings.account_fault(args.user, pw)
+        if fault:
+            raise ValueError(f"invalid macOS account ({fault}): username must match [a-z][a-z0-9_]{{0,30}} and not be reserved")
+        return (
+            {
+                "user": args.user,
+                "password": pw,
+                "auto_login": not getattr(args, "no_auto_login", False),
+            },
+            region,
+        )
+
+    if sys.stdin.isatty() and getattr(args, "execute", False):
+        doc = account_settings.prompt_account_interactive(default_region=region)
+        return (
+            {
+                "user": doc["user"],
+                "password": doc["password"],
+                "auto_login": doc["auto_login"],
+            },
+            doc.get("region", region),
+        )
+
+    return {"use_default": True, "auto_login": True}, region
+
+
+def _make_host_trial_boot_cb(ch, fb_exe: str | None, serial: str | None, skip_trial: bool):
+    if skip_trial or not fb_exe:
+        return None
+
+    def _trial_and_flash(trial_ram_img: Path, signed_boot_a: Path) -> None:
+        print("Rebooting tablet to bootloader for 180-second macOS RAM trial boot...", flush=True)
+        ch.reboot_bootloader()
+        time.sleep(4.0)
+        fb = None
+        deadline = time.monotonic() + 90.0
+        while time.monotonic() < deadline:
+            try:
+                fb = transport.Fastboot.discover_single_device(executable=fb_exe, serial=serial)
+                fb.check_abl_ready()
+                break
+            except Exception:
+                time.sleep(2.0)
+        if fb is None:
+            raise TimeoutError("Tablet did not appear in fastboot for trial boot.")
+
+        print("Starting 180-second macOS trial boot (`fastboot boot`)...", flush=True)
+        fb.boot(trial_ram_img)
+        print("Waiting for trial boot timer (up to 240 s) to return to fastboot...", flush=True)
+        time.sleep(15.0)
+        deadline = time.monotonic() + 240.0
+        returned = False
+        while time.monotonic() < deadline:
+            try:
+                fb = transport.Fastboot.discover_single_device(executable=fb_exe, serial=fb.serial)
+                fb.check_abl_ready()
+                returned = True
+                break
+            except Exception:
+                time.sleep(3.0)
+        if not returned:
+            raise TimeoutError("Tablet did not return to fastboot after trial boot; boot_a was NOT flashed.")
+
+        print("Trial boot succeeded! Flashing AVB-sealed Stage 0 combined boot_a...", flush=True)
+        fb.flash("boot_a", signed_boot_a)
+        fb.set_active("a")
+
+    return _trial_and_flash
+
+
+def _run_interactive_wizard(bundle_dir: Path | None) -> int:
+    print("=" * 72)
+    print("  小米平板 8 Pro (piano) macOS 成品离线懒人包安装向导")
+    print("=" * 72)
+    if bundle_dir is None or not (bundle_dir / "install.json").is_file():
+        raw = input("请输入离线懒人包目录路径（包含 install.json）：").strip().strip('"')
+        bundle_dir = Path(raw)
+    manifest = bundle.verify_bundle(bundle_dir, verify_hashes=False)
+    print(f"已加载离线包：v{manifest['version']} — macOS {manifest['macos_build']} ({manifest['kind']})")
+    print("")
+    print("请选择操作模式：")
+    print("  1) 全新安装 macOS + 免电脑开机多系统菜单（推荐：保留澎湃 OS 双系统）")
+    print("  2) 无损升级已安装的 macOS 内核、驱动与开机菜单（保留个人数据）")
+    print("  3) 仅重装 macOS（保留现有澎湃 OS / Linux 分区不动）")
+    print("  4) 仅在平板屏幕上启动触控图形安装界面（在平板触屏上操作）")
+    print("  5) 卸载 macOS 并恢复原厂澎湃 OS")
+    choice = input("请输入编号 [1-5，默认 1]: ").strip() or "1"
+
+    if choice == "4":
+        fb_exe = transport.find_fastboot(bundle_dir)
+        fb = transport.Fastboot.discover_single_device(executable=fb_exe)
+        fb.check_abl_ready()
+        inst_img = bundle_dir / "payloads/piano-installer.img"
+        fb.boot(inst_img)
+        print("已将触控图形安装器发送到平板内存启动，请直接在平板屏幕上触控继续！")
+        return 0
+
+    mode_map = {"1": "install", "2": "update", "3": "reinstall-macos", "5": "restore-android"}
+    if choice not in mode_map:
+        print("无效选项。")
+        return 1
+    mode = mode_map[choice]
+
+    layout = None
+    region = account_settings.DEFAULT_REGION
+    account = {"use_default": True, "auto_login": True}
+
+    if mode == "install":
+        print("\n请选择磁盘分区方案：")
+        print("  1) android-macos       : 澎湃 OS + macOS 双系统（默认推荐）")
+        print("  2) android-linux-macos : 澎湃 OS + Ubuntu 预留 + macOS 三系统")
+        print("  3) macos               : 纯享单系统 macOS（最大化 macOS 容量）")
+        print("  4) linux-macos         : Ubuntu 预留 + macOS 双系统")
+        l_choice = input("请输入编号 [1-4，默认 1]: ").strip() or "1"
+        layout = {
+            "1": "android-macos",
+            "2": "android-linux-macos",
+            "3": "macos",
+            "4": "linux-macos",
+        }.get(l_choice, "android-macos")
+
+    if mode in ("install", "reinstall-macos"):
+        print("\n=== 设定您的 macOS 管理员账户与开机自动登录 ===")
+        doc = account_settings.prompt_account_interactive(default_region=region)
+        region = doc["region"]
+        account = {
+            "user": doc["user"],
+            "password": doc["password"],
+            "auto_login": doc["auto_login"],
+        }
+
+    work_dir = _default_work_dir(bundle_dir)
+    with _connect_tablet_session(
+        bundle_dir=bundle_dir,
+        installer_img=None,
+        fastboot_bin=None,
+        serial=None,
+        port=None,
+    ) as (ch, fb):
+        # Show dry-run preview first.
+        installer_core.execute_transaction(
+            ch,
+            mode=mode,
+            bundle_dir=bundle_dir,
+            work_dir=work_dir,
+            layout=layout,
+            region=region,
+            account=account,
+            dry_run=True,
+        )
+        confirm = input("\n请仔细核对上方执行计划。输入 INSTALL 确认开始写入（其他输入取消）：").strip()
+        if confirm != "INSTALL":
+            print("已取消，未对平板进行任何写入。")
+            return 0
+        res = installer_core.execute_transaction(
+            ch,
+            mode=mode,
+            bundle_dir=bundle_dir,
+            work_dir=work_dir,
+            layout=layout,
+            region=region,
+            account=account,
+            dry_run=False,
+        )
+        print("\n操作已完成！结果摘要：")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        ch.run("sync; (sleep 1; reboot -f) >/dev/null 2>&1 &", quiet=True)
+        print("平板正在重启进入免电脑 UniXNU 多系统开机菜单（默认 5 秒自动进入 macOS）。")
+    return 0
+
+
+def _add_common_conn_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--bundle", type=Path, default=_default_bundle_dir(), help="Offline bundle directory")
+    p.add_argument("--work", type=Path, help="Local working/backup directory (default: ./piano-work)")
+    p.add_argument("--installer-img", type=Path, help="Override RAM installer boot.img path")
+    p.add_argument("--fastboot", help="Explicit fastboot binary path")
+    p.add_argument("--serial", help="Target fastboot / USB serial number")
+    p.add_argument("--port", help="Explicit serial device (/dev/ttyACM0, COM5) or tcp://HOST:PORT")
+
+
+def _add_account_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--region", choices=list(account_settings.REGIONS.keys()), default=account_settings.DEFAULT_REGION)
+    p.add_argument("--recipe", type=Path, help="TOML/JSON account & localization recipe")
+    p.add_argument("--user", help="Custom macOS administrator username")
+    p.add_argument("--password-stdin", action="store_true", help="Read password from stdin (1 line)")
+    p.add_argument("--no-auto-login", action="store_true", help="Require password at loginwindow instead of auto-login")
+    p.add_argument("--default-account", action="store_true", help="Keep template default 'piano' user")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_wiz = sub.add_parser("wizard", help="Interactive guided installer for Windows/macOS/Linux launchers")
+    p_wiz.add_argument("--bundle", type=Path, default=_default_bundle_dir())
+
+    p_ver = sub.add_parser("verify-bundle", help="Verify offline bundle checksums & sanitization")
+    p_ver.add_argument("--bundle", type=Path, default=_default_bundle_dir(), required=_default_bundle_dir() is None)
+    p_ver.add_argument("--fast", action="store_true")
+
+    p_ram = sub.add_parser("pack-personal-ram", help="Build a personalized Gate-6A RAM trial image offline")
+    p_ram.add_argument("--bundle", type=Path, default=_default_bundle_dir(), required=_default_bundle_dir() is None)
+    p_ram.add_argument("--out", type=Path, required=True, help="Output boot-piano-macos-personal.img path")
+    p_ram.add_argument("--machine-env", type=Path, help="Optional existing machine.env (generates one if omitted)")
+    p_ram.add_argument("--ram-gb", type=int, choices=(8, 12, 16, 24), default=16)
+    p_ram.add_argument("--ecid", default="0x8750000123456789", help="64-bit hex unique_chip_id")
+    p_ram.add_argument("--bt-mac", help="Optional 6-byte Bluetooth MAC address (XX:XX:XX:XX:XX:XX)")
+    p_ram.add_argument("--hyperos-major", type=int, choices=(3, 4))
+    p_ram.add_argument("--reset-after", type=int, default=180, help="Auto-reset to bootloader timer in seconds (0=off)")
+
+    p_ui = sub.add_parser("boot-touch-ui", help="Boot tablet directly into the on-screen 3200x2136 touch installer")
+    _add_common_conn_args(p_ui)
+
+    p_ins = sub.add_parser("inspect", help="Inspect connected tablet hardware, UFS GPT, and installed OSes")
+    _add_common_conn_args(p_ins)
+
+    p_inst = sub.add_parser("install", help="Install macOS + PC-free UniXNU multi-OS menu (dry-run by default)")
+    _add_common_conn_args(p_inst)
+    _add_account_args(p_inst)
+    p_inst.add_argument("--layout", choices=list(layout_planner.LAYOUTS.keys()), default="android-macos")
+    p_inst.add_argument("--erase-android", action="store_true", help="Acknowledge repartitioning userdata")
+    p_inst.add_argument("--reuse-macos", action="store_true", help="Reuse an already-created macos partition")
+    p_inst.add_argument("--execute", action="store_true", help="Actually perform writes (omit for dry-run preview)")
+    p_inst.add_argument("--trial-boot", action="store_true", help="Run 180s fastboot RAM trial before flashing boot_a")
+    p_inst.add_argument("--ignore-battery", action="store_true")
+    p_inst.add_argument("--stock-boot-a", type=Path, help="Explicit clean stock Android boot_a.img backup")
+
+    p_re = sub.add_parser("reinstall-macos", help="Reinstall macOS inside existing partition keeping Android/Linux")
+    _add_common_conn_args(p_re)
+    _add_account_args(p_re)
+    p_re.add_argument("--execute", action="store_true")
+    p_re.add_argument("--ignore-battery", action="store_true")
+    p_re.add_argument("--stock-boot-a", type=Path)
+
+    p_up = sub.add_parser("update", help="Lossless upgrade of macOS kernel/kexts/menu keeping Data & rollback entry")
+    _add_common_conn_args(p_up)
+    p_up.add_argument("--execute", action="store_true")
+    p_up.add_argument("--ignore-battery", action="store_true")
+    p_up.add_argument("--stock-boot-a", type=Path)
+
+    p_rst = sub.add_parser("restore-android", help="Restore stock Android boot_a and reclaim UFS space to userdata")
+    _add_common_conn_args(p_rst)
+    p_rst.add_argument("--execute", action="store_true")
+    p_rst.add_argument("--ignore-battery", action="store_true")
+    p_rst.add_argument("--stock-boot-a", type=Path)
+
+    args = ap.parse_args(argv)
+
+    if args.cmd == "wizard":
+        return _run_interactive_wizard(args.bundle)
+
+    if args.cmd == "verify-bundle":
+        manifest = bundle.verify_bundle(args.bundle, verify_hashes=not args.fast)
+        print(json.dumps({"status": "OK", "version": manifest["version"], "kind": manifest["kind"]}, indent=2))
+        return 0
+
+    if args.cmd == "pack-personal-ram":
+        ident = adt_personalize.load_machine_env(args.machine_env) if args.machine_env else adt_personalize.generate_identity()
+        if args.machine_env and not args.machine_env.exists():
+            adt_personalize.save_machine_env(args.machine_env, ident)
+        report = installer_core.pack_personal_ram_image(
+            args.bundle,
+            args.out,
+            identity=ident,
+            unique_chip_id=args.ecid,
+            mem_total_kb=args.ram_gb * 1024 * 1024,
+            bt_address=args.bt_mac,
+            hyperos_major=args.hyperos_major,
+            reset_after_seconds=args.reset_after,
+        )
+        print(json.dumps(report, indent=2))
+        return 0
+
+    if args.cmd == "boot-touch-ui":
+        fb_exe = transport.find_fastboot(args.bundle, args.fastboot)
+        fb = transport.Fastboot.discover_single_device(executable=fb_exe, serial=args.serial)
+        fb.check_abl_ready()
+        img = args.installer_img or (Path(args.bundle) / "payloads/piano-installer.img" if args.bundle else None)
+        if not img or not Path(img).is_file():
+            raise FileNotFoundError("piano-installer.img not found; pass --installer-img or --bundle")
+        fb.boot(img)
+        print("Touch installer booted in RAM (`fastboot boot`). Continue on the tablet touchscreen.")
+        return 0
+
+    work_dir = args.work or _default_work_dir(args.bundle)
+
+    if args.cmd == "inspect":
+        with _connect_tablet_session(
+            bundle_dir=args.bundle,
+            installer_img=args.installer_img,
+            fastboot_bin=args.fastboot,
+            serial=args.serial,
+            port=args.port,
+            lock_touch_ui=False,
+        ) as (ch, _fb):
+            info = installer_core.inspect_tablet(ch)
+            info.pop("lun0_gpt_head", None)
+            print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+
+    dry_run = not args.execute
+    if args.cmd == "install" and args.execute and not (args.erase_android or args.reuse_macos):
+        raise SystemExit("Refused: `install --execute` requires `--erase-android` (or `--reuse-macos`) acknowledgement.")
+
+    account, region = (
+        _resolve_account_from_args(args)
+        if args.cmd in ("install", "reinstall-macos")
+        else ({"use_default": True, "auto_login": True}, account_settings.DEFAULT_REGION)
+    )
+    mode = "reinstall-macos" if (args.cmd == "install" and getattr(args, "reuse_macos", False)) else args.cmd
+    layout = getattr(args, "layout", None)
+
+    with _connect_tablet_session(
+        bundle_dir=args.bundle,
+        installer_img=args.installer_img,
+        fastboot_bin=args.fastboot,
+        serial=args.serial,
+        port=args.port,
+    ) as (ch, fb):
+        fb_exe = None
+        if getattr(args, "trial_boot", False):
+            try:
+                fb_exe = transport.find_fastboot(args.bundle, args.fastboot)
+            except FileNotFoundError:
+                fb_exe = None
+        trial_cb = _make_host_trial_boot_cb(
+            ch,
+            fb_exe,
+            fb.serial if fb else args.serial,
+            skip_trial=not getattr(args, "trial_boot", False),
+        )
+        res = installer_core.execute_transaction(
+            ch,
+            mode=mode,
+            bundle_dir=args.bundle,
+            work_dir=work_dir,
+            layout=layout,
+            region=region,
+            account=account,
+            dry_run=dry_run,
+            ignore_battery=getattr(args, "ignore_battery", False),
+            stock_boot_a_override=getattr(args, "stock_boot_a", None),
+            trial_boot_fn=trial_cb,
+        )
+        if dry_run:
+            print("\n[DRY-RUN PREVIEW ONLY — 0 bytes written to tablet. Add --execute to apply.]")
+        else:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

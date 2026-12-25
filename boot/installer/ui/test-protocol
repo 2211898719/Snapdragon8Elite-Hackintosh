@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Headless LVGL touch UI protocol verifier for Xiaomi Pad 8 Pro (piano, 3200x2136).
+
+Builds ``piano-installer-ui`` with ASan/UBSan from cached ``--inputs`` (offline-first; pass ``--fetch``
+only when downloading inputs on an online workstation), feeds ``samples.jsonl`` + tap sequences, and
+verifies emitted JSON actions (including custom administrator account + auto-login toggle).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+UI = Path(__file__).resolve().parent
+
+
+def key(row: int, x: int) -> dict:
+    """Centre of a key on the 3200x2136 keyboard at (160, 1080), five 164 px rows 20 px apart."""
+    return {"tap": [x, 1080 + row * 184 + 82]}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("outdir", type=Path)
+    ap.add_argument("inputs", type=Path, nargs="?")
+    ap.add_argument("--fetch", action="store_true", help="Allow fetching LVGL/cJSON/font if absent")
+    args = ap.parse_args()
+
+    out = args.outdir.resolve()
+    inputs = (args.inputs or out / "inputs").resolve()
+    cmd = [sys.executable, str(UI / "build"), "--host", "--inputs", str(inputs)]
+    if args.fetch:
+        cmd.append("--fetch")
+    cmd.append(str(out))
+    env = dict(os.environ, CC="cc -fsanitize=address,undefined -fno-sanitize-recover=all -g")
+    subprocess.run(cmd, check=True, env=env, stdout=subprocess.DEVNULL)
+
+    samples = [json.loads(line) for line in (UI / "samples.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    first = {}
+    for msg in samples:
+        first.setdefault(msg["screen"], msg)
+    welcome_installed = next(m for m in samples if m["screen"] == "welcome" and m["installed"])
+    wifi = first["wifi"]
+    progress = first["progress"]
+    errors = [m for m in samples if m["screen"] == "error"]
+
+    feed = [
+        first["welcome"],
+        {"tap": "English"},
+        {"tap": "中文"},
+        {"tap": "开始"},
+        welcome_installed,
+        {"tap": "重装 macOS"},
+        first["layouts"],
+        {"tap": "HyperOS + Ubuntu + macOS"},
+        {"tap": "English · US"},
+        {"tap": "继续"},
+        {"tap": "返回"},
+        first["account"],
+        {"tap": "开机自动登录：已开启"},
+        key(2, 304),  # 'a'
+        {"tap": [2200, 390]},
+        key(0, 304),  # '1'
+        {"tap": [2200, 550]},
+        key(0, 304),  # '1'
+        {"tap": "继续"},
+        dict(first["account"], error="password"),
+        {"tap": "使用默认账户"},
+        dict(wifi, error=None),
+        {"tap": "刷新"},
+        first["confirm"],
+        {"tap": "返回"},
+        {"press": "按住 2 秒开始"},
+        {"wait": 1000},
+        {"release": 1},
+        {"press": "按住 2 秒开始"},
+        {"wait": 2200},
+        {"release": 1},
+        progress,
+        {"screen": "done", "reboot_in": 2},
+        {"tap": "重启进入 macOS"},
+        errors[0],
+        {"tap": "重试"},
+        errors[1],
+        {"tap": "关机"},
+    ]
+    lines = [json.dumps(m, ensure_ascii=False) for m in feed]
+    run = subprocess.run(
+        [str(out / "host/piano-installer-ui"), "--headless", "--font", str(inputs / "NotoSansCJKsc-Regular.otf")],
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+    )
+    got = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
+    want = [
+        {"action": "lang", "value": "en"},
+        {"action": "lang", "value": "zh"},
+        {"action": "mode", "value": "install"},
+        {"action": "mode", "value": "reinstall-macos"},
+        {"action": "layout", "id": "android-linux-macos", "region": "en_US"},
+        {"action": "back"},
+        {"action": "account", "user": "a", "password": "1", "confirm": "1", "auto_login": False},
+        {"action": "default_account", "auto_login": True},
+        {"action": "wifi_scan"},
+        {"action": "back"},
+        {"action": "confirm"},
+        {"action": "reboot"},
+        {"action": "back"},
+        {"action": "poweroff"},
+    ]
+    if run.returncode or got != want:
+        sys.exit(f"exit {run.returncode}\n{run.stderr}\ngot  {got}\nwant {want}")
+    print(f"PASS: {len(feed)} protocol lines, {len(got)} actions verified")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
