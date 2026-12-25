@@ -2690,8 +2690,8 @@
     },
     {
       "path": "README.md",
-      "old_sha256": "9f2c4dc3a33a46674b096054d2d27c8635596da1cd48b86fe754d4bb9f2440b5",
-      "new_sha256": "ccb81f5be72408b49e3fc841df0b73fe07c686785e68e1b031a47356ccecbf46",
+      "old_sha256": "ccb81f5be72408b49e3fc841df0b73fe07c686785e68e1b031a47356ccecbf46",
+      "new_sha256": "8af1d5722a2be21079d40bd591080fc23a136d8441e4aee79b949e45b707f506",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2834,16 +2834,16 @@
     },
     {
       "path": "docs/kb/current-state.md",
-      "old_sha256": "adabd3c07d5450970ae61593837798903064f8eeea72e9f6c3e1c6472665b79f",
-      "new_sha256": "fee53cd08050e4970e8d18481e6240f81b3fd923cf126eacbae65a97fd08eefe",
+      "old_sha256": "fee53cd08050e4970e8d18481e6240f81b3fd923cf126eacbae65a97fd08eefe",
+      "new_sha256": "36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57",
       "source": "public-main",
       "class": "A",
       "status": "committed"
     },
     {
       "path": "docs/kb/issues.json",
-      "old_sha256": "a341ec3fda6d1f8492ae95c4214fd570a9df20693bd2f3f71c60211310bf2b72",
-      "new_sha256": "f044b777893f2a958da99070dc851d7728479fdf56901f5ca3c298a1810691c6",
+      "old_sha256": "f044b777893f2a958da99070dc851d7728479fdf56901f5ca3c298a1810691c6",
+      "new_sha256": "b4612eab4d13f75ed264a5c46ab269bf3f13c86f33fa96a835c1b614b2615926",
       "source": "public-main",
       "class": "A",
       "status": "committed"

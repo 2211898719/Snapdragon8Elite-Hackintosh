@@ -978,3 +978,8 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-25 v0.7.4-rc4: Sensors Graphics Includes & Linux LLD/Hexagon Toolchain Auto-Probe
 - `tooling/k27/build-native-piano-sensors.sh`: `1e5fe7eda4c3eddf2f927f3975185d34b16833a13948bfde2885f1e869614979` -> `7caf7f0b02d226daaf764ce2df6aa16c0ee70cdeaf7f31a3a6409a027e42151e` (4038 bytes, Class A, `committed`)
 - `tooling/linux/build-all-linux.sh`: `360f49a92ed94845d804e8f6d4f2b7efb073f81b815ae63c41d9abd3abd78269` -> `ccc23b83a0e4d426ffda3729f255748fc8cb97e0d3644ba1f9b329d284c35de9` (25735 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.4 Release Docs, Trilingual README Sync, KB Snapshot & README Freshness Gate
+- `README.md`: `ccb81f5be72408b49e3fc841df0b73fe07c686785e68e1b031a47356ccecbf46` -> `8af1d5722a2be21079d40bd591080fc23a136d8441e4aee79b949e45b707f506` (17257 bytes, Class A, `committed`)
+- `docs/kb/current-state.md`: `fee53cd08050e4970e8d18481e6240f81b3fd923cf126eacbae65a97fd08eefe` -> `36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57` (4987 bytes, Class A, `committed`)
+- `docs/kb/issues.json`: `f044b777893f2a958da99070dc851d7728479fdf56901f5ca3c298a1810691c6` -> `b4612eab4d13f75ed264a5c46ab269bf3f13c86f33fa96a835c1b614b2615926` (17122 bytes, Class A, `committed`)
