@@ -95,7 +95,7 @@ fastboot boot（測試）  ──► RAM 映像（UEFI FD + k27 核心 + ADT + �
 | **音訊** · 喇叭 / 麥克風 | ✅ | 原廠杜比音效外放，內建麥克風（含降噪）與全雙工通話 |
 | **電源** · 電池與充電 | ✅ | 電量與充電狀態顯示，67W 原廠充電器約 22.5W 快充，支援 80% 充電上限 |
 | **影像** · 攝影機 | ✅ | 前後雙攝 1080p30（Spectra TFE 980）+ 後置自動對焦，支援 Photo Booth 即時預覽與錄影 |
-| **生物辨識** · 面容 ID（選用） | ✅ | 獨立 GPL-3.0 倉 [RecognizeMe-piano](https://github.com/mccding/RecognizeMe-piano)（40 語系、極速刷臉解鎖與內建鎖定畫面靈動島） |
+| **生物辨識** · 面容 ID（選用） | ✅ | 獨立 GPL-3.0 倉 [RecognizeMe-piano](https://github.com/mccding/RecognizeMe-piano)（提供一鍵成品包與選用靈動島動畫，40 語系極速刷臉解鎖） |
 | **媒體** · 視訊硬體解碼 | ✅ | H.264 / HEVC 硬體解碼，Safari、QuickTime、Chrome 流暢播放 |
 | **媒體** · 視訊硬體編碼 | ✅ | H.264 / HEVC 硬體編碼（Iris VPU / VideoToolbox） |
 | **瀏覽器** · GPU 加速 | ✅ | Safari / Chrome 原生支援 WebGL 2 與 WebGPU |
@@ -162,30 +162,32 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 5. **實體按鍵（電源鍵 / 音量+ / 音量-）預設開啟與驗證**：
    - `v0.7.5` 的 `configs/profiles/piano-120hz-v2.toml` 已預設包含 `piano-input=1`（新建置映像在 split-ADT 下會自動寫入 `/chosen/piano-boot-args-ram` 尾部，非 split 下直接寫入 `unixnu.toml`）；
    - 舊版升級使用者若暫不重編 ADT，可在 Linux 下掛載 ESP，在 `/boot/efi/EFI/UniXNU/unixnu.toml` 的 `macos` `args` 中補入 `piano-input=1`（確保整行 `< 1024 B`）；重啟進 macOS 後執行 `ioreg -r -c PianoInput` 檢查節點，並實測短按鎖屏、長按關機與音量鍵。
-6. **可選：面容 ID / Face ID 完整復刻步驟（獨立 GPL-3.0 倉 `RecognizeMe-piano`）**：
-   - 複製並拉取 `AntiSpoofLiveness` 子模組與 Git LFS 權重：
+6. **可選：面容 ID / Face ID 安裝（獨立 GPL-3.0 倉 `RecognizeMe-piano`）**：
+   - **優先推薦：新手零編譯一鍵安裝（2 步完成）**
+
+     前往正式發布頁 [RecognizeMe-piano v0.7.5 Release](https://github.com/mccding/RecognizeMe-piano/releases/tag/v0.7.5) 下載以下成品包：
+
+     1. **面容 ID 本體（必裝，GPL-3.0 開源）**：下載 **`RecognizeMe-piano-v0.7.5-arm64.zip`** → 解壓並雙擊 **`install.command`**（輸入一次開機密碼）→ 彈窗時在「系統設定 → 隱私權與安全性」授予**相機**與**輔助使用**權限 → 開啟「系統設定 → 面容 ID」錄入人臉即可鎖定畫面刷臉解鎖。
+     2. **客製靈動島解鎖動畫（可選，獨立閉源預編譯附加包）**：下載 **`PianoIslandFaceID-v0.7.5-arm64e.zip`** → 解壓並雙擊 **`install.command`** → **無需重啟、無需修改 ESP**，安裝完鎖定畫面立刻生效（不裝則自動使用 RecognizeMe 內建動畫；如需卸載恢復內建動畫，雙擊 **`uninstall.command`**）。
+
+   - **開發者從原始碼用 Xcode 編譯（可選）**
+
+     複製倉庫並拉取 `AntiSpoofLiveness` 子模組與 Git LFS 權重，使用 `RecognizeMe` 與 `RecognizeMeSettings` 兩個 scheme 編譯、ad-hoc 重簽並安裝：
 
      ```bash
      git clone --recurse-submodules -b feat/piano-camera-native-ui https://github.com/mccding/RecognizeMe-piano.git
      cd RecognizeMe-piano && git lfs pull && git submodule foreach git lfs pull
-     ```
-
-   - 在平板 macOS 上用 Xcode 命令列編譯 `RecognizeMe.app` 與 `RecognizeMe.prefPane` 並 ad-hoc 重簽：
-
-     ```bash
      xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMe -configuration Release -arch arm64 \
-       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGN_REQUIRED=NO CODE_SIGN_ALLOWED=YES \
        ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
      xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMeSettings -configuration Release -arch arm64 \
-       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGN_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
        ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
      codesign --force --deep --sign - --entitlements RecognizeMe/RecognizeMe.entitlements build/Build/Products/Release/RecognizeMe.app
      codesign --force --deep --sign - build/Build/Products/Release/RecognizeMe.prefPane
      ```
 
-   - 安裝到 `/Applications/RecognizeMe.app` 與 `/Library/PreferencePanes/RecognizeMe.prefPane`。
-   - 授權與自啟：在「系統設定 → 隱私權與安全性」授予**相機**與**輔助使用**權限（關閉 SIP 的測試機也可透過 `TCC.db` 預授）；建立 `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist`，參數含 `--background`、`LimitLoadToSessionType = Aqua`、`KeepAlive = { Crashed = true }`。
-   - 開啟「系統設定 → 面容 ID」錄入人臉，鎖定畫面即可使用（公開版未裝外部輔助時會自動啟用內建靈動島動畫）。
+     將產物安裝到 `/Applications/RecognizeMe.app` 與 `/Library/PreferencePanes/RecognizeMe.prefPane`，在「系統設定 → 隱私權與安全性」授予**相機**與**輔助使用**權限，設定 `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist`（含 `--background`、`LimitLoadToSessionType = Aqua`、`KeepAlive = { Crashed = true }`），再到「系統設定 → 面容 ID」錄入人臉。
 
 `build.sh`、`verify.sh` 與容器化建置仍在進行中，見 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
 
