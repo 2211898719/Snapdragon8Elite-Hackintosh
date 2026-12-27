@@ -343,111 +343,6 @@ class DynamicIslandRuntimeTests(unittest.TestCase):
         self.assertEqual(job['label'], 'com.unixnu.piano-dynamic-island')
 
 
-def piano_status_app(tmp):
-    """A built PianoStatus.app: the five files the manifest's piano-status agent job runs."""
-    app = tmp / 'PianoStatus.app'
-    (app / 'Contents/MacOS').mkdir(parents=True)
-    (app / 'Contents/Resources/en.lproj').mkdir(parents=True)
-    (app / 'Contents/Resources/zh-Hans.lproj').mkdir(parents=True)
-    exe, _ = build_signed_macho(9)
-    (app / 'Contents/MacOS/PianoStatus').write_bytes(exe)
-    (app / 'Contents/Info.plist').write_bytes(b'<?xml version="1.0"?><plist version="1.0"><dict/></plist>')
-    (app / 'Contents/Resources/AppIcon.icns').write_bytes(b'icon')
-    (app / 'Contents/Resources/en.lproj/Localizable.strings').write_bytes(b'"en" = "en";')
-    (app / 'Contents/Resources/zh-Hans.lproj/Localizable.strings').write_bytes(b'"zh" = "zh";')
-    return app
-
-
-class PianoStatusAppTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='piano-status-test-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
-
-    def add(self, supplied=None):
-        env = {} if supplied is None else {'PIANO_STATUS_APP': str(supplied)}
-        with mock.patch.dict(os.environ, env, clear=False):
-            if supplied is None:
-                os.environ.pop('PIANO_STATUS_APP', None)
-            plan = {'units': []}
-            stage.add_piano_status_app(plan, supplied)
-        return plan
-
-    def test_unit_and_destinations(self):
-        app = piano_status_app(self.base)
-        plan = self.add(app)
-        unit = next(u for u in plan['units'] if u['name'] == 'piano-status-app')
-        self.assertTrue(unit['on'] and unit['default_on'])
-        self.assertNotIn('pinned', unit)
-        rows = {f['dest']: (f['mode'], f['trust']) for f in unit['files']}
-        self.assertEqual(rows, {
-            '/Applications/PianoStatus.app/Contents/Info.plist': ('0644', False),
-            '/Applications/PianoStatus.app/Contents/MacOS/PianoStatus': ('0755', True),
-            '/Applications/PianoStatus.app/Contents/Resources/AppIcon.icns': ('0644', False),
-            '/Applications/PianoStatus.app/Contents/Resources/en.lproj/Localizable.strings': ('0644', False),
-            '/Applications/PianoStatus.app/Contents/Resources/zh-Hans.lproj/Localizable.strings': ('0644', False),
-        })
-        staged = [f['staged'] for f in unit['files']]
-        self.assertEqual(len(staged), len(set(staged)))
-        for dest in rows:
-            self.assertTrue(stage.PIANO_STATUS_BUNDLE_FILE.fullmatch(dest), dest)
-            self.assertEqual(stage.dest_kind(dest), 'file')
-
-    def test_inactive_when_unset(self):
-        plan = self.add(None)
-        self.assertEqual(plan['units'], [])
-
-    def test_unplans_manifest_piano_status_unit(self):
-        app = piano_status_app(self.base)
-        plan = {'units': [{'name': 'piano-status', 'planned': True, 'files': []}]}
-        stage.add_piano_status_app(plan, app)
-        self.assertFalse(plan['units'][0]['planned'])
-        self.assertEqual(plan['units'][1]['name'], 'piano-status-app')
-
-    def test_flag_beats_a_broken_env(self):
-        app = piano_status_app(self.base)
-        with mock.patch.dict(os.environ, {'PIANO_STATUS_APP': '/nonexistent/PianoStatus.app'}):
-            plan = {'units': []}
-            stage.add_piano_status_app(plan, app)
-        self.assertEqual([u['name'] for u in plan['units']], ['piano-status-app'])
-
-    def test_missing_file_refused(self):
-        app = piano_status_app(self.base)
-        (app / 'Contents/Info.plist').unlink()
-        with self.assertRaises(SystemExit) as caught:
-            self.add(app)
-        self.assertIn('layout', str(caught.exception))
-
-    def test_symlink_refused(self):
-        app = piano_status_app(self.base)
-        icon = app / 'Contents/Resources/AppIcon.icns'
-        icon.unlink()
-        icon.symlink_to('/etc/hosts')
-        with self.assertRaises(SystemExit) as caught:
-            self.add(app)
-        self.assertIn('layout', str(caught.exception))
-
-    def test_wrong_name_refused(self):
-        app = piano_status_app(self.base)
-        other = self.base / 'PianoStatusCopy.app'
-        app.rename(other)
-        with self.assertRaises(SystemExit) as caught:
-            self.add(other)
-        self.assertIn('named PianoStatus.app', str(caught.exception))
-
-    def test_unsigned_or_fat_executable_refused(self):
-        app = piano_status_app(self.base)
-        exe = app / 'Contents/MacOS/PianoStatus'
-        exe.write_bytes(struct.pack('<8I', 0xFEEDFACF, 0x0100000C, 2, 2, 0, 0, 0, 0))
-        with self.assertRaises(SystemExit) as caught:
-            self.add(app)
-        self.assertIn('not signed', str(caught.exception))
-        exe.write_bytes(build_fat([(0x80000002, b'e')]))
-        with self.assertRaises(SystemExit) as caught:
-            self.add(app)
-        self.assertIn('not a thin arm64 Mach-O', str(caught.exception))
-
-
 PROFILE = '''format = 1
 name = "test"
 args = ["kt_fixed_zones=120", "native-ufs-root-part=old", "data-persist=2", "smp=1"]
@@ -481,6 +376,7 @@ class DeployEspTests(unittest.TestCase):
         r = run_deploy([*self.base_args(), '--root-part', 'linux_data', '--data-store-lba', '999', '--dry-run'])
         self.assertEqual(r.returncode, 0, r.stderr)
         for token in ('native-ufs-root-part=linux_data', 'data-persist=2 data-store-lba=999',
+                      '-noprogress', 'gop-keep=1',
                       'id = "macos"', 'id = "android"', 'title = "HyperOS"', 'action = "android"',
                       'id = "fastboot"', 'title = "Reboot to Bootloader"', 'action = "fastboot"',
                       'timeout = 5', 'default = "macos"', 'connect_all = true',
@@ -532,7 +428,8 @@ class DeployEspTests(unittest.TestCase):
         self.assertEqual((esp / 'EFI/UniXNU/logo.bmp').read_bytes(), b'BM-fixture')
         toml = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
         for token in ('id = "macos"', 'id = "android"', 'id = "linux"', 'id = "fastboot"',
-                      'path = "Linux-yz/vmlinuz"', 'dtb = "Linux-yz/vmlinuz.dtb"', 'root = "linux_data"',
+                      'path = "Linux-yz/vmlinuz"', 'dtb = "Linux-yz/vmlinuz.dtb"',
+                      'args = "root=PARTLABEL=linux_data rootfstype=ext4 rw rootwait acpi=off console=ttynull quiet loglevel=0 vt.global_cursor_default=0 fbcon=map:9 plymouth.enable=0"',
                       'logo_bmp = "logo.bmp"', 'data-persist=2 data-store-lba=123456',
                       'native-ufs-root-part=macos'):
             self.assertIn(token, toml)
@@ -572,6 +469,258 @@ class DeployEspTests(unittest.TestCase):
         r = run_deploy([*self.base_args(), '--ram-dir', empty, '--dry-run'])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('build-A-bundled.json', r.stdout + r.stderr)
+
+    def test_mem_mode_auto_detects_adopted_adt_and_allows_explicit_override(self):
+        def _adt_bytes(with_excluded):
+            def prop(name, val):
+                name_b = name.encode('ascii')[:32].ljust(32, b'\x00')
+                pad = (-len(val)) & 3
+                return name_b + struct.pack('<I', len(val)) + val + (b'\x00' * pad)
+            chosen_props = [prop('name', b'chosen\x00')]
+            if with_excluded:
+                chosen_props.append(prop('darwinboot-memory-excluded', b'\x00' * 16))
+            chosen = struct.pack('<II', len(chosen_props), 0) + b''.join(chosen_props)
+            root_props = [prop('name', b'device-tree\x00')]
+            return struct.pack('<II', len(root_props), 1) + b''.join(root_props) + chosen
+
+        adopted_adt = self.base / 'adopted.adt'
+        adopted_adt.write_bytes(_adt_bytes(True))
+        std_adt = self.base / 'standard.adt'
+        std_adt.write_bytes(_adt_bytes(False))
+
+        r_auto_adopted = run_deploy([
+            '--profile', self.profile, '--kc', self.payloads['kc'], '--adt', adopted_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'], '--dry-run'])
+        self.assertEqual(r_auto_adopted.returncode, 0, r_auto_adopted.stderr)
+        self.assertIn('piano-mem-mode=adopted', r_auto_adopted.stdout)
+
+        r_auto_std = run_deploy([
+            '--profile', self.profile, '--kc', self.payloads['kc'], '--adt', std_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'], '--dry-run'])
+        self.assertEqual(r_auto_std.returncode, 0, r_auto_std.stderr)
+        self.assertNotIn('piano-mem-mode=adopted', r_auto_std.stdout)
+
+        r_force_std = run_deploy([
+            '--profile', self.profile, '--kc', self.payloads['kc'], '--adt', adopted_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'],
+            '--mem-mode', 'standard', '--dry-run'])
+        self.assertEqual(r_force_std.returncode, 0, r_force_std.stderr)
+        self.assertNotIn('piano-mem-mode=adopted', r_force_std.stdout)
+
+        r_force_adopted = run_deploy([
+            '--profile', self.profile, '--kc', self.payloads['kc'], '--adt', std_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'],
+            '--mem-mode', 'adopted', '--dry-run'])
+        self.assertEqual(r_force_adopted.returncode, 0, r_force_adopted.stderr)
+        self.assertIn('piano-mem-mode=adopted', r_force_adopted.stdout)
+
+    def test_boot_args_quiet_and_gop_keep_defaults(self):
+        p = self.base / 'custom.toml'
+        p.write_text('args = ["piano-dpu-modes=120"]\n')
+        tokens = deploy.boot_args(p, 'macos', 42).split()
+        self.assertIn('-noprogress', tokens)
+        self.assertIn('gop-keep=1', tokens)
+
+        p.write_text('args = ["-v", "piano-dpu-modes=120"]\n')
+        tokens = deploy.boot_args(p, 'macos', None).split()
+        self.assertNotIn('-noprogress', tokens)
+        self.assertIn('gop-keep=1', tokens)
+
+        p.write_text('args = ["-noprogress", "gop-keep=0"]\n')
+        tokens = deploy.boot_args(p, 'macos', None).split()
+        self.assertEqual(tokens.count('-noprogress'), 1)
+        self.assertIn('gop-keep=0', tokens)
+        self.assertNotIn('gop-keep=1', tokens)
+
+        p.write_text('args = ["native-gop-display-keep=0"]\n')
+        tokens = deploy.boot_args(p, 'macos', None).split()
+        self.assertIn('-noprogress', tokens)
+        self.assertIn('native-gop-display-keep=0', tokens)
+        self.assertNotIn('gop-keep=1', tokens)
+
+    def test_split_adt_compacts_boot_args_under_darwinboot_limit(self):
+        def _split_adt(prop_name, tail_val):
+            def prop(name, val):
+                name_b = name.encode('ascii')[:32].ljust(32, b'\x00')
+                pad = (-len(val)) & 3
+                return name_b + struct.pack('<I', len(val)) + val + (b'\x00' * pad)
+            chosen_props = [
+                prop('name', b'chosen\x00'),
+                prop('darwinboot-memory-excluded', b'\x00' * 16),
+                prop(prop_name, tail_val.encode('ascii') + b'\x00'),
+            ]
+            chosen = struct.pack('<II', len(chosen_props), 0) + b''.join(chosen_props)
+            root_props = [prop('name', b'device-tree\x00')]
+            return struct.pack('<II', len(root_props), 1) + b''.join(root_props) + chosen
+
+        real_profile = ROOT / 'configs/profiles/piano-120hz-v2.toml'
+        ram_adt = self.base / 'split-ram.adt'
+        ram_adt.write_bytes(_split_adt('piano-boot-args-ram', 'piano-dpu-modes=120'))
+        r = run_deploy([
+            '--profile', real_profile, '--kc', self.payloads['kc'], '--adt', ram_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'],
+            '--data-store-lba', '117005114', '--dry-run',
+        ])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        line = next(l for l in r.stdout.splitlines() if l.startswith('args = '))
+        args_val = json.loads(line.split(' = ', 1)[1])
+        self.assertLess(len(args_val.encode('utf-8')), 1008)
+        tokens = args_val.split()
+        for req in ('piano-boot-args=ram', 'piano-mem-mode=adopted', '-noprogress', 'gop-keep=1',
+                    'piano-input=1', 'native-ufs-root-part=macos', 'data-persist=2', 'data-store-lba=117005114'):
+            self.assertIn(req, tokens)
+
+        bare_adt = self.base / 'split-bare.adt'
+        bare_adt.write_bytes(_split_adt('piano-boot-args', 'piano-dpu-modes=120'))
+        r_bare = run_deploy([
+            '--profile', real_profile, '--kc', self.payloads['kc'], '--adt', bare_adt,
+            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'],
+            '--data-store-lba', '117005114', '--dry-run',
+        ])
+        self.assertEqual(r_bare.returncode, 0, r_bare.stderr)
+        bare_line = next(l for l in r_bare.stdout.splitlines() if l.startswith('args = '))
+        bare_val = json.loads(bare_line.split(' = ', 1)[1])
+        self.assertLess(len(bare_val.encode('utf-8')), 1024)
+        self.assertNotIn('piano-boot-args=ram', bare_val.split())
+
+    def test_gpuaddon_explicit_and_auto_discovered(self):
+        esp, _ = self.esp_fixture()
+        auto_dir = self.base / 'with-addon'
+        auto_dir.mkdir()
+        kc = auto_dir / 'kc.bin'
+        adt = auto_dir / 'adt.bin'
+        kc.write_bytes(b'kc-data')
+        adt.write_bytes(b'adt-data')
+        addon = auto_dir / 'kernel.macho.gpuaddon'
+        addon.write_bytes(b'gpu-addon-bytes')
+
+        r_dry = run_deploy(['--profile', self.profile, '--kc', kc, '--adt', adt,
+                            '--trust', self.payloads['trust'], '--seed', self.payloads['seed'], '--dry-run'])
+        self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+        self.assertIn('EFI/UniXNU/kernel.macho.gpuaddon <-', r_dry.stdout)
+
+        r_auto = run_deploy(['--profile', self.profile, '--esp-mount', esp, '--kc', kc, '--adt', adt,
+                             '--trust', self.payloads['trust'], '--seed', self.payloads['seed']])
+        self.assertEqual(r_auto.returncode, 0, r_auto.stderr)
+        self.assertEqual((esp / 'EFI/UniXNU/kernel.macho.gpuaddon').read_bytes(), b'gpu-addon-bytes')
+
+        explicit = self.base / 'explicit.gpuaddon'
+        explicit.write_bytes(b'explicit-addon')
+        r_exp = run_deploy([*self.base_args(), '--esp-mount', esp, '--gpuaddon', explicit])
+        self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+        self.assertEqual((esp / 'EFI/UniXNU/kernel.macho.gpuaddon').read_bytes(), b'explicit-addon')
+
+        r_miss = run_deploy([*self.base_args(), '--gpuaddon', self.base / 'missing.gpuaddon', '--dry-run'])
+        self.assertNotEqual(r_miss.returncode, 0)
+        self.assertIn('no such file', r_miss.stdout + r_miss.stderr)
+
+        # Re-deploying without gpuaddon backs up the old addon under --keep-prev and removes stale root kernel.macho.gpuaddon.
+        r_re = run_deploy([*self.base_args(), '--esp-mount', esp, '--keep-prev'])
+        self.assertEqual(r_re.returncode, 0, r_re.stderr)
+        self.assertFalse((esp / 'EFI/UniXNU/kernel.macho.gpuaddon').exists())
+        self.assertEqual((esp / 'EFI/UniXNU/Payloads/previous/kernel.macho.gpuaddon').read_bytes(), b'explicit-addon')
+        r_re2 = run_deploy([*self.base_args(), '--esp-mount', esp, '--keep-prev'])
+        self.assertEqual(r_re2.returncode, 0, r_re2.stderr)
+        self.assertFalse((esp / 'EFI/UniXNU/Payloads/previous/kernel.macho.gpuaddon').exists())
+
+        # Slotted vs slotless real ADT enforcement (DarwinBoot EFI_COMPROMISED_DATA guard).
+        def _mm_adt(with_slot):
+            def prop(name, val):
+                name_b = name.encode('ascii')[:32].ljust(32, b'\x00')
+                pad = (-len(val)) & 3
+                return name_b + struct.pack('<I', len(val)) + val + (b'\x00' * pad)
+            mm_props = [prop('name', b'memory-map\x00')] + ([prop('GpuAddon', b'\x00' * 16)] if with_slot else [])
+            mm = struct.pack('<II', len(mm_props), 0) + b''.join(mm_props)
+            ch = struct.pack('<II', 1, 1) + prop('name', b'chosen\x00') + mm
+            return struct.pack('<II', 1, 1) + prop('name', b'device-tree\x00') + ch
+
+        slotted = self.base / 'slotted.adt'
+        slotted.write_bytes(_mm_adt(True))
+        r_need = run_deploy(['--profile', self.profile, '--kc', self.payloads['kc'], '--adt', slotted,
+                             '--trust', self.payloads['trust'], '--seed', self.payloads['seed'], '--dry-run'])
+        self.assertNotEqual(r_need.returncode, 0)
+        self.assertIn('GpuAddon slot', r_need.stdout + r_need.stderr)
+
+        slotless = auto_dir / 'slotless.adt'
+        slotless.write_bytes(_mm_adt(False))
+        r_skip = run_deploy(['--profile', self.profile, '--kc', kc, '--adt', slotless,
+                             '--trust', self.payloads['trust'], '--seed', self.payloads['seed'], '--dry-run'])
+        self.assertEqual(r_skip.returncode, 0, r_skip.stderr)
+        self.assertNotIn('kernel.macho.gpuaddon', r_skip.stdout)
+
+        r_forbid = run_deploy(['--profile', self.profile, '--kc', kc, '--adt', slotless,
+                               '--trust', self.payloads['trust'], '--seed', self.payloads['seed'],
+                               '--gpuaddon', explicit, '--dry-run'])
+        self.assertNotEqual(r_forbid.returncode, 0)
+        self.assertIn('no /chosen/memory-map GpuAddon slot', r_forbid.stdout + r_forbid.stderr)
+
+    def test_keep_prev_computes_args_from_previous_adt(self):
+        def _adt(split=False, adopted=False):
+            def prop(name, val):
+                name_b = name.encode('ascii')[:32].ljust(32, b'\x00')
+                pad = (-len(val)) & 3
+                return name_b + struct.pack('<I', len(val)) + val + (b'\x00' * pad)
+            props = [prop('name', b'chosen\x00')]
+            if adopted:
+                props.append(prop('darwinboot-memory-excluded', b'\x00' * 16))
+            if split:
+                props.append(prop('piano-boot-args-ram', b'piano-dpu-modes=120\x00'))
+            ch = struct.pack('<II', len(props), 0) + b''.join(props)
+            return struct.pack('<II', 1, 1) + prop('name', b'device-tree\x00') + ch
+
+        real_profile = ROOT / 'configs/profiles/piano-120hz-v2.toml'
+        esp, _ = self.esp_fixture()
+        old_adt = self.base / 'old-nonsplit.adt'
+        old_adt.write_bytes(_adt(split=False, adopted=False))
+        new_adt = self.base / 'new-split.adt'
+        new_adt.write_bytes(_adt(split=True, adopted=True))
+
+        r1 = run_deploy(['--profile', real_profile, '--esp-mount', esp,
+                         '--kc', self.payloads['kc'], '--adt', old_adt,
+                         '--trust', self.payloads['trust'], '--seed', self.payloads['seed']])
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        r2 = run_deploy(['--profile', real_profile, '--esp-mount', esp, '--keep-prev',
+                         '--kc', self.payloads['kc'], '--adt', new_adt,
+                         '--trust', self.payloads['trust'], '--seed', self.payloads['seed']])
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        toml = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        arg_lines = [json.loads(l.split(' = ', 1)[1]) for l in toml.splitlines() if l.startswith('args = ')]
+        macos_args, prev_args = arg_lines[0], arg_lines[1]
+        self.assertIn('piano-boot-args=ram', macos_args)
+        self.assertIn('piano-mem-mode=adopted', macos_args)
+        self.assertNotIn('piano-boot-args=ram', prev_args)
+        self.assertNotIn('piano-mem-mode=adopted', prev_args)
+
+    def test_pogo_fw_and_logo_true_enabled(self):
+        esp, _ = self.esp_fixture()
+        pogo = self.base / 'MCU_Upgrade.bin'
+        pogo.write_bytes(b'pogo-fw-bytes')
+        logo = self.base / 'logo.bmp'
+        logo.write_bytes(b'BM-logo')
+
+        r_dry = run_deploy([*self.base_args(), '--esp-mount', esp, '--pogo-fw', pogo, '--logo-bmp', logo, '--dry-run'])
+        self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+        self.assertIn('EFI/UniXNU/MCU_Upgrade.bin <-', r_dry.stdout)
+        self.assertIn('logo = true', r_dry.stdout)
+        self.assertIn('logo_bmp = "logo.bmp"', r_dry.stdout)
+
+        r_dep = run_deploy([*self.base_args(), '--esp-mount', esp, '--pogo-fw', pogo, '--logo-bmp', logo])
+        self.assertEqual(r_dep.returncode, 0, r_dep.stderr)
+        self.assertEqual((esp / 'EFI/UniXNU/MCU_Upgrade.bin').read_bytes(), b'pogo-fw-bytes')
+        toml1 = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        self.assertIn('logo = true', toml1)
+        self.assertIn('logo_bmp = "logo.bmp"', toml1)
+
+        # Re-deploying without --logo-bmp keeps logo = true when EFI/UniXNU/logo.bmp already exists.
+        r_keep = run_deploy([*self.base_args(), '--esp-mount', esp])
+        self.assertEqual(r_keep.returncode, 0, r_keep.stderr)
+        toml2 = (esp / 'EFI/UniXNU/unixnu.toml').read_text()
+        self.assertIn('logo = true', toml2)
+        self.assertIn('logo_bmp = "logo.bmp"', toml2)
+
+        r_miss = run_deploy([*self.base_args(), '--pogo-fw', self.base / 'missing-mcu.bin', '--dry-run'])
+        self.assertNotEqual(r_miss.returncode, 0)
+        self.assertIn('no such file', r_miss.stdout + r_miss.stderr)
 
     def test_script_source_carries_no_deprecated_naming(self):
         source = DEPLOY_ESP.read_text()
@@ -738,14 +887,14 @@ class InstallShGpuRestrictTests(unittest.TestCase):
         self.assertNotIn('missing restricted', out)
 
     def test_app_bundle_directories_get_the_same_hygiene_and_stop_at_the_app(self):
-        rows = [('apps', '0755', '/Applications/PianoStatus.app/Contents/MacOS/PianoStatus', b'#!/bin/sh\necho app\n')]
+        rows = [('apps', '0755', '/Applications/PianoCamera.app/Contents/MacOS/PianoCamera', b'#!/bin/sh\necho app\n')]
         self.manifest(rows)
         code, out = self.run_install('--boot', stub_env={'STUB_MODE': '700'})
         self.assertEqual(code, 0, out)
-        self.assertIn('/Applications/PianoStatus.app: directory', out)
+        self.assertIn('/Applications/PianoCamera.app: directory', out)
         self.assertNotIn('/Applications: directory', out)
         chowned = self.chown_log.read_text() if self.chown_log.exists() else ''
-        self.assertIn('PianoStatus.app', chowned)
+        self.assertIn('PianoCamera.app', chowned)
         self.assertNotIn(' /Applications\n', chowned)
 
 
@@ -911,8 +1060,7 @@ class GptLayoutAutoDataTests(unittest.TestCase):
 
 class StageCliPlanTests(unittest.TestCase):
     def test_bare_plan_cli_exits_zero(self):
-        # Regression for the paren misplacement that sent a.piano_status_app into
-        # add_dynamic_island_runtime() (one positional param), killing every CLI call.
+        # Regression for the paren misplacement in stage.py's main() wrapper chain.
         proc = subprocess.run([sys.executable, str(STAGE_PY), '--plan'],
                               capture_output=True, text=True, cwd=str(ROOT))
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
@@ -1000,9 +1148,11 @@ class CameraBuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(camera_builder._default_cc(), ROOT / 'metal-v2/bin/darwin-a830-cc')
         isp = (ROOT / 'drivers/PianoCamera/CameraIsp.h').read_text()
-        self.assertIn('pianoIspPreviewBGRA', isp)
-        self.assertIn('PianoIspConfig', isp)
-        self.assertIn('PianoIspState', isp)
+        self.assertNotIn('pianoIspPreviewBGRA', isp)
+        self.assertIn('pianoIsp', isp)
+        self.assertIn('PianoIspStats', isp)
+        self.assertTrue((ROOT / 'drivers/PianoCamera/CameraPix.h').is_file())
+        self.assertIn('kPianoCameraNV12', (ROOT / 'drivers/PianoCamera/PianoCameraABI.h').read_text())
 
 
 class CameraLinuxRuntimeTests(unittest.TestCase):
@@ -1609,7 +1759,7 @@ class MultibootInstallerAndWizardTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('native-ufs-root-part=macos', r.stdout)
         self.assertIn(f'data-persist=2 data-store-lba={expected_lba}', r.stdout)
-        self.assertIn('root = "sunuefi_root"', r.stdout)
+        self.assertIn('args = "root=PARTLABEL=sunuefi_root rootfstype=ext4 rw rootwait acpi=off console=ttynull quiet loglevel=0 vt.global_cursor_default=0 fbcon=map:9 plymouth.enable=0"', r.stdout)
         self.assertIn(f'auto:gpt ({gpt_path})', r.stdout)
 
     def test_gpt_file_auto_detects_linux_rootfs_and_explicit_overrides(self):
@@ -1625,7 +1775,7 @@ class MultibootInstallerAndWizardTests(unittest.TestCase):
         ], total_gib=512)
         r_auto = run_deploy([*self.base_args(), '--esp-mount', esp, '--gpt-file', gpt_path, '--dry-run'])
         self.assertEqual(r_auto.returncode, 0, r_auto.stderr)
-        self.assertIn('root = "linux_rootfs"', r_auto.stdout)
+        self.assertIn('args = "root=PARTLABEL=linux_rootfs rootfstype=ext4 rw rootwait acpi=off console=ttynull quiet loglevel=0 vt.global_cursor_default=0 fbcon=map:9 plymouth.enable=0"', r_auto.stdout)
 
         r_ovr = run_deploy([
             *self.base_args(), '--esp-mount', esp, '--gpt-file', gpt_path,
@@ -1634,7 +1784,7 @@ class MultibootInstallerAndWizardTests(unittest.TestCase):
         ])
         self.assertEqual(r_ovr.returncode, 0, r_ovr.stderr)
         self.assertIn('data-persist=2 data-store-lba=424242', r_ovr.stdout)
-        self.assertIn('root = "custom_linux"', r_ovr.stdout)
+        self.assertIn('args = "root=PARTLABEL=custom_linux rootfstype=ext4 rw rootwait acpi=off console=ttynull quiet loglevel=0 vt.global_cursor_default=0 fbcon=map:9 plymouth.enable=0"', r_ovr.stdout)
         self.assertIn('(explicit)', r_ovr.stdout)
 
     def test_gpt_layout_protects_sunuefi_esp_and_efi_guid(self):

@@ -4,7 +4,7 @@
 #   Mu-Silicium-piano/                 Mu-Silicium e51cd877 + Common/Mu, Mu_OEM_Sample, Silicium-ACPI, openssl (no Mu_Basecore:
 #                                      UniXNU's edk2 feed is the same commit)
 #   Mu-Silicium-piano/Binaries/        Device-Binaries a1501e0c, sparse: dodge/MdeModulePkg + the dodge QcomPkg references
-#   piano-uefi-UniXNU-piano/           worktree of piano-uefi 31545f9 (branch unixnu) + firmware/patches/*.patch
+#   piano-uefi-UniXNU-piano/           worktree of piano-uefi 31545f9 (pinned commit) + firmware/patches/*.patch
 #   UniXNU/                            + firmware/patches/unixnu/*.patch (the UniXNUPkg the FD builds)
 #   links: Platforms/Xiaomi/pianoPkg, Resources/Configs/piano.toml, Binaries/piano, Resources/MuPatches/piano-mu-basecore.patch
 set -euo pipefail
@@ -46,21 +46,53 @@ if [ ! -d "$B/.git" ]; then
   git -C "$B" fetch -q --depth 1 --filter=blob:none origin "$commit"
   git -C "$B" checkout -q FETCH_HEAD
 fi
+verify_pin() {
+  local repo="$1" name="$2" warn_only="${3:-0}" want got
+  [ -e "$repo/.git" ] || { echo "missing git checkout: $repo" >&2; exit 1; }
+  want=$(pin "$name" commit)
+  got=$(git -C "$repo" rev-parse HEAD)
+  if [ "$got" != "$want" ]; then
+    if [ "$warn_only" = "1" ]; then
+      echo "warning: $name at $repo is $got (lock expects $want); leaving checkout untouched" >&2
+    else
+      echo "pin mismatch for $name at $repo: HEAD=$got lock=$want" >&2
+      exit 1
+    fi
+  fi
+}
 P=$R/piano-uefi-UniXNU-piano
+piano_commit=$(pin piano-uefi commit)
 if [ ! -d "$P" ]; then
-  commit=$(pin piano-uefi commit)
   if [ ! -d "$R/piano-uefi/.git" ]; then
     url=$(pin piano-uefi git)
-    git clone -q -b unixnu "$url" "$R/piano-uefi"
+    git init -q "$R/piano-uefi"
+    git -C "$R/piano-uefi" remote add origin "$url"
   fi
-  git -C "$R/piano-uefi" worktree add -q --detach "$P" "$commit"
-  for p in "$D"/firmware/patches/*.patch; do git -C "$P" apply "$p"; done
+  if ! git -C "$R/piano-uefi" cat-file -e "${piano_commit}^{commit}" 2>/dev/null; then
+    git -C "$R/piano-uefi" fetch -q --depth 1 origin "$piano_commit" || git -C "$R/piano-uefi" fetch -q origin
+  fi
+  git -C "$R/piano-uefi" worktree add -q --detach "$P" "$piano_commit"
 fi
-for p in "$D"/firmware/patches/*.patch; do git -C "$P" apply --reverse --check "$p" 2>/dev/null || git -C "$P" apply "$p"; done
-# Mu-Silicium deltas (SEC keeps the boot loader's x0 = DT in the entry-argument HOB UniXNURamDiskDxe reads).
-for p in "$D"/firmware/patches/mu-silicium/*.patch; do git -C "$M" apply --reverse --check "$p" 2>/dev/null || git -C "$M" apply "$p"; done
-# UniXNU core deltas (UniXNULib: a boot image's RAM payload wins over a FAT ESP on UFS; docs/persistent-boot.md).
-for p in "$D"/firmware/patches/unixnu/*.patch; do git -C "$R/UniXNU" apply --reverse --check "$p" 2>/dev/null || git -C "$R/UniXNU" apply "$p"; done
+verify_pin "$M" Mu-Silicium
+verify_pin "$B" Device-Binaries
+verify_pin "$P" piano-uefi
+verify_pin "$R/UniXNU" UniXNU 1
+apply_queue() {
+  local repo="$1"; shift
+  [ -e "$repo/.git" ] || { echo "missing git checkout: $repo" >&2; exit 1; }
+  git -C "$repo" checkout -- .
+  git -C "$repo" clean -fd -e Binaries -e Platforms -e Resources -e Build -e out -e build -e Conf -e .pytool >/dev/null
+  for p in "$@"; do
+    [ -f "$p" ] || continue
+    git -C "$repo" apply "$p"
+  done
+}
+# pianoPkg deltas (UniXNULib map, linear GOP, skip ESP loader, v6.2 coverkbd, v6 keypad, quiet fastboot banner).
+apply_queue "$P" "$D"/firmware/patches/*.patch
+# Mu-Silicium deltas (SEC entry-arg HOB, keypad ConIn marker, quiet boot logo without bottom-center prompt).
+apply_queue "$M" "$D"/firmware/patches/mu-silicium/*.patch
+# UniXNU core deltas (RAM payload first, 13 GiB, PianoBootFlag, v6 multiboot splash, 4-item SilkMenu UI).
+apply_queue "$R/UniXNU" "$D"/firmware/patches/unixnu/*.patch
 mkdir -p "$M/Resources/MuPatches"
 ln -sfn "$P/uefi/pianoPkg" "$M/Platforms/Xiaomi/pianoPkg"
 ln -sfn "$P/uefi/piano.toml" "$M/Resources/Configs/piano.toml"

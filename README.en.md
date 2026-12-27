@@ -81,24 +81,26 @@ The historical translation-path peak was 14,387, but the main line stays native 
 | Subsystem / Feature | Status | Notes |
 | --- | :---: | --- |
 | **CPU** · Oryon 8-core | ✅ | Full SMP with stock-aligned frequency curve and thermal throttling |
-| **Memory** · 24 GB model | ✅ | 22.97 GiB usable RAM |
+| **Memory** · 8 / 12 / 16 / 24 GB | ✅ | Automatic memory discovery (22.99 GiB usable measured on 24 GB) |
 | **GPU** · Adreno 830 | ✅ | Native zero-translation Metal V2, 120 Hz compositing, liquid & dynamic wallpapers |
 | **NPU / ANE** · Hexagon V79 | ✅ | Hexagon V79 NPU & Apple Neural Engine with Live Text and Copy Subject |
 | **Display** · Built-in 120 Hz | ✅ | 120 Hz refresh rate, 4 native HiDPI scales, Night Shift, screenshots, System Settings auto-brightness |
 | **Storage** · UFS 4.0 / APFS | ✅ | Native UFS 4.0 storage and persistent APFS system installation |
 | **Input** · Touchscreen | ✅ | Native multi-touch gestures (tap, long-press, scroll, pinch zoom, rotate, palm rejection) |
-| **Input** · Keyboard cover / trackpad | ✅ | Native typing and trackpad, works in login window and boot menu |
+| **Input** · Keyboard cover / trackpad | ✅ | Native keyboard and smooth trackpad (login window and boot menu) |
+| **Input** · Physical buttons | ✅ | Tablet power (short-press lock / long-press shutdown) and volume keys enabled by default (`piano-input=1`) |
 | **Network** · Wi-Fi | ✅ | Bound to `en0`, auto-connect on boot, toggle control, auto-reconnect |
 | **Wireless** · Bluetooth | ✅ | Keyboards, mice/trackpads, headphones/speakers audio, phone pairing |
 | **Ecosystem** · AirDrop / Handoff | ✅ | Bidirectional AirDrop, Handoff and Apple ecosystem features |
 | **Audio** · Speakers / microphone | ✅ | Stock Dolby speakers, built-in microphone with noise reduction and full-duplex audio |
 | **Power** · Battery & charging | ✅ | Battery/charging status, ~22.5 W fast charging on 67 W stock charger, 80% charge limit |
-| **Imaging** · Camera | ✅ | Front & rear cameras out of the box, Photo Booth live preview and video recording |
+| **Imaging** · Camera | ✅ | Front & rear 1080p30 (Spectra TFE 980) + rear autofocus, Photo Booth live preview and video recording |
+| **Biometrics** · Face ID (optional) | ✅ | Standalone GPL-3.0 repo [RecognizeMe-piano](https://github.com/mccding/RecognizeMe-piano) (40 languages, fast face unlock, built-in lock-screen Dynamic Island) |
 | **Media** · Hardware video decode | ✅ | H.264 / HEVC hardware decoding in Safari, QuickTime, and Chrome |
 | **Media** · Hardware video encode | ✅ | H.264 / HEVC hardware encoding (Iris VPU / VideoToolbox) |
 | **Browser** · GPU acceleration | ✅ | Native WebGL 2 and WebGPU in Safari / Chrome |
-| **Boot** · Multi-OS switching | ✅ | Multi-OS boot menu supporting Android / macOS / Linux / Windows |
-| **Desktop & Build** · Tooling | ✅ | Menu-bar status app, Dynamic Island, full pure-Linux build and install flow |
+| **Boot** · Multi-OS switching | ✅ | UEFI Silk 60 FPS parallax 4-OS boot menu (macOS / HyperOS / Linux / Fastboot, pogo keyboard and quiet boot) |
+| **Desktop & Build** · Tooling | ✅ | System Dynamic Island and full pure-Linux build and install flow |
 | **Peripherals** · USB Host / OTG | ✅ | USB-C 10 Gbps (UASP), external NVMe verified at 584 MB/s read / 695 MB/s write |
 | **Apps** · Third-party Metal apps | 🔧 | Maps, Torchlight II, etc. work normally; QQ partial UI rendering under optimization |
 | **Display** · External display (USB-C DP) | 🔧 | In progress |
@@ -130,7 +132,7 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 ### Before Upgrading: Clean Install vs. Existing Persistent Disk
 
 - **Clean install (first boot or newly built persistent Data volume)**: run `fastboot boot boot-piano-macos-ram-<variant>.img` directly — it boots straight to the desktop with no extra step.
-- **Upgrading an existing persistent disk across versions (e.g., `v0.7.3 → v0.7.4` — REQUIRED BEFORE BOOTING)**:
+- **Upgrading an existing persistent disk across versions (e.g., `v0.7.4 → v0.7.5` — REQUIRED BEFORE BOOTING)**:
   1. **Do NOT `fastboot boot` the new image directly onto an older persistent disk**: the new Kernel Collection's TrustCache enforces the new CDHash for `/Library/GPUBundles/NativeAdrenoMetalV2.bundle` and userland binaries. Booting with stale userland files on disk stalls at the Apple progress bar.
   2. **Apply `userland-update.tar` inside your currently working macOS first**: copy the newly built `out/userland/userland-update.tar` to macOS, extract it, and run:
 
@@ -142,6 +144,48 @@ fastboot boot boot-piano-macos-ram-<variant>.img
      `apply-update.sh` updates `NativeAdrenoMetalV2`, HiDPI display overrides, the NPU/ANE runtime, the offline-baked camera `sysext-seed`, and userland daemons, and automatically heals `Wi-Fi → en0` under `--live` (~15 s, preserving all Wi-Fi credentials, accounts, and user data).
   3. Reboot into Fastboot and run `fastboot boot <new-image.img>`.
   4. **Recovery if you already booted the new image and stalled on the Apple progress bar**: no wipe or reinstall needed — keep USB connected, open the USB debug serial root shell (e.g., `/dev/cu.usbmodem*` on macOS), run `sudo sh apply-update.sh`, and reboot/re-boot the new image.
+
+### Essential Steps for Full Parity (Userland Update / AirDrop / Hexagon NPU / 4-OS Multi-Boot)
+
+1. **Required on every upgrade/deploy: update userland (`userland-update.tar` + `sudo sh apply-update.sh`)**:
+   - Replacing only the kernel or boot image without running `apply-update.sh` misses the 1080p30 camera extension, AirDrop Bluetooth patch, NPU daemon, updated Metal V2 bundle, and removal of obsolete components; extract `userland-update.tar` and run `sudo sh apply-update.sh` in your working macOS before rebooting into the new image.
+2. **AirDrop**:
+   - Provide your own valid Apple 3-codes (`--serial` / `--mlb` / `--rom`, with `ROM` aligned to the real Wi-Fi/BT adapter identity; the public repository never ships 3-codes);
+   - Complete the `parity` step in `tooling/linux/build-all-linux.sh` (extracts and re-signs `bluetoothd` and updates the TrustCache), then boot macOS, run `sudo sh apply-update.sh` from `userland-update.tar`, and reboot.
+3. **Hexagon NPU (CDSP / Live Text)**:
+   - `build-all-linux.sh` only builds and bundles `piano-npud` and the Hexagon DSP runtime when the build host has a `clang` supporting `--target=hexagon` **and** a `dsp` partition dump extracted from your own tablet (`tooling/cdsp-npu/extract_dsp_ext4.py`, or `PIANO_DSP_IMG` / `PIANO_DSP_DIR`; proprietary Qualcomm firmware is not shipped in this repository);
+   - If Hexagon `clang` is missing, the script skips NPU with a notice rather than failing — install the toolchain and supply the `dsp` image, then rebuild.
+4. **Offline 4-OS Multi-Boot Menu (Silk 60 FPS: `macOS / HyperOS / Linux / Fastboot`)**:
+   - `build-all-linux.sh` defaults to producing a temporary `fastboot boot` RAM image. To boot directly into the 4-entry menu without a host PC:
+     1. Run `tooling/switch/pack-selector.py` to combine your stock Android `boot.img` + `firmware/selector` + the new `PIANO.fd` into a dual-boot `boot.img`, and flash it to your active `boot` slot;
+     2. Under Linux, mount the FAT32 ESP (e.g. `/boot/efi`) and run `tooling/linux/deploy-esp-multiboot.py` to populate `EFI/UniXNU/` (auto-detects `adopted` memory mode and magnetic keyboard firmware `/lib/firmware/nanosic/piano/MCU_Upgrade.bin`; supports `--data-store-lba`, `--linux-kernel` / `--linux-dtb`, and `--logo-bmp` custom boot logo).
+5. **Physical Buttons (Power / Volume+ / Volume-)**:
+   - `v0.7.5` enables `piano-input=1` by default in `configs/profiles/piano-120hz-v2.toml` (placed in the `/chosen/piano-boot-args-ram` ADT tail for split-ADT builds, or directly in `unixnu.toml` for non-split builds);
+   - Upgrading from an older build without rebuilding the ADT: mount the ESP under Linux, append `piano-input=1` to the `macos` `args` line in `/boot/efi/EFI/UniXNU/unixnu.toml` (keeping the line `< 1024 B`). After booting macOS, verify with `ioreg -r -c PianoInput` and test short-press lock, long-press power, and volume keys.
+6. **Optional: Face ID Setup (standalone GPL-3.0 repo `RecognizeMe-piano`)**:
+   - Clone with the `AntiSpoofLiveness` submodule and Git LFS model weights:
+
+     ```bash
+     git clone --recurse-submodules -b feat/piano-camera-native-ui https://github.com/mccding/RecognizeMe-piano.git
+     cd RecognizeMe-piano && git lfs pull && git submodule foreach git lfs pull
+     ```
+
+   - Build `RecognizeMe.app` and `RecognizeMe.prefPane` on the tablet with Xcode CLI and ad-hoc sign:
+
+     ```bash
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMe -configuration Release -arch arm64 \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMeSettings -configuration Release -arch arm64 \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
+     codesign --force --deep --sign - --entitlements RecognizeMe/RecognizeMe.entitlements build/Build/Products/Release/RecognizeMe.app
+     codesign --force --deep --sign - build/Build/Products/Release/RecognizeMe.prefPane
+     ```
+
+   - Install to `/Applications/RecognizeMe.app` and `/Library/PreferencePanes/RecognizeMe.prefPane`.
+   - Permissions & LaunchAgent: grant **Camera** and **Accessibility** in System Settings → Privacy & Security (or pre-grant via `TCC.db` on SIP-off test setups); add `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist` with `--background`, `LimitLoadToSessionType = Aqua`, and `KeepAlive = { Crashed = true }`.
+   - Enroll your face in System Settings → Face ID (the public build automatically falls back to its built-in Dynamic Island animation when no external helper is installed).
 
 `build.sh`, `verify.sh` and the containerized build are in progress — see [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md).
 

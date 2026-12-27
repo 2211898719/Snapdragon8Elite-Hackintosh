@@ -983,3 +983,79 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 - `README.md`: `ccb81f5be72408b49e3fc841df0b73fe07c686785e68e1b031a47356ccecbf46` -> `8af1d5722a2be21079d40bd591080fc23a136d8441e4aee79b949e45b707f506` (17257 bytes, Class A, `committed`)
 - `docs/kb/current-state.md`: `fee53cd08050e4970e8d18481e6240f81b3fd923cf126eacbae65a97fd08eefe` -> `36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57` (4987 bytes, Class A, `committed`)
 - `docs/kb/issues.json`: `f044b777893f2a958da99070dc851d7728479fdf56901f5ca3c298a1810691c6` -> `b4612eab4d13f75ed264a5c46ab269bf3f13c86f33fa96a835c1b614b2615926` (17122 bytes, Class A, `committed`)
+
+### 2026-12-26 Spectra TFE 980 Hardware ISP (1080p30 NV12), GT9764 AF & Front Portrait Metering
+- `drivers/PianoCamera/PianoCamera.cpp`: `a4606bde7c2a0d37200d535e826b35bcef63bfeb6b49209cca354dbb1b2dc988` -> `9f9eecbda8365a772bfcb7e924cb60fc69af497565057c363b2a57b75e4f1ecd` (103685 bytes, Class A, `committed`)
+- `tooling/camera/extension/PianoCameraExtension.m`: `df9360bddf9fa7b82526c895d6be99b73185a0b5af503df3909fcd475e20218c` -> `54e51faafdefcc04d7a66e19c9ef1695cf7eb24b4123e2a4c2c7ea4027bed2a7` (50236 bytes, Class A, `committed`)
+- `tooling/k27/build-native-piano-camera.sh`: `94cf4896fa6c420fe80d21829e7d63a0541b0fef75c4bb6ce4a2042c0a660eae` -> `7d7f3e921f7a3c99766bce581c95b8776086deeeb0667c510625f4432394b6ea` (4730 bytes, Class A, `committed`)
+
+### 2026-12-26 Spectra TFE 980 Camera Port Review Fixes (NV12 Bounds, Host Tests, Log FPS)
+- `tooling/camera/extension/PianoCameraExtension.m`: `54e51faafdefcc04d7a66e19c9ef1695cf7eb24b4123e2a4c2c7ea4027bed2a7` -> `22e8df1e2d97e3101ea44cf7f6f1c2ee314d28edf972ff97651e571e377dbc1c` (50689 bytes, Class A, `committed`)
+
+### 2026-12-26 Remove `PianoStatus.app` (`chore/remove-piano-status`)
+- `items[seed.stage-userland] (tooling/userland/stage.py)`: `c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c` -> `b1e84f84c4c62c9580e3e5b0307cc9272c5bd0fd59e7a88234f03589afd33ba6` (104629 bytes, Class A, `committed`)
+- `configs/userland.toml`: `ec32f08cca9d28d23829fe765e2c63194e5a0c8e1e25772f8d3e21e7c170e192` -> `1c267f6a40eeaad7a49ea7d7c80de772ce219ada3c53b22dca9dc7f3325d4ede` (21553 bytes, Class A, `committed`)
+- `tooling/userland/sync-runtime.sh`: `352805cd8773ba5c6408cb2e79c72d0889f61a20b5c6e4c08644bed3f5680f35` -> `24bffbc15b46f722425ee590c9e85cc9c73122a288b1173ca079b01b1543e44b` (18985 bytes, Class A, `committed`)
+- `tools/tests/test_profile_and_userland.py`: `d07777e88ba3b47d1d2b8d390176d7c7e71886f137b7d8ab707b007d4d0472a9` -> `7569f9d24da5d31a1833bde9f8ea4bedd92e4a39dcf02791b95455ef73769ed1` (22190 bytes, Class A, `committed`)
+- `docs/zh-CN/build-and-install.md`: `4867b6c1bed136ea9eeecdc04c6b03209b126add2b33214bc8aa525f98b2bc03` -> `52b6ef388137c2745db74b5cb100ffaed053398acaae4c220dba0060b0a39411` (45588 bytes, Class A, `committed`)
+- `docs/zh-CN/install.md`: `ffd9ecbb890e61d172ce63c489498d8e96eefa867e8b8d9107fccdd613db7e0d` -> `b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482` (14790 bytes, Class A, `committed`)
+- `tooling/linux/build-all-linux.sh`: `735e50cb4bb2c306b6975a6a714db678a11a53d9ebcfaf807cc75add074b3003` -> `e537f37ac509cbd1d51719e06f1c23c125fc90fea24bb53901e8ceebe558f626` (27169 bytes, Class A, `committed`)
+- `tooling/userland/stage.py`: `c21ab0489aca99a2f603f275ae321ca4091072621f06013124262310b3445d5c` -> `b1e84f84c4c62c9580e3e5b0307cc9272c5bd0fd59e7a88234f03589afd33ba6` (104629 bytes, Class A, `committed`)
+- `tooling/userland/test-stage.py`: `e2bab08ec869a888a6deaf295d08742f86b9f94d7bd85364e04421923422a52f` -> `8992a4a108573bfced93267b01dd11d320557f253c60f514c2b082adb480c7d3` (89487 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.5 Silk 60 FPS Dirty-Rect Menu, Quiet Silicium Logo & GOP Splash Keep
+- `tooling/firmware/setup-mu.sh`: `ed0a9738517b2210661007ee4bf4b264aec948bc006c969a0d0372f59b3f73ba` -> `18409641ef30fc01a93e82fd80349c4c7639237a9fd7a1ec98503fec6ca512cf` (3954 bytes, Class A, `committed`)
+- `drivers/NativeGopDisplay/NativeGopDisplay.cpp`: `92b6001032682b6a16e3029c6b5cc825f85a90411df1e94a6869bcd9c9c49087` -> `5054a9c15a36eb2bcae16a23172be27860b712cacc061d5a1bc13a84e2d6c6d8` (311107 bytes, Class A, `committed`)
+- `firmware/patches/0004-pianoPkg-cover-keyboard-v6.2.patch`: `None` -> `05c8f0a4339f7c2cb9c9cefad0c225872f17ab11c52b73a598bc37423f40d2c7` (105609 bytes, Class A, `committed`)
+- `firmware/patches/0005-pianoPkg-keypad-v6.patch`: `None` -> `ecbb406b68f23a4a60d7c43f244bb7eb37a1a5bc10144510093c7e160130f31a` (11273 bytes, Class A, `committed`)
+- `firmware/patches/0006-pianoPkg-quiet-fastboot-banner.patch`: `None` -> `2cd7fbd99d24900b557246525c525b2602d852133fc3e9ad437677ccfd70e892` (1072 bytes, Class A, `committed`)
+- `firmware/patches/darwinboot/0007-DarwinBoot-quiet-no-progress-and-splash-t1.patch`: `None` -> `45569d6e79ff4fa921ee5ec5cd9e225857b3e2a9acf96b96a836f65fef30d600` (25731 bytes, Class A, `committed`)
+- `firmware/patches/mu-silicium/0002-pianoPkg-keypad-conin-v6.patch`: `None` -> `5f578ec86bdfc89a3507c3118275745e587b1336e1ea5552cd8229284a9ab7e3` (4971 bytes, Class A, `committed`)
+- `firmware/patches/mu-silicium/0003-silicium-quiet-boot-logo.patch`: `None` -> `ef812406cdca4e9b1c7073a016047a6063f5578a93c48d178ab3b033c09b3a78` (2375 bytes, Class A, `committed`)
+- `firmware/patches/unixnu/0004-UniXNULib-v6-multiboot-splash.patch`: `None` -> `697aad52fdcd4751a0f8801741e7686ef3a9965a2cf4fa681483a2a28b6e4037` (64045 bytes, Class A, `committed`)
+- `firmware/patches/unixnu/0005-UniXNULib-silk-4item-boot-menu-ui.patch`: `None` -> `745837d9082d1c370cf6ef441f1eed502909cf953cabb0f9fbd6949cf0020ed1` (221036 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.5 R2 Live 3-Layer Silk Parallax, Zero-Ghost 282x282 Icons & Menu F-01
+- `firmware/patches/unixnu/0005-UniXNULib-silk-4item-boot-menu-ui.patch`: `745837d9082d1c370cf6ef441f1eed502909cf953cabb0f9fbd6949cf0020ed1` -> `e056472b6ab90111467d6842d571dfb3aa5eac994f2811cff578145c3188b53a` (220521 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.5 R3 True 60 FPS Silk (-O2/2x2/64B FB), 248x248 Logos & OSS Defaults
+- `firmware/patches/unixnu/0005-UniXNULib-silk-4item-boot-menu-ui.patch`: `e056472b6ab90111467d6842d571dfb3aa5eac994f2811cff578145c3188b53a` -> `622d22de14ac1b3efd48f42e2cf4a42b5ee5b9e350097b173d5f41fe2a2c4246` (211962 bytes, Class A, `committed`)
+- `tooling/linux/deploy-esp-multiboot.py`: `6c6ef40283a14196d06e7846a242531dfb6897444f7eb19acfff5faba819aac1` -> `f485d0e7e62c660d010f87ca8e6b73ae25b64defcbf06557ffe691dbdbb24b47` (21848 bytes, Class A, `committed`)
+- `tools/tests/test_full_parity_userland_and_esp.py`: `d699f9c436a2b93c32bebfa7828df80edfc7f00a923d37643b80aff0e74b3c10` -> `9441e15701f09d2435800388276b7917e7863f68f0fc2a10de2378d8e702ce72` (103123 bytes, Class A, `committed`)
+
+### 2026-12-25 v0.7.5 R3 Review Fixes (SilkSkyAt guard, odd-slope AA, PresentBand asm barrier)
+- `firmware/patches/unixnu/0005-UniXNULib-silk-4item-boot-menu-ui.patch`: `622d22de14ac1b3efd48f42e2cf4a42b5ee5b9e350097b173d5f41fe2a2c4246` -> `3fea2969ec5c4b7d7cf539261d848ad877b51ec784283e7de6ff6c89681963ef` (213047 bytes, Class A, `committed`)
+
+### 2026-12-25 Fetch piano-uefi strictly by pinned commit SHA & apply_queue guard
+- `tooling/firmware/setup-mu.sh`: `18409641ef30fc01a93e82fd80349c4c7639237a9fd7a1ec98503fec6ca512cf` -> `a39bd620a7478d9d12a659a429663be43d308da2e883e84b3a84dd5a4292f7aa` (4893 bytes, Class A, `committed`)
+- `tools/tests/test_linux_clean_clone_build.py`: `20dffe06cec4ff02331616ca5608977eab6a1e745ae97b1f65277c49bb83e483` -> `def5dbd7a48e1597ad3873494baf4098b0106b2448761da9b3501130f2509a96` (31745 bytes, Class A, `committed`)
+
+### 2026-12-26 Rebase `feat/v075-silk-multiboot` onto `main` (`e06996d8`) — Merged Hash Sync
+- `tooling/linux/deploy-esp-multiboot.py`: `f485d0e7e62c660d010f87ca8e6b73ae25b64defcbf06557ffe691dbdbb24b47` -> `aa7968e8c902b00a0c0531d2370ba37ee7429104b9d5dcb028461ce5f9eb640f` (23203 bytes, Class A, `committed`)
+- `tools/tests/test_full_parity_userland_and_esp.py`: `9441e15701f09d2435800388276b7917e7863f68f0fc2a10de2378d8e702ce72` -> `493364874019a84647e387a59ce2ac489611818b72b98115881a69cf53b80be1` (100816 bytes, Class A, `committed`)
+
+### 2026-12-26 Trilingual README Full-Parity Steps (AirDrop / Hexagon NPU / 4-OS Multi-Boot)
+- `README.md`: `f1fe0da10ec9005da956b9ac0ebe5226d25ee0f295dacbde3ab4b5021c60a0c6` -> `386d682ede2fabbd793ea88a957c9ba7f33d7fe2299897701ece43b1f0a7c8d4` (16920 bytes, Class A, `committed`)
+
+### 2026-12-26 ESP Multiboot Fixes (Split-ADT Budget, GpuAddon Copy, Linux Entry Args)
+- `tooling/linux/deploy-esp-multiboot.py`: `aa7968e8c902b00a0c0531d2370ba37ee7429104b9d5dcb028461ce5f9eb640f` -> `76c5b84bbd22471657cbc4fadbc0b7dde9c928a8f5f8ccc93fe5357b16da8614` (26932 bytes, Class A, `committed`)
+- `tools/tests/test_full_parity_userland_and_esp.py`: `493364874019a84647e387a59ce2ac489611818b72b98115881a69cf53b80be1` -> `3891bfbb8217c7dcbcd0a3d391d69ff2b87d13a7c28bf8c74f8a4eeb6d1ddcaf` (105600 bytes, Class A, `committed`)
+
+### 2026-12-26 ESP Multiboot Review Fixes (GpuAddon Biconditional, Prev Args, Pogo FW, Logo Flag, Userland Update Docs)
+- `README.md`: `386d682ede2fabbd793ea88a957c9ba7f33d7fe2299897701ece43b1f0a7c8d4` -> `895b6e4a8af2793ca19431393037c92f27e0329f1bf7433d7d74fa6dd65545db` (17458 bytes, Class A, `committed`)
+- `tooling/linux/deploy-esp-multiboot.py`: `76c5b84bbd22471657cbc4fadbc0b7dde9c928a8f5f8ccc93fe5357b16da8614` -> `284d998d75ecaa804a37060272cc0b20284ef60fa0d0871e2d52beb5f8cd9722` (31297 bytes, Class A, `committed`)
+- `tools/tests/test_full_parity_userland_and_esp.py`: `3891bfbb8217c7dcbcd0a3d391d69ff2b87d13a7c28bf8c74f8a4eeb6d1ddcaf` -> `5319854e97a61e55a4a51efe90584f23bbf082d1d6abc86a206ca19ec9c86b87` (112037 bytes, Class A, `committed`)
+
+### 2026-12-26 Enable Physical Buttons (`piano-input=1`) by Default
+- `configs/profiles/piano-120hz-v2.toml`: `31c2021001df13894cdd57148b93c0aa9431c3fdf1867962d0111d7f819ba3ab` -> `7c51b4a826b38d0d0656c77471f95e2b46151248a90da46e4eca438576904720` (5093 bytes, Class A, `committed`)
+
+### 2026-12-26 Trilingual README Face ID & Physical Buttons Steps
+- `README.md`: `895b6e4a8af2793ca19431393037c92f27e0329f1bf7433d7d74fa6dd65545db` -> `a27a064039eb6f3ec2633922bc1c268634cab33126c836f456a4ec6b73da032e` (20035 bytes, Class A, `committed`)
+
+### 2026-12-26 Keep `piano-input=1` on Split-ADT ESP Boot Line
+- `tooling/linux/deploy-esp-multiboot.py`: `284d998d75ecaa804a37060272cc0b20284ef60fa0d0871e2d52beb5f8cd9722` -> `99a89f920edd5913065028522feb1107ca90be0edd57d282eb7eaa31d078583f` (31930 bytes, Class A, `committed`)
+- `tools/tests/test_full_parity_userland_and_esp.py`: `5319854e97a61e55a4a51efe90584f23bbf082d1d6abc86a206ca19ec9c86b87` -> `53be440de8b5e0140b9d2f6c9cb4045aff225be121188c35fb6af956ca2a9fa9` (112054 bytes, Class A, `committed`)
+
+### 2026-12-26 v0.7.5 Trilingual README Matrix, Troubleshooting §9 & KB Snapshot
+- `README.md`: `a27a064039eb6f3ec2633922bc1c268634cab33126c836f456a4ec6b73da032e` -> `ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7` (20504 bytes, Class A, `committed`)
+- `docs/kb/current-state.md`: `36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57` -> `c295ae00a8df98691ef2bbe3c517ede5239d05974a9b48ab0dc160a71ac1eafa` (5363 bytes, Class A, `committed`)

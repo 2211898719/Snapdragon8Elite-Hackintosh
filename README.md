@@ -82,24 +82,26 @@ fastboot boot（测试）  ──► RAM 镜像（UEFI FD + k27 内核 + ADT + �
 | 子系统 / 功能 | 状态 | 说明 |
 | --- | :---: | --- |
 | **CPU** · Oryon 8 核 | ✅ | 全核 SMP，与原厂一致的频率曲线与温控调度 |
-| **内存** · 24 GB 机型 | ✅ | 可用内存 22.97 GiB |
+| **内存** · 8 / 12 / 16 / 24 GB 全容量 | ✅ | 自动内存发现（24 GB 实测可用 22.99 GiB） |
 | **GPU** · Adreno 830 | ✅ | 原生零转译 Metal V2、120 Hz 桌面合成、液态与动态壁纸 |
 | **NPU / ANE** · Hexagon V79 | ✅ | Hexagon V79 NPU 与 Apple Neural Engine，支持实况文本、照片抠图（拷贝对象） |
 | **显示** · 内置屏幕 120 Hz | ✅ | 120 Hz 刷新率、4 档原生 HiDPI 缩放、夜览、原生截图、系统设置自动调节亮度 |
 | **存储** · UFS 4.0 / APFS | ✅ | 原生 UFS 4.0 高速读写与 APFS 持久化系统盘安装 |
 | **输入** · 触摸屏 | ✅ | 原生多指触控手势（点按、长按、滚动、缩放、旋转、防误触） |
-| **输入** · 键盘保护套 / 触控板 | ✅ | 原生键盘与触控板，登录界面与引导菜单均可用 |
+| **输入** · 键盘保护套 / 触控板 | ✅ | 原生键盘与丝滑触控板（登录界面与引导菜单均可用） |
+| **输入** · 物理按键 | ✅ | 平板电源键（短按锁屏/长按关机）与音量加减键默认开启（`piano-input=1`） |
 | **网络** · Wi-Fi | ✅ | 固定 `en0`、开机自动连接、开关控制、断线自动重连 |
 | **无线** · 蓝牙 | ✅ | 蓝牙键鼠、蓝牙耳机与音箱音频、手机配对 |
 | **生态** · 隔空投送 / 接力 | ✅ | AirDrop 双向传输、接力等苹果生态功能 |
 | **音频** · 扬声器 / 麦克风 | ✅ | 原厂杜比音效外放，内置麦克风（含降噪）与全双工通话 |
 | **电源** · 电池与充电 | ✅ | 电量与充电状态显示，67W 原装充电器约 22.5W 快充，支持 80% 充电上限 |
-| **影像** · 摄像头 | ✅ | 前后双摄开箱即用，支持 Photo Booth 实时预览与录像 |
+| **影像** · 摄像头 | ✅ | 前后双摄 1080p30（Spectra TFE 980）+ 后置自动对焦，支持 Photo Booth 实时预览与录像 |
+| **生物识别** · 面容 ID（可选） | ✅ | 独立 GPL-3.0 仓 [RecognizeMe-piano](https://github.com/mccding/RecognizeMe-piano)（40 语种、极速刷脸解锁与内置锁屏灵动岛） |
 | **媒体** · 视频硬件解码 | ✅ | H.264 / HEVC 硬件解码，Safari、QuickTime、Chrome 流畅播放 |
 | **媒体** · 视频硬件编码 | ✅ | H.264 / HEVC 硬件编码（Iris VPU / VideoToolbox） |
 | **浏览器** · GPU 加速 | ✅ | Safari / Chrome 原生支持 WebGL 2 与 WebGPU |
-| **引导** · 多系统切换 | ✅ | 支持 Android / macOS / Linux / Windows 多系统引导菜单 |
-| **桌面与构建** · 配套工具 | ✅ | 菜单栏状态工具、灵动岛、支持纯 Linux 全流程构建与安装 |
+| **引导** · 多系统切换 | ✅ | UEFI Silk 60 FPS 视差 4 系统引导菜单（macOS / HyperOS / Linux / Fastboot，支持磁吸键盘与静默开机） |
+| **桌面与构建** · 配套工具 | ✅ | 系统灵动岛、支持纯 Linux 全流程构建与安装 |
 | **外设** · USB 主机 / OTG | ✅ | USB-C 10 Gbps（UASP），外接 NVMe 实测读 584 MB/s、写 695 MB/s |
 | **应用** · 第三方 Metal 应用 | 🔧 | 地图、火炬之光 II 等可正常运行；QQ 部分界面渲染优化中 |
 | **显示** · 外接显示器（USB-C DP） | 🔧 | 调试中 |
@@ -131,7 +133,7 @@ fastboot boot boot-piano-macos-ram-<variant>.img
 ### 升级前必看：全新安装 vs 已有持久化系统盘跨版本升级
 
 - **全新安装（首次引导或新构建的持久化 Data 卷）**：直接执行 `fastboot boot boot-piano-macos-ram-<variant>.img` 即可直进桌面，无需额外操作。
-- **已有持久化系统盘跨版本升级（如 `v0.7.3 → v0.7.4`，升级前必做！）**：
+- **已有持久化系统盘跨版本升级（如 `v0.7.4 → v0.7.5`，升级前必做！）**：
   1. **不要直接用新镜像启动旧持久化盘**：新版 KC 的 TrustCache 会校验 `/Library/GPUBundles/NativeAdrenoMetalV2.bundle` 等用户态二进制签名，若磁盘上仍是旧版用户态文件，直接引导会卡在 Apple 进度条。
   2. **先在当前可进入的 macOS 里执行用户态升级包**：把新构建出的 `out/userland/userland-update.tar` 拷贝到平板 macOS 内解压并运行：
 
@@ -143,6 +145,48 @@ fastboot boot boot-piano-macos-ram-<variant>.img
      `apply-update.sh` 会自动更新 `NativeAdrenoMetalV2`、HiDPI 显示器配置、NPU/ANE 运行时、离线烘焙摄像头 `sysext-seed` 与用户态守护进程，并在 `--live` 模式下自动修复 `Wi-Fi → en0` 绑定（约 15 秒完成，无损保留全部 Wi-Fi、账号与个人数据）。
   3. 升级完成后重启进 Fastboot，执行 `fastboot boot <新镜像>` 即可直接进桌面。
   4. **若忘记提前更新、已卡在 Apple 进度条的急救方法**：无需重装或清盘——保持 USB 线连接宿主电脑，通过 USB 调试串口 root shell（如 macOS 主机 `/dev/cu.usbmodem*`）补跑一次 `sudo sh apply-update.sh`，再重启进 Fastboot 重新引导即可无损恢复。
+
+### 完整功能复刻必看（用户态升级 / AirDrop / Hexagon NPU / 4 系统多引导）
+
+1. **每次升级/部署必做：更新用户态（`userland-update.tar` + `sudo sh apply-update.sh`）**：
+   - 仅替换内核或引导镜像而不运行 `apply-update.sh`，会漏掉 1080p30 摄像头扩展、AirDrop 蓝牙补丁、NPU 守护进程、新版 Metal V2 以及旧组件的清理；请在当前可进入的 macOS 下解压并执行 `sudo sh apply-update.sh` 后再重启引导新镜像。
+2. **AirDrop / 隔空投送完整生效前提**：
+   - 构建时务必填入有效的个人苹果三码（`--serial` / `--mlb` / `--rom`，且 `ROM` 与真实网卡身份对齐；公开仓严守隐私不自带三码）；
+   - 完整跑完 `tooling/linux/build-all-linux.sh` 的 `parity` 步骤（提取并重签 `bluetoothd` + 写入 TrustCache），进入 macOS 后以 root 执行生成的 `sudo sh apply-update.sh` 刷入 `userland-update.tar` 并重启。
+3. **Hexagon NPU（CDSP / 实况文本）完整生效前提**：
+   - `build-all-linux.sh` 仅在编译机装有支持 `--target=hexagon` 的 `clang` **且** 提供了从本机提取的 `dsp` 分区镜像（`tooling/cdsp-npu/extract_dsp_ext4.py`，或通过 `PIANO_DSP_IMG` / `PIANO_DSP_DIR` 指定；高通私有固件受版权限制，仓库不附带）时才会编入 `piano-npud` 与 Hexagon DSP 运行时；
+   - 若缺少 Hexagon `clang`，脚本会提示跳过而不报错，需先装齐工具链与 `dsp` 固件再重新编包。
+4. **脱机 4 系统多引导安装（Silk 60 FPS 菜单：`macOS / HyperOS / Linux / Fastboot`）**：
+   - `build-all-linux.sh` 默认产出的是 `fastboot boot` 临时 RAM 镜像。如需脱机开机直出 4 项多启动菜单：
+     1. 使用 `tooling/switch/pack-selector.py` 将本机原厂 Android `boot.img` + `firmware/selector` + 新版 `PIANO.fd` 合并为双启动 `boot.img`，并刷入当前活动的 `boot` 槽位；
+     2. 在 Linux 下挂载 FAT32 ESP（如 `/boot/efi`），运行 `tooling/linux/deploy-esp-multiboot.py` 写入 `EFI/UniXNU/`（自动探测 `adopted` 内存模式、自动带入磁吸键盘固件 `/lib/firmware/nanosic/piano/MCU_Upgrade.bin`，支持 `--data-store-lba`、`--linux-kernel` / `--linux-dtb` 与 `--logo-bmp` 自定义开机图）。
+5. **物理按键（电源键 / 音量+ / 音量-）默认开启与验证**：
+   - `v0.7.5` 的 `configs/profiles/piano-120hz-v2.toml` 已默认包含 `piano-input=1`（新构建镜像在 split-ADT 下会自动写入 `/chosen/piano-boot-args-ram` 尾部，非 split 下直接写入 `unixnu.toml`）；
+   - 老版本升级用户若暂不重编 ADT，可在 Linux 下挂载 ESP，在 `/boot/efi/EFI/UniXNU/unixnu.toml` 的 `macos` `args` 中补入 `piano-input=1`（确保整行 `< 1024 B`）；重启进 macOS 后执行 `ioreg -r -c PianoInput` 检查节点，并实测短按锁屏、长按关机与音量键。
+6. **可选：面容 ID / Face ID 完整复刻步骤（独立 GPL-3.0 仓 `RecognizeMe-piano`）**：
+   - 克隆并拉取 `AntiSpoofLiveness` 子模块与 Git LFS 权重：
+
+     ```bash
+     git clone --recurse-submodules -b feat/piano-camera-native-ui https://github.com/mccding/RecognizeMe-piano.git
+     cd RecognizeMe-piano && git lfs pull && git submodule foreach git lfs pull
+     ```
+
+   - 在平板 macOS 上用 Xcode 命令行编译 `RecognizeMe.app` 与 `RecognizeMe.prefPane` 并 ad-hoc 重签：
+
+     ```bash
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMe -configuration Release -arch arm64 \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMeSettings -configuration Release -arch arm64 \
+       -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+       ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
+     codesign --force --deep --sign - --entitlements RecognizeMe/RecognizeMe.entitlements build/Build/Products/Release/RecognizeMe.app
+     codesign --force --deep --sign - build/Build/Products/Release/RecognizeMe.prefPane
+     ```
+
+   - 安装到 `/Applications/RecognizeMe.app` 与 `/Library/PreferencePanes/RecognizeMe.prefPane`。
+   - 授权与自启：在「系统设置 → 隐私与安全性」授予**相机**与**辅助功能**权限（关闭 SIP 的测试机也可通过 `TCC.db` 预授）；创建 `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist`，参数含 `--background`、`LimitLoadToSessionType = Aqua`、`KeepAlive = { Crashed = true }`。
+   - 打开「系统设置 → 面容 ID」录入人脸，锁屏即可使用（公开版未装外部辅助时会自动启用内置灵动岛动画）。
 
 `build.sh`、`verify.sh` 与容器化构建仍在进行中，见 [docs/reproducible-build/PLAN.md](docs/reproducible-build/PLAN.md)。
 
