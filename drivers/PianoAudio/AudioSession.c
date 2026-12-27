@@ -265,6 +265,8 @@ static void level5(AudioSession *s)
         return;
     }
     s->amps_ready = 1;
+    s->amps.stereo_daily = s->amps.lower_pair && s->cfg.recover_stereo == 2 &&
+                           s->cfg.keep && !s->cfg.tone && !s->cfg.preset_any;
     result(s, 5, AudioLevelPassed, s->amps.lower_pair ? "lower stereo pair only, upper pair held in reset" : "four FS19xx answered, configured from the preset, powered down and muted");
     if (s->cfg.level == 5) LOG(s, "level 5: done; the amplifiers are held in reset again at the end");
 }

@@ -48,6 +48,7 @@ typedef struct {
     int probe[AUDIO_AMPS], find[AUDIO_AMPS], config[AUDIO_AMPS];   /* each amplifier's last result (Fs19xx*, Fsm*) */
     unsigned present, configured, started;                           /* bit per slot */
     unsigned lower_pair;   /* only after a successful reset-isolation check, never selected by a stream */
+    unsigned stereo_daily; /* mode 2 requests the normal passthrough gain after the powered-down check */
     unsigned response[AUDIO_AMPS]; /* bit per address, each line released alone, before configuring anything */
     int released;                                                    /* the reset lines were driven high */
     int preset, preset_fsm, stock;                                   /* the preset's verdict (AudioPreset*), fsm_check's, stock 1/0 */
@@ -73,6 +74,8 @@ unsigned audio_amps_probe(AudioAmps *g);
  * including when 0x37 was briefly available. No configuration or power writes.
  * Never enables a reduced group on a wrong ID, reset fault or bus mismatch. */
 unsigned audio_amps_recover_stereo(AudioAmps *g);
+/* Diagnostic gain unless the isolated pair and its stock preset match the verified board. */
+unsigned audio_amps_stereo_cap(const AudioAmps *g);
 static inline unsigned audio_amps_mask(const AudioAmps *g)
 {
     return g->lower_pair ? 0xcu : (1u << AUDIO_AMPS) - 1u;

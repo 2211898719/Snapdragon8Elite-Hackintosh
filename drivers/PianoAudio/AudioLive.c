@@ -675,7 +675,9 @@ static void hold_tick(AudioLive *l, uint32_t now)
 /* 231 on the passthrough graph; 243 (Android's) only while this start is the stock protection pair (Fs19xx.h, AudioSpkProt.h) */
 static unsigned live_gain_cap(const AudioLive *l)
 {
-    return l->cfg.level < 9 || (l->amps && l->amps->lower_pair) ? AUDIO_AMPS_TEST_GAIN : l->prot_active ? FS19XX_GAIN_CAP_PROTECTED : FS19XX_GAIN_CAP;
+    if (l->cfg.level < 9) return AUDIO_AMPS_TEST_GAIN;
+    if (l->amps && l->amps->lower_pair) return audio_amps_stereo_cap(l->amps);
+    return l->prot_active ? FS19XX_GAIN_CAP_PROTECTED : FS19XX_GAIN_CAP;
 }
 static int spk_epoch_lead(const AudioLive *l) {return __atomic_load_n(&l->sh->output_frames, __ATOMIC_ACQUIRE) != 480u;}
 static uint32_t spk_prefill(const AudioLive *l) {return spk_epoch_lead(l) ? AUDIO_LIVE_START_FRAMES : AUDIO_LIVE_TARGET;}
@@ -1978,9 +1980,9 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
     if (l->cfg.level > 10) l->cfg.level = 10;
     if (l->cfg.level < 10) l->cfg.mic = 0;
     /* the request may be 243 (applied only under protection, live_gain_cap); 231 is what the passthrough graph plays */
-    const unsigned cap = l->cfg.level >= 9 ? FS19XX_GAIN_CAP_PROTECTED : AUDIO_AMPS_TEST_GAIN;
+    const unsigned cap = l->cfg.level < 9 ? AUDIO_AMPS_TEST_GAIN :
+                         s->amps.lower_pair ? audio_amps_stereo_cap(&s->amps) : FS19XX_GAIN_CAP_PROTECTED;
     if (l->cfg.gain > cap) l->cfg.gain = cap;
-    if (s->amps.lower_pair && l->cfg.gain > AUDIO_AMPS_TEST_GAIN) l->cfg.gain = AUDIO_AMPS_TEST_GAIN;
     const int32_t ceiling = l->cfg.level >= 9 ? AUDIO_CEILING_MAX : AUDIO_CEILING_TEST;
     if (l->cfg.ceiling <= 0 || l->cfg.ceiling > ceiling) l->cfg.ceiling = ceiling;
     if (!l->cfg.idle_ms) l->cfg.idle_ms = AUDIO_LIVE_IDLE_MS;
@@ -2008,7 +2010,7 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
     if (l->mic_only) {
         why = "speaker disabled after amplifier probe";
     } else if (s->amps.lower_pair) {
-        why = "lower stereo pair requires the low-gain passthrough path";
+        why = "isolated lower stereo pair uses passthrough only";
     } else if (!l->spk) {
         why = "no memory for its state";
     } else if (l->ops.spk_params && l->ops.spk_re25) {

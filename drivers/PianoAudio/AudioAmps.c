@@ -23,6 +23,7 @@ static void hold_reset(AudioAmps *g)
     for (unsigned s = 0; s < AUDIO_AMPS; ++s) reset_line(g, s, 0);
     g->released = 0;
     g->lower_pair = 0;
+    g->stereo_daily = 0;
     g->present = g->configured = g->started = 0;
 }
 
@@ -84,6 +85,7 @@ const char *audio_amps_error(int error)
 unsigned audio_amps_probe(AudioAmps *g)
 {
     g->lower_pair = 0;
+    g->stereo_daily = 0;
     for (unsigned s = 0; s < AUDIO_AMPS; ++s) reset_line(g, s, 0);
     sleep_ms(g, 10);
     for (unsigned s = 0; s < AUDIO_AMPS; ++s) reset_line(g, s, 1);
@@ -212,6 +214,24 @@ static int group_ready(const AudioAmps *g)
            g->configured == g->present;
 }
 
+unsigned audio_amps_stereo_cap(const AudioAmps *g)
+{
+    /* The upper right and lower left both answered at 0x34 in the isolated
+     * reset sweep. Hold both upper pads low and use only the two checked
+     * lower slots. The four-channel protected graph is never available here. */
+    if (!g->lower_pair || !g->stereo_daily || !group_ready(g) || g->off_errors ||
+        g->preset != AudioPresetOk || !g->stock || g->preset_bytes != AUDIO_PRESET_BYTES ||
+        g->response[0] != 1 || g->response[1] != 4 || g->response[2] != 4 || g->response[3] != 8)
+        return AUDIO_AMPS_TEST_GAIN;
+    for (unsigned i = 2; i < AUDIO_AMPS; ++i) {
+        const Fs19xx *a = &g->amp[i];
+        if (!known_amp(a) || a->address != kAddress[i] || g->probe[i] || g->find[i] || g->config[i] ||
+            a->skipped || a->waits_missed || a->bus_errors)
+            return AUDIO_AMPS_TEST_GAIN;
+    }
+    return FS19XX_GAIN_CAP;
+}
+
 int audio_amps_configure(AudioAmps *g, const uint8_t *preset, uint32_t size, int any)
 {
     g->preset_bytes = size;
@@ -289,7 +309,8 @@ int audio_amps_start_capped(AudioAmps *g, unsigned gain, unsigned cap)
     if (!group_ready(g) || g->started) return AudioAmpsErrState;
     if (g->lower_pair) {
         if (reset_line(g, 0, 0) || reset_line(g, 1, 0)) {audio_amps_hold(g); return AudioAmpsErrState;}
-        if (cap > AUDIO_AMPS_TEST_GAIN) cap = AUDIO_AMPS_TEST_GAIN;
+        const unsigned limit = audio_amps_stereo_cap(g);
+        if (cap > limit) cap = limit;
     }
     if (cap > FS19XX_GAIN_HARD_LIMIT) cap = FS19XX_GAIN_HARD_LIMIT;
     if (gain > cap) gain = cap;
@@ -308,7 +329,10 @@ int audio_amps_start_capped(AudioAmps *g, unsigned gain, unsigned cap)
 int audio_amps_gain_slot(AudioAmps *g, unsigned slot, unsigned gain, unsigned cap)
 {
     if (slot >= AUDIO_AMPS || !group_ready(g) || g->started != g->configured || !(g->started & (1u << slot))) return AudioAmpsErrState;
-    if (g->lower_pair && cap > AUDIO_AMPS_TEST_GAIN) cap = AUDIO_AMPS_TEST_GAIN;
+    if (g->lower_pair) {
+        const unsigned limit = audio_amps_stereo_cap(g);
+        if (cap > limit) cap = limit;
+    }
     if (cap > FS19XX_GAIN_HARD_LIMIT) cap = FS19XX_GAIN_HARD_LIMIT;
     if (gain > cap) gain = cap;
     const int r = fs19xx_write(&g->amp[slot], FS19XX_REG_VOLCTRL, (uint16_t)(gain << 8 | 0x00c0u));
@@ -344,7 +368,15 @@ unsigned audio_amps_check(AudioAmps *g)
 {
     if (!g->started) return 0;
     if (!group_ready(g) || g->started != g->configured) return audio_amps_mask(g);
-    if (g->lower_pair) return fs19xx_group_check(g->status + 2, g->have_first ? g->first + 2 : 0, 2) << 2;
+    if (g->lower_pair) {
+        unsigned bad = fs19xx_group_check(g->status + 2, g->have_first ? g->first + 2 : 0, 2) << 2;
+        const unsigned limit = audio_amps_stereo_cap(g);
+        for (unsigned i = 2; i < AUDIO_AMPS; ++i) {
+            const unsigned gain = g->status[i].volctrl >> 8;
+            if (gain > limit || gain != g->amp[i].gain) bad |= 1u << i;
+        }
+        return bad;
+    }
     return fs19xx_group_check(g->status, g->have_first ? g->first : 0, AUDIO_AMPS);
 }
 

@@ -803,8 +803,10 @@ int piano_audio_levels(const PianoAudioLevelArgs *a, char *summary, size_t size)
     c.lpass_read = int(a->lpassRead);
     c.preset_any = int(a->presetAny);
     uint32_t stereo = 0;
-    c.recover_stereo = a->level >= 8 && !a->spk && !a->miplay && !a->spkProbe &&
-                       PE_parse_boot_argn("piano-audio-recover-stereo", &stereo, sizeof stereo) && stereo == 1;
+    c.recover_stereo = 0;
+    if (a->level >= 8 && !a->spk && !a->miplay && !a->spkProbe &&
+        PE_parse_boot_argn("piano-audio-recover-stereo", &stereo, sizeof stereo) && (stereo == 1 || stereo == 2))
+        c.recover_stereo = a->level >= 9 ? int(stereo) : 1;
     c.mic = int(a->mic);
     c.allow_mic_only = c.recover_stereo && a->level == 10 && c.mic;
     c.silence_ms = a->silenceMs;
@@ -860,7 +862,9 @@ int piano_audio_levels(const PianoAudioLevelArgs *a, char *summary, size_t size)
         if (gSession.kept) {
             piano_audio_set_property("piano-audio-levels", summary);
             piano_audio_set_property("piano-audio-output", gSession.mic_only ? "disabled: amplifier probe failed" :
-                                     gSession.amps.lower_pair ? "lower pair: capped gain" : "four amplifiers");
+                                     !gSession.amps.lower_pair ? "four amplifiers" :
+                                     audio_amps_stereo_cap(&gSession.amps) == FS19XX_GAIN_CAP ?
+                                     "lower pair: stock passthrough cap" : "lower pair: capped gain");
             piano_audio_log("levels 8-%u: %s on the DSP", a->level, gSession.mic_only ? "Mic only, amplifiers in reset" : "live devices");
             liveRun(a);
         } else {

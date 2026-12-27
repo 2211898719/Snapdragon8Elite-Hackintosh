@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../AudioLive.c"
+#include "../AudioSha256.h"
 
 static unsigned checks;
 #define CHECK(x) do {++checks; if (!(x)) {fprintf(stderr,"prime:%d: %s\n",__LINE__,#x); exit(1);}} while (0)
@@ -241,4 +242,30 @@ static void playing_burst(void)
         CHECK(!live.onset_lead && live.skipped==1u && audio_ring_fill(&shared.out)==1440u);
     }
 }
-int main(void) {boundaries(); replay(); stale(); onset(); resume_onset(); playing_burst(); printf("PASS prime: %u checks\n",checks); return 0;}
+static void stereo_gain(void)
+{
+    init();
+    AudioAmps a = {0};
+    live.amps = &a;
+    live.prot_active = 1;
+    CHECK(live_gain_cap(&live) == FS19XX_GAIN_CAP_PROTECTED);
+    a.lower_pair = a.released = a.stereo_daily = a.stock = 1;
+    a.configured = a.present = 0xcu;
+    a.preset_bytes = AUDIO_PRESET_BYTES;
+    a.response[0] = 1; a.response[1] = a.response[2] = 4; a.response[3] = 8;
+    for (unsigned i = 2; i < 4; ++i) {
+        a.amp[i].devid = FS19XX_DEVID;
+        a.amp[i].revid = 0xa3;
+        a.amp[i].address = audio_amp_address(i);
+    }
+    CHECK(live_gain_cap(&live) == FS19XX_GAIN_CAP);
+    live.cfg.level = 8;
+    CHECK(live_gain_cap(&live) == AUDIO_AMPS_TEST_GAIN);
+    live.cfg.level = 10;
+    live.prot_active = 0;
+    CHECK(live_gain_cap(&live) == FS19XX_GAIN_CAP);
+    a.stereo_daily = 0;
+    CHECK(live_gain_cap(&live) == AUDIO_AMPS_TEST_GAIN);
+    live.amps = NULL;
+}
+int main(void) {boundaries(); replay(); stale(); onset(); resume_onset(); playing_burst(); stereo_gain(); printf("PASS prime: %u checks\n",checks); return 0;}

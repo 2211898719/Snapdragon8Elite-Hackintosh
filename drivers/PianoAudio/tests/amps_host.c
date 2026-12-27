@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../AudioAmps.h"
+#include "../AudioSha256.h"
 #include "synthetic_fsm.h"
 
 static unsigned checks;
@@ -191,8 +192,56 @@ int main(void)
     CHECK(audio_amps_configure(&g, fsm, fsm_bytes, 1) == AudioAmpsOk && g.configured == 0xc);
     CHECK(!audio_amps_read(&g) && audio_amps_all_down(&g));
     CHECK(!audio_amps_start_capped(&g, 255, 255) && g.started == 0xc);
+    CHECK(g.amp[2].gain == AUDIO_AMPS_TEST_GAIN && g.amp[3].gain == AUDIO_AMPS_TEST_GAIN);
     CHECK(!audio_amps_unmute(&g));
+    CHECK(!audio_amps_off(&g));
+    // The fixture is synthetic. Model the post-verification flags separately
+    // to exercise both the rejected and accepted sides of the stock policy.
+    g.stereo_daily = 1;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    g.preset_bytes = AUDIO_PRESET_BYTES;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    g.stock = 1;
+    // This model NACKs the soft reset. The physical device reported no
+    // final bus errors. A recorded error must keep the diagnostic ceiling.
+    CHECK(g.amp[2].bus_errors == 1 && g.amp[3].bus_errors == 1);
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    for (unsigned i = 2; i < 4; ++i) {
+        g.amp[i].waits_missed = g.amp[i].skipped = g.amp[i].bus_errors = 0;
+    }
+    CHECK(audio_amps_stereo_cap(&g) == FS19XX_GAIN_CAP);
+    g.stereo_daily = 0;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    g.stereo_daily = 1;
+    ++g.reset_errors;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    --g.reset_errors;
+    for (unsigned i = 0; i < 4; ++i) {
+        g.response[i] ^= 1;
+        CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+        g.response[i] ^= 1;
+    }
+    ++g.amp[3].waits_missed;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    --g.amp[3].waits_missed;
+    ++g.amp[2].bus_errors;
+    CHECK(audio_amps_stereo_cap(&g) == AUDIO_AMPS_TEST_GAIN);
+    --g.amp[2].bus_errors;
+    CHECK(!audio_amps_start(&g, 255) && g.amp[2].gain == AUDIO_AMPS_TEST_GAIN);
+    CHECK(!audio_amps_off(&g));
+    CHECK(!audio_amps_start_capped(&g, 255, 255) && g.started == 0xc);
+    CHECK(g.amp[2].gain == FS19XX_GAIN_CAP && g.amp[3].gain == FS19XX_GAIN_CAP);
+    CHECK(!audio_amps_unmute(&g));
+    CHECK(!audio_amps_read(&g) && !audio_amps_check(&g));
+    CHECK(!audio_amps_gain_slot(&g, 2, 192, FS19XX_GAIN_CAP) && g.amp[2].gain == 192);
+    CHECK(!audio_amps_gain_slot(&g, 2, 243, 243) && g.amp[2].gain == FS19XX_GAIN_CAP);
+    CHECK(audio_amps_gain_slot(&g, 1, 192, 231) == AudioAmpsErrState);
+    CHECK(!audio_amps_read(&g) && !audio_amps_check(&g));
+    m.amp[3].reg[FS19XX_REG_VOLCTRL] = 0xf3c0;
+    CHECK(!audio_amps_read(&g) && audio_amps_check(&g) == 8);
     audio_amps_hold(&g);
+    CHECK(!g.released && !g.stereo_daily && !g.started);
+    for (unsigned i = 0; i < m.events; ++i) CHECK(m.ev[i].kind != 'W' || m.ev[i].slot >= 2);
     alias_bottom_left = 0;
 
     // Only the verified stereo set is addressed. No power, preset or gain

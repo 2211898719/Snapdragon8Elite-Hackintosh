@@ -29,7 +29,8 @@ class DeviceProfileTests(unittest.TestCase):
         self.assertTrue(set("""
             piano-dpu-modes=120 piano-mem-mode=adopted piano-input=2 piano-metal-v2-client=2
             piano-metal-v2-ws=1 piano-gpu-pt-2m=0 piano-audio-mic-gain=114
-            piano-audio-recover-stereo=1 piano-wifi-awdl=1 piano-wifi-awdl-stream=1
+            piano-audio-recover-stereo=2 piano-audio-gain=231 piano-audio-ceiling=1
+            piano-wifi-awdl=1 piano-wifi-awdl-stream=1
             piano-sleep=1 piano-sleep-max=8 piano-sleep-poll=20 piano-sleep-wake=1
             piano-idle-wfi-mask=8 piano-thermal=2 piano-touch=2 data-persist=2
             """.split()).issubset(args))

@@ -3419,7 +3419,7 @@
     {
       "path": "configs/profiles/piano-16-512.toml",
       "old_sha256": null,
-      "new_sha256": "a1b5d5efe9755c6360f5d358c4a6910011d97ea66842a183612a5eb5f1fc7f82",
+      "new_sha256": "ba2f8e982bdfdae721e0a94c642bd42bc7094bed1da45e6e69a46cb53826d97c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3475,7 +3475,7 @@
     {
       "path": "drivers/PianoAudio/AudioAmps.c",
       "old_sha256": "3822c6c9ae9efbbc8d92572a3064b44fca7fdbf26d1f7d2ada76440e7b8c8bab",
-      "new_sha256": "164a613cc457d412b21e670c2be03a06d76e22d6f697456697ce0ab08ae6b733",
+      "new_sha256": "6168d2f86323b5af4fcab7f60f4fd2f633cd018cdfd2ef8c390e7e3935e50349",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3483,7 +3483,7 @@
     {
       "path": "drivers/PianoAudio/AudioAmps.h",
       "old_sha256": "207dc5f3484e5f4ae5909795f1d1982305f7ad75802e6dc80d157c7e00349525",
-      "new_sha256": "e01d781eafe1c13bd5690acd33ef2cc4a0bf75bcb34ced569c65efdb28f66aa9",
+      "new_sha256": "4ac64314e21135bc367022c456222e78a4ed59003573cf9dfb0a0b3db431ff7e",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3515,7 +3515,7 @@
     {
       "path": "drivers/PianoAudio/AudioDsp.cpp",
       "old_sha256": "8f7feb0cd4261834691c35e395de361c8d702929b7b4b8c57d7b07e7c110051b",
-      "new_sha256": "2dc395c73b686c9631ba1a2a509d40da47429653b69f36a265b18a3038627c91",
+      "new_sha256": "c73d0d6cbae56752070d353de38ffe8ca61e163d1e4c2964456cf298534be9ff",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3523,7 +3523,7 @@
     {
       "path": "drivers/PianoAudio/AudioLive.c",
       "old_sha256": "0ed44ccf3aaaeb77a9872a09ea141344dbabbfe419ae83c651134232d272b629",
-      "new_sha256": "846fca3113d8ff809b281a6ac7fac4744fd024a687bbd5f7af5c5a105f7606fc",
+      "new_sha256": "b0ef3fffa6229c3ce61c042b5fc170e64a30f1b314ab43106990887da34ab781",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3539,7 +3539,7 @@
     {
       "path": "drivers/PianoAudio/AudioSession.c",
       "old_sha256": "e14077655551861bcb26dd3d07a3c687d2502a9434374b746d404ef41bc2a2e8",
-      "new_sha256": "a5c4fb75cb63d94c89a48ae61358a65bfc01009b73372ed1b9d624b4defe2b0d",
+      "new_sha256": "58a59a96665de73359a688f8a5ce639ceffc08ec08703c9c3b1210a130c2776b",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3547,7 +3547,7 @@
     {
       "path": "drivers/PianoAudio/AudioSession.h",
       "old_sha256": "279e7215bd0b7094d2f6905ae7de37a2621ee2dfb3ad7da4961b2a55a0877681",
-      "new_sha256": "3054eebdad802101df6f5ff2f9777c68a21ed2c66979a3e72b4a6b912f7c05a6",
+      "new_sha256": "efdde358a36e82aec284799043ee912cebb837eb99142dbddb9ab7ce19b6befd",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3579,7 +3579,7 @@
     {
       "path": "drivers/PianoAudio/tests/amps_host.c",
       "old_sha256": "b0b7d24edd3a4063b1ef8b833064e3c17b6788e21f4cc56ca54cbff357236dec",
-      "new_sha256": "1b1645ab3b6a0e2b09bb8ec25f205eec9e3a249e88825374eeed4fc4b160c5aa",
+      "new_sha256": "1e8ab926dd36835ce4718b2f229ab9a064b0eddc734dbe07aff91a2a02ee4460",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3611,7 +3611,7 @@
     {
       "path": "drivers/PianoAudio/tests/prime_host.c",
       "old_sha256": "8f535cf5e4dfa0736a7d47eb8dcb9625060d6753afd2fe2900d0a0747b49c4bc",
-      "new_sha256": "0d86c45d527cbf46186ba97a90384c04e21f43221a3f2427eddfac0761c4fd4c",
+      "new_sha256": "23daa07db0a07817cdf284d900b18e2e17a034ae7991b5443c1c8c7594c8e6b0",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4723,7 +4723,7 @@
     {
       "path": "tools/tests/test_piano_16_512.py",
       "old_sha256": null,
-      "new_sha256": "1dc9fdd8e2a6e0b21f662855d35fe11162103d6d5b64cdc595c88a26f1d513ee",
+      "new_sha256": "0ea65c4e23ff3db32fcc11141a75927275f54edc1de7ba1f5d3b38dfce183138",
       "source": "public-main",
       "class": "A",
       "status": "committed"

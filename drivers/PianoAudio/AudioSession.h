@@ -54,7 +54,7 @@ typedef struct {
     int ports;               /* the GPR port set (audio_ports) the link answered on */
     int lpass_read;          /* level 4: the VA macro's and the LPI pins' registers read while the votes hold */
     int allow_mic_only;     /* level 10, opt-in, all speaker pads verified held in reset */
-    int recover_stereo;      /* explicit board opt-in, stock preset and silent bring-up only */
+    int recover_stereo;      /* 0: stock four, 1: isolated test gain, 2: verified pair at passthrough gain */
     int preset_any;          /* level 5: a valid preset that is not the stock file is taken */
     int mic;                 /* level 6: the microphone graphs opened, prepared and closed too */
     uint32_t silence_ms;     /* level 6: the silent stream (<= AUDIO_SILENCE_MAX_MS) */
