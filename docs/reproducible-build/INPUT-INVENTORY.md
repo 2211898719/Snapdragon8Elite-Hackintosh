@@ -1059,3 +1059,6 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-26 v0.7.5 Trilingual README Matrix, Troubleshooting §9 & KB Snapshot
 - `README.md`: `a27a064039eb6f3ec2633922bc1c268634cab33126c836f456a4ec6b73da032e` -> `ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7` (20504 bytes, Class A, `committed`)
 - `docs/kb/current-state.md`: `36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57` -> `c295ae00a8df98691ef2bbe3c517ede5239d05974a9b48ab0dc160a71ac1eafa` (5363 bytes, Class A, `committed`)
+
+### 2026-12-27 `main`: Document prebuilt zero-compile RecognizeMe-piano v0.7.5 and optional PianoIslandFaceID install
+- `README.md`: `ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7` -> `24c8e4cfbc460e9629e78afd8736a8648e3eb73e5c1f7a81647a015bf8b81d81` (21305 bytes, Class A, `committed`)

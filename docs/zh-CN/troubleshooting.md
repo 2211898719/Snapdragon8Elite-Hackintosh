@@ -296,22 +296,25 @@ perl -e 'alarm 12; exec @ARGV' log show --last 10m
    - 老版本升级用户可在 Linux 下挂载 ESP，确认 `/boot/efi/EFI/UniXNU/unixnu.toml` 的 `macos` `args` 含 `piano-input=1` 且整行 `< 1024 B`；重启进 macOS 后运行 `ioreg -r -c PianoInput` 验证。
 
 6. **可选面容 ID（独立 GPL-3.0 仓 `RecognizeMe-piano`）**
-   - 在平板 macOS 上拉取仓库并同步子模块与 LFS 模型：
+   - **优先推荐：新手零编译一键安装（2 步完成）**
+
+     前往正式发布页 [RecognizeMe-piano v0.7.5 Release](https://github.com/mccding/RecognizeMe-piano/releases/tag/v0.7.5) 下载成品包：
+
+     1. **面容 ID 本体（必装，GPL-3.0 开源）**：下载 **`RecognizeMe-piano-v0.7.5-arm64.zip`** → 解压并双击 **`install.command`**（输入一次开机密码）→ 弹窗时在「系统设置 → 隐私与安全性」授予**相机**与**辅助功能**权限 → 打开「系统设置 → 面容 ID」录入人脸即可锁屏刷脸解锁。
+     2. **定制灵动岛解锁动画（可选，独立闭源预编译附加包）**：下载 **`PianoIslandFaceID-v0.7.5-arm64e.zip`** → 解压并双击 **`install.command`** → **无需重启、无需修改 ESP**，安装完锁屏立刻生效（不装则自动使用 RecognizeMe 自带内置动画；如需卸载恢复内置动画，双击 **`uninstall.command`**）。
+
+   - **开发者从源码用 Xcode 编译（可选）**
+
+     拉取仓库并同步子模块与 LFS 权重，使用 `RecognizeMe` 与 `RecognizeMeSettings` 两个 scheme 编译、ad-hoc 重签并安装到 `/Applications/RecognizeMe.app` 与 `/Library/PreferencePanes/RecognizeMe.prefPane`：
 
      ```bash
      git clone --recurse-submodules -b feat/piano-camera-native-ui https://github.com/mccding/RecognizeMe-piano.git
-     cd RecognizeMe-piano
-     git lfs pull && git submodule foreach git lfs pull
+     cd RecognizeMe-piano && git lfs pull && git submodule foreach git lfs pull
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMe -configuration Release -arch arm64 -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGN_REQUIRED=NO CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
+     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMeSettings -configuration Release -arch arm64 -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGN_REQUIRED=NO CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
      ```
 
-   - 使用实测可用的两个 scheme（`RecognizeMe` 与 `RecognizeMeSettings`）编译：
-
-     ```bash
-     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMe -configuration Release -arch arm64 -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
-     xcodebuild -project RecognizeMe.xcodeproj -scheme RecognizeMeSettings -configuration Release -arch arm64 -derivedDataPath build CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES ENABLE_HARDENED_RUNTIME=NO ENABLE_ENHANCED_SECURITY=NO AD_HOC_CODE_SIGNING_ALLOWED=YES build
-     ```
-
-   - 重签并安装到 `/Applications/RecognizeMe.app` 与 `/Library/PreferencePanes/RecognizeMe.prefPane`，在「系统设置 → 隐私与安全性」授予**相机**与**辅助功能**权限，配置 `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist`（`--background`），然后在「系统设置 → 面容 ID」录入人脸（内置锁屏灵动岛动画开箱即用）。
+     在「系统设置 → 隐私与安全性」授予**相机**与**辅助功能**权限，配置 `~/Library/LaunchAgents/ryo.RecognizeMe.agent.plist`（`--background`），再打开「系统设置 → 面容 ID」录入人脸。
 
 ---
 
