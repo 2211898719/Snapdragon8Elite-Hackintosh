@@ -103,6 +103,10 @@ struct Dp {
   static_assert(kDpTxBuffers <= UINT16_MAX);
   uint32_t freeTx = 0;             // index of first free TX cookie, kDpTxBuffers ends the list
   HttRx *rx = nullptr;             // the refill ring the receive buffers go back into
+  // Optional second interface. Called on the radio thread before handing a
+  // validated MSDU to the station, while we still own the descriptor.
+  // True consumes the MSDU, including a rejected frame for that interface.
+  bool (*directRx)(const uint8_t *desc, const uint8_t *frame, uint32_t len, uint32_t decap, bool monitor) = nullptr;
   bool planned = false, programmed = false, txReady = false;
   uint32_t vdevId = 0, pdevId = 0, bank = 0, tclMetadata = 0, searchIndex = 0, cacheSet = 0, tid = 0;
   uint32_t writes = 0;
@@ -531,6 +535,9 @@ inline bool deliverBuffer(Dp &dp, const uint8_t *va, bool first, bool last, bool
     ++dp.st.rxNullData;
   } else if (!first || !last || continuation) {
     ++dp.st.rxMulti;   // an MSDU over more than one buffer: not at this level (2 KiB buffers carry 1500-byte frames)
+  } else if (dp.directRx && length >= 14u && kRxDescBytes + pad + length <= kRxBufferBytes &&
+             dp.directRx(va, va + kRxDescBytes + pad, length, decap, false)) {
+    return true;
   } else if (decap != kRxDecapEthernet) {
     ++dp.st.rxNotEthernet;
   } else if (length < 14 || kRxDescBytes + pad + length > kRxBufferBytes) {

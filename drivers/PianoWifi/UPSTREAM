@@ -298,3 +298,10 @@ Shared FAT refresh (2026-11-17): UniXNU-piano commit 8f4ce8914c0b,
   package/PianoPower/FatVolume.{c,h}, BSD-2-Clause-Patent. The optional bounded
   prefix API is used by Bluetooth only; default strict mounts are unchanged.
   Local copies retain the existing byte-for-byte owner integrity checks.
+
+Off-channel unicast transmission in WifiAwdlEngine.h (wire format facts only, no implementation copied):
+  yzddmr6/linux-sm8750-piano 7f8d6bedde479a01f4a05d6d0581b43c7fd20a01, drivers/net/wireless/ath/ath12k/wmi.h
+  (command, event, tags, bit widths and transmit parameters), checked against OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750
+  d50b305f7da9e14715a25120a4ac7b1a4b8b97c3, vendor/qcom/opensource/wlan/fw-api/fw/{wmi_services.h,wmi_tlv_defs.h,wmi_unified.h}
+  (service bits 123 and 144, frame prefix and completion records, units and mask semantics) and
+  qca-wifi-host-cmn/wmi/src/wmi_unified_tlv.c (off-channel data uses the DMA address plus inline prefix).

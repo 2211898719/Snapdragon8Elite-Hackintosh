@@ -561,6 +561,16 @@ static void testMgmtTx()
   CHECK(complete.seen && complete.descId == 0x11 && complete.status == kWmiMgmtTxStatusOk);
   put32(event + 8, 1);
   CHECK(assocParseMgmtTxComplete(complete, event, 4 + 5 * 4) && complete.status == 1);
+  CHECK(!complete.hasRateInfo && !complete.rateKbps && !complete.retries);
+  put32(event, (8 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
+  put32(event + 24, 65000);
+  put32(event + 28, 5);
+  put32(event + 32, 2);
+  CHECK(assocParseMgmtTxComplete(complete, event, 36) && complete.hasRateInfo);
+  CHECK(complete.rateKbps == 65000 && complete.phy == 5 && complete.retries == 2);
+  put32(event, (4 * 4) | uint32_t(kWmiTagOffchanDataTxComplEvent) << kWmiTlvTagShift);
+  CHECK(assocParseMgmtTxComplete(complete, event, 20, true));
+  CHECK(!complete.hasRateInfo && !complete.rateKbps && !complete.phy && !complete.retries);
 }
 
 int main()

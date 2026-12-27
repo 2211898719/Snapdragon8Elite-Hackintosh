@@ -1059,3 +1059,39 @@ Linux 全链路和设备验证仍须使用相应构建产物的独立清单。
 ### 2026-12-26 v0.7.5 Trilingual README Matrix, Troubleshooting §9 & KB Snapshot
 - `README.md`: `a27a064039eb6f3ec2633922bc1c268634cab33126c836f456a4ec6b73da032e` -> `ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7` (20504 bytes, Class A, `committed`)
 - `docs/kb/current-state.md`: `36f147ee2ba150c79f1f860c429504e79b1c011b5f8bd8dac5992225d4b12c57` -> `c295ae00a8df98691ef2bbe3c517ede5239d05974a9b48ab0dc160a71ac1eafa` (5363 bytes, Class A, `committed`)
+
+## Device validation on the 16 GB model
+
+The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Tests and sources are class A. Personal images and private firmware remain local.
+
+| Path | Previous SHA-256 | Current SHA-256 | Status |
+| --- | --- | --- | --- |
+| `CHANGELOG.md` | 8828f5a49ff2d708ed210149c4fbde3d5d19f34b330b9bac4c7d8a3aa6793f35 | 955f7f886be879556d4305723efb11db080733c1bf43f3f1c6b3f3cb0253f24f | committed |
+| `docs/drivers/airdrop-evidence.md` | new | d3c4292c4531cbb66c7c8ea065b59a7d648c28c17803eb58e544f01852c0d129 | committed |
+| `docs/drivers/airdrop-progress.md` | new | 9d7ccd702f13a085ea273415b9d1b5593b897b15c4d81f0eecc8b90264ef8693 | committed |
+| `docs/drivers/wireless-validation.md` | new | 9f1abcddccb3f2e3f91af1e1be4798c4268c7e89d35830ce35b8f6d84bc7ed41 | committed |
+| `drivers/PianoWifi/NwAwdlProto.c` | a7049a8b16b4523cc46db5e9ca268e1d113e2eb9f33bb06197341cfcd39edced | cd41902463cc6636d731a61ea6bf5b917a6cf3382c7ccd9899a97fa814667cda | committed |
+| `drivers/PianoWifi/NwAwdlProto.h` | 2751b2a0f5f84ff7a54a5587dc44c84b6150d4a140d338d3a380bde6a16b3eb9 | 8f1b33c1029e542058324d851279024cd5b3d568793f49186c4ffa667e8259d9 | committed |
+| `drivers/PianoWifi/PianoWifi.cpp` | e844012ea882fa5ad598f9a51917d63e7db800fbc8fc672346cbaf5b0ed97922 | 57880ae13356773f1fb7041306e86681a4fb5b279fd28d056e58c6d7d88268c0 | committed |
+| `drivers/PianoWifi/PianoWifiAwdl.h` | a5080828213184400bc83d6c4e72c015cc8482e904c21776804f1f301f70b8ff | 0c25e4b4652f8e000c844771aac35503d2ca4f7b694dc68c3a08e2c1a56ec22f | committed |
+| `drivers/PianoWifi/PianoWifiNet.h` | 1cadb6d7540f2cdddbb4f9ff84bcb0563e69cc569403ad1b21e2178b71488af6 | 6dec443b73b265d122244aeea197b31bc77767ee229277200ae7921489c4c170 | committed |
+| `drivers/PianoWifi/UPSTREAM` | 5d953022307312a44c3ff1910ca193f6ac5e0729236feaba77ccb1a06720c414 | 5c1de4364b5cc2cdac3427f759b73daead78d3714997ffb5d2e57dc42053745d | committed |
+| `drivers/PianoWifi/WifiAssoc.h` | ec2c12b8f81e468c8138cc4a7df418947819259688331fe30a52f5cc23e17f51 | a66e5171f22ecf2fe657e994b8868999eb6c5e4c95407ddf8dfdf77768d3421f | committed |
+| `drivers/PianoWifi/WifiAwdlEngine.h` | 9b77d4afee1f823077fd4f1c04f62de8ab964f716684d4334940dda6f27b39c2 | 352d91ebc4fb9aee663b4a972e60d8cce9e9208569135df4e5d582d414bf24d6 | committed |
+| `drivers/PianoWifi/WifiAwdlInput.h` | new | d60d81800d61612b3846064f27274ff2c8f4075b815daf42186968a5e1532001 | committed |
+| `drivers/PianoWifi/WifiAwdlPeer.h` | new | dbee3eab1116ad0d2408d4871a5e97dcf248d378faf48ae081b8b0140f3aaaef | committed |
+| `drivers/PianoWifi/WifiAwdlReorder.h` | new | b0fe6166597c9d2e6a93b4c6f9ad8488488689650491c964c2e7b718b3e353b9 | committed |
+| `drivers/PianoWifi/WifiBa.h` | f49e1a9802467e73f860e4cef62c5e500696c81d9863d5ae7bba8c158112bd72 | 794b28ec7f4f2eba21ac8a33cbc06ffbf295cc7759a421f029ba4e7ee8dd59c3 | committed |
+| `drivers/PianoWifi/WifiCe.h` | 8d706d0995947a76d928da31d931219d0cf491372d86f871b97a8ed35d12eb74 | f6238bcc3172ed619ad86220285b3ad973e3a6dddcdda335af5008fc0bd8be4d | committed |
+| `drivers/PianoWifi/WifiDp.h` | 2902d948428b1ed69e794bbf0ad0d165393d9a3319b14e524332d33bf15974a5 | 1b41945461f1841357d274e9654cd6487387301055fb29ad7f25dade044f9561 | committed |
+| `drivers/PianoWifi/WifiHw.h` | 1e55050ea0f4abb023d0cf54a76702c3d29283a175be0eb1f1bbd412f0a076bc | be827344355cfc1750186ff34e46edb68e59fa30d626944937721003ab189096 | committed |
+| `drivers/PianoWifi/WifiUserControl.h` | 686f1511e509b13dd92a7c5388a63a83b123542ae77b4300ebdd389b48b7e419 | 2761ffa34f11f1884070090f188c012bf2bf863cfc15a87c207aeb73a079e3b6 | committed |
+| `drivers/PianoWifi/tests/assoc_host.cpp` | 05e49f35dda42a3154480e964fd27ba9a3bb6002ca30bd929e00d00d00cf7433 | c7ab128f6db4e18abf3c455c5f46678181c7b834582978aa05566df70a1f2679 | committed |
+| `drivers/PianoWifi/tests/awdl_host.cpp` | f596784ce26d87cd2bd77aa0219eaceb91e3a2850691d7b4cf6d364d9a15986b | 3630498c03b304fa97978fa0d06e777e3c3833f6c47768cfe51d1b3a92928f2c | committed |
+| `drivers/PianoWifi/tests/ba_host.cpp` | 051f3c5c4e37baadca52a5af438950e6ad794fffb38c5f9f82bbc3aa79bd8869 | a12e1fb04e20526121c8421cadecfce3da6d08cb3baec25749db6520572a4df2 | committed |
+| `drivers/PianoWifi/tests/user_control_host.cpp` | ecaff2ff0bb34335d4797fd1d8be05f66ccbbc48146d41394694978e612c69d9 | 46a712f0e57d087cd42e372434b69261871c3397931f33d530626cea076442de | committed |
+| `tooling/linux/build-device-checks.sh` | new | 1ed8732be15241e5e334d92e19c13c6967c7eb8657202491b780443145e5c48d | committed |
+| `tooling/linux/package-share-check.py` | new | ebc7b366210667172d3432a95612a8a98e8dc66a45593035ffe2dfa36024ce3f | committed |
+| `tooling/native/piano-awdl-check.c` | new | 331a439b3fee908fccf6d61c27af972d9fbf220207df993462e16f1ac8ae72f1 | committed |
+| `tooling/native/piano-progress-check.m` | new | 59e95fc7e3efe61733bb7b86fc2d040bafcffe35052cce6aa6d94dbe6600b3fb | committed |
+| `tooling/native/piano-share-check.m` | new | 918fda4241c4325506874f7abe354e0934c93a1733a6e051abe1a503a9beac24 | committed |

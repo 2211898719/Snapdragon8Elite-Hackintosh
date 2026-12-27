@@ -853,11 +853,23 @@ struct MgmtTx {
   uint32_t bytes = 0;
 };
 
-inline uint32_t assocBuildMgmtTx(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const MgmtTx &tx)
+// Management and off-channel data commands share the DMA descriptor and
+// inline prefix. Only raw off-channel data takes the transmit parameters.
+struct OffchanTxParams {
+  uint32_t rate = 0, format = 0;
+  bool useMgmtQueue = false;
+};
+
+inline uint32_t assocBuildFrameTx(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const MgmtTx &tx,
+                                  const OffchanTxParams *params)
 {
-  wmiBegin(w, buffer, capacity, kWmiCmdMgmtTxSend);
+  const bool dataQueue = params && !params->useMgmtQueue;
+  wmiBegin(w, buffer, capacity, dataQueue ? kWmiCmdOffchanDataTxSend : kWmiCmdMgmtTxSend);
   const uint32_t inlineBytes = tx.bytes < kWmiMgmtTxInlineMax ? tx.bytes : kWmiMgmtTxInlineMax;
-  uint8_t *cmd = wmiStruct(w, kWmiTagMgmtTxSendCmd, kWmiMgmtTxWords);
+  // A parameterized management TX has two trailing zero words (flags
+  // and saved RSSI). Keep the shorter legacy no-params command intact.
+  const uint32_t words = kWmiMgmtTxWords + (params && !dataQueue ? 2u : 0u);
+  uint8_t *cmd = wmiStruct(w, dataQueue ? kWmiTagOffchanDataTxSendCmd : kWmiTagMgmtTxSendCmd, words);
   if (cmd) {
     wmiPut(cmd, 0, tx.vdevId);
     wmiPut(cmd, 1, tx.descId);
@@ -866,31 +878,50 @@ inline uint32_t assocBuildMgmtTx(WmiWriter &w, uint8_t *buffer, uint32_t capacit
     wmiPut(cmd, 4, uint32_t(tx.bus >> 32));
     wmiPut(cmd, 5, tx.bytes);
     wmiPut(cmd, 6, inlineBytes);
-    wmiPut(cmd, 7, 0);                  // no transmit parameters
+    wmiPut(cmd, 7, params ? 1u : 0u);
   }
   const uint32_t padded = (inlineBytes + 3u) & ~3u;
   uint8_t *at = wmiTlv(w, kWmiTagArrayByte, padded);
   if (at && tx.frame)
     for (uint32_t i = 0; i < inlineBytes; ++i) at[i] = tx.frame[i];
+  if (params) {
+    uint8_t *fields = wmiStruct(w, kWmiTagTxSendParams, 2u);
+    wmiPut(fields, 0, params->rate);
+    wmiPut(fields, 1, params->format);
+  }
   return wmiEnd(w);
+}
+
+inline uint32_t assocBuildMgmtTx(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const MgmtTx &tx)
+{
+  return assocBuildFrameTx(w, buffer, capacity, tx, nullptr);
 }
 
 struct MgmtTxComplete {
   bool seen = false;
   uint32_t descId = 0, status = 0, pdevId = 0;
   int32_t ackRssi = 0;
+  uint32_t rateKbps = 0, phy = 0, retries = 0;
+  bool hasRateInfo = false;
 };
 
-inline bool assocParseMgmtTxComplete(MgmtTxComplete &out, const uint8_t *payload, uint32_t length)
+inline bool assocParseMgmtTxComplete(MgmtTxComplete &out, const uint8_t *payload, uint32_t length, bool offchan = false)
 {
   uint32_t size = 0;
-  const uint8_t *ev = wmiFind(payload, length, kWmiTagMgmtTxComplEvent, &size);
-  if (!ev || size < 3 * 4) return false;
+  const auto tag = offchan ? kWmiTagOffchanDataTxComplEvent : kWmiTagMgmtTxComplEvent;
+  const uint8_t *ev = wmiFind(payload, length, tag, &size);
+  if (!ev || size < (offchan ? 4u : 3u) * 4u) return false;
   out.seen = true;
   out.descId = wmiGet(ev, 0);
   out.status = wmiGet(ev, 1);
   out.pdevId = wmiGet(ev, 2);
-  if (size >= 5 * 4) out.ackRssi = int32_t(wmiGet(ev, 4));
+  out.ackRssi = !offchan && size >= 5 * 4 ? int32_t(wmiGet(ev, 4)) : 0;
+  // wmi_mgmt_tx_compl_event_fixed_param. Older firmware, and the
+  // separate off-channel data completion, do not carry these fields.
+  out.hasRateInfo = !offchan && size >= 8u * 4u;
+  out.rateKbps = out.hasRateInfo ? wmiGet(ev, 5) : 0;
+  out.phy = out.hasRateInfo ? wmiGet(ev, 6) : 0;
+  out.retries = out.hasRateInfo ? wmiGet(ev, 7) : 0;
   return true;
 }
 

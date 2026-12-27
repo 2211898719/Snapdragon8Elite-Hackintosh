@@ -101,12 +101,16 @@ extern "C" {
 #define NW_AWDL_ROC_DISCOVERY_GAP_MS    192u
 #define NW_AWDL_ROC_ACTIVE_GAP_MS       56u
 #define NW_AWDL_ROC_ESCALATED_GAP_MS    32u
+#define NW_AWDL_ROC_BURST_GAP_MS        16u
+#define NW_AWDL_ROC_COCHAN_GAP_MS       8u
 #define NW_AWDL_ROC_STA_HIGH_GAP_MS     1000u
 #define NW_AWDL_ROC_STA_BULK_GAP_MS     8000u
 #define NW_AWDL_ROC_BOOST_MS            3000u
 #define NW_AWDL_ROC_CH6_MIN_GAP_MS      4000u
 #define NW_AWDL_ROC_MIN_DWELL_MS        36u
 #define NW_AWDL_ROC_MAX_DWELL_MS        66u
+#define NW_AWDL_ROC_MAX_CONSEC_SLOTS    8u
+#define NW_AWDL_ROC_BURST_MAX_DWELL_MS  528u
 
 /* AWDL TLV types */
 #define NW_AWDL_TLV_SERVICE_REQUEST     0x01u
@@ -117,6 +121,9 @@ extern "C" {
 #define NW_AWDL_TLV_ENH_DATA_RATE_CAPS  0x07u
 #define NW_AWDL_TLV_DATA_PATH_STATE     0x0cu
 #define NW_AWDL_TLV_ARPA                0x10u
+#define NW_AWDL_TLV_IEEE80211_CONTAINER 0x11u
+/* RX LDPC, one RX STBC stream, 65535-byte A-MPDU limit. */
+#define NW_AWDL_VHT20_CAPS 0x01800110u
 #define NW_AWDL_TLV_CHANSEQ             0x12u
 #define NW_AWDL_TLV_SYNCTREE            0x14u
 #define NW_AWDL_TLV_VERSION             0x15u
@@ -236,12 +243,21 @@ struct nw_awdl_peer {
   uint64_t last_sync_rx_ts_us;
   uint64_t escalate_until_ms;
   uint8_t chanseq[NW_AWDL_CHANSEQ_LEN];
+  uint16_t ht_caps;
+  uint16_t ht_rx_mcs;
+  bool has_ht;
+  uint8_t ht_len;
+  uint8_t ht_ampdu;
+  bool has_vht;
+  uint32_t vht_caps;
+  uint16_t vht_rx_mcs;
   struct nw_awdl_election_state election;
 };
 
 struct nw_awdl_proto_stats {
   uint32_t tx_psf;
   uint32_t tx_mif;
+  uint32_t vht_built;
   uint32_t rx_psf;
   uint32_t rx_mif;
   uint32_t rx_action;
@@ -279,6 +295,9 @@ struct nw_awdl_proto {
   bool custom_chanseq;
   bool has_master_sync;
   bool omit_arpa;
+  bool rx_ht_two_streams;
+  bool rx_ht_ampdu64;
+  bool rx_vht20;
   uint8_t presence_mode;
   uint16_t aw_seq;
   uint16_t aw_base;
@@ -294,6 +313,7 @@ struct nw_awdl_proto {
   uint32_t peer_count;
   uint32_t preferred_5g_freq_mhz;
   uint32_t configured_5g_freq_mhz;
+  uint32_t sta_freq_mhz;
   uint32_t current_slot_freq_mhz;
   uint32_t sync_rx_seq;
   uint32_t last_diff_sync_seq;
@@ -369,6 +389,7 @@ int nw_awdl_proto_init(struct nw_awdl_proto *proto, const uint8_t self_mac[6], u
 void nw_awdl_proto_set_mac(struct nw_awdl_proto *proto, const uint8_t self_mac[6]);
 void nw_awdl_proto_set_enabled(struct nw_awdl_proto *proto, bool enabled, uint32_t oper_mode, uint64_t now_ms);
 void nw_awdl_proto_set_country(struct nw_awdl_proto *proto, const char cc[2]);
+void nw_awdl_proto_set_sta_freq(struct nw_awdl_proto *proto, uint32_t sta_freq_mhz);
 void nw_awdl_proto_set_hostname(struct nw_awdl_proto *proto, const char *name);
 uint8_t nw_awdl_proto_master_channel(const struct nw_awdl_proto *proto);
 uint8_t nw_awdl_proto_secondary_channel(const struct nw_awdl_proto *proto);
@@ -387,6 +408,9 @@ uint64_t nw_awdl_proto_aw_index(const struct nw_awdl_proto *proto, uint64_t now_
 uint8_t nw_awdl_proto_slot_at(const struct nw_awdl_proto *proto, uint64_t now_us);
 uint32_t nw_awdl_proto_current_freq_mhz(const struct nw_awdl_proto *proto, uint64_t now_ms);
 uint32_t nw_awdl_proto_consecutive_slot_dwell_ms(const struct nw_awdl_proto *proto, uint64_t now_ms);
+uint32_t nw_awdl_proto_peer_social_window(const struct nw_awdl_proto *proto, const uint8_t peer_mac[6],
+                                          uint64_t now_us, bool on_chan, uint32_t *out_freq_mhz,
+                                          uint32_t *out_wait_ms);
 uint32_t nw_awdl_proto_slot_offset_us(const struct nw_awdl_proto *proto, uint64_t now_us);
 uint32_t nw_awdl_proto_slot_remaining_ms(const struct nw_awdl_proto *proto, uint64_t now_us);
 uint8_t nw_awdl_proto_peer_chan_at(const struct nw_awdl_proto *proto, const uint8_t mac[6], uint64_t now_us);

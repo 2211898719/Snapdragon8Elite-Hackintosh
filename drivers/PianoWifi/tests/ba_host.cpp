@@ -49,6 +49,76 @@ static uint32_t request(uint8_t *f, uint8_t dialog, uint32_t tid, uint32_t windo
 
 int main()
 {
+  {
+    BaMonitorGap g;
+    ReoPool r;
+    alignas(128) static uint8_t area[131 * kReoPoolStep];
+    reoPoolInit(r, area, 0x80000000u, sizeof area);
+    CHECK(!g.eligible(64));
+    g.observe(4096);
+    CHECK(!g.packets && !g.span());
+    g.observe(4095);
+    CHECK(g.next == 0 && g.packets == 1 && g.span() == 1);
+    g.observe(4095);
+    g.observe(4090);
+    g.observe(2048);
+    CHECK(g.next == 0 && g.packets == 1 && g.span() == 1);
+    for (uint32_t i = 0; i < 510; ++i) g.observe(uint16_t(i));
+    CHECK(!g.prepare(r, 0, 256) && !r.used);
+    g.observe(510);
+    CHECK(g.eligible(64) && g.eligible(256) && !g.eligible(257) && !g.eligible(0));
+    CHECK(!g.prepare(r, kBaTids, 64) && !r.used);
+    CHECK(g.prepare(r, 2, 256) == r.bus);
+    CHECK(wmiGet(area, 1) == 2u && wmiGet(area, 3) == 511u << kReoQueueSsnShift);
+    CHECK(((wmiGet(area, 2) >> kReoQueueBaWindowShift) & kReoQueueBaWindowMask) == 255);
+    g.observe(1020);
+    CHECK(g.packets == 513 && g.span() == 1022);
+    CHECK(g.prepare(r, 0, 64) == r.bus + kReoPoolStep);
+    CHECK(wmiGet(area + kReoPoolStep, 3) == 1021u << kReoQueueSsnShift);
+    CHECK(wmiGet(area, 3) == 511u << kReoQueueSsnShift);
+    auto invalid = r;
+    ++invalid.used;
+    CHECK(!g.prepare(invalid, 0, 64));
+    invalid = r;
+    invalid.wraps = 1;
+    CHECK(!g.prepare(invalid, 0, 64));
+    invalid = r;
+    invalid.bus = ~uint64_t(127);
+    CHECK(!g.prepare(invalid, 0, 64));
+    CHECK(g.prepare(r, 6, 64) == r.bus + 2u * kReoPoolStep);
+    CHECK(!g.prepare(r, 6, 64) && r.takes == 3 && !r.wraps);
+    for (uint32_t w = 0; w < 512; ++w) {
+      CHECK(BaMonitorGap::currentWindow(true, kStaTids, true, w) == (w <= kBaWindowHe ? w : 0));
+      CHECK(BaMonitorGap::currentWindow(true, kStaTids, false, w) == (w < 2 ? 1 : 0));
+      CHECK(!BaMonitorGap::currentWindow(false, kStaTids, false, w));
+      CHECK(!BaMonitorGap::currentWindow(true, kStaTids - 1, true, w));
+    }
+    reoPoolInit(r, area, 0x80000000u, sizeof area);
+    CHECK(g.prepare(r, 0, BaMonitorGap::currentWindow(true, kStaTids, false, 0)) == r.bus);
+    // The hardware encodes a one-frame QoS queue with the same lower
+    // bound used for the station's initial setup and for DELBA.
+    CHECK(((wmiGet(area, 2) >> kReoQueueBaWindowShift) & kReoQueueBaWindowMask) == 1);
+    CHECK(wmiGet(area, 3) == uint32_t(g.next) << kReoQueueSsnShift);
+    g = {};
+    for (unsigned i = 0; i < 13000; ++i) {
+      g.observe(uint16_t((i + 3817) & 4095));
+      g.observe(uint16_t((i + 3817) & 4095));
+      CHECK(g.span() == ((i + 1) & 4095) && g.packets == i + 1);
+    }
+  }
+  for (unsigned seq = 0; seq < 512; ++seq) {
+    const unsigned aid = awdlBaReplyId(seq);
+    CHECK(aid >= 256 && aid < 384 && (aid & 511u) == aid);
+    CHECK(baReplyInRange(aid, kAwdlBaDescBase) && !baReplyInRange(aid, kBaDescBase));
+    CHECK(!baReplyInRange(384u | (seq & 127u), kAwdlBaDescBase));
+    for (unsigned tid = 0; tid < kBaTids; ++tid) {
+      const unsigned sid = baReplyId(tid, seq);
+      CHECK(sid >= 128 && sid < 256 && (sid & 7u) == tid);
+      CHECK(!baReplyInRange(sid, kAwdlBaDescBase) && baReplyInRange(sid, kBaDescBase));
+      CHECK(!baReplyInRange(sid | 512u, kBaDescBase));
+      CHECK(baReplyId(tid, seq + 1u) != sid);
+    }
+  }
   uint8_t f[64];
   BaRequest r;
   BaDelbaInfo d;

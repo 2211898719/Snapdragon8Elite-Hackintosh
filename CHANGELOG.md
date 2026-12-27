@@ -4,6 +4,12 @@ All notable builds, live configuration updates, and verified artifact digests ar
 
 ---
 
+## AWDL stream handling and AirDrop diagnostics
+
+Rebuild PianoWifi and PianoWifiEthernet together. The optional receive
+aggregation mode and idle filter start disabled. See [wireless validation](docs/drivers/wireless-validation.md)
+for the system file checks, direct throughput and station recovery limits.
+
 ## [Unreleased] — `v13.19` Target Milestone
 
 Planned unified integration build (`120hz` + `60hz` RAM images):

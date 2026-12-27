@@ -47,7 +47,7 @@ constexpr uint32_t kMonFallbackFreqMhz = 5745u;
 constexpr uint32_t kMonSettleMs = 25u;
 constexpr uint32_t kMonCmdTimeoutMs = 250u;
 constexpr uint32_t kMonUrgentTimeoutMs = 15u;
-constexpr uint32_t kMonMaxErrDrain = 64u;
+constexpr uint32_t kMonMaxErrDrain = 256u;
 constexpr uint32_t kMonMaxLinkChain = 4u;
 constexpr uint32_t kReinjectDedupSlots = 64u;
 constexpr uint32_t kReinjectDedupWindowMs = 250u;
@@ -67,6 +67,33 @@ constexpr uint32_t kHttRxSelMonStatusTlvs =
 constexpr uint32_t kHttRxSelInfo1MgmtDataLen = (7u << 16) | (7u << 22);
 constexpr uint32_t kHttRxSelInfo2LogMgmtData = (1u << 17) | (1u << 19);
 constexpr uint32_t kHttRxSelInfo3PktTlvOff1 = 1u | (1u << 1);
+
+// Restrict monitor requests independently of the station's filter-pass data
+// and BAR subscription. Never change receive offsets, buffer sizes or the
+// firmware's 18-word selection format. Zero reproduces the original requests.
+struct RxFilter {
+  uint32_t mode = 0;
+  static bool valid(uint32_t candidate) { return candidate <= 2047u; }
+  uint32_t host() const { return mode & 3u; }
+  bool monitorData() const { return !(mode & 64u); }
+  bool monitorLog() const { return monitorData() && !(mode & 4u); }
+  bool scanPromisc() const { return !(mode & 8u); }
+  bool vht20() const { return (mode & 16u) != 0u; }
+  bool filtersOnly() const { return (mode & 32u) != 0u; }
+  bool renewStation() const { return (mode & 128u) != 0u; }
+  // HTT ring selection word 3 has one FP/MD/MO triplet per action
+  // subtype. Keep Monitor Other for discovery, even in the smallest
+  // filter. The normal station data and BAR bits live in other words.
+  uint32_t actionFlags() const
+  {
+    const uint32_t fp = (1u << 9) | (1u << 12);
+    const uint32_t md = (1u << 10) | (1u << 13);
+    return kHttRxSelFlags1ActionAll & ~((mode & 256u ? fp : 0u) | (mode & 512u ? md : 0u));
+  }
+  bool hostActionLog() const { return !(mode & 1024u); }
+  static uint32_t length(bool data) { return data ? kHttRxSelInfo1MgmtDataLen : 7u << 16; }
+  static uint32_t logging(bool data) { return data ? kHttRxSelInfo2LogMgmtData : 1u << 17; }
+};
 
 constexpr uint32_t kMonRxFlag = 0x80000000u;
 constexpr uint32_t kRxDescFcsErrBit = 1u << 31;
@@ -114,8 +141,20 @@ constexpr uint32_t kAwdlDataHdrBytes = 6u;   // {0x03, 0x04, seq_le16[2], 0x00, 
 constexpr uint32_t kAwdlLlcSnapBytes = 8u;
 constexpr uint32_t kAwdlActionDedupSlots = 16u;
 constexpr uint64_t kAwdlActionDedupWindowMs = 50u;
-constexpr uint32_t kAwdlTxRingSlots = 64u;
-constexpr uint32_t kAwdlRxRingSlots = 64u;
+constexpr uint32_t kAwdlRxDataDedupSlots = 32u;
+constexpr uint64_t kAwdlRxDataDedupWindowMs = 100u;
+constexpr uint32_t kAwdlTxRingSlots = 4096u;
+constexpr uint32_t kAwdlRxRingSlots = 1024u;
+constexpr uint32_t kAwdlRxBatchSlots = 64u;
+constexpr uint32_t kAwdlTxPipelineSlots = 8u;
+// Remain asleep at the normal STA cadence unless an actual unicast transfer
+// has just used the off-channel path. Discovery alone never enters this mode.
+constexpr uint32_t kAwdlBurstPollUs = 160u;
+constexpr uint32_t kAwdlBurstHoldMs = 48u;
+constexpr uint32_t kAwdlIdlePollUs = 2000u;
+constexpr uint32_t kAwdlTxDmaSlotBytes = 2048u;
+constexpr uint32_t kAwdlBaDmaSlotIdx = kAwdlTxPipelineSlots;
+constexpr uint32_t kAwdlTxDmaBytes = (kAwdlTxPipelineSlots + 1u) * kAwdlTxDmaSlotBytes;
 constexpr uint32_t kAwdlAfTxSlots = 16u;
 constexpr uint32_t kAwdlPeerStaleMs = 20000u;
 
@@ -328,6 +367,12 @@ struct AwdlCoexPolicy {
       const uint16_t dport = uint16_t((uint16_t(tcp[2]) << 8u) | tcp[3]);
       const uint8_t flags = tcp[13];
       if ((flags & 0x07u) != 0u || sport == 8770u || dport == 8770u) return true;
+    } else if (nh == 17u && len >= 14u + 40u + 8u) {
+      const uint8_t *udp = ip6 + 40u;
+      const uint16_t sport = uint16_t((uint16_t(udp[0]) << 8u) | udp[1]);
+      const uint16_t dport = uint16_t((uint16_t(udp[2]) << 8u) | udp[3]);
+      if (sport == 5353u || dport == 5353u) return true;
+      if (len >= 14u + 40u + 13u && (udp[8] & 0x80u) != 0u) return true;
     }
     return len <= 128u;
   }
@@ -344,8 +389,9 @@ struct AwdlCoexPolicy {
       const uint16_t dport = uint16_t((uint16_t(tcp[2]) << 8u) | tcp[3]);
       const uint8_t flags = tcp[13];
       if ((flags & 0x02u) != 0u || sport == 8770u || dport == 8770u || len > 512u) return true;
-    } else if (ip6[6] == 17u && len > 512u) {
-      return true;
+    } else if (ip6[6] == 17u) {
+      if (len > 512u) return true;
+      if (len >= 14u + 40u + 13u && (ip6[48] & 0x80u) != 0u) return true;
     }
     return false;
   }
@@ -424,24 +470,34 @@ inline PIANO_AWDL_ENG_NOINLINE uint32_t decapDot11DataToEth(const uint8_t *frame
 
 // ---- Clean-Room 802.11 Block-Ack (ADDBA / DELBA) & Deadline State Machine ----
 struct AwdlBaPeer {
+  static constexpr uint8_t kRxTids = 8;
+  struct Acceptance {
+    uint64_t posted;
+    uint16_t ssn, window;
+    uint8_t token;
+  };
   uint8_t used = 0;
   uint8_t isVht80 = 0;
   uint8_t nss = 1;
   uint8_t baTxSent = 0;
   uint8_t baTxOk = 0;
-  uint8_t baRxOk = 0;
+  uint8_t baRxOk = 0, baRxPending = 0;  // separate bits for user priorities 0..7
   uint8_t baTxToken = 0;
   uint8_t baAttempts = 0;
-  uint8_t baRxToken = 0;
-  uint8_t baRxTid = 0;
   uint8_t kickoutPending = 0;
   uint8_t mac[6] = {};
-  uint16_t baRxSsn = 0;
-  uint16_t baRxWin = 0;
   uint64_t baTxFirstMs = 0;
   uint64_t baTxLastMs = 0;
   uint64_t baAttemptMs = 0;
-  uint64_t baRxMs = 0;
+  Acceptance rx[kRxTids] = {};
+
+  void forgetRx(uint8_t tid)
+  {
+    if (tid >= kRxTids) return;
+    baRxOk &= ~(1u << tid);
+    baRxPending &= ~(1u << tid);
+    rx[tid] = Acceptance{};
+  }
 };
 
 struct AwdlBaRxEvent {
@@ -471,13 +527,53 @@ struct AwdlBaManager {
   uint32_t reqTx = 0;
   uint32_t respRx = 0;
   uint32_t delbaRx = 0;
+  uint32_t pendingReply = 0;
+  uint32_t replyOk = 0, replyFailed = 0, replyUnmatched = 0, replyBusy = 0;
+  uint32_t lastReqTid = 0, lastReqWindow = 0;
+  uint32_t requests0 = 0, accepts0 = 0, requestsOther = 0, acceptsOther = 0;
+  uint32_t deferredSetup = 0, lastReplyMs = 0;
   uint64_t baListenUntilMs = 0;
   uint64_t baListenAfterMs = 0;
 
   void reset() { *this = AwdlBaManager{}; }
 
+  // One DMA slot is reserved exclusively for Block Ack management frames.
+  // A scan ending or an outstanding reply timing out does not release it.
+  // Only a matching completion, a local send failure or a radio reset does.
+  bool reserveReply(uint32_t id)
+  {
+    if (!id || pendingReply) return false;
+    pendingReply = id;
+    return true;
+  }
+
+  void cancelReply(uint32_t id)
+  {
+    if (id && pendingReply == id) {
+      pendingReply = 0;
+      ++replyBusy;
+      for (auto &peer : peers) peer.baRxPending = 0;
+    }
+  }
+
+  bool completeReply(uint32_t id, bool ok)
+  {
+    if (!id || pendingReply != id) { ++replyUnmatched; return false; }
+    pendingReply = 0;
+    // Only one reply can own the DMA slot. A DELBA, unmap or peer reset
+    // may already have withdrawn its candidate while waiting for firmware.
+    for (auto &peer : peers) {
+      if (ok && peer.used && !peer.kickoutPending) peer.baRxOk |= peer.baRxPending;
+      peer.baRxPending = 0;
+    }
+    if (ok) ++replyOk;
+    else ++replyFailed;
+    return true;
+  }
+
   void resetPeersOnly()
   {
+    rxHead = rxTail = rxCount = 0;
     for (uint32_t i = 0u; i < PIANO_WIFI_AWDL_MAX_PEERS; ++i) peers[i] = AwdlBaPeer{};
     baListenUntilMs = 0u;
     baListenAfterMs = 0u;
@@ -618,12 +714,16 @@ struct AwdlBaManager {
 
   // Enqueues valid AWDL Category-3 BA frames; expires entries older than 400 ms.
   // Sets holdExtendMsOut (+4000 ms) on ADDBA Req so coex remains held during transfer setup.
-  bool enqueueRxFrame(const uint8_t *frame, uint32_t len, uint64_t nowMs, uint64_t &holdUntilMsOut)
+  bool enqueueRxFrame(const uint8_t *frame, uint32_t len, uint64_t nowMs, uint64_t &holdUntilMsOut,
+                      const uint8_t selfMac[6])
   {
-    if (!frame || len < kBaDelbaFrameBytes) return false;
-    if ((frame[0] & 0xfcu) != 0xd0u || frame[24] != kBaCategory) return false;
-    const uint8_t actPeek = frame[25];
-    if (actPeek != kBaActResp && !bytesEqual(frame + 16u, kPianoAwdlBssid, 6u)) return false;
+    // The monitor and WMI see traffic for multiple interfaces. Only accept
+    // unprotected, unfragmented AWDL actions addressed to this interface,
+    // including responses. Leave infrastructure Block Ack to the STA.
+    if (!isBaActionFrame(frame, len) || !selfMac || !wmiMacUsable(selfMac) ||
+        (frame[1] & 0xc7u) != 0u || (frame[22] & 15u) ||
+        !bytesEqual(frame + 4u, selfMac, 6u) || !bytesEqual(frame + 16u, kPianoAwdlBssid, 6u) ||
+        !wmiMacUsable(frame + 10u) || bytesEqual(frame + 10u, selfMac, 6u)) return false;
 
     while (rxCount > 0u && nowMs >= rxQ[rxHead].receivedMs &&
            (nowMs - rxQ[rxHead].receivedMs) > kBaRxExpiryMs) {
@@ -667,12 +767,17 @@ struct AwdlBaManager {
     return true;
   }
 
-  template <class EnsurePeerFn, class SetupReoFn, class TxMgmtFn>
+  struct NoRelease { void operator()(const uint8_t *, uint8_t) const {} };
+  struct NoHold { bool operator()(const AwdlBaRxEvent &) const { return false; } };
+  template <class EnsurePeerFn, class SetupReoFn, class TxMgmtFn, class ReleaseFn = NoRelease, class HoldFn = NoHold>
   void drainRxEvents(uint64_t nowMs, bool protoEnabled, uint16_t &actionSeq, const uint8_t selfMac[6],
-                     EnsurePeerFn ensurePeerHook, SetupReoFn setupReo, TxMgmtFn txMgmt)
+                     EnsurePeerFn ensurePeerHook, SetupReoFn setupReo, TxMgmtFn txMgmt, bool canReply = true,
+                     ReleaseFn release = {}, HoldFn hold = {})
   {
     while (rxCount > 0u) {
       const AwdlBaRxEvent ev = rxQ[rxHead];
+      if (protoEnabled && ev.action == kBaActReq && nowMs >= ev.receivedMs &&
+          nowMs - ev.receivedMs <= kBaRxExpiryMs && (pendingReply || !canReply || hold(ev))) return;
       rxHead = (rxHead + 1u) % kBaRxQueueSlots;
       --rxCount;
       if (!protoEnabled || nowMs < ev.receivedMs || (nowMs - ev.receivedMs) > kBaRxExpiryMs) {
@@ -697,8 +802,9 @@ struct AwdlBaManager {
         if (pidx >= 0) {
           AwdlBaPeer &peer = peers[pidx];
           if (ev.initiator) {
-            peer.baRxOk = 0u;
-          } else {
+            peer.forgetRx(ev.tid);
+            release(ev.sa, ev.tid);
+          } else if (ev.tid == 0u) {
             peer.baTxOk = 0u;
             peer.baTxSent = 0u;
             peer.baAttempts = 0u;
@@ -709,19 +815,35 @@ struct AwdlBaManager {
       }
       // ADDBA Request: verify unicast/immediate/REO setup BEFORE building ADDBA Response.
       ++reqRx;
+      lastReqTid = ev.tid;
+      lastReqWindow = ev.winSz;
       if ((ev.sa[0] & 0x01u) != 0u) continue;
       const uint16_t win = (ev.winSz > 0u && ev.winSz < 64u) ? ev.winSz : 64u;
       const int pidx = ensurePeerHook(ev.sa);
-      bool ready = (ev.immediate != 0u) && (pidx >= 0) && !peers[pidx].kickoutPending;
+      const bool validPeer = pidx >= 0 && uint32_t(pidx) < PIANO_WIFI_AWDL_MAX_PEERS;
+      bool ready = ev.immediate && ev.tid < AwdlBaPeer::kRxTids && validPeer && !peers[pidx].kickoutPending;
       bool duplicate = false;
-      if (pidx >= 0) {
+      if (ready) {
         const AwdlBaPeer &peer = peers[pidx];
-        duplicate = peer.baRxOk && peer.baRxTid == ev.tid && peer.baRxToken == ev.token &&
-                    peer.baRxSsn == ev.ssn && peer.baRxWin == win &&
-                    nowMs >= peer.baRxMs && (nowMs - peer.baRxMs) < kBaDedupWindowMs;
+        const auto &a = peer.rx[ev.tid];
+        duplicate = (peer.baRxOk & (1u << ev.tid)) && a.token == ev.token &&
+                    a.ssn == ev.ssn && a.window == win &&
+                    nowMs >= a.posted && (nowMs - a.posted) < kBaDedupWindowMs;
       }
       if (ready && !duplicate) {
-        ready = setupReo(ev.sa, ev.tid, win, ev.ssn);
+        // A negative result means the command was never posted for
+        // lack of credit. Keep the original timestamp and retry later.
+        const int result = setupReo(ev.sa, ev.tid, win, ev.ssn);
+        if (result < 0 && nowMs - ev.receivedMs < 100u && rxCount < kBaRxQueueSlots) {
+          rxHead = (rxHead + kBaRxQueueSlots - 1u) % kBaRxQueueSlots;
+          rxQ[rxHead] = ev;
+          ++rxCount;
+          --reqRx;
+          ++deferredSetup;
+          return;
+        }
+        ready = result > 0;
+        if (ready && findPeer(ev.sa) == pidx) peers[pidx].forgetRx(ev.tid);
       }
       const int pidxCheck = findPeer(ev.sa);
       ready = ready && (pidxCheck >= 0) && (pidxCheck == pidx) && !peers[pidxCheck].kickoutPending;
@@ -733,15 +855,22 @@ struct AwdlBaManager {
                                              ev.token, status, ev.tid, win, 0u, seq);
       if (txMgmt(resp, rlen)) {
         ++respTx;
-        if (ready && findPeer(ev.sa) == pidx && !peers[pidx].kickoutPending) {
+        lastReplyMs = uint32_t(nowMs - ev.receivedMs);
+        if (!ev.tid) { ++requests0; if (ready) ++accepts0; }
+        else { ++requestsOther; if (ready) ++acceptsOther; }
+        if (ready && !duplicate && pendingReply && findPeer(ev.sa) == pidx && !peers[pidx].kickoutPending) {
           AwdlBaPeer &peer = peers[pidx];
-          peer.baRxOk = 1u;
-          peer.baRxToken = ev.token;
-          peer.baRxTid = ev.tid;
-          peer.baRxSsn = ev.ssn;
-          peer.baRxWin = win;
-          peer.baRxMs = nowMs;
+          peer.rx[ev.tid] = {nowMs, ev.ssn, win, ev.token};
+          peer.baRxPending = uint8_t(1u << ev.tid);
         }
+      } else if (rxCount < kBaRxQueueSlots) {
+        // No WMI credit. Retain the original deadline, and retry at most
+        // once per turn without overwriting an arrival while unlocked.
+        rxHead = (rxHead + kBaRxQueueSlots - 1u) % kBaRxQueueSlots;
+        rxQ[rxHead] = ev;
+        ++rxCount;
+        --reqRx;
+        return;
       }
     }
   }
@@ -851,9 +980,9 @@ inline uint32_t buildP2pVdevDelete(WmiWriter &w, uint8_t *buf, uint32_t cap, uin
 
 inline uint32_t buildRocStartScan(WmiWriter &w, uint8_t *buf, uint32_t cap, uint32_t scanId,
                                   uint32_t vdevId, uint32_t freqMhz, uint32_t dwellMs,
-                                  uint8_t flagProfile = kRocProfileFull)
+                                  uint8_t flagProfile = kRocProfileFull, RxFilter filter = {})
 {
-  if (!isSocialFreq(freqMhz) || dwellMs < kMinDwellMs || dwellMs > kMaxDwellMs) return 0u;
+  if (!RxFilter::valid(filter.mode) || !isSocialFreq(freqMhz) || dwellMs < kMinDwellMs || dwellMs > kMaxDwellMs) return 0u;
   const bool useFull = (flagProfile == kRocProfileFull);
   const bool useOffchan = (flagProfile <= kRocProfileOffchan);
   const uint32_t numBssids = useFull ? 2u : 1u;
@@ -865,7 +994,7 @@ inline uint32_t buildRocStartScan(WmiWriter &w, uint8_t *buf, uint32_t cap, uint
                                  kWmiScanEvStartFailed | kWmiScanEvForeignChannelExit;
     uint32_t flags = kWmiScanFlagPassive | kWmiScanFlagChanStatEvent;
     if (useOffchan) flags |= kWmiScanFlagOffchanMgmtTx;
-    if (useFull) flags |= kWmiScanFlagPromisc | kWmiScanFlagOffchanDataTx;
+    if (useFull) flags |= kWmiScanFlagOffchanDataTx | (filter.scanPromisc() ? kWmiScanFlagPromisc : 0u);
     wmiPut(cmd, 0u, scanId);
     wmiPut(cmd, 1u, kWmiScanRequestorId);
     wmiPut(cmd, 2u, vdevId);
@@ -1052,30 +1181,37 @@ inline uint32_t buildMonVdevStart(WmiWriter &w, uint8_t *buf, uint32_t cap, uint
   return assocBuildVdevStart(w, buf, cap, s);
 }
 
-inline uint32_t buildAwdlRxSelectionHostBuf(uint8_t *at, uint32_t cap, uint32_t radio, bool enableAwdl)
+inline uint32_t buildAwdlRxSelectionHostBuf(uint8_t *at, uint32_t cap, uint32_t radio, bool enableAwdl,
+                                            RxFilter filter = {})
 {
+  if (enableAwdl && !RxFilter::valid(filter.mode)) return 0u;
   const uint32_t n = httBuildRxSelection(at, cap, radio);
-  if (!n || !enableAwdl) return n;
-  dpdetail::put32(at + 4u, dpdetail::get32(at + 4u) | kHttRxSelInfo1MgmtDataLen);
-  dpdetail::put32(at + 4u * 3u, kHttRxSelFlags1ActionAll);
-  dpdetail::put32(at + 4u * 5u, dpdetail::get32(at + 4u * 5u) | kHttRxSelFlags3MoData);
-  dpdetail::put32(at + 4u * kHttSelWordInfo2, kHttRxSelInfo2LogMgmtData);
+  if (!n || !enableAwdl || filter.host() == 3u) return n;
+  const bool dataLog = filter.host() == 0u;
+  const uint32_t length = RxFilter::length(dataLog) & (filter.hostActionLog() ? ~0u : ~(7u << 16));
+  const uint32_t logging = RxFilter::logging(dataLog) & (filter.hostActionLog() ? ~0u : ~(1u << 17));
+  dpdetail::put32(at + 4u, dpdetail::get32(at + 4u) | length);
+  dpdetail::put32(at + 4u * 3u, filter.actionFlags());
+  if (filter.host() < 2u)
+    dpdetail::put32(at + 4u * 5u, dpdetail::get32(at + 4u * 5u) | kHttRxSelFlags3MoData);
+  dpdetail::put32(at + 4u * kHttSelWordInfo2, logging);
   return n;
 }
 
-inline uint32_t buildAwdlRxSelectionMonStatus(uint8_t *at, uint32_t cap, uint32_t radio, bool enableAwdl)
+inline uint32_t buildAwdlRxSelectionMonStatus(uint8_t *at, uint32_t cap, uint32_t radio, bool enableAwdl,
+                                              RxFilter filter = {})
 {
   const uint32_t bytes = kHttRxSelectionWords * 4u;
-  if (!at || cap < bytes) return 0u;
+  if (!at || cap < bytes || (enableAwdl && !RxFilter::valid(filter.mode))) return 0u;
   piano_awdl_memset(at, 0, bytes);
   dpdetail::put32(at + 0u,
                   kHttMsgRxRingSelectionCfg | ((radio + 1u) & 0xffu) << 8u |
                       kHttRingRxdmaMonitorStatus << 16u | kHttRxSelRxMon);
-  dpdetail::put32(at + 4u, (kRxBufferBytes & 0xffffu) | (enableAwdl ? kHttRxSelInfo1MgmtDataLen : 0u));
-  dpdetail::put32(at + 4u * 3u, enableAwdl ? kHttRxSelFlags1ActionAll : 0u);
-  dpdetail::put32(at + 4u * 5u, enableAwdl ? kHttRxSelFlags3MoData : 0u);
+  dpdetail::put32(at + 4u, (kRxBufferBytes & 0xffffu) | (enableAwdl ? RxFilter::length(filter.monitorLog()) : 0u));
+  dpdetail::put32(at + 4u * 3u, enableAwdl ? filter.actionFlags() : 0u);
+  dpdetail::put32(at + 4u * 5u, enableAwdl && filter.monitorData() ? kHttRxSelFlags3MoData : 0u);
   dpdetail::put32(at + 4u * 6u, enableAwdl ? kHttRxSelMonStatusTlvs : 0u);
-  dpdetail::put32(at + 4u * kHttSelWordInfo2, enableAwdl ? kHttRxSelInfo2LogMgmtData : 0u);
+  dpdetail::put32(at + 4u * kHttSelWordInfo2, enableAwdl ? RxFilter::logging(filter.monitorLog()) : 0u);
   dpdetail::put32(at + 4u * kHttSelWordInfo3, enableAwdl ? kHttRxSelInfo3PktTlvOff1 : 0u);
   return bytes;
 }
@@ -1155,6 +1291,7 @@ struct MonitorVdevEngine {
   uint32_t lastStartStatus = 0;
   uint32_t httCfgSent = 0;
   uint32_t httRestoreSent = 0;
+  uint32_t httFailed = 0;
   uint32_t errEntries = 0;
   uint32_t errLinks = 0;
   uint32_t errBufs = 0;
@@ -1178,7 +1315,7 @@ struct MonitorVdevEngine {
   }
 
   bool isActive() const { return state != MonState::kOff && state != MonState::kFailed; }
-  bool ownsErrDst() const { return vdevCreated && (vdevUp || httEnabled); }
+  bool ownsErrDst() const { return (vdevCreated && vdevUp) || httEnabled; }
 
   void forceOff()
   {
@@ -1234,13 +1371,15 @@ struct MonitorVdevEngine {
   bool onVdevDeleteResp(uint32_t vdevId)
   {
     if (vdevId != kMonVdevId) return false;
+    if (!vdevCreated) return true;
     const bool toFail = teardownToFail;
     forceOff();
     if (toFail) state = MonState::kFailed;
     return true;
   }
 
-  PIANO_AWDL_ENG_NOINLINE Action step(bool wantEnable, bool urgentTeardown, uint32_t prefFreqMhz, uint64_t nowMs)
+  PIANO_AWDL_ENG_NOINLINE Action step(bool wantEnable, bool urgentTeardown, uint32_t prefFreqMhz, uint64_t nowMs,
+                                     bool filtersOnly = false)
   {
     Action act;
     if (state == MonState::kFailed) {
@@ -1270,6 +1409,14 @@ struct MonitorVdevEngine {
       if (!wantEnable || urgentTeardown || !macReady) return act;
       triedFallback = false;
       teardownToFail = false;
+      // HTT selection is per radio. Isolate it from the monitor vdev
+      // lifecycle. Only claim the error ring once a request was posted.
+      // The normal four matching restore requests still run on teardown.
+      // kDeletePending already handles a missing vdev without a command.
+      if (filtersOnly) {
+        state = MonState::kHttCfgHost0;
+        return {Action::Kind::kSendHttCfg, 0u, 0u, false, true};
+      }
       activeFreqMhz = prefFreqMhz ? prefFreqMhz : kMonFallbackFreqMhz;
       state = MonState::kCreatePending;
       act.kind = Action::Kind::kSendVdevCreate;
@@ -1452,6 +1599,7 @@ struct MonitorVdevEngine {
       return;
     }
     if (act.kind == Action::Kind::kSendHttCfg) {
+      ++httFailed;
       if (act.enableAwdl) {
         teardownToFail = true;
         state = httEnabled ? MonState::kHttRestoreHost0
@@ -1514,11 +1662,38 @@ inline bool sw2wbmReturnLinkDesc(Dp &dp, const ChipIo &io, CeRing &r, uint64_t p
   return true;
 }
 
+inline bool monitorErrPending(const HttRx &rx)
+{
+  if (!rx.errDstOwned) return false;
+  const HttRing &errors = rx.ring[kHttErrDst];
+  return errors.announced && errors.va && errors.entries &&
+         errors.ours != httdetail::slotOf(errors, dpdetail::load(errors.head));
+}
+
+// Only the access point's complete unicast QoS frames can advance a
+// station receive window. Neither a raw AWDL frame nor another peer's
+// packet may select a station queue.
+inline bool stationQos(const uint8_t *desc, const uint8_t *own, const uint8_t *ap,
+                       uint32_t peer, uint32_t &tid, uint16_t &sn)
+{
+  if (!desc || !own || !ap || peer > 0xffffu || peer != getLe16(desc + kRxDescPeerId)) return false;
+  const uint32_t flags = dpdetail::get32(desc + kRxMpduInfo4);
+  constexpr uint32_t need = kRxMpduHeaderValid | 0x80u;
+  if ((flags & need) != need || !(getLe16(desc + kRxMpduInfo3) & kRxMpduAstValid) ||
+      desc[kRxMpduFc] != 0x88u || (desc[kRxMpduFc + 1u] & 7u) != 2u ||
+      (desc[kRxMpduSeqCtrl] & 15u) || (desc[kRxMpduQos] & 0x80u) ||
+      !bytesEqual(desc + kRxMpduAddr1, own, 6u) || !bytesEqual(desc + kRxMpduAddr2, ap, 6u)) return false;
+  tid = desc[kRxMpduQos] & 15u;
+  sn = getLe16(desc + kRxMpduSeqCtrl) >> 4;
+  return tid < 8u;
+}
+
 template <class DeliverEth, class OnRaw>
 inline PIANO_AWDL_ENG_NOINLINE uint32_t drainMonitorErrDst(Dp &dp, HttRx &rx, const ChipIo &io,
                                                             CeRing &sw2wbm, MonitorVdevEngine &mon,
                                                             ReinjectDedup &dedup, uint64_t nowMs,
-                                                            DeliverEth deliverEth, OnRaw onRaw)
+                                                            DeliverEth deliverEth, OnRaw onRaw,
+                                                            void (*onStation)(const uint8_t *) = nullptr)
 {
   HttRing &errors = rx.ring[kHttErrDst];
   if (!errors.announced || !errors.va || !errors.entries || !dp.linkVa) return 0u;
@@ -1586,6 +1761,7 @@ inline PIANO_AWDL_ENG_NOINLINE uint32_t drainMonitorErrDst(Dp &dp, HttRx &rx, co
             } else if (dpdetail::deliverBuffer(dp, va, (info5 & kRxDescFirstMsdu) != 0u,
                                                (info5 & kRxDescLastMsdu) != 0u, false, deliverEth)) {
               ++mon.reinjectOk;
+              if (onStation && !(info13 & kRxDescMcbc)) onStation(va);
             }
           } else if ((decap == kRxDecapRaw || decap == kRxDecapNativeWifi) && !(info13 & kRxDescFcsErrBit)) {
             const uint32_t pad = (info5 >> kRxDescL3PadShift) & kRxDescL3PadMask;
@@ -1594,7 +1770,9 @@ inline PIANO_AWDL_ENG_NOINLINE uint32_t drainMonitorErrDst(Dp &dp, HttRx &rx, co
             if (len >= kDot11HeaderBytes && kRxDescBytes + pad + len <= kRxBufferBytes) {
               if (decap == kRxDecapRaw && len > 4u) len -= 4u;
               if (len >= kDot11HeaderBytes) {
-                onRaw(va + kRxDescBytes + pad, len);
+                const uint8_t *frame = va + kRxDescBytes + pad;
+                if (!dp.directRx || !dp.directRx(va, frame, len, decap, true))
+                  onRaw(frame, len, dpdetail::get32(va + kRxDescInfo12));
                 ++mon.rawToAwdl;
               }
             }
@@ -1634,6 +1812,85 @@ inline uint32_t buildAwdlMgmtTx(WmiWriter &w, uint8_t *buf, uint32_t cap, uint32
   return assocBuildMgmtTx(w, buf, cap, tx);
 }
 
+// Explicitly selected 5 GHz diagnostic modes. Only use the data WMI
+// command inside a data-enabled ROC with a known peer. Neither discovery
+// frames nor group traffic use the rate selection below.
+constexpr uint32_t kOffchanOfdm24 = 1, kOffchanHtMcs5 = 2, kOffchanVhtMcs8 = 3;
+
+// The radio has finite management resources in addition to HTC credits.
+// Keep the ordinary setting at zero. The next two bits independently
+// bound the DMA pipeline for latency/throughput comparison on hardware.
+struct TxPolicy {
+  uint8_t rate = 0;
+  bool useMgmtQueue = false;
+  bool qos = false;
+  bool rxTwoStreams = false;
+  bool rxAmpdu64 = false;
+  uint8_t depth = kAwdlTxPipelineSlots;
+
+  bool advertiseHt2(unsigned chains) const { return rxTwoStreams && chains == 2u; }
+};
+
+inline bool decodeTxPolicy(uint32_t mode, TxPolicy &out)
+{
+  const uint32_t channel = mode & 7u;
+  if (mode >= 256u || (mode & 192u) == 128u || channel > 6u) return false;
+  out.useMgmtQueue = channel > kOffchanVhtMcs8;
+  out.rate = uint8_t(out.useMgmtQueue ? channel - kOffchanVhtMcs8 : channel);
+  out.qos = (mode & 8u) != 0;
+  out.rxTwoStreams = (mode & 64u) != 0;
+  out.rxAmpdu64 = (mode & 128u) != 0;
+  const uint32_t depth = (mode >> 4) & 3u;
+  out.depth = depth ? uint8_t(1u << (depth - 1u)) : uint8_t(kAwdlTxPipelineSlots);
+  return true;
+}
+
+inline bool allowOffchanData(const awdlp2a::WmiP2pCaps &caps, const RegChannel &channel,
+                             uint8_t profile, bool peerPresent)
+{
+  return caps.offchanTxWmi && caps.offchanDataTid && peerPresent && profile == kRocProfileFull &&
+         channel.allowed && !channel.radar && !channel.passive && channel.maxBwMhz >= 20u &&
+         channel.powerDbm >= 0 && channel.freq >= 5000u && isSocialFreq(channel.freq);
+}
+
+inline uint32_t buildAwdlOffchanData(WmiWriter &w, uint8_t *buf, uint32_t cap, uint32_t mode,
+                                     uint32_t descId, uint32_t freqMhz, uint64_t busAddr,
+                                     const uint8_t *frame, uint32_t frameBytes, bool useMgmtQueue = false,
+                                     uint32_t txStreams = 1u, uint32_t rfChains = 0u, int32_t regPowerDbm = 0)
+{
+  if (!isAwdlDataFrame(frame, frameBytes) || (frame[4] & 1u) || !busAddr ||
+      frameBytes > kAwdlTxDmaSlotBytes || !isSocialFreq(freqMhz) || freqMhz < 5000u ||
+      descId < kTxDescBase || descId > (kTxDescBase | kTxDescSeqMask)) return 0;
+  // Default arguments preserve legacy single-stream 0 dBm host test vectors;
+  // live hardware callers pass regulatory power (0.5 dBm units), active RF
+  // chain mask, and 2x2 MIMO spatial stream selection within QCC2072's
+  // single-MCS / single-NSS WAL off-channel target rule.
+  uint32_t mcs = 0, preamble = 0;
+  switch (mode) {
+    case kOffchanOfdm24: mcs = 1u << 8; preamble = 1u; break;
+    case kOffchanHtMcs5: mcs = 1u << 5; preamble = 1u << 2; break;
+    case kOffchanVhtMcs8: mcs = 1u << 8; preamble = 1u << 3; break;
+    default: return 0;
+  }
+  const int32_t clampedDbm = regPowerDbm > 20 ? 20 : regPowerDbm;
+  const uint32_t pwrHalfDbm = clampedDbm > 0 ? (uint32_t(clampedDbm * 2) & 0xffu) : 0u;
+  const uint32_t nssMask = (mode == kOffchanVhtMcs8 && txStreams >= 2u) ? 2u : 1u;
+  const uint32_t retries = (rfChains > 0u || clampedDbm > 0) ? 7u : 3u;
+  const uint32_t chainMask = rfChains >= 2u ? 3u : (rfChains == 1u ? 1u : 0u);
+  OffchanTxParams txp;
+  txp.useMgmtQueue = useMgmtQueue;
+  txp.rate = pwrHalfDbm | (mcs << 8) | (nssMask << 20) | (retries << 28);
+  txp.format = chainMask | (4u << 8) | (preamble << 15) | (1u << 20);
+  MgmtTx tx;
+  tx.vdevId = kAwdlVdevId;
+  tx.descId = descId;
+  tx.freq = freqMhz;
+  tx.bus = busAddr;
+  tx.frame = frame;
+  tx.bytes = frameBytes;
+  return assocBuildFrameTx(w, buf, cap, tx, &txp);
+}
+
 // ---- P2P Time-Sliced ROC Engine (vdev 1) ----
 struct P2pRocEngine {
   struct Action {
@@ -1659,6 +1916,7 @@ struct P2pRocEngine {
     uint8_t channel = 0;
     uint8_t socialIdx = 0;
     uint8_t flagProfile = kRocProfileFull;
+    uint8_t txSlot = 0;
     PreemptReason stopReason = PreemptReason::kNone;
     bool stopIsTimeout = false;
   };
@@ -1677,12 +1935,29 @@ struct P2pRocEngine {
     uint8_t txSocialMask = 0u;
     uint8_t staSocialIdx = 0xffu;
     uint8_t syncDueKind = NW_AWDL_SYNC_NONE;
+    uint8_t maxTxInFlight = uint8_t(kAwdlTxPipelineSlots);
     PreemptReason preempt = PreemptReason::kNone;
     uint32_t userTxFreq = 0u;
     uint32_t userTxSeq = 0u;
     uint32_t protoSlotFreqMhz = 0u;
     uint32_t slotDwellMs = 0u;
+    uint32_t peerWaitMs = 0u;
+    bool peerReadyNow = false;
+    bool peerOffChan = false;
     uint64_t nowMs = 0;
+  };
+
+  struct TxFlightSlot {
+    bool active = false;
+    uint32_t descId = 0u;
+    uint32_t userSeq = 0u;
+    uint64_t sentAtMs = 0u;
+    bool offchan = false;
+    bool rateRequested = false;
+    bool large = false;
+    bool retried = false;
+    uint16_t dot11Bytes = 0u;
+    uint64_t dataSentUs = 0u; // Nonzero only on a successfully submitted data packet.
   };
 
   RocState state = RocState::kDisabled;
@@ -1715,12 +1990,17 @@ struct P2pRocEngine {
   uint32_t scanSeq = 0;
   uint32_t txSeq = 0;
   uint32_t lastTxDescId = 0;
+  uint32_t syncTxDescId = 0;
   uint32_t activeUserTxDescId = 0;
   uint32_t activeUserTxSeq = 0;
+  uint8_t txInFlightCount = 0;
+  TxFlightSlot txSlots[kAwdlTxPipelineSlots] = {};
 
   uint64_t vdevSettleUntilMs = 0;
   uint64_t nextRocAtMs = 0;
   uint64_t rocDeadlineMs = 0;
+  uint64_t dwellEndMs = 0;
+  bool foreignOpen = false;
   uint64_t stopSentAtMs = 0;
   uint64_t deleteSentAtMs = 0;
   uint64_t lastPsfTxMs = 0;
@@ -1750,6 +2030,30 @@ struct P2pRocEngine {
   uint32_t txAcked = 0;
   uint32_t txFailed = 0;
   uint32_t txTimeouts = 0;
+  uint32_t txStale = 0, dataTimeouts = 0;
+  uint32_t dataOk = 0, dataFailed = 0, dataBusy = 0;
+  uint32_t dataDiscard = 0, dataNoAck = 0, dataLarge = 0, dataFast = 0;
+  uint64_t dataLargeUs = 0, rateCompletionUs = 0;
+  struct TxRateReport {
+    uint32_t missing = 0, unknown = 0, known = 0, lastKbps = 0, lastPhy = 0;
+    uint64_t kbpsSum = 0, retries = 0;
+    void record(const MgmtTxComplete &c)
+    {
+      if (!c.hasRateInfo) { ++missing; return; }
+      if (!c.rateKbps || c.rateKbps > 1000000u) { ++unknown; return; }
+      ++known;
+      lastKbps = c.rateKbps;
+      lastPhy = c.phy;
+      kbpsSum += c.rateKbps;
+      retries += c.retries;
+    }
+  } txPhy;
+  uint32_t offchanSent = 0, offchanOk = 0, offchanFail = 0, offchanTimeout = 0;
+  uint32_t offchanDiscard = 0, offchanNoAck = 0, offchanStreak = 0;
+  uint64_t offchanPauseUntilUs = 0;
+  uint32_t dataNoCredit = 0, dataPeakFlight = 0;
+  uint64_t dataCompletionUs = 0;
+  uint32_t dataSlow = 0; // Firmware completion took at least 2 ms.
 
   void reset() { *this = P2pRocEngine{}; }
 
@@ -1778,13 +2082,128 @@ struct P2pRocEngine {
     return state == RocState::kRocStarting || state == RocState::kRocOnChannel || state == RocState::kRocStopping;
   }
 
-  uint32_t nextDescId() const { return kTxDescBase | ((txSeq + 1u) & kTxDescSeqMask); }
+  // A scan can still be active after leaving the foreign channel. The
+  // extra firmware grace period is for the completion event only.
+  bool canSend(uint64_t nowMs, uint32_t reserveMs = 0) const
+  {
+    return state == RocState::kRocOnChannel && foreignOpen && nowMs < dwellEndMs &&
+           dwellEndMs - nowMs > reserveMs;
+  }
+
+  uint32_t nextDescId() const
+  {
+    // The wire sequence is only seven bits. Do not alias an old outstanding
+    // DMA buffer when younger frames have cycled through the entire range.
+    static_assert(kAwdlTxPipelineSlots < kTxDescSeqMask, "descriptor namespace");
+    for (uint32_t i = 1u; i <= kAwdlTxPipelineSlots + 1u; ++i) {
+      const uint32_t id = kTxDescBase | ((txSeq + i) & kTxDescSeqMask);
+      bool busy = false;
+      for (const auto &slot : txSlots)
+        if (slot.active && slot.descId == id) { busy = true; break; }
+      if (!busy) return id;
+    }
+    return 0u; // Unreachable with fewer slots than IDs.
+  }
 
   void clearRocState()
   {
     currentScanId = 0u;
     activeFreqMhz = 0u;
+    dwellEndMs = 0;
+    foreignOpen = false;
     psfSentThisRoc = false;
+  }
+
+  void clearTxFlights()
+  {
+    for (uint32_t i = 0u; i < kAwdlTxPipelineSlots; ++i) txSlots[i] = TxFlightSlot{};
+    txInFlightCount = 0u;
+    txInFlight = false;
+    lastTxDescId = 0u;
+    syncTxDescId = 0u;
+    activeUserTxDescId = 0u;
+    activeUserTxSeq = 0u;
+  }
+
+  uint8_t clampTxLimit(uint8_t limit) const
+  {
+    if (limit == 0u) return 1u;
+    return limit > uint8_t(kAwdlTxPipelineSlots) ? uint8_t(kAwdlTxPipelineSlots) : limit;
+  }
+
+  uint8_t findFreeTxSlot(uint8_t limit = uint8_t(kAwdlTxPipelineSlots)) const
+  {
+    const uint8_t eff = clampTxLimit(limit);
+    if (txInFlightCount >= eff) return 0xffu;
+    for (uint8_t i = 0u; i < eff; ++i) {
+      if (!txSlots[i].active) return i;
+    }
+    return 0xffu;
+  }
+
+  bool hasFreeTxSlot(uint8_t limit = uint8_t(kAwdlTxPipelineSlots)) const
+  {
+    return findFreeTxSlot(limit) < uint8_t(kAwdlTxPipelineSlots);
+  }
+
+  void expireTimedOutTx(uint64_t nowMs)
+  {
+    bool hadSlotEntry = false;
+    bool anySlotActive = false;
+    for (uint32_t i = 0u; i < kAwdlTxPipelineSlots; ++i) {
+      if (!txSlots[i].active) continue;
+      hadSlotEntry = true;
+      if (nowMs >= txSlots[i].sentAtMs + kTxTimeoutMs) {
+        if (txSlots[i].dataSentUs) ++dataTimeouts;
+        if (txSlots[i].rateRequested) ++offchanTimeout;
+        if (txSlots[i].descId == syncTxDescId) syncTxDescId = 0u;
+        if (txSlots[i].descId == activeUserTxDescId) {
+          activeUserTxDescId = 0u;
+          activeUserTxSeq = 0u;
+        }
+        txSlots[i] = TxFlightSlot{};
+        if (txInFlightCount > 0u) --txInFlightCount;
+        ++txTimeouts;
+      } else {
+        anySlotActive = true;
+      }
+    }
+    if (hadSlotEntry) {
+      txInFlight = anySlotActive;
+    } else if (txInFlight && txInFlightCount == 0u && nowMs >= txSentAtMs + kTxTimeoutMs) {
+      txInFlight = false;
+      syncTxDescId = 0u;
+      activeUserTxDescId = 0u;
+      activeUserTxSeq = 0u;
+      ++txTimeouts;
+    }
+  }
+
+  void recordTxSlotSent(uint8_t slot, uint32_t descId, uint32_t userSeq, bool isSync, uint64_t nowMs)
+  {
+    const uint8_t idx = slot < uint8_t(kAwdlTxPipelineSlots) ? slot : 0u;
+    if (!txSlots[idx].active) ++txInFlightCount;
+    txSlots[idx].active = true;
+    txSlots[idx].descId = descId;
+    txSlots[idx].userSeq = userSeq;
+    txSlots[idx].sentAtMs = nowMs;
+    txSlots[idx].dataSentUs = 0u;
+    txSlots[idx].offchan = false;
+    txSlots[idx].rateRequested = false;
+    txSlots[idx].large = false;
+    txSlots[idx].retried = false;
+    txSlots[idx].dot11Bytes = 0u;
+    // onCommandSent increments the full sequence after reserving this ID.
+    txSeq += (descId - (txSeq + 1u)) & kTxDescSeqMask;
+    txInFlight = true;
+    lastTxDescId = descId;
+    txSentAtMs = nowMs;
+    if (isSync) {
+      syncTxDescId = descId;
+    } else {
+      activeUserTxDescId = descId;
+      activeUserTxSeq = userSeq;
+    }
   }
 
   void forceDisabled()
@@ -1792,10 +2211,7 @@ struct P2pRocEngine {
     state = RocState::kDisabled;
     teardownWanted = false;
     urgentTeardown = false;
-    txInFlight = false;
-    lastTxDescId = 0u;
-    activeUserTxDescId = 0u;
-    activeUserTxSeq = 0u;
+    clearTxFlights();
     clearRocState();
   }
 
@@ -1854,12 +2270,7 @@ struct P2pRocEngine {
   {
     lastStaAssoc = ctx.staAssociated;
     if (!macReady) return Action{};
-    if (txInFlight && ctx.nowMs >= txSentAtMs + kTxTimeoutMs) {
-      txInFlight = false;
-      activeUserTxDescId = 0u;
-      activeUserTxSeq = 0u;
-      ++txTimeouts;
-    }
+    expireTimedOutTx(ctx.nowMs);
 
     const bool wantStop = (ctx.wantedMode == kModeOff) || (ctx.preempt == PreemptReason::kSleepOrStop);
     if (wantStop) {
@@ -1941,6 +2352,12 @@ struct P2pRocEngine {
         if (hold > nextRocAtMs) nextRocAtMs = hold;
         return Action{};
       }
+      if (ctx.peerWaitMs > 0u && ctx.syncDueKind == NW_AWDL_SYNC_NONE && !ctx.hasUserTx) {
+        return Action{};
+      }
+      if (ctx.peerReadyNow && !ctx.staHighThroughput && !ctx.staBulkTransfer && nextRocAtMs > ctx.nowMs) {
+        nextRocAtMs = ctx.nowMs;
+      }
       if (ctx.nowMs < nextRocAtMs) return Action{};
       const uint8_t txNeedIdx = (ctx.wantedMode == kModeUserBridge && ctx.hasUserTx)
                                     ? socialIndexOfFreq(ctx.userTxFreq)
@@ -1978,52 +2395,62 @@ struct P2pRocEngine {
     if (state == RocState::kRocStarting || state == RocState::kRocOnChannel) {
       if (ctx.preempt != PreemptReason::kNone) return makeStopAction(ctx.preempt, false);
       if (ctx.nowMs >= rocDeadlineMs) return makeStopAction(PreemptReason::kNone, true);
-      if (state == RocState::kRocOnChannel && ctx.hasTxBuf && !txInFlight && activeSocialIdx < 3u &&
-          (ctx.txSocialMask & uint8_t(1u << activeSocialIdx)) != 0u) {
+      if (state == RocState::kRocOnChannel && ctx.peerOffChan && txInFlightCount == 0u &&
+          ctx.syncDueKind == NW_AWDL_SYNC_NONE && !ctx.hasUserTx) {
+        return makeStopAction(PreemptReason::kNone, false);
+      }
+      if (!canSend(ctx.nowMs)) return Action{};
+      const uint8_t freeSlot = findFreeTxSlot(ctx.maxTxInFlight);
+      if (ctx.hasTxBuf && freeSlot < uint8_t(kAwdlTxPipelineSlots) &&
+          activeSocialIdx < 3u && (ctx.txSocialMask & uint8_t(1u << activeSocialIdx)) != 0u) {
+        if ((ctx.wantedMode == kModeUserBridge || ctx.wantedMode == kModeActivePsf) && syncTxDescId == 0u) {
+          if (ctx.syncDueKind == NW_AWDL_SYNC_PSF && (lastPsfTxMs == 0u || ctx.nowMs > lastPsfTxMs)) {
+            Action a;
+            a.kind = Action::Kind::kSendPsfTx;
+            a.freqMhz = activeFreqMhz;
+            a.channel = kSocialChans[activeSocialIdx];
+            a.txSlot = freeSlot;
+            a.descId = nextDescId();
+            a.dot11Seq = dot11Seq;
+            a.txCounter = txCounter;
+            a.awSeq = awSeq;
+            return a;
+          }
+          if (ctx.syncDueKind == NW_AWDL_SYNC_MIF && (lastMifTxMs == 0u || ctx.nowMs > lastMifTxMs)) {
+            Action a;
+            a.kind = Action::Kind::kSendMifTx;
+            a.freqMhz = activeFreqMhz;
+            a.channel = kSocialChans[activeSocialIdx];
+            a.txSlot = freeSlot;
+            a.descId = nextDescId();
+            a.dot11Seq = dot11Seq;
+            a.txCounter = txCounter;
+            a.awSeq = awSeq;
+            return a;
+          }
+        }
         if (ctx.wantedMode == kModeUserBridge && ctx.hasUserTx && ctx.userTxFreq == activeFreqMhz) {
           Action a;
           a.kind = Action::Kind::kSendUserTx;
           a.freqMhz = activeFreqMhz;
           a.channel = kSocialChans[activeSocialIdx];
+          a.txSlot = freeSlot;
           a.descId = nextDescId();
           a.userSeq = ctx.userTxSeq;
           return a;
         }
-        if (ctx.wantedMode == kModeUserBridge || ctx.wantedMode == kModeActivePsf) {
-          if (ctx.syncDueKind == NW_AWDL_SYNC_PSF) {
-            Action a;
-            a.kind = Action::Kind::kSendPsfTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
-          if (ctx.syncDueKind == NW_AWDL_SYNC_MIF) {
-            Action a;
-            a.kind = Action::Kind::kSendMifTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
-          if (ctx.wantedMode == kModeActivePsf && !psfSentThisRoc &&
-              (lastPsfTxMs == 0u || ctx.nowMs >= lastPsfTxMs + kPsfMinIntervalMs)) {
-            Action a;
-            a.kind = Action::Kind::kSendPsfTx;
-            a.freqMhz = activeFreqMhz;
-            a.channel = kSocialChans[activeSocialIdx];
-            a.descId = nextDescId();
-            a.dot11Seq = dot11Seq;
-            a.txCounter = txCounter;
-            a.awSeq = awSeq;
-            return a;
-          }
+        if (ctx.wantedMode == kModeActivePsf && !txInFlight && !psfSentThisRoc &&
+            (lastPsfTxMs == 0u || ctx.nowMs >= lastPsfTxMs + kPsfMinIntervalMs)) {
+          Action a;
+          a.kind = Action::Kind::kSendPsfTx;
+          a.freqMhz = activeFreqMhz;
+          a.channel = kSocialChans[activeSocialIdx];
+          a.txSlot = freeSlot;
+          a.descId = nextDescId();
+          a.dot11Seq = dot11Seq;
+          a.txCounter = txCounter;
+          a.awSeq = awSeq;
+          return a;
         }
       }
     }
@@ -2048,6 +2475,8 @@ struct P2pRocEngine {
       socialCursor = uint8_t((act.socialIdx + 1u) % 3u);
       activeFreqMhz = act.freqMhz;
       activeDwellMs = act.dwellMs ? act.dwellMs : dwellMs;
+      foreignOpen = false;
+      dwellEndMs = 0;
       rocDeadlineMs = nowMs + kRocStartTimeoutMs;
       psfSentThisRoc = false;
       if (act.socialIdx == 0u) lastCh6RocMs = nowMs;
@@ -2062,9 +2491,7 @@ struct P2pRocEngine {
       if (act.stopReason != PreemptReason::kNone) ++rocPreempted;
       return;
     case Action::Kind::kSendPsfTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, 0u, true, nowMs);
       lastPsfTxMs = nowMs;
       psfSentThisRoc = true;
       ++txSeq;
@@ -2074,20 +2501,14 @@ struct P2pRocEngine {
       ++awSeq;
       return;
     case Action::Kind::kSendMifTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, 0u, true, nowMs);
       lastMifTxMs = nowMs;
       ++txSeq;
       ++txSent;
       ++dot11Seq;
       return;
     case Action::Kind::kSendUserTx:
-      txInFlight = true;
-      lastTxDescId = act.descId;
-      activeUserTxDescId = act.descId;
-      activeUserTxSeq = act.userSeq;
-      txSentAtMs = nowMs;
+      recordTxSlotSent(act.txSlot, act.descId, act.userSeq, false, nowMs);
       ++txSeq;
       ++txSent;
       return;
@@ -2142,12 +2563,6 @@ struct P2pRocEngine {
       ++staleScanEvents;
       return true;
     }
-    if ((ev.type & kWmiScanEvForeignChannel) != 0u && state == RocState::kRocStarting) {
-      state = RocState::kRocOnChannel;
-      rocDeadlineMs = nowMs + (activeDwellMs ? activeDwellMs : dwellMs) + kRocFwGraceMs;
-      consecStartFails = 0u;
-      ++rocOnChan;
-    }
     if ((ev.type & (kWmiScanEvCompleted | kWmiScanEvDequeued | kWmiScanEvStartFailed | kWmiScanEvPreempted)) != 0u) {
       if ((ev.type & kWmiScanEvPreempted) != 0u || ev.reason == kWmiScanReasonPreempted) {
         ++rocFwPreempted;
@@ -2170,6 +2585,24 @@ struct P2pRocEngine {
         state = RocState::kReadyIdle;
         nextRocAtMs = nowMs + (lastPacingGapMs ? lastPacingGapMs : (lastStaAssoc ? kRocGapAssocMs : kRocGapIdleMs));
       }
+    } else if (ev.type & (kWmiScanEvForeignChannelExit | kWmiScanEvBssChannel)) {
+      // Only FOREIGN_CHANNEL carries a valid frequency. Keep the scan,
+      // watchdog and outstanding DMA slots until their normal completions.
+      foreignOpen = false;
+    } else if (ev.type & kWmiScanEvForeignChannel) {
+      if (state == RocState::kRocStarting && nowMs < rocDeadlineMs &&
+          (!ev.freq || ev.freq == activeFreqMhz)) {
+        state = RocState::kRocOnChannel;
+        foreignOpen = true;
+        dwellEndMs = nowMs + (activeDwellMs ? activeDwellMs : dwellMs);
+        rocDeadlineMs = dwellEndMs + kRocFwGraceMs;
+        consecStartFails = 0u;
+        ++rocOnChan;
+      } else if (state == RocState::kRocOnChannel) {
+        // A return to the requested channel can use the remainder of
+        // this dwell. A duplicate event cannot restart either timer.
+        foreignOpen = nowMs < dwellEndMs && (ev.freq ? ev.freq == activeFreqMhz : foreignOpen);
+      }
     }
     return true;
   }
@@ -2182,12 +2615,100 @@ struct P2pRocEngine {
     return true;
   }
 
-  bool onMgmtTxComplete(const MgmtTxComplete &c)
+  bool offchanReady(uint64_t atUs) const
   {
-    if (!isActive() || (c.descId & kTxDescMask) != kTxDescBase) return false;
-    if (c.status == kWmiMgmtTxStatusOk) ++txAcked;
-    else ++txFailed;
-    if (c.descId == lastTxDescId) txInFlight = false;
+    return offchanTimeout == 0 && atUs >= offchanPauseUntilUs;
+  }
+
+  void markDataFlight(const Action &act, uint64_t sentUs, bool offchan = false,
+                      bool requested = false, uint32_t bytes = 0, uint32_t dot11Len = 0,
+                      bool wasRetried = false)
+  {
+    if (act.txSlot >= kAwdlTxPipelineSlots || act.kind != Action::Kind::kSendUserTx) return;
+    auto &slot = txSlots[act.txSlot];
+    if (!slot.active || slot.descId != act.descId) return;
+    slot.dataSentUs = sentUs ? sentUs : 1u;
+    slot.offchan = offchan;
+    slot.rateRequested = offchan || requested;
+    slot.large = bytes >= 1200u;
+    slot.retried = wasRetried;
+    slot.dot11Bytes = uint16_t(dot11Len <= kAwdlTxDmaSlotBytes ? dot11Len : 0u);
+    if (slot.rateRequested) ++offchanSent;
+    if (txInFlightCount > dataPeakFlight) dataPeakFlight = txInFlightCount;
+  }
+
+  bool onMgmtTxComplete(const MgmtTxComplete &c, uint64_t completedUs = 0u, bool offchan = false,
+                        uint8_t *outDiscardedSlot = nullptr, uint16_t *outDiscardedDot11Len = nullptr)
+  {
+    if (outDiscardedSlot) *outDiscardedSlot = 0xffu;
+    if (outDiscardedDot11Len) *outDiscardedDot11Len = 0u;
+    if (!isActive() || c.descId < kTxDescBase || c.descId > (kTxDescBase | kTxDescSeqMask)) return false;
+    for (uint8_t sidx = 0u; sidx < kAwdlTxPipelineSlots; ++sidx) {
+      auto &slot = txSlots[sidx];
+      if (!slot.active || slot.descId != c.descId || slot.offchan != offchan) continue;
+      const bool ok = c.status == kWmiMgmtTxStatusOk;
+      const bool atDwellEdge =
+          dwellEndMs > 0u && (!foreignOpen || (completedUs / 1000ULL) + 14ULL >= dwellEndMs);
+      if (ok) ++txAcked;
+      else ++txFailed;
+      if (slot.rateRequested) {
+        if (ok) {
+          ++offchanOk;
+          offchanStreak = 0;
+        } else {
+          ++offchanFail;
+          if (c.status == 1u) ++offchanDiscard;
+          if (c.status == 3u) ++offchanNoAck;
+          // Status 1 (DISCARD) or a NO_ACK right at the end of a timed foreign
+          // dwell happens when the peer transitions off-slot, not when VHT fails.
+          // Once VHT20 is proven (offchanOk >= 16), tolerate a single 4-frame
+          // burst hitting a firmware 102 ms STA TBTT blink without a 3 s penalty.
+          const uint32_t pauseThresh = (offchanOk >= 16u) ? 8u : 4u;
+          const uint64_t pauseDurUs = (offchanOk >= 16u) ? 500000u : 3000000u;
+          if (c.status != 1u && !atDwellEdge && ++offchanStreak >= pauseThresh) {
+            offchanPauseUntilUs = completedUs + pauseDurUs;
+            offchanStreak = 0;
+          }
+        }
+      }
+      if (slot.dataSentUs) {
+        if ((c.status == 1u || (c.status == 3u && (atDwellEdge || offchanOk >= 16u))) &&
+            !slot.retried && slot.dot11Bytes >= 32u) {
+          if (outDiscardedSlot) *outDiscardedSlot = sidx;
+          if (outDiscardedDot11Len) *outDiscardedDot11Len = slot.dot11Bytes;
+        }
+        if (ok && slot.rateRequested && slot.large) txPhy.record(c);
+        if (ok) ++dataOk;
+        else {
+          ++dataFailed;
+          if (c.status == 1u) ++dataDiscard;
+          if (c.status == 3u) ++dataNoAck;
+        }
+        if (completedUs >= slot.dataSentUs) {
+          const uint64_t elapsed = completedUs - slot.dataSentUs;
+          dataCompletionUs += elapsed;
+          if (slot.rateRequested) rateCompletionUs += elapsed;
+          if (ok && slot.large) {
+            ++dataLarge;
+            dataLargeUs += elapsed;
+            if (elapsed < 1000u) ++dataFast;
+          }
+          if (elapsed >= 2000u) ++dataSlow;
+        }
+      }
+      if (c.descId == syncTxDescId) syncTxDescId = 0u;
+      if (c.descId == activeUserTxDescId) {
+        activeUserTxDescId = 0u;
+        activeUserTxSeq = 0u;
+      }
+      slot = TxFlightSlot{};
+      if (txInFlightCount > 0u) --txInFlightCount;
+      txInFlight = (txInFlightCount > 0u);
+      return true;
+    }
+    // A duplicate or late completion belongs to this engine but cannot
+    // complete a second frame or inflate firmware success statistics.
+    ++txStale;
     return true;
   }
 };
@@ -2195,6 +2716,8 @@ struct P2pRocEngine {
 // ---- Heap-Allocated Kernel Runtime Container for PianoWifi.cpp ----
 struct AwdlEthSlot {
   uint16_t len = 0;
+  uint8_t ackReplacements = 0;
+  uint8_t retried = 0;
   uint64_t queuedMs = 0;
   uint8_t frame[kAwdlEthMax];
 };
@@ -2225,41 +2748,353 @@ struct AwdlActionDedupSlot {
   uint8_t sa[6] = {};
 };
 
-struct AwdlUcTcpKey {
-  uint8_t da[6] = {};
-  uint16_t sport = 0;
-  uint16_t dport = 0;
-  uint32_t seq = 0;
-  uint8_t flags = 0;
-  uint16_t payloadLen = 0;
+struct AwdlRxDataDedupSlot {
+  uint8_t tid = 0;
+  uint8_t valid = 0;
+  uint8_t sa[6] = {};
+  uint16_t seqCtrl = 0;
+  uint64_t seenMs = 0;
 };
 
-inline bool extractUcTcpKey(const uint8_t *eth, uint32_t len, AwdlUcTcpKey &out)
+// Data retries are distinct unless every byte matches. ACKs have
+// separate rules below because even identical ACKs can signal loss.
+inline bool isUcTcpData(const uint8_t *eth, uint32_t len)
 {
-  if (!eth || len < 14u + 40u + 20u) return false;
-  if ((eth[0] & 0x01u) != 0u) return false;
-  if (eth[12] != 0x86u || eth[13] != 0xddu) return false;
+  if (!eth || len <= 14u + 40u + 20u || (eth[0] & 1u) ||
+      eth[12] != 0x86u || eth[13] != 0xddu) return false;
   const uint8_t *ip6 = eth + 14u;
   if ((ip6[0] >> 4u) != 6u || ip6[6] != 6u) return false;
+  const uint32_t ip6Plen = (uint32_t(ip6[4]) << 8u) | ip6[5];
+  if (ip6Plen != len - 54u) return false;
   const uint8_t *tcp = ip6 + 40u;
-  const uint32_t tcpHlen = uint32_t((tcp[12] >> 4u) & 0x0fu) * 4u;
-  if (tcpHlen < 20u || len < 14u + 40u + tcpHlen) return false;
-  const uint16_t ip6Plen = uint16_t((uint16_t(ip6[4]) << 8u) | ip6[5]);
-  const uint32_t plen = (ip6Plen >= tcpHlen) ? uint32_t(ip6Plen - tcpHlen) : (len - (14u + 40u + tcpHlen));
-  piano_awdl_memcpy(out.da, eth, 6u);
-  out.sport = uint16_t((uint16_t(tcp[0]) << 8u) | tcp[1]);
-  out.dport = uint16_t((uint16_t(tcp[2]) << 8u) | tcp[3]);
-  out.seq = (uint32_t(tcp[4]) << 24u) | (uint32_t(tcp[5]) << 16u) | (uint32_t(tcp[6]) << 8u) | tcp[7];
-  out.flags = tcp[13];
-  out.payloadLen = uint16_t(plen);
+  const uint32_t tcpHlen = uint32_t(tcp[12] >> 4u) * 4u;
+  return tcpHlen >= 20u && tcpHlen < ip6Plen && (tcp[13] & 0x07u) == 0u;
+}
+
+inline uint32_t ackWord(const uint8_t *p)
+{
+  return (uint32_t(p[0]) << 24u) | (uint32_t(p[1]) << 16u) | (uint32_t(p[2]) << 8u) | p[3];
+}
+
+// A local SYN advertises an upper bound on the scale of subsequent local
+// TCP windows: either this shift was negotiated, or the peer declined and
+// the effective shift is zero. No remote traffic can populate this cache.
+// A miss uses strict raw windows.
+struct LocalWindow {
+  static constexpr unsigned kUnknown = 15;
+  static constexpr uint64_t kIdleMs = 120000;
+  uint8_t link[12] = {}, tuple[36] = {};  // both MACs, both IPv6 addresses and ports
+  uint64_t seen = 0;
+  uint8_t shift = 0;
+  bool valid = false;
+
+  bool matches(const uint8_t *eth) const
+  {
+    return valid && bytesEqual(link, eth, 12) && bytesEqual(tuple, eth + 22, 36);
+  }
+
+  void inspect(const uint8_t *eth, uint32_t n, uint64_t now)
+  {
+    if (n < 74 || (eth[0] & 1) || eth[12] != 0x86 || eth[13] != 0xdd ||
+        (eth[14] >> 4) != 6 || eth[20] != 6 || eth[38] == 0xff) return;
+    const auto *tcp = eth + 54;
+    if (!(tcp[13] & 7)) return;
+    if (matches(eth)) valid = false;
+    if ((tcp[13] & 0x2fu) != 2u || (tcp[12] & 15u) || eth[18] || eth[19] != n - 54u ||
+        (tcp[12] >> 4) * 4u != n - 54u) return;
+    bool found = false;
+    uint8_t amount = 0;
+    for (uint32_t i = 20; i < n - 54u;) {
+      if (tcp[i] == 0) break;
+      if (tcp[i] == 1) { ++i; continue; }
+      if (i + 1 >= n - 54u || tcp[i + 1] < 2 || tcp[i + 1] > n - 54u - i) return;
+      if (tcp[i] == 3) {
+        if (found || tcp[i + 1] != 3 || tcp[i + 2] > 14) return;
+        found = true;
+        amount = tcp[i + 2];
+      }
+      i += tcp[i + 1];
+    }
+    piano_awdl_memcpy(link, eth, 12);
+    piano_awdl_memcpy(tuple, eth + 22, 36);
+    seen = now;
+    shift = amount;
+    valid = true;
+  }
+
+  unsigned scale(const uint8_t *eth, uint32_t n, uint64_t now) const
+  {
+    return n >= 74 && now >= seen && now - seen <= kIdleMs && matches(eth) ? shift : kUnknown;
+  }
+};
+
+// AirDrop can open a control connection and a payload stream at the
+// same time. A live payload connection can run for many minutes. Track
+// the window bound per outgoing tuple and expire on inactivity. Only
+// the local SYN/SYN-ACK can create or replace a bound. A full table
+// simply sends an evicted stream through the strict raw-window checks.
+struct LocalWindows {
+  static constexpr unsigned kCount = 8;
+  LocalWindow entries[kCount] = {};
+
+  void inspect(const uint8_t *eth, uint32_t n, uint64_t now)
+  {
+    if (!eth || n < 74 || (eth[0] & 1) || eth[12] != 0x86 || eth[13] != 0xdd ||
+        (eth[14] >> 4) != 6 || eth[20] != 6 || eth[38] == 0xff) return;
+    const uint8_t flags = eth[67];
+    LocalWindow *oldest = &entries[0];
+    for (auto &w : entries) {
+      if (w.valid && now >= w.seen && now - w.seen > LocalWindow::kIdleMs) w.valid = false;
+      if (w.matches(eth)) {
+        if (flags & 7u) {
+          // This also forgets stale state on a malformed re-open, FIN or RST.
+          w.inspect(eth, n, now);
+        } else {
+          const uint32_t hlen = uint32_t(eth[66] >> 4) * 4u;
+          if ((flags & 0x10u) && now >= w.seen && hlen >= 20u && hlen <= n - 54u &&
+              ((uint32_t(eth[18]) << 8) | eth[19]) == n - 54u) w.seen = now;
+        }
+        return;
+      }
+      if (oldest->valid && (!w.valid || w.seen < oldest->seen)) oldest = &w;
+    }
+    if (flags & 2u) oldest->inspect(eth, n, now);
+  }
+
+  unsigned scale(const uint8_t *eth, uint32_t n, uint64_t now) const
+  {
+    if (eth && n >= 74)
+      for (const auto &w : entries) {
+        const unsigned shift = w.scale(eth, n, now);
+        if (shift != LocalWindow::kUnknown) return shift;
+      }
+    return LocalWindow::kUnknown;
+  }
+};
+
+struct AckStats {
+  uint32_t checked = 0, known = 0, reduced = 0, blocked = 0, other = 0, limited = 0;
+  uint32_t sackRuns = 0, sackExtends = 0, sackReplaced = 0;
+  uint32_t anchored = 0;
+  uint32_t copied = 0, aged = 0, capped = 0;
+};
+
+// The last successfully submitted ordinary TCP ACK can be the first
+// retained ACK of a short run. Never hold a packet to wait for a newer
+// one. Retain only the header, never payload, selective ACKs or data.
+struct SubmittedAck {
+  uint8_t frame[86] = {};
+  uint32_t len = 0;
+  uint64_t posted = 0;
+
+  void record(const AwdlEthSlot &slot, uint64_t now)
+  {
+    const uint8_t *eth = slot.frame;
+    const uint32_t n = slot.len;
+    len = 0;
+    if ((n != 74u && n != 86u) || (eth[0] & 1) || eth[12] != 0x86 || eth[13] != 0xdd ||
+        (eth[14] >> 4) != 6 || eth[18] || eth[19] != n - 54u || eth[20] != 6 ||
+        eth[66] != (n - 54u) * 4u || eth[67] != 0x10u ||
+        (n == 86u && ackWord(eth + 74) != 0x0101080au)) return;
+    piano_awdl_memcpy(frame, eth, n);
+    len = n;
+    posted = now;
+  }
+};
+
+// Count TCP feedback before the queue can drop or combine packets. Never
+// expose a tuple, sequence number or the contents of a SACK block.
+struct TxClasses {
+  uint32_t payload = 0, simple = 0, timestamp = 0, sack = 0, otherAck = 0, other = 0;
+
+  void record(const uint8_t *eth, uint32_t len)
+  {
+    if (len < 74u || (eth[0] & 1u) || eth[12] != 0x86 || eth[13] != 0xdd ||
+        (eth[14] >> 4) != 6 || eth[20] != 6 || (uint32_t(eth[18]) * 256u + eth[19]) != len - 54u) {
+      ++other;
+      return;
+    }
+    const auto *tcp = eth + 54;
+    const uint32_t h = uint32_t(tcp[12] >> 4) * 4u;
+    if (h < 20u || h > len - 54u) { ++other; return; }
+    if (h < len - 54u) { ++payload; return; }
+    if (tcp[13] != 0x10u) { ++other; return; }
+    if (h == 20u) { ++simple; return; }
+    if (h == 32u && ackWord(tcp + 20) == 0x0101080au) { ++timestamp; return; }
+    for (uint32_t i = 20; i < h;) {
+      const uint8_t kind = tcp[i];
+      if (!kind) break;
+      if (kind == 1) { ++i; continue; }
+      if (h - i < 2 || tcp[i + 1] < 2u || tcp[i + 1] > h - i) break;
+      if (kind == 5 && tcp[i + 1] >= 10u && tcp[i + 1] % 8u == 2u) { ++sack; return; }
+      i += tcp[i + 1];
+    }
+    ++otherAck;
+  }
+};
+
+// Compare the TCP receive window's right edge (RFC 7323), not just its
+// 16-bit size. No packet is edited. Preserve duplicate ACKs, loss feedback,
+// every zero window, ECN, SACK, unknown options and timestamp regressions.
+inline bool advancesAck(const uint8_t *old, const uint8_t *next, uint32_t len,
+                        unsigned shift = LocalWindow::kUnknown, AckStats *stats = nullptr)
+{
+  if ((len != 74u && len != 86u) || !bytesEqual(old, next, 62u) ||
+      (old[0] & 1u) || old[12] != 0x86 || old[13] != 0xdd || (old[14] >> 4u) != 6 ||
+      old[18] || old[19] != len - 54u || old[20] != 6u || old[38] == 0xff) return false;
+  old += 54u;
+  next += 54u;
+  if (old[12] != (len - 54u) * 4u || next[12] != old[12] ||
+      old[13] != 0x10u || next[13] != 0x10u || old[18] || old[19] || next[18] || next[19]) return false;
+  const unsigned before = (unsigned(old[14]) << 8u) | old[15];
+  const unsigned after = (unsigned(next[14]) << 8u) | next[15];
+  if (!before || !after) return false;
+  if (len == 86u) {
+    // Only the standard two NOPs followed by the TCP timestamp option.
+    if (ackWord(old + 20) != 0x0101080au || !bytesEqual(old + 20, next + 20, 4u) ||
+        ackWord(next + 24) - ackWord(old + 24) >= 0x80000000u ||
+        ackWord(next + 28) - ackWord(old + 28) >= 0x80000000u) return false;
+  }
+  const uint32_t advance = ackWord(next + 8) - ackWord(old + 8);
+  if (!advance || advance > 65535u) return false;
+  if (before <= after) return true;
+  if (shift > 14u || ((before - after) << shift) > advance) {
+    if (stats) ++stats->blocked;
+    return false;
+  }
+  if (stats) ++stats->reduced;
   return true;
 }
 
-inline bool ucTcpKeysEqual(const AwdlUcTcpKey &a, const AwdlUcTcpKey &b)
+inline bool isSackFrameLen(uint32_t len)
 {
-  return bytesEqual(a.da, b.da, 6u) && a.sport == b.sport && a.dport == b.dport &&
-         a.seq == b.seq && a.flags == b.flags && a.payloadLen == b.payloadLen;
+  return (len >= 86u && len <= 110u && ((len - 78u) & 7u) == 0u) ||
+         (len >= 98u && len <= 114u && ((len - 90u) & 7u) == 0u);
 }
+
+// RFC 2018. The active selective range (block 0) may grow to the right,
+// while trailing blocks (if any), all holes and the cumulative ACK remain
+// fixed. Supports 1..4 SACK blocks without timestamps or 1..3 with standard
+// timestamps. A changed window, duplicate, DSACK or new loss must survive.
+inline bool extendsSack(const uint8_t *old, const uint8_t *next, uint32_t len)
+{
+  const bool hasTs = (len >= 98u && len <= 114u && ((len - 90u) & 7u) == 0u);
+  const bool noTs = (len >= 86u && len <= 110u && ((len - 78u) & 7u) == 0u);
+  if ((!hasTs && !noTs) || (old[0] & 1u) || old[12] != 0x86 || old[13] != 0xdd ||
+      (old[14] >> 4) != 6 || old[18] || old[19] != len - 54u || old[20] != 6u || old[38] == 0xff ||
+      !bytesEqual(old, next, 70u) || old[66] != (len - 54u) * 4u || old[67] != 0x10u ||
+      !(old[68] | old[69]) || old[72] || old[73] || next[72] || next[73]) return false;
+  if (hasTs && (ackWord(old + 74) != 0x0101080au || !bytesEqual(old + 74, next + 74, 4u) ||
+                ackWord(next + 78) - ackWord(old + 78) >= 0x80000000u ||
+                ackWord(next + 82) - ackWord(old + 82) >= 0x80000000u)) return false;
+  const uint32_t sackOff = hasTs ? 86u : 74u;
+  const uint32_t blocks = (len - sackOff - 4u) / 8u;
+  const uint32_t optWord = 0x01010500u | uint32_t(2u + 8u * blocks);
+  const auto *a = old + sackOff;
+  const auto *b = next + sackOff;
+  if (ackWord(a) != optWord || !bytesEqual(a, b, 8u)) return false;
+  const uint32_t ack = ackWord(old + 62);
+  if (blocks > 1u) {
+    if (!bytesEqual(a + 12u, b + 12u, (blocks - 1u) * 8u)) return false;
+    for (uint32_t k = 1u; k < blocks; ++k) {
+      const uint32_t ts = ackWord(a + 4u + 8u * k) - ack;
+      const uint32_t te = ackWord(a + 8u + 8u * k) - ack;
+      if (!ts || ts >= te || te >= 0x80000000u) return false;
+    }
+  }
+  const uint32_t start = ackWord(a + 4) - ack;
+  const uint32_t before = ackWord(a + 8) - ack;
+  const uint32_t after = ackWord(b + 8) - ack;
+  return start && start < before && before < after && after < 0x80000000u && after - before <= 65535u;
+}
+
+// RFC 2018 + RFC 7323: once gaps are repaired locally, a pure cumulative ACK
+// whose acknowledgement number reaches or exceeds every SACK block's right
+// edge supersedes that unsent SACK without losing any selective range.
+inline bool supersedesSack(const uint8_t *old, uint32_t oldLen, const uint8_t *next, uint32_t nextLen,
+                           unsigned shift = LocalWindow::kUnknown)
+{
+  const bool hasTs = (nextLen == 86u && oldLen >= 98u && oldLen <= 114u && ((oldLen - 90u) & 7u) == 0u);
+  const bool noTs = (nextLen == 74u && oldLen >= 86u && oldLen <= 110u && ((oldLen - 78u) & 7u) == 0u);
+  if ((!hasTs && !noTs) ||
+      (old[0] & 1u) || old[12] != 0x86 || old[13] != 0xdd || (old[14] >> 4u) != 6 ||
+      old[18] || old[19] != oldLen - 54u || old[20] != 6u || old[38] == 0xff ||
+      next[18] || next[19] != nextLen - 54u ||
+      !bytesEqual(old, next, 18u) || !bytesEqual(old + 20u, next + 20u, 42u) ||
+      old[66] != (oldLen - 54u) * 4u || next[66] != (nextLen - 54u) * 4u ||
+      old[67] != 0x10u || next[67] != 0x10u ||
+      old[72] || old[73] || next[72] || next[73]) return false;
+  const unsigned before = (unsigned(old[68]) << 8u) | old[69];
+  const unsigned after = (unsigned(next[68]) << 8u) | next[69];
+  if (!before || !after) return false;
+  if (hasTs && (ackWord(old + 74) != 0x0101080au || !bytesEqual(old + 74, next + 74, 4u) ||
+                ackWord(next + 78) - ackWord(old + 78) >= 0x80000000u ||
+                ackWord(next + 82) - ackWord(old + 82) >= 0x80000000u)) return false;
+  const uint32_t blocks = (oldLen - nextLen - 4u) / 8u;
+  const uint32_t optWord = 0x01010500u | uint32_t(2u + 8u * blocks);
+  const auto *s = old + nextLen;
+  if (ackWord(s) != optWord) return false;
+  const uint32_t oldAck = ackWord(old + 62);
+  const uint32_t advance = ackWord(next + 62) - oldAck;
+  if (!advance || advance > 65535u) return false;
+  for (uint32_t k = 0u; k < blocks; ++k) {
+    const uint32_t sackStart = ackWord(s + 4u + 8u * k) - oldAck;
+    const uint32_t sackEnd = ackWord(s + 8u + 8u * k) - oldAck;
+    if (!sackStart || sackStart >= sackEnd || sackEnd >= 0x80000000u || advance < sackEnd) return false;
+  }
+  return before <= after || (shift <= 14u && ((before - after) << shift) <= advance);
+}
+
+struct DataRxStats {
+  uint32_t packets = 0, qos = 0, retries = 0, multiStream = 0, wide = 0;
+  uint32_t types[5] = {}, lastRate = 0;
+  uint16_t ht = 0, rxMcs = 0, active = 0, matching = 0;
+  uint8_t htLen = 0, ampdu = 0;
+  uint16_t vhtRx = 0;
+  uint32_t vht = 0;
+  bool hasVht = false;
+
+  // Count only full-sized unicast traffic already accepted by our AWDL
+  // interface. Store no peer addresses, service data or packet bytes.
+  void record(const uint8_t *frame, uint32_t phy, const nw_awdl_proto &protocol)
+  {
+    ++packets;
+    if (frame[0] & 0x80u) ++qos;
+    if (frame[1] & 0x08u) ++retries;
+    const uint32_t type = (phy >> 8u) & 15u;
+    if (type < 5u) ++types[type];
+    const uint32_t streams = (phy >> 24u) & 127u;
+    if (streams & (streams - 1u)) ++multiStream;
+    if ((phy >> 18u) & 7u) ++wide;
+    lastRate = phy;
+    ht = rxMcs = active = matching = 0;
+    htLen = ampdu = 0;
+    vht = vhtRx = 0;
+    hasVht = false;
+    for (const auto &peer : protocol.peers) {
+      if (!peer.in_use || !bytesEqual(frame + 10, peer.mac, 6)) continue;
+      if (peer.has_ht) {
+        ht = peer.ht_caps;
+        rxMcs = peer.ht_rx_mcs;
+        htLen = peer.ht_len;
+        ampdu = peer.ht_ampdu;
+      }
+      if (peer.has_vht) {
+        hasVht = true;
+        vht = peer.vht_caps;
+        vhtRx = peer.vht_rx_mcs;
+      }
+      if (peer.has_chanseq) {
+        for (unsigned i = 0; i < NW_AWDL_CHANSEQ_LEN; ++i) {
+          if (!peer.chanseq[i]) continue;
+          ++active;
+          if (peer.chanseq[i] == protocol.active_chanseq[i]) ++matching;
+        }
+      }
+      break;
+    }
+  }
+};
 
 struct AwdlHwRuntime {
   bool configuredEnabled = false;
@@ -2291,9 +3126,20 @@ struct AwdlHwRuntime {
 
   uint32_t txPsf = 0, txMif = 0, rxPsf = 0, rxMif = 0, txData = 0, rxData = 0, rxDropped = 0;
   uint32_t rxActionDedupDrops = 0, rxRawActions = 0;
-  uint32_t txUcCount = 0, txGroupCount = 0, txUcPeerOnCount = 0, txTcpDedupDrops = 0;
-  uint32_t rxSelfEchoDrops = 0, rxThirdPartyDrops = 0;
-  uint64_t tclTxOk = 0, tclTxErr = 0, tclComplOk = 0, tclComplFail = 0;
+  uint32_t txUcCount = 0, txGroupCount = 0, txUcPeerOnCount = 0, txTcpDedupDrops = 0, txDiscardRequeued = 0;
+  uint32_t rxSelfEchoDrops = 0, rxThirdPartyDrops = 0, rxRetryDupDrops = 0;
+  uint64_t tclTxOk = 0, tclTxErr = 0;
+  uint64_t burstPollUntilMs = 0, dataQueueMs = 0;
+  uint32_t burstTurns = 0, dataPeakQueued = 0, dataQueueDrops = 0, dataExpired = 0;
+  uint32_t dataPeerWait = 0, dataChannelWait = 0, dataFlightWait = 0;
+  uint32_t rxPeakBatch = 0;
+  DataRxStats rxStats;
+
+  uint32_t pollIntervalUs(uint64_t nowMs) const
+  {
+    return configuredEnabled && !quiescing && roc.state == RocState::kRocOnChannel &&
+           nowMs < burstPollUntilMs ? kAwdlBurstPollUs : kAwdlIdlePollUs;
+  }
   uint32_t coexHolds = 0, icmpv6Ignored = 0;
 
   uint16_t serviceTlvsLen = 0;
@@ -2302,16 +3148,40 @@ struct AwdlHwRuntime {
   struct nw_awdl_proto proto;
   AwdlActionDedupSlot rxActionDedup[kAwdlActionDedupSlots];
   uint8_t rxActionDedupNext = 0;
+  AwdlRxDataDedupSlot rxDataDedup[kAwdlRxDataDedupSlots];
+  uint8_t rxDataDedupNext = 0;
 
   AwdlHwPeer peers[PIANO_WIFI_AWDL_MAX_PEERS];
   AwdlBaManager ba;
   MonitorVdevEngine mon;
   P2pRocEngine roc;
+  RxFilter filter;
+  // One ladder-thread snapshot for readers. No per-peer identity or payload.
+  struct RxPath {
+    uint32_t entries = 0, frames = 0, exceptions = 0, unicastReleased = 0, receiveErrors = 0;
+  } rxPath;
+  struct StaQueues {
+    uint32_t seen = 0, eligible = 0, posted = 0, refused = 0, lastMask = 0;
+    uint32_t maxPackets = 0, span = 0, window = 0;
+  } staQueues;
   ReinjectDedup dedup;
   CeRing sw2wbm;
 
   AwdlEthSlot txRing[kAwdlTxRingSlots];
   uint32_t txHead = 0, txTail = 0, txCount = 0;
+  // Consecutive IPv6/TCP payloads at the tail. All have the same link
+  // addresses, tuple and readiness class. No packet bytes are cached.
+  uint32_t txRun = 0, txRunPeak = 0;
+  uint64_t txComparisonsSaved = 0;
+  // Conservative lower bound, including after a retry moves to the
+  // head or a retransmission refreshes a non-head slot. Only a complete
+  // sweep can raise it while the ring is nonempty.
+  uint64_t oldestTxMs = 0;
+  uint32_t txCopiedSlot = kAwdlTxRingSlots, txAckReplaced = 0;
+  LocalWindows localWindow;
+  AckStats ackStats;
+  SubmittedAck submitted;
+  TxClasses txClasses;
 
   AwdlEthSlot rxRing[kAwdlRxRingSlots];
   uint32_t rxHead = 0, rxTail = 0, rxCount = 0;
@@ -2323,9 +3193,17 @@ struct AwdlHwRuntime {
   uint8_t rxDeliverScratch[kAwdlEthMax];
   uint8_t ethDecapScratch[kAwdlEthMax];
 
+  bool filterIdle() const
+  {
+    return !configuredEnabled && !quiescing && mon.state == MonState::kOff && !mon.vdevCreated &&
+           !mon.httEnabled && !mon.cmdInFlight && !roc.isActive() && !roc.txInFlightCount &&
+           !txCount && !rxCount && !afCount;
+  }
+
   void resetAll(const uint8_t primaryMac[6])
   {
     piano_awdl_memset(this, 0, sizeof(*this));
+    txCopiedSlot = kAwdlTxRingSlots;
     dpMode = kHwdpModeCoex;
     isMaster = 1u;
     selfMetric = 60u;
@@ -2361,6 +3239,7 @@ struct AwdlHwRuntime {
 
   void configureProto(bool enable, uint32_t mode, uint64_t nowMs)
   {
+    if (!enable) { localWindow = {}; submitted = {}; }
     ensureProtoInit(nowMs);
     if (!protoInited) return;
     nw_awdl_proto_set_enabled(&proto, enable, mode, nowMs);
@@ -2372,6 +3251,13 @@ struct AwdlHwRuntime {
   {
     if (!protoInited || !cc) return;
     nw_awdl_proto_set_country(&proto, cc);
+    syncFromProto();
+  }
+
+  void setStaFreqHint(uint32_t staFreqMhz)
+  {
+    if (!protoInited) return;
+    nw_awdl_proto_set_sta_freq(&proto, staFreqMhz);
     syncFromProto();
   }
 
@@ -2508,7 +3394,30 @@ struct AwdlHwRuntime {
     return (rc == 0) ? uint32_t(flen) : 0u;
   }
 
-  PIANO_AWDL_ENG_NOINLINE bool enqueueTxEth(const uint8_t *eth, uint32_t len, uint64_t nowMs)
+  // Length >128 and an ACK with no SYN/FIN/RST give the same handshake
+  // classification for every member, including the port 8770 exception.
+  // Each member consumes at least one TCP sequence number. Even a full
+  // ring spans much less than a sequence space, including across wrap.
+  bool continuesTxRun(const uint8_t *eth) const
+  {
+    static_assert(uint64_t(kAwdlTxRingSlots) * kAwdlEthMax < (1ull << 32));
+    if (!txRun || txRun > txCount) return false;
+    const auto &tail = txRing[(txTail + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots];
+    const auto *prev = tail.frame;
+    const uint32_t payload = tail.len - 54u - (uint32_t(prev[66] >> 4) * 4u);
+    return ackWord(eth + 58u) == ackWord(prev + 58u) + payload &&
+           bytesEqual(eth, prev, 12) && bytesEqual(eth + 22u, prev + 22u, 36);
+  }
+
+  // Test the suffix once with the current time, current peer and channel.
+  // Do not retain readiness across turns or reuse it for another flow.
+  uint32_t txScheduleCount() const
+  {
+    return txRun > 1 && txRun <= txCount ? txCount - txRun + 1 : txCount;
+  }
+
+  PIANO_AWDL_ENG_NOINLINE bool enqueueTxEth(const uint8_t *eth, uint32_t len, uint64_t nowMs,
+                                           bool trialFeedback = false, bool managed = false)
   {
     if (!eth || len < 14u || len > kAwdlEthMax) return false;
     if (protoInited) (void)nw_awdl_proto_note_tx_eth(&proto, eth, len, nowMs);
@@ -2526,29 +3435,214 @@ struct AwdlHwRuntime {
         ++coexHolds;
       }
     }
-    // Deduplicate identical unsent unicast IPv6 TCP retransmits in place (UniXNU-Ath12kWifi nw_awdl_bridge.c).
-    AwdlUcTcpKey newKey;
-    if (extractUcTcpKey(eth, len, newKey)) {
-      for (uint32_t i = 0u; i < txCount; ++i) {
-        const uint32_t idx = (txHead + i) % kAwdlTxRingSlots;
-        AwdlEthSlot &existing = txRing[idx];
-        AwdlUcTcpKey oldKey;
-        if (extractUcTcpKey(existing.frame, existing.len, oldKey) && ucTcpKeysEqual(newKey, oldKey)) {
-          existing.len = uint16_t(len);
-          existing.queuedMs = nowMs;
-          piano_awdl_memcpy(existing.frame, eth, len);
+    // Keep the first ACK and the most recent of a short, contiguous
+    // ascending run. Never overwrite a slot copied into a DMA buffer
+    // while the submitter has dropped the lock. Preserve original age.
+    txClasses.record(eth, len);
+    localWindow.inspect(eth, len, nowMs);
+    // Only a mapped and verified direct peer enables this comparison.
+    // The first three packets are never replaced. Keep at
+    // least one original ACK per eight subsequent extensions, no delay
+    // and no edits to the bytes generated by the local TCP stack.
+    if (trialFeedback && txCount >= 4u && isSackFrameLen(len)) {
+      const uint32_t last = (txTail + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots;
+      auto &tail = txRing[last];
+      const unsigned sackLimit = managed ? 31u : 7u;
+      ++ackStats.sackRuns;
+      if (txCopiedSlot != last && tail.len == len && tail.ackReplacements < sackLimit &&
+          nowMs >= tail.queuedMs && nowMs - tail.queuedMs < 12u && extendsSack(tail.frame, eth, len)) {
+        ++ackStats.sackExtends;
+        bool run = true;
+        for (unsigned i = 1; i <= 3; ++i) {
+          const auto &prev = txRing[(last + kAwdlTxRingSlots - i) % kAwdlTxRingSlots];
+          const auto &after = txRing[(last + kAwdlTxRingSlots + 1u - i) % kAwdlTxRingSlots];
+          if (prev.len != len || !extendsSack(prev.frame, after.frame, len)) { run = false; break; }
+        }
+        if (run) {
+          piano_awdl_memcpy(tail.frame, eth, len);
+          ++tail.ackReplacements;
+          ++ackStats.sackReplaced;
+          return true;
+        }
+      }
+    }
+    if (trialFeedback && managed && txCount >= 2u && (len == 74u || len == 86u)) {
+      const uint32_t last = (txTail + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots;
+      auto &tail = txRing[last];
+      const unsigned shift = localWindow.scale(eth, len, nowMs);
+      if (shift < LocalWindow::kUnknown && txCopiedSlot != last && tail.ackReplacements < 31u &&
+          nowMs >= tail.queuedMs && nowMs - tail.queuedMs < 20u &&
+          supersedesSack(tail.frame, tail.len, eth, len, shift)) {
+        piano_awdl_memcpy(tail.frame, eth, len);
+        tail.len = uint16_t(len);
+        ++tail.ackReplacements;
+        ++txAckReplaced;
+        ++ackStats.sackReplaced;
+        return true;
+      }
+    }
+    const bool anchored = trialFeedback && txCount == 1u && submitted.len == len &&
+                          nowMs >= submitted.posted && nowMs - submitted.posted < 12u;
+    if ((txCount >= 2u || anchored) && (len == 74u || len == 86u)) {
+      const uint32_t last = (txTail + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots;
+      const auto &prev = txRing[(last + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots];
+      const uint8_t *first = anchored ? submitted.frame : prev.frame;
+      auto &tail = txRing[last];
+      const unsigned shift = localWindow.scale(eth, len, nowMs);
+      const bool known = shift < LocalWindow::kUnknown;
+      ++ackStats.checked;
+      if (known) ++ackStats.known;
+      // Only expand short runs on a mapped automatic stream with a
+      // locally observed SYN. Never delay a post to build a larger run.
+      // The 12/20 ms age and 65535-byte advance bounds still apply.
+      const bool stream = trialFeedback && managed && known;
+      const unsigned limit = anchored ? (stream ? 7u : 3u) : known && txCount >= 8u ? 31u : stream ? 15u : 7u;
+      if (txCopiedSlot == last) { ++ackStats.limited; ++ackStats.copied; }
+      else if (nowMs < tail.queuedMs || nowMs - tail.queuedMs >= 20u) { ++ackStats.limited; ++ackStats.aged; }
+      else if (tail.ackReplacements >= limit) { ++ackStats.limited; ++ackStats.capped; }
+      else if ((anchored ? known : prev.len == len) && tail.len == len &&
+          advancesAck(first, tail.frame, len, shift, &ackStats) &&
+          advancesAck(tail.frame, eth, len, shift, &ackStats) &&
+          ackWord(eth + 62) - ackWord(first + 62) <= 65535u) {
+        piano_awdl_memcpy(tail.frame, eth, len);
+        ++tail.ackReplacements;
+        ++txAckReplaced;
+        if (anchored) ++ackStats.anchored;
+        return true;
+      } else ++ackStats.other;
+    }
+    const bool data = isUcTcpData(eth, len);
+    const bool bulk = data && len > 128u && (eth[67] & 0x10u);
+    const uint32_t skip = bulk && continuesTxRun(eth) ? txRun : 0u;
+    if (txCount && data) {
+      const uint32_t seq = ackWord(eth + 58);
+      for (uint32_t i = 0u; i < txCount - skip; ++i) {
+        auto &queued = txRing[(txHead + i) % kAwdlTxRingSlots];
+        if (queued.len == len && ackWord(queued.frame + 58) == seq &&
+            bytesEqual(queued.frame, eth, len)) {
+          if (nowMs < oldestTxMs) oldestTxMs = nowMs;
+          queued.queuedMs = nowMs;
           ++txTcpDedupDrops;
           return true;
         }
       }
     }
-    if (txCount >= kAwdlTxRingSlots) return false;
+    if (txCount >= kAwdlTxRingSlots) { ++dataQueueDrops; return false; }
     AwdlEthSlot &s = txRing[txTail];
+    if (!txCount || nowMs < oldestTxMs) oldestTxMs = nowMs;
     s.len = uint16_t(len);
+    s.ackReplacements = 0;
+    s.retried = 0;
     s.queuedMs = nowMs;
     piano_awdl_memcpy(s.frame, eth, len);
     txTail = (txTail + 1u) % kAwdlTxRingSlots;
     ++txCount;
+    txComparisonsSaved += skip;
+    txRun = bulk ? skip + 1u : 0u;
+    if (txRun > txRunPeak) txRunPeak = txRun;
+    if (txCount > dataPeakQueued) dataPeakQueued = txCount;
+    return true;
+  }
+
+  // Re-insert a firmware-discarded (never transmitted) unicast TCP payload
+  // segment once in ascending TCP sequence order so dwell exits do not cause
+  // spurious packet loss or congestion-window halving.
+  PIANO_AWDL_ENG_NOINLINE bool requeueDiscardedDot11(const uint8_t *dot11, uint32_t dot11Len, uint64_t nowMs)
+  {
+    const uint32_t n = decapDot11DataToEth(dot11, dot11Len, ethDecapScratch, sizeof(ethDecapScratch));
+    if (!isUcTcpData(ethDecapScratch, n)) return false;
+    const uint32_t seq = ackWord(ethDecapScratch + 58u);
+    uint32_t insertPos = 0u;
+    for (uint32_t i = 0u; i < txCount; ++i) {
+      const auto &q = txRing[(txHead + i) % kAwdlTxRingSlots];
+      if (q.len == n && ackWord(q.frame + 58u) == seq && bytesEqual(q.frame, ethDecapScratch, n)) {
+        return true;
+      }
+      if (isUcTcpData(q.frame, q.len) && bytesEqual(q.frame + 22u, ethDecapScratch + 22u, 36u)) {
+        const uint32_t qSeq = ackWord(q.frame + 58u);
+        if (qSeq != seq && (seq - qSeq) < 0x80000000u) insertPos = i + 1u;
+      }
+    }
+    if (txCount >= kAwdlTxRingSlots || txCopiedSlot != kAwdlTxRingSlots) return false;
+    // The following original packets remain adjacent after insertion.
+    if (txRun > txCount - insertPos) txRun = txCount - insertPos;
+    // A dwell-edge retry normally goes at the front. Never shift a
+    // multi-megabyte backlog just to restore its first packet.
+    if (insertPos < txCount - insertPos) {
+      txHead = (txHead + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots;
+      for (uint32_t i = 0; i < insertPos; ++i) {
+        const uint32_t dst = (txHead + i) % kAwdlTxRingSlots;
+        txRing[dst] = txRing[(dst + 1u) % kAwdlTxRingSlots];
+      }
+    } else {
+      for (uint32_t i = txCount; i > insertPos; --i) {
+        const uint32_t dst = (txHead + i) % kAwdlTxRingSlots;
+        txRing[dst] = txRing[(dst + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots];
+      }
+      txTail = (txTail + 1u) % kAwdlTxRingSlots;
+    }
+    AwdlEthSlot &dstSlot = txRing[(txHead + insertPos) % kAwdlTxRingSlots];
+    dstSlot.len = uint16_t(n);
+    dstSlot.ackReplacements = 0;
+    dstSlot.retried = 1u;
+    dstSlot.queuedMs = nowMs;
+    piano_awdl_memcpy(dstSlot.frame, ethDecapScratch, n);
+    if (!txCount || nowMs < oldestTxMs) oldestTxMs = nowMs;
+    ++txCount;
+    if (txCount > dataPeakQueued) dataPeakQueued = txCount;
+    ++txDiscardRequeued;
+    return true;
+  }
+
+  // Filter duplicate 802.11 unicast Data MAC retransmissions (FC Retry bit 0x08) arriving
+  // via kHttErrDst raw/NativeWifi decap (which bypasses hardware REO duplicate filtering).
+  // Called only for validated data addressed to us, with a free ring slot.
+  bool isDuplicateRxDot11Data(const uint8_t *dot11, uint32_t len, uint64_t nowMs)
+  {
+    if (!dot11 || len < 24u || (dot11[4] & 1u)) return false;
+    const bool qos = (dot11[0] & 0x80u) != 0u;
+    if (qos && len < 26u) return false;
+    const uint8_t tid = qos ? uint8_t(dot11[24] & 15u) : 16u;
+    const uint8_t *sa = dot11 + 10u;
+    if (macValid && bytesEqual(sa, selfMac, 6u)) return false;
+    const uint16_t seqCtrl = getLe16(dot11 + 22u);
+    const bool isRetry = (dot11[1] & 0x08u) != 0u;
+    for (auto &e : rxDataDedup) {
+      if (!e.valid || e.tid != tid || e.seqCtrl != seqCtrl || !bytesEqual(e.sa, sa, 6u)) continue;
+      if (isRetry && nowMs >= e.seenMs && nowMs - e.seenMs < kAwdlRxDataDedupWindowMs) {
+        ++rxRetryDupDrops;
+        return true;
+      }
+      e.seenMs = nowMs;
+      return false;
+    }
+    AwdlRxDataDedupSlot &dst = rxDataDedup[rxDataDedupNext];
+    dst.valid = 1u;
+    dst.tid = tid;
+    piano_awdl_memcpy(dst.sa, sa, 6u);
+    dst.seqCtrl = seqCtrl;
+    dst.seenMs = nowMs;
+    rxDataDedupNext = uint8_t((rxDataDedupNext + 1u) % kAwdlRxDataDedupSlots);
+    return false;
+  }
+
+  // Caller holds gAwdlLock. A full queue, a failed decap or a frame for
+  // another station must not suppress a future retry to this station.
+  bool receiveDot11Data(const uint8_t *dot11, uint32_t len, uint64_t nowMs, uint32_t phy = 0,
+                        uint32_t *acceptedBytes = nullptr)
+  {
+    if (acceptedBytes) *acceptedBytes = 0;
+    const uint32_t n = decapDot11DataToEth(dot11, len, ethDecapScratch, sizeof(ethDecapScratch));
+    if (!isRxDataAddressedToUs(ethDecapScratch, n)) return false;
+    if (rxCount >= kAwdlRxRingSlots) {
+      ++rxDropped;
+      return false;
+    }
+    if (isDuplicateRxDot11Data(dot11, len, nowMs)) return false;
+    if (!enqueueRxEth(ethDecapScratch, n, nowMs)) return false;
+    if (acceptedBytes) *acceptedBytes = n;
+    if (n >= 1200u && !(ethDecapScratch[0] & 1u)) rxStats.record(dot11, phy, proto);
+    ++rxData;
     return true;
   }
 
@@ -2568,8 +3662,13 @@ struct AwdlHwRuntime {
 
   void removeTxAt(uint32_t pick)
   {
-    if (pick >= txCount) return;
-    if (pick == 0u) {
+    if (pick >= txCount || txCopiedSlot != kAwdlTxRingSlots) return;
+    if (txRun > txCount - pick - 1u) txRun = txCount - pick - 1u;
+    if (pick < txCount - pick) {
+      for (uint32_t i = pick; i > 0u; --i) {
+        const uint32_t dst = (txHead + i) % kAwdlTxRingSlots;
+        txRing[dst] = txRing[(dst + kAwdlTxRingSlots - 1u) % kAwdlTxRingSlots];
+      }
       txHead = (txHead + 1u) % kAwdlTxRingSlots;
     } else {
       for (uint32_t i = pick; i + 1u < txCount; ++i) {
@@ -2582,15 +3681,24 @@ struct AwdlHwRuntime {
     --txCount;
   }
 
-  bool isTxSlotReadyOnFreq(const AwdlEthSlot &slot, uint32_t targetFreq, uint64_t nowUs) const
+  bool isTxSlotReadyOnFreq(const AwdlEthSlot &slot, uint32_t targetFreq, uint64_t nowUs,
+                           const uint8_t *streamPeer = nullptr) const
   {
     if (slot.len < 14u) return true;
     if ((slot.frame[0] & 0x01u) != 0u) return true;
     if (!protoInited) return true;
-    // Relax the 8 ms slot-tail guard for handshake / TCP SYN / port 8770 / non-xfer-lock frames
-    // (Snapdragon-Hackintosh Ath12kWifi-awdl-no-icmpv6-wake.patch).
-    const bool strictNext8ms =
-        (xferLockUntilMs > (nowUs / 1000ULL)) && !AwdlCoexPolicy::isFastHandshakeEth(slot.frame, slot.len);
+    const uint64_t nowMs = nowUs / 1000ULL;
+    // For an established stream to the automatic peer, leave room to
+    // drain the firmware queue even for a short ACK or port 8770. Check
+    // before choosing a TX command so fallback traffic obeys both limits.
+    const auto *eth = slot.frame;
+    const bool stream = streamPeer && slot.len >= 74u && bytesEqual(eth, streamPeer, 6) &&
+                         eth[12] == 0x86 && eth[13] == 0xdd && (eth[14] >> 4) == 6 && eth[20] == 6 &&
+                         (eth[67] & 0x17u) == 0x10u &&
+                         localWindow.scale(eth, slot.len, nowMs) != LocalWindow::kUnknown;
+    if (stream && !roc.canSend(nowMs, 6u)) return false;
+    const bool strictNext8ms = stream ||
+        (xferLockUntilMs > nowMs && !AwdlCoexPolicy::isFastHandshakeEth(eth, slot.len));
     return nw_awdl_proto_peer_ready_on_chan_ex(&proto, slot.frame, targetFreq, nowUs, strictNext8ms);
   }
 
@@ -2620,29 +3728,43 @@ struct AwdlHwRuntime {
     return false;
   }
 
-  uint32_t pickReadyTxIndex(uint32_t targetFreq, uint64_t nowUs) const
+  uint32_t pickReadyTxIndex(uint32_t targetFreq, uint64_t nowUs, const uint8_t *streamPeer = nullptr) const
   {
-    for (uint32_t i = 0u; i < txCount; ++i) {
+    const uint32_t scan = txScheduleCount();
+    for (uint32_t i = 0u; i < scan; ++i) {
       const uint32_t idx = (txHead + i) % kAwdlTxRingSlots;
-      if (isTxSlotReadyOnFreq(txRing[idx], targetFreq, nowUs)) return i;
+      if (isTxSlotReadyOnFreq(txRing[idx], targetFreq, nowUs, streamPeer)) return i;
     }
     return txCount;
   }
 
-  void dropStaleTx(uint32_t targetFreq, uint64_t nowMs, uint64_t nowUs)
+  void dropStaleTx(uint32_t targetFreq, uint64_t nowMs, uint64_t nowUs, uint32_t maxAgeMs = kStaleTxDropMs)
   {
-    uint32_t i = 0u;
-    while (i < txCount) {
+    if (!txCount || txCopiedSlot != kAwdlTxRingSlots ||
+        nowMs < oldestTxMs || nowMs - oldestTxMs < maxAgeMs) return;
+    // FIFO is not equivalent to age order. Keep ready stale packets,
+    // skip a leading expired run in place, compact the rest once.
+    uint32_t first = txHead, kept = 0u;
+    uint64_t oldest = 0;
+    for (uint32_t i = 0u; i < txCount; ++i) {
       const uint32_t idx = (txHead + i) % kAwdlTxRingSlots;
       const AwdlEthSlot &slot = txRing[idx];
-      const bool stale = nowMs >= slot.queuedMs && (nowMs - slot.queuedMs) >= kStaleTxDropMs;
-      const bool readyNow = (targetFreq != 0u) && isTxSlotReadyOnFreq(slot, targetFreq, nowUs);
-      if (stale && !readyNow) {
-        removeTxAt(i);
+      const bool stale = nowMs >= slot.queuedMs && (nowMs - slot.queuedMs) >= maxAgeMs;
+      if (stale && (!targetFreq || !isTxSlotReadyOnFreq(slot, targetFreq, nowUs))) {
+        ++dataExpired;
+        if (!kept) first = (idx + 1u) % kAwdlTxRingSlots;
         continue;
       }
-      ++i;
+      if (!kept || slot.queuedMs < oldest) oldest = slot.queuedMs;
+      const uint32_t dst = (first + kept) % kAwdlTxRingSlots;
+      if (dst != idx) txRing[dst] = slot;
+      ++kept;
     }
+    txHead = first;
+    if (kept != txCount) txRun = 0;
+    txCount = kept;
+    txTail = (first + kept) % kAwdlTxRingSlots;
+    oldestTxMs = oldest;
   }
 
   uint32_t preferredTxFreqForHead(uint64_t nowUs, uint8_t staSocialIdx) const
@@ -2682,6 +3804,7 @@ struct AwdlHwRuntime {
     if (AwdlCoexPolicy::isBackgroundIcmpv6NdpMld(eth, len)) {
       ++icmpv6Ignored;
     } else if (AwdlCoexPolicy::isActiveIpv6UnicastSession(eth, len, selfMac, true)) {
+      burstPollUntilMs = nowMs + kAwdlBurstHoldMs;
       activePeerBoostUntilMs = nowMs + kActivePeerBoostMs;
       if (AwdlCoexPolicy::isXferTriggerEth(eth, len) && (hwdpActive || dpMode == kHwdpModeCoex)) {
         hwdpCoexHoldUntilMs = nowMs + kCoexHoldMs;
@@ -2799,8 +3922,7 @@ struct AwdlHwRuntime {
       return true;
     }
     if (nowMs >= hwdpXferPauseUntilMs) {
-      const bool anyBaReady = ba.isAnyPeerBaReady(nowMs);
-      const bool wantEnter = (drainedRx >= 4u || txCount >= 4u) && anyBaReady;
+      const bool wantEnter = (drainedRx >= 4u || txCount >= 4u);
       const bool wantRenew = xferLockedNow && (drainedRx > 0u || txCount > 0u);
       if (wantEnter || wantRenew) {
         if (!xferLockedNow) hwdpXferStartMs = nowMs;
@@ -2868,8 +3990,8 @@ struct AwdlHwRuntime {
     out.dp.peers = ba.activePeerCount();
     out.dp.tcl_tx_ok = tclTxOk;
     out.dp.tcl_tx_err = tclTxErr;
-    out.dp.tcl_compl_ok = tclComplOk;
-    out.dp.tcl_compl_fail = tclComplFail;
+    out.dp.tcl_compl_ok = roc.dataOk;
+    out.dp.tcl_compl_fail = uint64_t(roc.dataFailed) + roc.dataTimeouts;
     out.dp.ba_req_rx = ba.reqRx;
     out.dp.ba_resp_tx = ba.respTx;
     out.dp.ba_req_tx = ba.reqTx;

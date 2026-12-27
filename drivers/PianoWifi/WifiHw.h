@@ -805,12 +805,13 @@ constexpr uint32_t kWmiStatsEventWords = 11, kWmiPdevStatsWords = 44, kWmiPdevSt
 enum WmiStaCommand : uint32_t {
   kWmiCmdVdevStart = 0x05003, kWmiCmdVdevUp = 0x05005, kWmiCmdVdevStop = 0x05006, kWmiCmdVdevDown = 0x05007,
   kWmiCmdVdevSetParam = 0x05008, kWmiCmdVdevInstallKey = 0x05009, kWmiCmdPeerCreate = 0x06001, kWmiCmdPeerDelete = 0x06002,
-  kWmiCmdPeerSetParam = 0x06004, kWmiCmdPeerAssoc = 0x06005, kWmiCmdMgmtTxSend = 0x07008, kWmiCmdStaPowersaveMode = 0x09001,
+  kWmiCmdPeerSetParam = 0x06004, kWmiCmdPeerAssoc = 0x06005, kWmiCmdMgmtTxSend = 0x07008,
+  kWmiCmdOffchanDataTxSend = 0x07009, kWmiCmdStaPowersaveMode = 0x09001,
 };
 enum WmiStaEvent : uint32_t {
   kWmiEvtVdevStartResp = 0x05001, kWmiEvtVdevStopped = 0x05002, kWmiEvtVdevInstallKeyComplete = 0x05003,
   kWmiEvtPeerStaKickout = 0x06001, kWmiEvtPeerAssocConf = 0x06006, kWmiEvtPeerDeleteResp = 0x06007,
-  kWmiEvtMgmtTxCompletion = 0x07006,
+  kWmiEvtMgmtTxCompletion = 0x07006, kWmiEvtOffchanDataTxCompletion = 0x07009,
 };
 enum WmiStaTag : uint32_t {
   kWmiTagVdevStartRespEvent = 0x028, kWmiTagVdevStoppedEvent = 0x029, kWmiTagPeerStaKickoutEvent = 0x02b,
@@ -818,6 +819,7 @@ enum WmiStaTag : uint32_t {
   kWmiTagVdevInstallKeyCompleteEvent = 0x02a, kWmiTagVdevDownCmd = 0x05e, kWmiTagVdevSetParamCmd = 0x05f,
   kWmiTagVdevInstallKeyCmd = 0x060, kWmiTagPeerCreateCmd = 0x061, kWmiTagPeerDeleteCmd = 0x062,
   kWmiTagPeerSetParamCmd = 0x064, kWmiTagPeerAssocCmd = 0x065, kWmiTagVhtRateSet = 0x066, kWmiTagStaPowersaveModeCmd = 0x06c,
+  kWmiTagOffchanDataTxComplEvent = 0x282, kWmiTagOffchanDataTxSendCmd = 0x283, kWmiTagTxSendParams = 0x284,
   kWmiTagMgmtTxSendCmd = 0x1a6, kWmiTagMgmtTxComplEvent = 0x1a7, kWmiTagPeerAssocConfEvent = 0x1b2,
   kWmiTagPeerDeleteRespEvent = 0x1c3, kWmiTagRegRule = 0x260, kWmiTagRegChanListCcEvent = 0x261, kWmiTagRegRuleExt = 0x3a9,
   kWmiTagRegChanListCcExtEvent = 0x3aa, kWmiTagMloPeerCreateParams = 0x3d5,
@@ -1106,9 +1108,21 @@ constexpr uint32_t kDpReoBufTypeLinkDesc = 1u << 0, kDpReoPushShift = 1, kDpReoE
 // 29, FCS 31),
 // info14 (at 128: the decryption status 12:10, MSDU done 31); mpdu_start's tag at 140, its info2 at 148 (the TID 18:15), info4
 // at 176, the software peer at 186; the 802.11 header's TLV at 264.
+// Full MSDU_END info12 (wireless/ath/ath12k/wifi7/hal_rx_desc.h):
+// after info11, CTAG/STAG and peer metadata. No compact descriptor here.
+constexpr uint32_t kRxDescInfo12 = 92;
 constexpr uint32_t kRxDescBytes = 392, kRxDescInfo5 = 46, kRxDescInfo10 = 76, kRxDescInfo11 = 80, kRxDescInfo13 = 124,
                    kRxDescInfo14 = 128, kRxDescMpduInfo2 = 148, kRxDescPeerId = 186;
 constexpr uint32_t kRxDescMsduEndTag = 0, kRxDescMpduStartTag = 140, kRxDescPktHdr = 264;
+// Full QCC2072 MPDU_START after its tag. These are independent of
+// MSDU_END's Ethernet decapsulation and of the optional packet header TLV.
+constexpr uint32_t kRxMpduInfo4 = 176, kRxMpduInfo3 = 188, kRxMpduInfo5 = 192, kRxMpduFc = 200,
+                   kRxMpduAddr1 = 204, kRxMpduAddr2 = 210, kRxMpduAddr3 = 216, kRxMpduSeqCtrl = 222,
+                   kRxMpduQos = 230;
+constexpr uint32_t kRxMpduAstValid = 1u << 13;
+constexpr uint32_t kRxMpduAmpdu = 1u << 28;
+constexpr uint32_t kRxMpduHeaderValid = (1u << 0) | (7u << 2) | (1u << 6);
+static_assert(kRxMpduQos + 2 <= kRxDescPktHdr);
 constexpr uint32_t kRxDescL3PadShift = 10, kRxDescL3PadMask = 0x3, kRxDescFirstMsdu = 1u << 12, kRxDescLastMsdu = 1u << 13;
 constexpr uint32_t kRxDescMsduLenMask = 0x3fff, kRxDescDecapShift = 8, kRxDescDecapMask = 0x3;
 constexpr uint32_t kRxDescMcbc = 1u << 2, kRxDescNullData = 1u << 7;
