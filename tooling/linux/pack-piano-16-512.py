@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "offline"))
-from piano_kit import BUNDLE, EXPECTED, FILES, PINS, ROOT, parse_manifest, require
+from piano_kit import BUNDLE, CAMERA, EXPECTED, FILES, PINS, ROOT, parse_manifest, require
 
 TOP = "Piano-16-512"
 
@@ -31,7 +31,9 @@ def mapping(args):
     inputs = {dest: ROOT / src for src, dest in FILES.items()}
     for name in PINS:
         tier, rel = name.split("/", 1)
-        if tier == "payloads":
+        if name.startswith(CAMERA):
+            inputs[name] = args.camera_dir / rel
+        elif tier == "payloads":
             if rel.startswith(BUNDLE + "/"):
                 inputs[name] = args.client_dir / rel
             else:
@@ -99,6 +101,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     require(sys.platform == "linux", "Use the Debian build environment")
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("kc", "trust", "client-dir", "audio", "sqe", "diagnostics", "build-log", "kc-log", "output"):
+    for option in ("kc", "trust", "client-dir", "camera-dir", "audio", "sqe", "diagnostics", "build-log", "kc-log", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     package(parser.parse_args())

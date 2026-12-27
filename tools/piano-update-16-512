@@ -18,7 +18,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling/offline"))
-from piano_kit import CLIENT, DTB, FD, PINS, PROFILE, ROOT, SHIM, SOURCES
+from piano_kit import CAMERA_HASHES, CLIENT, DTB, FD, PINS, PROFILE, ROOT, SHIM, SOURCES
 from piano_kit import digest, require, verify_kit, verify_source
 
 GATE_TOOL = ROOT / "tools/check-kc-gates.py"
@@ -224,6 +224,9 @@ def customize(raw, gpt, state, temp):
     check = gates["Fat32"](updated)
     require(set(check.file_paths()) == paths and
             all(sha(check.extract(p)) == expected[p] for p in paths), "Unexpected FAT change")
+    for code in CAMERA_HASHES:
+        require(gates["gate5_trustcache"](check.extract(TRUST), code)[0], "Missing camera component in RAM")
+    print("PASS  Camera host and extension signatures in the boot trust cache")
     require(b"data-store-replace" in check.extract(KC), "Missing Data store guard")
     ok, _ = gates["gate6b_baseline_diff"](check.extract(ADT), paths, fat.extract(ADT), paths,
                                          {"/chosen:piano-boot-args-ram"})

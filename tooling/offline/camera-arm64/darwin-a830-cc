@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# The camera build distinguishes a Darwin driver wrapper by this basename.
+# Only use this wrapper for the user-space CMIO package on the 16/512 profile.
+set -euo pipefail
+: "${LLVM_BIN:?set LLVM_BIN to the Linux toolchain bin directory}"
+: "${MACOS_SDK:?set MACOS_SDK to the macOS SDK root}"
+exec "$LLVM_BIN/clang" -target arm64-apple-macos14.0 -isysroot "$MACOS_SDK" \
+    -B"$LLVM_BIN" -fuse-ld=lld --ld-path="${DARWIN_LLD:-$LLVM_BIN/ld64.lld}" "$@"

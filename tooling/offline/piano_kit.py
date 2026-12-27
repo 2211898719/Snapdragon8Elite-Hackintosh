@@ -21,11 +21,22 @@ SOURCES = {
     "maintenance": ("boot-ram-maintenance.img", 49180672,
                     "54001a50a13fe80c3bd8e926161608b71d91e57e2d6be6b83cdc2bc62b5f6fbc"),
 }
+# Only the host and its nested system extension. No approval data or capture client.
+CAMERA = "tablet/PianoCamera.app/Contents/"
+EXT_ID = "com.unixnu.PianoCamera.Extension"
+EXT = f"{CAMERA}Library/SystemExtensions/{EXT_ID}.systemextension/Contents/"
+CAMERA_HASHES = ("84b9ae18b0ae8e531b66b18f4e3244df0ae7634b", "4c5863922cd7f163b6450a314d03040abb7b770f")
 PINS = {
-    "payloads/kernel.macho": "30c053ac9144e5c1ff38d552d7d0287b0af1b6ffd21aeda5caeeb5504fba857f",
-    "payloads/kernel.macho.trustcache": "01baf6a28f03b4a08ea13f6f13e6bd5609bbd16c049a6e8377536e5a83557be2",
+    "payloads/kernel.macho": "8b35aaf345b6e341915078a92df3f376b2f5553d14bbb8e0094bfdab56d42bfd",
+    "payloads/kernel.macho.trustcache": "794502bc37e30d7f7f1ce0dce672d8a34fce64510a971edfc5486a4441a33fdc",
     "payloads/firmware/gen80000_sqe.fw": "9c8f009bea112d7c06dd2ccb67e889999459e53b92f0f4859f5ea0db067ad6b5",
     "payloads/firmware/PianoAudio/fs19xx.fsm": "ab060b8476065bd789f327f7f8e724a2e17d94e93a85e2e8aa4b4954ce88b90e",
+    CAMERA + "Info.plist": "0eeaeb3ee3c30d1dd0d274e4757893d9e4a809554385e1b6d8c4054000923de0",
+    EXT + "Info.plist": "e4ec0ec55f733730b121fe88423191f802153b08b6b793aeaa727dd1c7720007",
+    EXT + f"MacOS/{EXT_ID}": "961a482aa0bc5da5143c1ced8a278ea98dc0faf622b7190c0c0afea5fb534c82",
+    EXT + "_CodeSignature/CodeResources": "defd65cce4ce91a943c0bdcfae0d097b989174f552ccfa0a7603c16eeb138832",
+    CAMERA + "MacOS/PianoCamera": "c3712f61414abf455c1bc884894cff07146bd39eb38bf4694e15cbd4d76cf3d3",
+    CAMERA + "_CodeSignature/CodeResources": "58241970b37b53e3eedd4dec06d8e34b42eab6fdd574e47848b4b905179c820d",
     PREFIX + "Info.plist": "f153383c7cc11a22cf47715ef43af1ba1cbb0ca1bac868bdd68c25f4ee1d59b1",
     PREFIX + "MacOS/NativeAdrenoMetalV2Client2": "18a3dd60f83140e07e5cf7aa048504126b05cee7baf7faea2beb9c9112586c2b",
     PREFIX + "Resources/NativeAdrenoMetalV2.publish": "729b54019a47ad47b3374666738b258d9a94fe3adf2b76218fb0668e99b0ca66",
@@ -51,6 +62,8 @@ FILES = {path: path for path in (
     "docs/zh-CN/piano-16-512.md", "docs/drivers/airdrop-progress.md",
     "docs/drivers/airdrop-evidence.md", "docs/drivers/wireless-validation.md",
 )}
+FILES["tooling/offline/piano-camera-stage.pl"] = "tablet/piano-camera-stage.pl"
+FILES["tooling/offline/piano-camera-16-512.command"] = "tablet/Camera.command"
 FILES["tooling/offline/piano-16-512.command"] = "tablet/Client2.command"
 FILES["tooling/offline/piano-mac-update.command"] = "Mac/Build.command"
 FILES["tooling/offline/piano-16-512.Dockerfile"] = "Mac/Dockerfile"

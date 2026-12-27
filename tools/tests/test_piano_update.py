@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -59,6 +60,36 @@ class UpdateTests(unittest.TestCase):
             self.assertFalse(name.startswith("/") or ".." in Path(name).parts)
         for name in kit.FILES:
             self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_camera_only_includes_host_and_provider(self):
+        args = SimpleNamespace(**{k: Path(k) for k in
+                               ("kc", "trust", "client_dir", "camera_dir", "diagnostics", "audio", "sqe")})
+        sources = PACK["mapping"](args)
+        camera = {name: path for name, path in sources.items() if name.startswith(kit.CAMERA)}
+        self.assertEqual(len(camera), 6)
+        self.assertEqual(sum("/MacOS/" in name for name in camera), 2)
+        self.assertEqual(len(kit.CAMERA_HASHES), 2)
+        self.assertTrue(all(path == args.camera_dir / name.removeprefix("tablet/")
+                            for name, path in camera.items()))
+        self.assertTrue(all(name in kit.PINS for name in camera))
+        self.assertFalse(any(any(bad in name for bad in ("PianoCameraCapture", "sysextd", "db.plist",
+                                                        "sysext-seed", "receipt.tsv")) for name in sources))
+        for rel in camera:
+            rows = [(("0" * 64) if name == rel else kit.PINS.get(name, "1" * 64)) + "  " + name
+                    for name in sorted(kit.EXPECTED)]
+            with self.subTest(rel=rel), self.assertRaisesRegex(ValueError, "Release pin mismatch"):
+                kit.parse_manifest("\n".join(rows))
+
+    def test_stereo_update_changes_only_validated_mode(self):
+        line = "piano-boot-args=ram data-store-lba=15000000"
+        old = ["piano-audio-recover-stereo=1" if item.startswith("piano-audio-recover-stereo=")
+               else item for item in PROFILE["args"]]
+        updated, lba = UPDATE["update_tail"](PROFILE, line, old)
+        self.assertEqual(lba, 15000000)
+        self.assertEqual([(a, b) for a, b in zip(old, updated) if a != b],
+                         [("piano-audio-recover-stereo=1", "piano-audio-recover-stereo=2")])
+        self.assertEqual(updated, PROFILE["args"])
+        self.assertEqual(UPDATE["update_tail"](PROFILE, line, updated), (updated, lba))
 
     def test_vtable_evidence_requires_every_row(self):
         rows = [f"vtable check Device{i} vs Storage: 0 problem slots" for i in range(13)]

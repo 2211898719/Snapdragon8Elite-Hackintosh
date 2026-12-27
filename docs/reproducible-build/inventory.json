@@ -4739,7 +4739,7 @@
     {
       "path": "docs/zh-CN/piano-16-512.md",
       "old_sha256": null,
-      "new_sha256": "0b90703a44c6c191f6901a2396237fd84848132504ea998fa4d12432306eef1c",
+      "new_sha256": "306a509f2267735b0db75aed7023f7367eb8d1f36fe4ffc26bbf9cd9ffb4ae8c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4747,7 +4747,7 @@
     {
       "path": "tooling/linux/pack-piano-16-512.py",
       "old_sha256": null,
-      "new_sha256": "1e4a536affc0ab81ccf0fc45f21aa85fc5ce5de27edc1caae5ddf0c16cf4c684",
+      "new_sha256": "90f7fa9832e0eb2396ce1459df8f21570cbf46c21c14aca4b478fb0fa45baeef",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4755,7 +4755,7 @@
     {
       "path": "tooling/offline/piano-16-512-readme.md",
       "old_sha256": null,
-      "new_sha256": "7613d04cd6c74173cb4f9273ab7d2a5f84fb397f1131768fb6dd70c767b02da7",
+      "new_sha256": "87ee2cfb56651ee2db0ce0294f2ea17bed222d0062f8f6666b2d9553f24d8f70",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4787,7 +4787,7 @@
     {
       "path": "tooling/offline/piano_kit.py",
       "old_sha256": null,
-      "new_sha256": "223a9e0dfc1f44635fad07e9bd1bed87e550e437feb0351eefeede50a476ab7c",
+      "new_sha256": "e4e9855c01857c84caf69bd40fc3b3cc213c37cd870c220aa1e12ff4abe540e5",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4795,7 +4795,7 @@
     {
       "path": "tools/piano-update-16-512",
       "old_sha256": null,
-      "new_sha256": "d30d43b8ffe2084ec8ab89b19a30e4b81a6a3cfddd3b41fd321d84c3e0b7c9a0",
+      "new_sha256": "c5ceadc235c15df340f6ccd55fb6e3d2b4867fbba08f867f29f58231d7d1175f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4803,7 +4803,39 @@
     {
       "path": "tools/tests/test_piano_update.py",
       "old_sha256": null,
-      "new_sha256": "d270107d0fb0404b544c1c3304c18503e982c1d8cf269c2cb333373c406e8a41",
+      "new_sha256": "01515b2bc635ee7b595a4479e10971a9d66b39af2d70b4c57e2d6ebc7209ce9c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/camera-arm64/darwin-a830-cc",
+      "old_sha256": null,
+      "new_sha256": "5fe08847855adf7b1051e21819b00a611d6bfb066e3e0ff039f478abbfda0326",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-camera-16-512.command",
+      "old_sha256": null,
+      "new_sha256": "9bc24fbf060523887cd7805ecdea6aff22a3d89585e66df11335285d76cd8ea4",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-camera-stage.pl",
+      "old_sha256": null,
+      "new_sha256": "7b887132564495bad4f3413531b3ccf9fab1de71b208678316142867a9042834",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_camera_update.py",
+      "old_sha256": null,
+      "new_sha256": "8cc8a2e1903f701422bca3fb6856d47a3304f542d860e3829a909e6763faa9c5",
       "source": "public-main",
       "class": "A",
       "status": "committed"
