@@ -1085,7 +1085,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `docs/zh-CN/HANDOFF.md` | new | 2db44acc018f595f4840829af4c7c3e741c5d6f94067cf68a94581c746fddd9e | committed |
 | `docs/zh-CN/install.md` | b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482 | fcf2fabe6041565d8b2a7214cab584d79d56ab9125c226dda3ae3ddf1ab7f905 | committed |
 | `docs/zh-CN/offline-installer.md` | new | 7b476ffd44f403f4f9f764f726ab2fa68d886ba272526543b4ccefe9de15547f | committed |
-| `docs/zh-CN/piano-16-512.md` | new | d0582d16edeb877f5316f0855711cfb561a7b9cfb536bf94e85582df23895fee | committed |
+| `docs/zh-CN/piano-16-512.md` | new | 0b90703a44c6c191f6901a2396237fd84848132504ea998fa4d12432306eef1c | committed |
 | `drivers/NativeUfs/NativeUfs.cpp` | 6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7 | 5352fdb6050c6d196d735c2d60957af902e942fc06bc50231e4990507822b4d5 | committed |
 | `drivers/PianoA830/board/PianoA830.cpp` | 93075b7f9429f1a230053a161e3746b26bc6262711c9f1f2e800c1df2cb4ba21 | 39a59d0fa247467370e4a76bb62d4c62b198b06f9dad7fcadb3ce435e39fae8d | committed |
 | `drivers/PianoAudio/AudioAmps.c` | 3822c6c9ae9efbbc8d92572a3064b44fca7fdbf26d1f7d2ada76440e7b8c8bab | 164a613cc457d412b21e670c2be03a06d76e22d6f697456697ce0ab08ae6b733 | committed |
@@ -1249,10 +1249,10 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tooling/offline/launchers/install_windows.bat` | new | 4321adf595f57eb8ba8be904ca1db010d9df8c778f78d29def83406023fb25a8 | committed |
 | `tooling/offline/layout_planner.py` | new | 030f34eae25d3f916ea23e489df47ab46d6220329b441bd7b4e67f202711d472 | committed |
 | `tooling/offline/menu_config.py` | new | c9d483629363c64d4afb92fd74479a2dc61642633e3661cba99ba06d81da8082 | committed |
-| `tooling/offline/piano-16-512-readme.md` | new | 66af714d521bcc56689bfebc7c7a7ce9d26cda7f8691b2419569803245694990 | committed |
+| `tooling/offline/piano-16-512-readme.md` | new | 7613d04cd6c74173cb4f9273ab7d2a5f84fb397f1131768fb6dd70c767b02da7 | committed |
 | `tooling/offline/piano-16-512.Dockerfile` | new | c94122f6ee1a6bf50a645098b7642662e121e3798d500454dc9b447a901507e0 | committed |
 | `tooling/offline/piano-16-512.command` | new | 9a5d8ce2015eeefc45de099f3cfeaff93a1a1ba7ea6c56a91f181aeca2626709 | committed |
-| `tooling/offline/piano-mac-update.command` | new | ca765a49721037aff3b2b13afebb291028a2f90de75e3bb68d48969bd3a6a034 | committed |
+| `tooling/offline/piano-mac-update.command` | new | d08c9c32bf72e096d2d75965edd2f816ec15b4a2cf323570644d4a811e4a7a46 | committed |
 | `tooling/offline/piano_kit.py` | new | 223a9e0dfc1f44635fad07e9bd1bed87e550e437feb0351eefeede50a476ab7c | committed |
 | `tooling/offline/transport.py` | new | 4ff9c8c63d8f551268654e63770cbce765210f5884438aa3682ecf97f51f39a8 | committed |
 | `tooling/userland/install.sh` | 0303009c8f3e7e426c75a45a2143199870062998c45e1d47a1ea6fbc480200a0 | 28932a18600f276cc34d2b4f867ed6a1ae9851f0ec386ade6c1ae7f320aa5030 | committed |

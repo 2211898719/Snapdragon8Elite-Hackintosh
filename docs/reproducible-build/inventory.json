@@ -4739,7 +4739,7 @@
     {
       "path": "docs/zh-CN/piano-16-512.md",
       "old_sha256": null,
-      "new_sha256": "d0582d16edeb877f5316f0855711cfb561a7b9cfb536bf94e85582df23895fee",
+      "new_sha256": "0b90703a44c6c191f6901a2396237fd84848132504ea998fa4d12432306eef1c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4755,7 +4755,7 @@
     {
       "path": "tooling/offline/piano-16-512-readme.md",
       "old_sha256": null,
-      "new_sha256": "66af714d521bcc56689bfebc7c7a7ce9d26cda7f8691b2419569803245694990",
+      "new_sha256": "7613d04cd6c74173cb4f9273ab7d2a5f84fb397f1131768fb6dd70c767b02da7",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4779,7 +4779,7 @@
     {
       "path": "tooling/offline/piano-mac-update.command",
       "old_sha256": null,
-      "new_sha256": "ca765a49721037aff3b2b13afebb291028a2f90de75e3bb68d48969bd3a6a034",
+      "new_sha256": "d08c9c32bf72e096d2d75965edd2f816ec15b4a2cf323570644d4a811e4a7a46",
       "source": "public-main",
       "class": "A",
       "status": "committed"

@@ -2,7 +2,7 @@
 
 **先看 [中文安装说明与官方下载](docs/zh-CN/piano-16-512.md)**。这是给已装好 macOS 27.3（26C5035r）的同一台平板用的私有更新包。请勿上传或转发。压缩包中没有系统、启动或分区镜像，也没有设备身份、校准文件、个人数据或密码。
 
-1. 在 Mac 上核对下载目录里的 ZIP 校验值。解压后进入本目录，执行 `shasum -a 256 -c SHA256SUMS`。
+1. 在 Mac 上核对下载目录里的 ZIP 校验值。解压后进入本目录，执行 `LC_ALL=C /usr/bin/shasum -a 256 -c SHA256SUMS`。
 2. 把 `tablet/Client2.command` 复制到平板。用平板终端执行 `bash Client2.command --state "$HOME/tablet.state"`。如果缺少插件，请先看安装说明。不要把这个状态文件发给别人。
 3. 将状态文件拷回 Mac。启动 Docker Desktop，双击 `Mac/Build.command`，依次选择上一次成功启动的个人 RAM 文件、当前 LUN0 主 GPT 头备份、状态文件和输出目录。首次需要联网准备 Debian 工具，校验和生成阶段断网运行。
 4. 所有检查通过后，输出目录会出现 `ram/piano-16-512.img`、构建记录和校验表。仅按安装说明临时启动，原启动文件用于回退。生成器不会连接设备或刷机。

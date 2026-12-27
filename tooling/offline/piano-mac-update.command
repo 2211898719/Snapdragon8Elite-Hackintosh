@@ -46,5 +46,7 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
     -v "$root:/kit:ro" -v "$baseline:/input/base:ro" -v "$gpt:/input/gpt:ro" \
     -v "$state:/input/state:ro" -v "$out:/output:rw" \
     "$runtime" build --baseline /input/base --gpt /input/gpt --state /input/state --out /output/ram
-(cd "$out/ram" && shasum -a 256 -c SHA256SUMS)
+# macOS Perl can reject C.UTF-8 inherited from a Linux terminal. Keep
+# the user's locale for folder selection and scope this to the verifier.
+(cd "$out/ram" && LC_ALL=C /usr/bin/shasum -a 256 -c SHA256SUMS)
 printf '临时启动文件已生成，未连接平板或写入分区。\n%s\n' "$out/ram"
