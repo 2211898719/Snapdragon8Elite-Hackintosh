@@ -632,8 +632,11 @@ PLIST
 python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$BUNDLE/Contents/Info.plist"
 printf 'stageA2-non-compositor-opt-in\n' > "$BUNDLE/Contents/Resources/NativeAdrenoMetalV2.publish"
 
-BUNDLE_CDHASH="$(python3 "$SIGN" --cdhash --identifier "$BUNDLE_ID" --info-plist "$BUNDLE/Contents/Info.plist" "$EXE" | tail -n 1 | tr -d '[:space:]')"
-python3 "$SIGN" --verify --info-plist "$BUNDLE/Contents/Info.plist" "$EXE"
+RESOURCES="$(python3 "$F1TOOLS/seal_resources.py" "$BUNDLE")"
+SIGN_INPUTS=(--info-plist "$BUNDLE/Contents/Info.plist" --code-resources "$RESOURCES")
+BUNDLE_CDHASH="$(python3 "$SIGN" --cdhash --identifier "$BUNDLE_ID" "${SIGN_INPUTS[@]}" "$EXE" | tail -n 1 | tr -d '[:space:]')"
+python3 "$SIGN" --verify "${SIGN_INPUTS[@]}" "$EXE"
+python3 "$F1TOOLS/seal_resources.py" --verify "$BUNDLE"
 if ! [[ "$BUNDLE_CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
   echo "[ERR] Invalid 40-char CDHash returned by sign_macho_4k.py: '$BUNDLE_CDHASH'" >&2
   exit 4
@@ -651,7 +654,7 @@ fi
 
 {
   echo "BUNDLE_CDHASH=$BUNDLE_CDHASH"
-  piano_sha256_lines "$EXE" "$BUNDLE/Contents/Info.plist" "$TARBALL"
+  piano_sha256_lines "$EXE" "$BUNDLE/Contents/Info.plist" "$RESOURCES" "$TARBALL"
 } > "$BUILD_OUT/f1-stageA-nmv2.manifest.txt"
 
 echo "[PASS] Option F1 Stage A Debian bundle built & 4 KiB signed:"

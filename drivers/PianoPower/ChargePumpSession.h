@@ -145,13 +145,13 @@ typedef struct {
 } PianoCpPlan;
 
 #define PIANO_CPS_LATCH_DEFAULT 3u
-#define PIANO_CPS_SOC_ENTRY 91            /* stock / Ubuntu: SOC < 91 */
+#define PIANO_CPS_SOC_ENTRY 95            /* FFC gate (CP_FFC_SOC=95); VBAT_START_MAX 4473 & CV_ENTER 4433 still gate entry */
 #define PIANO_CPS_VBAT_MIN_MV 3450        /* stock min_vbat */
 #define PIANO_CPS_VBAT_START_MAX_MV 4473  /* CP-SPEC: start VBAT 4473 (stock max_vbat 4550): the lower */
-#define PIANO_CPS_TBAT_START_MIN 15       /* start 15-37 degC (the stock rows; Ubuntu's 8-55 gate is wider) */
-#define PIANO_CPS_TBAT_START_MAX 37
-#define PIANO_CPS_TBAT_EXIT_MIN 15        /* leave below 15 or from 45 degC */
-#define PIANO_CPS_TBAT_EXIT_MAX 45
+#define PIANO_CPS_TBAT_START_MIN 15       /* start 15-53 degC (Ubuntu's 8-55 gate; 2 degC below JEITA 55 exit) */
+#define PIANO_CPS_TBAT_START_MAX 53
+#define PIANO_CPS_TBAT_EXIT_MIN 15        /* leave below 15 or from 55 degC (JEITA limit) */
+#define PIANO_CPS_TBAT_EXIT_MAX 55
 #define PIANO_CPS_CONN_MAX_C 50           /* the connectors: our own rule (the buck's above-1.5 A rule) */
 #define PIANO_CPS_TDIE_START_MAX 115      /* start only below the derate's release */
 #define PIANO_CPS_TDIE_DERATE 120         /* from 120 degC: -200 mA a poll, down to 1000 mA */

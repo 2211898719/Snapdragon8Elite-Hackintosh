@@ -123,4 +123,122 @@ static void stale(void)
         CHECK(audio_ring_fill(&shared.out)==960 && !live.underruns && !live.spk_drift.samples);
     }
 }
-int main(void) {boundaries(); replay(); stale(); printf("PASS prime: %u checks\n",checks); return 0;}
+static void onset(void)
+{
+    init();
+    shared.accepting=0;
+    live.cfg.preserve_onset=1;
+    int wake=0;
+    int16_t silence[2*AUDIO_PERIOD_FRAMES]={0};
+    shared.out.head=shared.out.tail=UINT32_MAX-240u;
+    spk_arm_onset(&live);
+    CHECK(shared.onset_open);
+    for (unsigned i=0;i<80u;++i) {
+        CHECK(audio_live_play(&shared,silence,240,i*5,&wake)==240 && !wake);
+        CHECK(!audio_ring_fill(&shared.out));
+    }
+    CHECK(audio_live_play(&shared,pcm,240,400,&wake)==240 && wake);
+    CHECK(shared.have_pcm && shared.onset_taken==240u);
+    CHECK(shared.silence_dropped==19200u && !shared.nonzero_dropped);
+    CHECK(audio_live_play(&shared,silence,240,405,&wake)==240 && !wake);
+    CHECK(shared.onset_taken==480u && audio_ring_fill(&shared.out)==480u);
+    live.onset_lead=1;
+    for (unsigned i=0;i<8u;++i) CHECK(audio_ring_write(&shared.out,silence,480)==480);
+    CHECK(spk_keep_prefill(&live,4320u)>=4320u);
+    take_period(&live,1);
+    CHECK(!live.skipped && !live.onset_silence && live.stereo[0]==1000 && live.stereo[1]==-1000);
+    take_period(&live,1);
+    CHECK(!live.skipped && live.onset_silence==480u && !live.stereo[0]);
+    /* A signal on the right channel alone is not silence. */
+    fill(5000u);
+    for (unsigned i=0;i<960u;++i) out[((shared.out.tail*2u)+i)%(AUDIO_LIVE_RING*2u)]=0;
+    out[(shared.out.tail*2u+959u)%(AUDIO_LIVE_RING*2u)]=-2;
+    live.onset_lead=1;
+    take_period(&live,1);
+    CHECK(live.stereo[959]==-2 && live.onset_silence==480u && !live.skipped);
+    audio_live_control(&shared,-1,1);
+    audio_live_control(&shared,-1,0);
+    CHECK(shared.onset_cancelled && spk_keep_prefill(&live,4000u)==AUDIO_LIVE_START_FRAMES);
+    CHECK(!live.onset_lead);
+    CHECK(audio_live_play(&shared,pcm,240,500,&wake)==240 && shared.nonzero_dropped==240u);
+    CHECK(shared.offered==shared.taken+shared.dropped && shared.dropped==shared.nonzero_dropped+shared.silence_dropped);
+    audio_live_running(&shared,0,0); audio_live_running(&shared,1,0);
+    CHECK(!shared.onset_cancelled && !shared.have_pcm);
+    live.ledger_epoch=shared.epoch;
+    live.onset_lead=1;
+    fill(AUDIO_LIVE_ONSET_LIMIT+1u);
+    take_period(&live,1);
+    CHECK(!live.onset_lead && live.skipped==1u && live.onset_stale>0u);
+    CHECK(audio_ring_fill(&shared.out)==AUDIO_LIVE_TARGET);
+    live.mic_only=1; shared.onset_open=0;
+    spk_arm_onset(&live);
+    CHECK(!shared.onset_open);
+    live.mic_only=0; live.sleeping=1;
+    spk_arm_onset(&live);
+    CHECK(!shared.onset_open);
+}
+static void resume_onset(void)
+{
+    /* Hardware ledger after a timed resume. A 23 ms scheduling gap
+     * occurred at the third audible refill. Keep every nonzero frame. */
+    init(); live.onset_lead=1; live.prime_left=4;
+    unsigned levels[]={6720u,6480u,6960u,6960u};
+    for (unsigned i=0;i<4;i++) {
+        fill(levels[i]); take_period(&live,1);
+        CHECK(audio_ring_fill(&shared.out)==levels[i]-480u && !live.skipped && !live.onset_stale);
+        CHECK(live.stereo[0]==1000 && live.stereo[959]==-1000);
+    }
+    /* Reclaim actual zeros without discarding part of a long tone or
+     * cutting into the next complete DSP refill and its reserve. */
+    memset(out,0,sizeof out);
+    int16_t silence[960]={0};
+    for (unsigned i=0;i<12 && live.onset_lead;i++) {
+        CHECK(audio_ring_write(&shared.out,silence,480)==480);
+        take_period(&live,1);
+        CHECK(audio_ring_fill(&shared.out)>=AUDIO_LIVE_TARGET && !live.skipped);
+    }
+    CHECK(!live.onset_lead && live.onset_silence && !live.underruns);
+    live.onset_lead=1; fill(AUDIO_LIVE_ONSET_LIMIT+240u);
+    take_period(&live,1);
+    CHECK(live.onset_stale==AUDIO_LIVE_ONSET_LIMIT+240u-AUDIO_LIVE_TARGET-480u);
+}
+static void playing_burst(void)
+{
+    /* On the device a two-completion refill with 3120 frames queued
+     * used to skip 1200 frames, then repeat 110 over the next seconds. */
+    init();
+    live.cfg.preserve_onset=1; live.spk_primed=1; live.spk_mode=SpkPlaying;
+    shared.output_frames=240;
+    for(unsigned i=0;i<3120;++i) {pcm[2*i]=(int16_t)(i+1); pcm[2*i+1]=(int16_t)(-1-(int)i);}
+    fill(3120);
+    for(unsigned period=0;period<6;++period) {
+        take_period(&live,period==0 ? 2 : 1);
+        for(unsigned i=0;i<480;++i) {
+            int sample=(int)(480*period+i+1);
+            CHECK(live.stereo[2*i]==sample && live.stereo[2*i+1]==-sample);
+        }
+    }
+    CHECK(!live.skipped && !live.underruns && !live.onset_stale && audio_ring_fill(&shared.out)==240);
+    CHECK(!live.onset_lead);
+    drift_reset(&live.spk_drift);
+    for(unsigned i=0;i<480;++i) {
+        unsigned level=i==0 ? 1920u : 960u+(i&1u)*240u;
+        CHECK(!drift_update(&live.spk_drift,level,1));
+    }
+    CHECK(live.spk_drift.setpoint/64>=1080 && live.spk_drift.setpoint/64<=1100);
+    for(unsigned i=0;i<7;++i) {
+        init();
+        live.cfg.preserve_onset=1; live.spk_primed=1; live.spk_mode=SpkPlaying;
+        shared.output_frames=240;
+        if(i==0) shared.muted=1;
+        if(i==1) shared.want_out=0;
+        if(i==2) ++shared.epoch;
+        if(i==3) live.sleeping=1;
+        if(i==4) live.spk_ending=1;
+        if(i==5) live.aborting=1;
+        fill(i==6 ? AUDIO_LIVE_ONSET_LIMIT+240u : 3120u);
+        take_period(&live,2);
+        CHECK(!live.onset_lead && live.skipped==1u && audio_ring_fill(&shared.out)==1440u);
+    }
+}
+int main(void) {boundaries(); replay(); stale(); onset(); resume_onset(); playing_burst(); printf("PASS prime: %u checks\n",checks); return 0;}

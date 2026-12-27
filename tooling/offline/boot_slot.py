@@ -193,10 +193,17 @@ def put_back(disk, copies: list[GptCopy], number: int) -> None:
             raise DamagedGptError(f"partition table copy at sector {copy.fields.lba} could not be restored")
 
 
-def mark_boot_a(disk, boot_a_bounds: tuple[int, int, int] | None = None, keep_cb=None) -> bool:
-    """Mark ``boot_a`` attribute byte 6 as ``0x7F`` in both GPT copies on ``disk``.
+def mark_boot_slot(
+    disk,
+    boot_bounds: tuple[int, int, int] | None = None,
+    keep_cb=None,
+    *,
+    slot: str | None = None,
+) -> bool:
+    """Mark the active ``boot_<a>`` or ``boot_<b>`` attribute byte 6 as ``0x7F`` in both GPT copies on ``disk``.
 
-    ``boot_a_bounds``: optional ``(part_num, first_lba, last_lba)`` from sysfs for cross-checking.
+    ``boot_bounds``: optional ``(part_num, first_lba, last_lba)`` from sysfs for cross-checking.
+    ``slot``: optional ``"a"`` or ``"b"``; auto-detects the active slot from GPT ``ACTIVE_BIT`` if omitted.
     Returns ``True`` if modified, ``False`` if already ``0x7F``.
     """
     primary = read_copy(disk, 1)
@@ -211,15 +218,38 @@ def mark_boot_a(disk, boot_a_bounds: tuple[int, int, int] | None = None, keep_cb
     ]
     _need(len(set(sectors)) == len(sectors), "primary and backup GPT regions overlap")
 
-    number, entry = primary.find("boot_a")
-    if boot_a_bounds is not None:
-        _need((number, entry.first, entry.last) == boot_a_bounds, "boot_a GPT bounds differ from kernel sysfs")
-    try:
-        _, entry_b = primary.find("boot_b")
-        b_active = bool(entry_b.attributes & ACTIVE_BIT)
-    except ValueError:
+    if slot is None:
+        a_active = False
         b_active = False
-    _need(bool(entry.attributes & ACTIVE_BIT) and not b_active, "slot A is not the active boot slot")
+        try:
+            _, ea = primary.find("boot_a")
+            a_active = bool(ea.attributes & ACTIVE_BIT)
+        except ValueError:
+            pass
+        try:
+            _, eb = primary.find("boot_b")
+            b_active = bool(eb.attributes & ACTIVE_BIT)
+        except ValueError:
+            pass
+        if b_active and not a_active:
+            slot = "b"
+        else:
+            slot = "a"
+
+    slot_clean = slot.lower().lstrip("_")
+    _need(slot_clean in ("a", "b"), f"invalid boot slot {slot!r}")
+    target_name = f"boot_{slot_clean}"
+    other_name = "boot_b" if slot_clean == "a" else "boot_a"
+
+    number, entry = primary.find(target_name)
+    if boot_bounds is not None:
+        _need((number, entry.first, entry.last) == boot_bounds, f"{target_name} GPT bounds differ from kernel sysfs")
+    try:
+        _, entry_other = primary.find(other_name)
+        other_active = bool(entry_other.attributes & ACTIVE_BIT)
+    except ValueError:
+        other_active = False
+    _need(bool(entry.attributes & ACTIVE_BIT) and not other_active, f"slot {slot_clean.upper()} is not the active boot slot")
 
     if primary.entries[primary.slot_offset(number)] == MARKED_SUCCESS:
         return False
@@ -244,22 +274,31 @@ def mark_boot_a(disk, boot_a_bounds: tuple[int, int, int] | None = None, keep_cb
     return True
 
 
-def _find_boot_a_sysfs(root: Path = Path("/")) -> tuple[Path, int, tuple[int, int, int]]:
-    """Locate ``boot_a`` block device parent LUN, sector size, and ``(partn, first_lba, last_lba)`` in sysfs."""
+def mark_boot_a(disk, boot_a_bounds: tuple[int, int, int] | None = None, keep_cb=None) -> bool:
+    """Backward-compatible wrapper for marking ``boot_a`` as ``0x7F``."""
+    return mark_boot_slot(disk, boot_a_bounds, keep_cb=keep_cb, slot="a")
+
+
+def _find_boot_part_sysfs(root: Path = Path("/"), part_name: str = "boot_a") -> tuple[Path, int, tuple[int, int, int]]:
+    """Locate ``boot_a`` or ``boot_b`` block device parent LUN, sector size, and ``(partn, first_lba, last_lba)`` in sysfs."""
     sys_block = root / "sys/class/block"
     for node in sorted(sys_block.glob("*")):
         uevent_file = node / "uevent"
         if not uevent_file.is_file():
             continue
         kv = dict(line.split("=", 1) for line in uevent_file.read_text(encoding="utf-8").splitlines() if "=" in line)
-        if kv.get("PARTNAME") == "boot_a":
+        if kv.get("PARTNAME") == part_name:
             dev_name = re.sub(r"p?\d+$", "", kv["DEVNAME"])
             sector = int((sys_block / dev_name / "queue/logical_block_size").read_text(encoding="utf-8").strip())
             first = int((node / "start").read_text(encoding="utf-8").strip()) * 512 // sector
             count = int((node / "size").read_text(encoding="utf-8").strip()) * 512 // sector
             partn = int(kv["PARTN"])
             return root / "dev" / dev_name, sector, (partn, first, first + count - 1)
-    raise FileNotFoundError("boot_a partition not found in /sys/class/block")
+    raise FileNotFoundError(f"{part_name} partition not found in /sys/class/block")
+
+
+def _find_boot_a_sysfs(root: Path = Path("/")) -> tuple[Path, int, tuple[int, int, int]]:
+    return _find_boot_part_sysfs(root, "boot_a")
 
 
 def _save_backup_to_esp(esp_device: str | None, sector: int, copies: tuple[GptCopy, GptCopy]) -> None:
@@ -284,30 +323,55 @@ def _save_backup_to_esp(esp_device: str | None, sector: int, copies: tuple[GptCo
         subprocess.run(["umount", str(mnt)], check=False)
 
 
-def mark_live_tablet(esp_device: str | None = None, *, root: Path = Path("/")) -> bool:
-    """Mark ``boot_a`` on the running Linux RAM installer."""
-    disk_dev, sector, bounds = _find_boot_a_sysfs(root)
+def mark_live_tablet(esp_device: str | None = None, *, root: Path = Path("/"), slot: str | None = None) -> bool:
+    """Mark the active ``boot_a`` or ``boot_b`` partition on the running Linux RAM installer."""
+    probe_part = f"boot_{slot.lower().lstrip('_')}" if slot else "boot_a"
+    try:
+        disk_dev, sector, bounds = _find_boot_part_sysfs(root, probe_part)
+    except FileNotFoundError:
+        if slot:
+            raise
+        disk_dev, sector, bounds = _find_boot_part_sysfs(root, "boot_b")
+        slot = "b"
     subprocess.run(["blockdev", "--setrw", str(disk_dev)], check=False)
     with closing(BlockDisk(disk_dev, sector, direct=True)) as disk:
-        return mark_boot_a(
+        if slot is None:
+            primary = read_copy(disk, 1)
+            try:
+                _, eb = primary.find("boot_b")
+                _, ea = primary.find("boot_a")
+                if bool(eb.attributes & ACTIVE_BIT) and not bool(ea.attributes & ACTIVE_BIT):
+                    slot = "b"
+                    _, _, bounds = _find_boot_part_sysfs(root, "boot_b")
+                else:
+                    slot = "a"
+            except (ValueError, FileNotFoundError):
+                slot = "a"
+        return mark_boot_slot(
             disk,
             bounds,
             keep_cb=(lambda copies: _save_backup_to_esp(esp_device, sector, copies)) if esp_device else None,
+            slot=slot,
         )
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    esp_dev = argv[0] if argv else None
+    esp_dev = argv[0] if argv and not argv[0].startswith("--") else None
+    slot = None
+    for idx, tok in enumerate(argv):
+        if tok == "--slot" and idx + 1 < len(argv):
+            slot = argv[idx + 1]
     hold = Path(HOLD_FILE)
     if hold.exists():
         sys.exit(hold.read_text(encoding="utf-8"))
     try:
-        changed = mark_live_tablet(esp_dev)
+        changed = mark_live_tablet(esp_dev, slot=slot)
+        label = f"boot_{slot.lower().lstrip('_')}" if slot else "active boot slot"
         if changed:
-            print(f"boot_a marked as started successfully in both GPT copies (backup in {SAVED_REL})")
+            print(f"{label} marked as started successfully in both GPT copies (backup in {SAVED_REL})")
         else:
-            print("boot_a is already marked as started successfully; GPT unchanged")
+            print(f"{label} is already marked as started successfully; GPT unchanged")
         return 0
     except DamagedGptError as exc:
         hold.parent.mkdir(parents=True, exist_ok=True)

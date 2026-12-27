@@ -639,6 +639,7 @@ void liveRun(const PianoAudioLevelArgs *a)
     lc.age_old = int(a->ageOld);   // duplex-age1 A/B control
     lc.miplay = int(a->miplay);   // MIPLAY: 0, or AudioSpkProt.h's request (checked by PianoAudio.cpp and AudioLive)
     lc.spk_probe = int(a->spkProbe);   // spk-probe1: 0 ignores machdep.piano_audio_spk_probe, 1 takes it
+    lc.preserve_onset = gSession.amps.lower_pair && !gSession.mic_only;
     lc.duplex_hold = int(a->duplexHold);   // duplex-hold1: 0, 1 or 3 (checked by PianoAudio.cpp and AudioLive)
     static AudioLiveSpk *spkState;   // kept for the boot, as gLive
     if (!spkState) spkState = IOMallocType(AudioLiveSpk);
@@ -719,6 +720,15 @@ void liveRun(const PianoAudioLevelArgs *a)
             liveSummary(*gLive, line, sizeof line);
             if (strcmp(line, last)) piano_audio_set_property("piano-audio-live", line);
             strlcpy(last, line, sizeof last);
+            if (lc.preserve_onset) {
+                snprintf(line, sizeof line, "frames buffered %llu, idle/rejected zero %llu, rejected nonzero blocks %llu, "
+                         "silence reclaimed %u, stale %u",
+                         (unsigned long long)__atomic_load_n(&gShared->onset_taken, __ATOMIC_RELAXED),
+                         (unsigned long long)__atomic_load_n(&gShared->silence_dropped, __ATOMIC_RELAXED),
+                         (unsigned long long)__atomic_load_n(&gShared->nonzero_dropped, __ATOMIC_RELAXED),
+                         gLive->onset_silence, gLive->onset_stale);
+                piano_audio_set_property("piano-audio-onset", line);
+            }
             lastWord = word;
             registryAt = now;
         }
@@ -792,7 +802,11 @@ int piano_audio_levels(const PianoAudioLevelArgs *a, char *summary, size_t size)
     c.ports = gLink.set >= 0 ? gLink.set : AudioPortsUbuntu;
     c.lpass_read = int(a->lpassRead);
     c.preset_any = int(a->presetAny);
+    uint32_t stereo = 0;
+    c.recover_stereo = a->level >= 8 && !a->spk && !a->miplay && !a->spkProbe &&
+                       PE_parse_boot_argn("piano-audio-recover-stereo", &stereo, sizeof stereo) && stereo == 1;
     c.mic = int(a->mic);
+    c.allow_mic_only = c.recover_stereo && a->level == 10 && c.mic;
     c.silence_ms = a->silenceMs;
     c.tone = a->tone == 1 ? 1 : 0;
     c.tone_mask = a->toneMask;
@@ -845,7 +859,9 @@ int piano_audio_levels(const PianoAudioLevelArgs *a, char *summary, size_t size)
     if (a->level >= 8) {
         if (gSession.kept) {
             piano_audio_set_property("piano-audio-levels", summary);
-            piano_audio_log("levels 8-%u: the macOS devices on the DSP (the hardware of levels 5 and 6 kept)", a->level);
+            piano_audio_set_property("piano-audio-output", gSession.mic_only ? "disabled: amplifier probe failed" :
+                                     gSession.amps.lower_pair ? "lower pair: capped gain" : "four amplifiers");
+            piano_audio_log("levels 8-%u: %s on the DSP", a->level, gSession.mic_only ? "Mic only, amplifiers in reset" : "live devices");
             liveRun(a);
         } else {
             piano_audio_log("levels 8-%u: not run: %s", a->level, !gShared ? "no dsp transport" : "levels 4, 5 and 6 must pass in the same boot");

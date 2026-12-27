@@ -99,7 +99,12 @@ int fromEsp(const PianoFirmwarePin *pin, uint32_t waitS, const PianoFwOps *ops, 
 {
   uint32_t lun = 0;
   uint64_t first = 0, blocks = 0;
-  for (uint32_t waited = 0; !native_ufs_part_find(kEsp, &lun, &first, &blocks); ++waited) {
+  // The dual-boot installer names its ESP macos_esp. Only the stock, pinned
+  // speaker preset opts in here. Other firmware keeps its existing source.
+  const bool speaker = !strcmp(pin->path, "PianoAudio/fs19xx.fsm");
+  for (uint32_t waited = 0; ; ++waited) {
+    if (speaker && native_ufs_part_find("macos_esp", &lun, &first, &blocks)) break;
+    if (native_ufs_part_find(kEsp, &lun, &first, &blocks)) break;
     if (waited >= waitS) return PIANO_FW_NO_ESP;
     IOSleep(1000);
   }

@@ -216,7 +216,8 @@ struct piano_wifi_8021x_result {
  * PianoWifiAwdlIf / PianoWifiAwdlUc inside PianoWifiEthernet.
  * All public functions share the piano_wifi_net_ symbol prefix so
  * check-kext-imports.py validates the kext link automatically. */
-#define PIANO_WIFI_NET_AWDL_VERSION 1u
+#define PIANO_WIFI_NET_AWDL_VERSION 2u
+#define PIANO_WIFI_AWDL_RX_BATCH_MAX 64u
 #define PIANO_WIFI_AWDL_MAX_PEERS 16u
 #define PIANO_WIFI_AWDL_SERVICE_TLVS_MAX 2048u
 
@@ -285,10 +286,17 @@ struct piano_awdl_action_meta {
   uint64_t rx_ts_us;
 };
 
+/* Ordered Ethernet frames from one radio pass. All pointers are borrowed
+ * until rx_batch returns. The receiver may not defer access to the bytes. */
+struct piano_awdl_rx_frame {
+  const uint8_t *data;
+  uint32_t length;
+};
+
 struct piano_wifi_net_awdl_client {
   uint32_t version;
   void *ctx;
-  void (*rx_eth)(void *ctx, const uint8_t *frame, uint32_t length);
+  void (*rx_batch)(void *ctx, const struct piano_awdl_rx_frame *frames, uint32_t count);
   void (*state_changed)(void *ctx, const struct piano_awdl_status *status);
   void (*action_rx)(void *ctx, const struct piano_awdl_action_meta *meta,
                     const uint8_t *action_body, uint32_t length);

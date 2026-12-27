@@ -397,6 +397,21 @@ inline void ceStop(Ce &ce, const ChipIo &io)
   }
 }
 
+// True when any pipe has a source completion or destination status entry waiting in host memory (zero MMIO reads).
+inline bool ceTrafficPending(const Ce &ce)
+{
+  using namespace cedetail;
+  for (unsigned i = 0; i < kCeHostPipeCount; ++i) {
+    const CePipe &pipe = ce.pipes[i];
+    if (pipe.hasSrc) {
+      const uint32_t inFlight = (pipe.src.ours + pipe.src.entries - pipe.src.taken) % pipe.src.entries;
+      if (inFlight && pipe.src.taken != slotOf(pipe.src, load(pipe.src.theirs))) return true;
+    }
+    if (pipe.hasDst && pipe.status.ours != slotOf(pipe.status, load(pipe.status.theirs))) return true;
+  }
+  return false;
+}
+
 // True when nothing of ours is in the chip's hands any more: every outbound buffer has had its completion. The teardown waits
 // for it before any ring is disabled.
 inline bool ceIdle(const Ce &ce)

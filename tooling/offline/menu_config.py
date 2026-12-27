@@ -18,6 +18,8 @@ except ModuleNotFoundError:
 DEVICE = Path(__file__).resolve().parents[2]
 DEFAULT_PROFILE = DEVICE / "configs/profiles/piano-120hz-v2.toml"
 INSTALLER_ESP_DIR = "EFI/piano-installer"
+DEFAULT_INSTALLER_CMDLINE = "rdinit=/init console=ttyMSM0,115200n8 log_buf_len=2M panic=15"
+FASTBOOT_RESET_ARGS = "data-persist=0 piano-reset-after=1 piano-reset-to=bootloader sheng-smp=1"
 
 
 def build_macos_boot_args(
@@ -38,7 +40,7 @@ def build_macos_boot_args(
     ]
     tokens.append(f"native-ufs-root-part={root_part}")
     if data_persist == 2 and data_store_lba is not None:
-        tokens.extend(("data-persist=2", f"data-store-lba={data_store_lba}"))
+        tokens.extend(("data-persist=2", f"data-store-lba={data_store_lba}", "piano-rtc=1", "piano-bootflag-write=1"))
     else:
         tokens.append("data-persist=0")
     for tok in extra_args:
@@ -63,7 +65,8 @@ def generate_unixnu_toml(
     linux_root: str = "linux_data",
     include_prev: bool = False,
     include_installer: bool = True,
-    timeout: int = 5,
+    installer_cmdline: str = DEFAULT_INSTALLER_CMDLINE,
+    timeout: int = 3,
     default_entry: str = "macos",
     title: str = "Xiaomi Pad 8 Pro",
     logo_bmp: str | None = None,
@@ -74,8 +77,8 @@ def generate_unixnu_toml(
             "id": "macos",
             "title": "macOS",
             "type": "xnu",
-            "path": "kernel.macho",
-            "initrd": "scratch-data.img",
+            "path": "Payloads/kernel.macho",
+            "initrd": "Payloads/scratch-data.img",
             "args": macos_args_line,
         }
     ]
@@ -109,15 +112,22 @@ def generate_unixnu_toml(
                 "id": "installer",
                 "title": "Install and update",
                 "type": "linux",
-                "path": f"/{INSTALLER_ESP_DIR}/Image",
-                "initrd": f"/{INSTALLER_ESP_DIR}/initramfs.img",
-                "dtb": f"/{INSTALLER_ESP_DIR}/piano.dtb",
-                "args_file": f"/{INSTALLER_ESP_DIR}/cmdline",
+                "path": f"{INSTALLER_ESP_DIR}/Image",
+                "initrd": f"{INSTALLER_ESP_DIR}/initramfs.img",
+                "dtb": f"{INSTALLER_ESP_DIR}/piano.dtb",
+                "args": installer_cmdline.strip() or DEFAULT_INSTALLER_CMDLINE,
             }
         )
     entries.extend(
         (
-            {"id": "fastboot", "title": "Fastboot", "type": "action", "action": "fastboot"},
+            {
+                "id": "fastboot",
+                "title": "Fastboot",
+                "type": "xnu",
+                "path": "Payloads/kernel.macho",
+                "initrd": "Payloads/scratch-data.img",
+                "args": FASTBOOT_RESET_ARGS,
+            },
             {"id": "reset", "title": "Restart", "type": "action", "action": "reset"},
             {"id": "shutdown", "title": "Power off", "type": "action", "action": "shutdown"},
         )
@@ -127,11 +137,9 @@ def generate_unixnu_toml(
         "[ui]",
         f"title = {json.dumps(title)}",
         'layout = "landscape"',
-        "boot_splash = true",
-        "splash_hold_ms = 0",
     ]
     if logo_bmp:
-        ui_lines.append(f"logo_bmp = {json.dumps(logo_bmp)}")
+        ui_lines.append(f"logo = {json.dumps(logo_bmp)}")
 
     head = "\n".join(
         [

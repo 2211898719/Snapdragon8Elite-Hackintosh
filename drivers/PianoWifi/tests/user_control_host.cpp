@@ -139,6 +139,35 @@ static void joinReceipt()
   CHECK(readReceipt(deadline * 3 + 5) == 5);
   request.consume(deadline * 3 + 6);
   CHECK(request.finish(5, 1, deadline * 3 + 7, restart) && readReceipt(deadline * 3 + 8) == 5);
+
+  // Replay the actual ordering at wake. Leave 136 ms after the
+  // scan, followed 30 ms later by the fresh profile from airportd.
+  const uint64_t wake = 4 * deadline, ready = wake + 6050;
+  request.rearm(wake, ++restart, true);
+  CHECK(!request.canStartAfterScan(ready, ready));
+  CHECK(!request.canStartAfterScan(ready + 136, ready));
+  request.cancel();
+  CHECK(!request.canStartAfterScan(ready + 5000, ready));
+  request.accept(6, ready + 166, restart);
+  CHECK(request.canStartAfterScan(ready + 166, ready));
+  CHECK(!request.canStartAfterScan(ready - 1, ready, true));
+  CHECK(!request.canStartAfterScan(ready + 166, ready, true));
+  CHECK(!request.canStartAfterScan(ready + WifiJoinRequest::kRestartSettleMs - 1, ready, true));
+  CHECK(request.canStartAfterScan(ready + WifiJoinRequest::kRestartSettleMs, ready, true));
+  CHECK(!request.canStartAfterScan(ready + WifiJoinRequest::kAcceptTimeoutMs + 200, ready, true));
+  request.consume(ready + 167);
+  CHECK(!request.canStartAfterScan(ready + 1000, ready));
+  CHECK(request.finish(6, 1, ready + 1020, restart));
+  // Without a new SET20, still rejoin exactly once after the grace.
+  request.rearm(wake + 20000, ++restart, true);
+  const uint64_t later = ready + 20000;
+  CHECK(!request.canStartAfterScan(later - 1, later));
+  CHECK(!request.canStartAfterScan(later + WifiJoinRequest::kWakeGraceMs - 1, later));
+  CHECK(request.canStartAfterScan(later + WifiJoinRequest::kWakeGraceMs, later));
+  request.consume(later + 1000);
+  CHECK(!request.canStartAfterScan(later + 1200, later));
+  request.rearm(later + 1500, restart);
+  CHECK(request.canStartAfterScan(later + 1500, later + 1500));
 }
 
 static void sleepDuringPowerCycle()

@@ -1939,6 +1939,10 @@ constexpr size_t kV2ProcMaxBytes = 64;
 IOLock *gV2ProcLock;
 uint32_t gV2ProcActive;
 uint32_t gV2WsAll;
+// Optional side-by-side bundle revision for ordinary applications. The
+// compositor stays on the known-good bundle. Zero preserves the default.
+// The selector is numeric so a boot argument can never supply a path.
+uint32_t gV2ClientRevision;
 char gV2ProcTarget[kV2ProcMaxBytes];
 uint32_t gV2OptInHits;
 
@@ -2033,6 +2037,9 @@ void registerGpuV2Proc()
   oid.oid_descr = "Per-process NativeAdrenoMetalV2 opt-in name (empty = all v1; WindowServer always v1)";
   oid.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&oid);
+  uint32_t revision = 0;
+  if (PE_parse_boot_argn("piano-metal-v2-client", &revision, sizeof revision) && revision > 0 && revision <= 255)
+    __atomic_store_n(&gV2ClientRevision, revision, __ATOMIC_RELEASE);
   uint32_t wsBoot = 0u;
   if (PE_parse_boot_argn("piano-metal-v2-ws", &wsBoot, sizeof wsBoot) && wsBoot == 1u) {
     __atomic_store_n(&gV2WsAll, 1u, __ATOMIC_RELEASE);
@@ -2069,6 +2076,12 @@ OSObject *copyV2OptInProperty(const char *key)
     if (!matchV2ProcName(procName, target)) return nullptr;
   }
   const char *val = wantName ? "NativeAdrenoMetalV2" : "NativeAdrenoMetalV2Device";
+  char client[48];
+  const uint32_t revision = __atomic_load_n(&gV2ClientRevision, __ATOMIC_ACQUIRE);
+  if (wantName && wsAll && revision && procName[0] && strcmp(procName, "WindowServer")) {
+    snprintf(client, sizeof client, "NativeAdrenoMetalV2Client%u", revision);
+    val = client;
+  }
   if (__atomic_fetch_add(&gV2OptInHits, 1u, __ATOMIC_RELAXED) < 64u)
     piano_a830_note("%s reads %s -> %s (%s)", procName, key, val,
                     wsAll ? "piano-metal-v2-ws" : "machdep.piano_gpu_v2_proc");

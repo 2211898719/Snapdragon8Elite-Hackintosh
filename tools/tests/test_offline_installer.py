@@ -650,6 +650,13 @@ class TestDbrdiskParity(unittest.TestCase):
             large_seed_path.write_bytes(large_seed_blob)
             self.assertEqual(dbrdisk.inspect_seed(large_seed_path), persist_common.seed_info(large_seed_path))
 
+            # 3. resize_seed_logical aligns store_blocks with layout_planner's data_store_lba (e.g. 306 GiB = 80,216,064 pages)
+            resized_306g = dbrdisk.resize_seed_logical(large_seed_blob, 80216064 * 4096)
+            info_306g = dbrdisk.inspect_seed(resized_306g)
+            self.assertEqual(info_306g["pages"], 80216064)
+            self.assertEqual(info_306g["store_blocks"], 80218513)
+            self.assertEqual(124551935 + 1 - 262144 - info_306g["store_blocks"], 44071279)
+
 
 class TestEndToEndOfflineBundleAndTouchSetupServer(unittest.TestCase):
     rsa_key = None
@@ -820,6 +827,7 @@ class TestEndToEndOfflineBundleAndTouchSetupServer(unittest.TestCase):
             )
             self.assertTrue(personal_ram.is_file())
             self.assertEqual(ram_report["ram_tier"], "16g")
+            self.assertNotIn("piano-gpu-pt-2m=1", ram_report["boot_args_line"])
             self.assertIn("27.3 required properties present", ram_report["gate6a"])
 
             # 2. Create mock tablet filesystem & verify dry-run writes 0 bytes.
@@ -929,10 +937,19 @@ class TestEndToEndOfflineBundleAndTouchSetupServer(unittest.TestCase):
                 self.assertIn('title = "HyperOS"', toml_str)
                 self.assertIn('title = "Install and update"', toml_str)
                 self.assertIn('id = "fastboot"', toml_str)
+                self.assertNotIn('action = "fastboot"', toml_str)
+                self.assertNotIn("args_file", toml_str)
+                self.assertNotIn("boot_splash", toml_str)
 
                 esp_adt = esp_files["EFI/UniXNU/Payloads/kernel.macho.adt"]
                 ok6a, _ = adt_personalize.verify_gate6a(esp_adt)
                 self.assertTrue(ok6a)
+                esp_tail = " ".join(
+                    v[2].rstrip(b"\x00").decode("ascii")
+                    for v in boot_args.tail_props(boot_args.chosen(boot_args.load(esp_adt))).values()
+                )
+                self.assertIn("piano-gpu-pt-2m=0", esp_tail)
+                self.assertNotIn("piano-gpu-pt-2m=1", esp_tail)
                 inst_meta = json.loads(esp_files[installer_core.INSTALLED_JSON_ESP])
                 self.assertEqual(inst_meta["layout"], "android-macos")
                 env_first = esp_files[installer_core.MACHINE_ENV_ESP]

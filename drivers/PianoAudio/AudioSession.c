@@ -194,7 +194,7 @@ static int amps_off_step(void *owner)
     AudioSession *s = owner;
     if (!s->amps.present) return 0;
     const unsigned bad = audio_amps_off(&s->amps);
-    LOG(s, "plan: amplifiers off: all four muted and powered down%s", bad ? " (a bus error on some: every write was tried)" : "");
+    LOG(s, "plan: amplifiers off: active group muted and powered down%s", bad ? " (a bus error on some: every write was tried)" : "");
     return bad ? -1 : 0;
 }
 
@@ -212,7 +212,19 @@ static void level5(AudioSession *s)
         LOG(s, "level 5: no amplifier answered: SDA and SCL swapped, the resets cycled and the four probed again");
         present = audio_amps_probe(&s->amps);
     }
+    if ((present == 0xdu || present == 0xfu) && s->cfg.recover_stereo && s->cfg.keep && s->cfg.dsp && !s->cfg.tone &&
+        !s->cfg.preset_any && audio_preset_check(s->ops.preset, s->ops.preset_bytes, 0, 0, 0) == AudioPresetOk) {
+        present = audio_amps_recover_stereo(&s->amps);
+        LOG(s, "level 5: isolated responses by reset TL TR BL BR: %#x %#x %#x %#x (bits 0-3 = 35 37 34 36)",
+            s->amps.response[0], s->amps.response[1], s->amps.response[2], s->amps.response[3]);
+        LOG(s, "level 5: stereo reset isolation: responding mask %#x, lower pair %d, reset errors %u",
+            present, s->amps.lower_pair, s->amps.reset_errors);
+    }
     for (unsigned i = 0; i < AUDIO_AMPS; ++i) {
+        if (s->amps.lower_pair && i < 2) {
+            LOG(s, "amp %s: held in hardware reset", audio_amp_name(i));
+            continue;
+        }
         const Fs19xx *a = &s->amps.amp[i];
         if (present >> i & 1u) LOG(s, "amp %s %#x (slot %u): DEVID 0x%04x REVID 0x%02x", audio_amp_name(i), a->address, i, a->devid, a->revid);
         else LOG(s, "amp %s %#x (slot %u): %s", audio_amp_name(i), a->address, i,
@@ -238,6 +250,7 @@ static void level5(AudioSession *s)
     }
     const unsigned failed = audio_amps_read(&s->amps);
     for (unsigned i = 0; i < AUDIO_AMPS; ++i) {
+        if (!(s->amps.present & (1u << i))) continue;
         const Fs19xxStatus *st = &s->amps.status[i];
         char names[80];
         fs19xx_status_names(st->status, names, sizeof names);
@@ -252,7 +265,7 @@ static void level5(AudioSession *s)
         return;
     }
     s->amps_ready = 1;
-    result(s, 5, AudioLevelPassed, "four FS19xx answered, configured from the preset, powered down and muted");
+    result(s, 5, AudioLevelPassed, s->amps.lower_pair ? "lower stereo pair only, upper pair held in reset" : "four FS19xx answered, configured from the preset, powered down and muted");
     if (s->cfg.level == 5) LOG(s, "level 5: done; the amplifiers are held in reset again at the end");
 }
 
@@ -462,15 +475,28 @@ static void finish(AudioSession *s, uint32_t now)
     /* levels 8-10 take over what levels 5 and 6 set up, when everything below them passed and nothing went off */
     s->kept = s->cfg.keep && !s->off && s->cfg.dsp && s->amps_ready && s->speaker_ok && s->result[4] == AudioLevelPassed &&
               s->result[5] == AudioLevelPassed && s->result[6] == AudioLevelPassed && s->result[7] != AudioLevelFailed &&
-              s->amps.configured == (1u << AUDIO_AMPS) - 1u && !s->amps.started;
-    if (s->kept) {
+              s->amps.configured == audio_amps_mask(&s->amps) && !s->amps.started && !s->amps.reset_errors;
+    /* A missing amplifier must not block a proven independent VA path.
+     * Keep the failure visible and refuse this handoff if ANY reset pad
+     * failed verification, the DSP had an error or the Mic plan did not pass. */
+    if (s->cfg.allow_mic_only && s->cfg.keep && s->cfg.mic && !s->cfg.tone &&
+        !s->off && s->cfg.dsp && s->speaker_ok && s->result[4] == AudioLevelPassed &&
+        s->result[5] == AudioLevelFailed && s->result[6] == AudioLevelPassed &&
+        s->result[7] != AudioLevelFailed && s->amps.io.bus && !s->amps.reset_errors &&
+        !s->amps.started && !s->amps.released && !s->amps.configured && !s->amps.off_errors) {
+        audio_amps_hold(&s->amps);
+        if (!s->amps.reset_errors) s->mic_only = s->kept = 1;
+    }
+    if (s->mic_only) {
+        LOG(s, "Mic capture available: amplifier probe failed, all resets held, output disabled");
+    } else if (s->kept) {
         LOG(s, "the amplifiers stay configured, muted and powered down, the TDM pins muxed: levels 8 and up take them over");
     } else if (s->amps.io.bus && (s->amps.present || s->amps.released)) {
         audio_amps_hold(&s->amps);
         LOG(s, "the amplifiers muted, powered down and held in reset");
     }
     if (s->smmu_done) dma_zero(s, 0, AUDIO_DMA_BYTES);
-    if (s->pins_on && s->ops.tdm_pins && !s->kept) {
+    if (s->pins_on && s->ops.tdm_pins && (!s->kept || s->mic_only)) {
         (void)s->ops.tdm_pins(s->ops.ctx, 0);
         s->pins_on = 0;
     }

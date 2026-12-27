@@ -1130,24 +1130,63 @@ static inline BOOL nm_v2_disable_multi_draw(void) {
 
 // R7 Fix 1: Chip-aware single-sample MSAA lowering (2x/4x backing/PSOs/passes -> 1x).
 // Explicit NATIVE_METAL_SINGLE_SAMPLE ("0" -> NO, non-empty non-"0" -> YES) always wins.
-// Otherwise default YES on Adreno 740 (0x43050a01 / unknown) and NO on Adreno 750 (0x43051401),
-// where native 2x/4x MSAA, heap MSAA layouts, and MSAA texture copies preserve exact sample counts.
+// Otherwise default YES on Adreno 740 (0x43050a01 / unknown) and Adreno 830 (0x44050001, where
+// pm4-a830 currently runs without hardware VSC binning or LRZ so 4x MSAA GMEM tile replay takes
+// ~63.5 ms/frame on 3D scenes like Apple Maps Earth Globe), and NO on Adreno 750 (0x43051401).
 static inline BOOL nm_v2_single_sample_enabled(uint32_t chipId) {
     const char *env = getenv("NATIVE_METAL_SINGLE_SAMPLE");
     if (env != nullptr && env[0] != '\0') {
         return (strcmp(env, "0") != 0) ? YES : NO;
     }
-    return (chipId == NM_ADRENO750_CHIP_ID || chipId == NM_ADRENO830_CHIP_ID) ? NO : YES;
+    return (chipId == NM_ADRENO750_CHIP_ID) ? NO : YES;
 }
 static inline NSUInteger nm_v2_effective_sample_count(NSUInteger requested, uint32_t chipId) {
     const NSUInteger s = requested ? requested : 1;
     return (nm_v2_single_sample_enabled(chipId) && s > 1) ? 1 : s;
 }
 
+static inline BOOL nm_v2_is_depth_memoryless_format(MTLPixelFormat fmt) {
+    switch ((uint64_t)fmt) {
+        case MTLPixelFormatDepth16Unorm:
+        case MTLPixelFormatDepth32Float:
+        case 255ULL: // MTLPixelFormatDepth24Unorm_Stencil8
+        case MTLPixelFormatDepth32Float_Stencil8:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+static inline BOOL nm_v2_a830_large_depth_ddr_backing_enabled(void) {
+    auto eval = []() -> BOOL {
+        const char *e = getenv("NM_A830_LARGE_DEPTH_DDR_BACKING");
+        if (e && e[0] != '\0') {
+            return (e[0] != '0') ? YES : NO;
+        }
+        return YES;
+    };
+#if defined(NM_V2_HOST_TEST)
+    return eval();
+#else
+    static const BOOL sEnabled = eval();
+    return sEnabled;
+#endif
+}
+
 static inline BOOL nm_v2_wants_zero_ddr_memoryless(MTLTextureDescriptor *desc, uint32_t chipId) {
     if (!desc || desc.storageMode != MTLStorageModeMemoryless) return NO;
     if (!nm_v2_memoryless_zero_ddr_enabled()) return NO;
     if (nm_v2_single_sample_enabled(chipId) && desc.sampleCount > 1u) return NO;
+    if (chipId == NM_ADRENO830_CHIP_ID &&
+        nm_v2_a830_large_depth_ddr_backing_enabled() &&
+        nm_v2_is_depth_memoryless_format(desc.pixelFormat)) {
+        const uint64_t pixels = (uint64_t)desc.width * (uint64_t)desc.height;
+        const char *prog = getprogname();
+        const bool isCompositor = (prog && strcmp(prog, "WindowServer") == 0);
+        if (!isCompositor && pixels >= 1000000ULL) {
+            return NO;
+        }
+    }
     return YES;
 }
 
@@ -2552,6 +2591,14 @@ static inline uint64_t nm_v2_gpu_private_pool_max_bytes(void) {
     static const uint64_t sCap = eval();
     return sCap;
 #endif
+}
+
+// Heap roots share the existing private BO budget and fault epoch. The
+// separate resource kind prevents either a buffer or texture from borrowing
+// a heap token. Only exact-sized, GPU-only, linear roots are eligible.
+static inline uint64_t nm_v2_owned_linear_limit(uint16_t kind) {
+    if (kind != NM_RES_HEAP) return kNMV2OwnedPoolMaxSingleBytes;
+    return std::min<uint64_t>(64ULL << 20, nm_v2_gpu_private_pool_max_bytes());
 }
 
 static inline BOOL nm_v2_gpu_private_2d_opt_in(void) {
@@ -5886,7 +5933,7 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
             }
             if ((isPrivBo &&
                  !nm_v2_pool_entry_allows_null_cpu_ptr(item.storageMode, item.layout)) ||
-                item.allocBytes > kNMV2OwnedPoolMaxSingleBytes) {
+                item.allocBytes > nm_v2_owned_linear_limit(item.kind)) {
                 toDestroy.push_back(item.res);
                 continue;
             }
@@ -6024,11 +6071,13 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
     if (outEpoch) *outEpoch = 0ULL;
     const uint64_t minBytes = (kind == NM_RES_TEXTURE_2D) ? kNMV2OwnedPoolTexMinBytes : kNMV2OwnedPoolMinBytes;
     const uint64_t maxSingle = (kind == NM_RES_TEXTURE_2D)
-        ? nm_v2_owned_tex_pool_max_single_bytes() : kNMV2OwnedPoolMaxSingleBytes;
+        ? nm_v2_owned_tex_pool_max_single_bytes() : nm_v2_owned_linear_limit(kind);
     if (!_dev || !outInfo || allocBytes < minBytes || allocBytes > maxSingle) {
         return NO;
     }
-    if (_hasPendingOwnedBos.load(std::memory_order_acquire)) {
+    // A heap restore may hold its own lock. Reaping pending resources
+    // can destroy unrelated BOs and schedule the global sweep.
+    if (kind != NM_RES_HEAP && _hasPendingOwnedBos.load(std::memory_order_acquire)) {
         [self _reapPendingOwnedBos];
     }
     const BOOL isTex = (kind == NM_RES_TEXTURE_2D);
@@ -6065,6 +6114,7 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
                 e.layout != layout || (!e.res.cpu_ptr && !allowNullCpuPtr)) {
                 continue;
             }
+            if (kind == NM_RES_HEAP && (e.res.cpu_ptr || e.allocBytes != allocBytes || e.res.size_bytes != allocBytes)) continue;
             if (isTex && (nm_v2_pool_sample_count_key(e.sampleCount) != sampleCount)) continue;
             if (exactMatch) {
                 if (e.allocBytes != allocBytes || e.pixelFormat != pixelFormat ||
@@ -6103,7 +6153,7 @@ static inline bool nm_v2_disable_ss6_indirect_consts(void) {
 - (BOOL)_tryRecycleOwnedBo:(const NMV2PooledOwnedBo &)entry {
     const BOOL isTex = (entry.kind == NM_RES_TEXTURE_2D);
     const uint64_t minBytes = isTex ? kNMV2OwnedPoolTexMinBytes : kNMV2OwnedPoolMinBytes;
-    const uint64_t maxSingle = isTex ? nm_v2_owned_tex_pool_max_single_bytes() : kNMV2OwnedPoolMaxSingleBytes;
+    const uint64_t maxSingle = isTex ? nm_v2_owned_tex_pool_max_single_bytes() : nm_v2_owned_linear_limit(entry.kind);
     const BOOL isPrivBo = (entry.res.cpu_ptr == nullptr);
     const uint64_t maxGpuPrivBytes = nm_v2_gpu_private_pool_max_bytes();
     // Require a valid CPU mapping for Shared/Managed/UBWC4 BOs while pooling Private/Memoryless
@@ -10487,6 +10537,12 @@ static inline uint32_t nm_v2_tex_hw_sample_count(NMV2Texture *tex) {
     MTLHeapDescriptor *_desc;
     std::vector<std::pair<uint64_t, uint64_t>> _freeRanges;
     uint64_t _usedBytes;
+    // Only automatic private heaps can go idle. Count allocations, including
+    // aliasable children, until destruction, separately from free ranges.
+    uint64_t _idleBytes;
+    uint64_t _heapPoolEpoch;
+    uint32_t _liveChildren;
+    BOOL _canDetach;
     MTLPurgeableState _purgeableState;
     uint64_t _volatileSinceNs;
     uint64_t _purgedAllocBytes;
@@ -10500,6 +10556,8 @@ static inline uint32_t nm_v2_tex_hw_sample_count(NMV2Texture *tex) {
          explicitOffset:(NSUInteger)explicitOff
       hasExplicitOffset:(BOOL)hasExplicit;
 - (void)_reclaimAliasableRangeOffset:(uint64_t)offset size:(uint64_t)size;
+- (void)_endChild;
+- (NmV2ResourceInfo)_pinBacking;
 @end
 
 @interface NMV2ResidencySet : NMV2Object <MTLResidencySet> {
@@ -14286,6 +14344,7 @@ static inline MTLPurgeableState nm_v2_effective_purge_state(MTLPurgeableState s,
     if (_heap && !_aliasable && _heapAllocSize > 0) {
         [_heap _reclaimAliasableRangeOffset:_heapOffset size:_heapAllocSize];
     }
+    if (_heap && _heapAllocSize > 0) [_heap _endChild];
     if (_deallocator) {
         if (_isHostImport && dev && hostDestroyStatus != NM_V2_DESTROY_FREED) {
             // P1 #3: Kernel BO_FREE is still PENDING or FAILED; NEVER release caller host pages
@@ -16417,6 +16476,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
     if (_heap && !_aliasable && _heapAllocSize > 0) {
         [_heap _reclaimAliasableRangeOffset:_heapOffset size:_heapAllocSize];
     }
+    if (_heap && _heapAllocSize > 0) [_heap _endChild];
 }
 // Remote (cross-GPU) views are not supported.
 - (id<MTLTexture>)newRemoteTextureViewForDevice:(id<MTLDevice>)device {
@@ -16433,6 +16493,31 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
 }
 @end
 
+static inline BOOL nm_v2_take_idle_heap(NMV2DeviceState *st, uint64_t bytes, NmV2ResourceInfo *out, uint64_t *epoch) {
+    static const bool enabled = [] {
+        const char *e = getenv("NM_V2_HEAP_POOL");
+        return !(e && e[0] == '0');
+    }();
+    *epoch = 0;
+    if (!enabled || !st || !st->_dev || bytes > nm_v2_owned_linear_limit(NM_RES_HEAP)) return NO;
+    NmV2ResourceInfo held{};
+    if ([st _popOwnedBoForKind:NM_RES_HEAP storageMode:MTLStorageModePrivate allocBytes:bytes
+                         layout:NM_LAYOUT_LINEAR pixelFormat:NM_FMT_NONE width:0u height:0u
+                    strideBytes:0u sampleCount:1u outInfo:&held outEpoch:epoch]) {
+        // Verify the address space again after the pop. A device reset or
+        // command fault between the two epochs invalidates idle BOs.
+        uint32_t ready = 0;
+        if (nm_v2_resource_try_retire_for_reuse(st->_dev, held.token_id, held.token_generation,
+                held.token_kind, held.token_flags, &ready) == NM_V2_OK && ready && *epoch == [st _currentOwnedBoPoolEpoch]) {
+            *out = held;
+            return YES;
+        }
+        nm_v2_resource_destroy(st->_dev, held.token_id, held.token_generation, held.token_kind, held.token_flags);
+    }
+    *epoch = [st _currentOwnedBoPoolEpoch];
+    return NO;
+}
+
 @implementation NMV2Heap
 + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalHeap"; }
 - (id<MTLDevice>)device { return _device; }
@@ -16444,21 +16529,98 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
 - (MTLResourceOptions)unfilteredResourceOptions { return _desc.resourceOptions; }
 - (NSUInteger)protectionOptions { return 0; }
 - (NSUInteger)memoryPoolId { return 0; }
-- (uint64_t)gpuAddress { return _res.gpu_va; }
+// Called with the heap lock held. An empty automatic heap owns no
+// user-visible contents. Keep its logical range, allocating a new physical
+// root only when a new child or an explicit residency request needs it.
+// Never enter the device-wide pressure sweep under this lock.
+- (BOOL)_restoreIdleLocked {
+    if (!_idleBytes) return _res.token_id != 0;
+    if (_purgeableState == MTLPurgeableStateEmpty) return NO;
+    NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
+    if (!dev) return NO;
+    NmV2ResourceInfo info{};
+    const uint32_t dim = (uint32_t)_idleBytes;
+    NMV2DeviceState *st = nm_v2_state(_device);
+    _heapPoolEpoch = 0;
+    if (!st || st->_dev != dev || !nm_v2_take_idle_heap(st, _idleBytes, &info, &_heapPoolEpoch)) {
+        const int32_t rc = nm_v2_resource_alloc_storage(dev, NM_RES_HEAP, _idleBytes, 4096,
+            NM_FMT_NONE, NM_LAYOUT_LINEAR, dim, 1u, dim, 0, 0u, 3u, nullptr, &info);
+        if (rc != NM_V2_OK || !info.token_id) return NO;
+    }
+    _res = info;
+    _idleBytes = 0;
+    _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
+    return YES;
+}
+- (NmV2ResourceInfo)_pinBacking {
+    NMV2_LOCK(self) {
+        if (![self _restoreIdleLocked]) return NmV2ResourceInfo{};
+        _canDetach = NO;
+        return _res;
+    }
+}
+- (uint64_t)gpuAddress { return [self _pinBacking].gpu_va; }
+- (void)_endChild {
+    NmV2ResourceInfo candidate{};
+    uint64_t epoch = 0, poolEpoch = 0;
+    NMV2_LOCK(self) {
+        if (!_liveChildren || --_liveChildren != 0 || !_canDetach || _usedBytes ||
+            !_res.token_id || _backingPurged || _freeRanges.size() != 1 ||
+            _freeRanges.front().first || _freeRanges.front().second != _res.size_bytes) return;
+        candidate = _res;
+        epoch = _purgeGen.load(std::memory_order_acquire);
+    }
+    // Free ranges alone are insufficient. A makeAliasable child can still
+    // be referenced by encoded or submitted work. Require both the last
+    // child to have gone away and the backend to confirm fence retirement.
+    NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
+    uint32_t ready = 0;
+    if (!dev || nm_v2_resource_try_retire_for_reuse(dev, candidate.token_id, candidate.token_generation,
+            candidate.token_kind, candidate.token_flags, &ready) != NM_V2_OK || !ready) return;
+    NMV2_LOCK(self) {
+        // A racing allocation could already be gone again and have
+        // submitted a new lease on exactly the same root token.
+        if (epoch != _purgeGen.load(std::memory_order_acquire) ||
+            _liveChildren || !_canDetach || _usedBytes || _backingPurged ||
+            candidate.token_id != _res.token_id || candidate.token_generation != _res.token_generation) return;
+        poolEpoch = _heapPoolEpoch;
+        _heapPoolEpoch = 0;
+        _idleBytes = candidate.size_bytes;
+        _res = NmV2ResourceInfo{};
+        _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    if (poolEpoch && !candidate.cpu_ptr) {
+        NMV2DeviceState *st = nm_v2_state(_device);
+        NMV2PooledOwnedBo entry{};
+        entry.epoch = poolEpoch;
+        entry.res = candidate;
+        entry.allocBytes = candidate.size_bytes;
+        entry.kind = NM_RES_HEAP;
+        entry.layout = NM_LAYOUT_LINEAR;
+        entry.storageMode = MTLStorageModePrivate;
+        if (st && st->_dev == dev && [st _tryRecycleOwnedBo:entry]) return;
+    }
+    nm_v2_resource_destroy(dev, candidate.token_id, candidate.token_generation,
+                           candidate.token_kind, candidate.token_flags);
+}
 - (BOOL)detachBacking { return NO; }
 - (NSString *)formattedDescription:(NSUInteger)indent {
     (void)indent;
     return [NSString stringWithFormat:@"<NMV2Heap %p size=%llu used=%llu>",
-                                      self, (unsigned long long)_res.size_bytes,
+                                      self, (unsigned long long)[self size],
                                       (unsigned long long)[self usedSize]];
 }
-- (NSUInteger)size { return (NSUInteger)_res.size_bytes; }
+- (NSUInteger)size {
+    NMV2_LOCK(self) { return (NSUInteger)(_idleBytes ? _idleBytes : _res.size_bytes); }
+}
 - (NSUInteger)usedSize {
     NMV2_LOCK(self) {
         return (NSUInteger)_usedBytes;
     }
 }
-- (NSUInteger)currentAllocatedSize { return (NSUInteger)_res.size_bytes; }
+- (NSUInteger)currentAllocatedSize {
+    NMV2_LOCK(self) { return (NSUInteger)_res.size_bytes; }
+}
 - (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment {
     const uint64_t effAlign = (alignment > 64 && (alignment & (alignment - 1)) == 0) ? (uint64_t)alignment : 64ULL;
     NMV2_LOCK(self) {
@@ -16480,8 +16642,9 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
       hasExplicitOffset:(BOOL)hasExplicit {
     if (!outOffset || size == 0 || align == 0 || (align & (align - 1ULL)) != 0ULL) return NO;
     NMV2_LOCK(self) {
-        if (_backingPurged || _res.token_id == 0) return NO;
+        if (_backingPurged || ![self _restoreIdleLocked]) return NO;
         if (hasExplicit) {
+            _canDetach = NO;
             const uint64_t off = (uint64_t)explicitOff;
             if ((off & (align - 1ULL)) != 0ULL || off > _res.size_bytes || size > _res.size_bytes - off) {
                 return NO;
@@ -16501,6 +16664,8 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
             uint64_t freeTotal = 0;
             for (const auto &r : _freeRanges) freeTotal += (r.second - r.first);
             _usedBytes = (_res.size_bytes > freeTotal) ? (_res.size_bytes - freeTotal) : 0ULL;
+            ++_liveChildren;
+            _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
             *outOffset = off;
             return YES;
         }
@@ -16537,6 +16702,8 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
             uint64_t freeTotal = 0;
             for (const auto &r : _freeRanges) freeTotal += (r.second - r.first);
             _usedBytes = (_res.size_bytes > freeTotal) ? (_res.size_bytes - freeTotal) : 0ULL;
+            ++_liveChildren;
+            _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
             *outOffset = bestAlignedStart;
             return YES;
         }
@@ -16581,7 +16748,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
                            explicitOffset:(NSUInteger)explicitOff
                         hasExplicitOffset:(BOOL)hasExplicit {
     NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
-    if (!dev || length == 0 || _res.token_id == 0) return nil;
+    if (!dev || length == 0 || length > UINT64_MAX - 63) return nil;
     const uint64_t alignedSize = ((uint64_t)length + 63ULL) & ~63ULL;
     uint64_t off = 0;
     if (![self _allocateOffset:&off size:alignedSize align:256ULL
@@ -16594,6 +16761,7 @@ static void nm_v2_decode_pvrtc1_rgba8(const uint8_t *src, uint32_t width, uint32
             NM_RES_BUFFER, off, alignedSize, 256u, NM_FMT_NONE, NM_LAYOUT_LINEAR,
             (uint32_t)length, 1u, (uint32_t)length, &info) != NM_V2_OK) {
         [self _reclaimAliasableRangeOffset:off size:alignedSize];
+        [self _endChild];
         return nil;
     }
     NMV2Buffer *buf = [[NMV2Buffer alloc] init];
@@ -16891,7 +17059,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
     NmV2Device *dev = nm_v2_dev_ptr(_device, _backendBox);
     if (outReason) *outReason = "unknown";
     if (outReqBytes) *outReqBytes = 0ULL;
-    if (!dev || !desc || desc.width == 0 || desc.height == 0 || _res.token_id == 0) {
+    if (!dev || !desc || desc.width == 0 || desc.height == 0) {
         NMV2_HEAP_TEX_NIL("bad_arg");
     }
     const NSUInteger reqSampleCount = desc.sampleCount ? desc.sampleCount : 1;
@@ -17022,7 +17190,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
             nm_v2_diag_logf("SKY-DIAG heap.newTex NIL (allocOffset) type=%lu fmt=%u %lux%lux%lu mips=%lu sz=%llu heapSz=%llu",
                             (unsigned long)desc.textureType, (unsigned)fmt,
                             (unsigned long)desc.width, (unsigned long)desc.height, (unsigned long)desc.depth,
-                            (unsigned long)mips, (unsigned long long)totalBytes, (unsigned long long)_res.size_bytes);
+                            (unsigned long)mips, (unsigned long long)totalBytes, (unsigned long long)[self size]);
         }
         NMV2_HEAP_TEX_NIL(_backingPurged ? "purged" : "no_free_range");
     }
@@ -17032,6 +17200,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
             NM_RES_TEXTURE_2D, off, totalBytes, (uint32_t)align, fmt, layout,
             (uint32_t)desc.width, (uint32_t)desc.height, pitch, &info) != NM_V2_OK) {
         [self _reclaimAliasableRangeOffset:off size:totalBytes];
+        [self _endChild];
         if (nm_v2_diag_sky_enabled()) {
             nm_v2_diag_logf("SKY-DIAG heap.newTex NIL (ffi_alloc_in_heap) type=%lu fmt=%u %lux%lux%lu mips=%lu off=%llu sz=%llu",
                             (unsigned long)desc.textureType, (unsigned)fmt,
@@ -17125,7 +17294,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
         }
         nm_v2_note_heap_nil("newHeapTexture", desc,
                             (NSInteger)(_desc ? (long)_desc.type : -1L),
-                            (uint64_t)_res.size_bytes,
+                            (uint64_t)[self size],
                             nilReason ? nilReason : "unknown",
                             usedBytes, freeCount, maxFree,
                             purged, reqBytes);
@@ -17153,7 +17322,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
     NMV2_LOCK(self) {
         snapGen = _purgeGen.load(std::memory_order_acquire);
         if (outGen) *outGen = snapGen;
-        const BOOL emptyHeap = (_usedBytes == 0ULL && _res.token_id != 0 &&
+        const BOOL emptyHeap = (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                 _freeRanges.size() == 1u &&
                                 _freeRanges[0].first == 0ULL &&
                                 _freeRanges[0].second == _res.size_bytes);
@@ -17185,7 +17354,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
     NmV2ResourceInfo toDestroy{};
     NMV2_LOCK(self) {
         const uint64_t curGen = _purgeGen.load(std::memory_order_acquire);
-        const BOOL emptyHeap = (_usedBytes == 0ULL && _res.token_id != 0 &&
+        const BOOL emptyHeap = (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                 _freeRanges.size() == 1u &&
                                 _freeRanges[0].first == 0ULL &&
                                 _freeRanges[0].second == _res.size_bytes);
@@ -17213,6 +17382,17 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
 }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {
     NMV2DeviceState *st = nm_v2_state(_device);
+    NMV2_LOCK(self) {
+        if (_idleBytes) {
+            const auto previous = nm_v2_effective_purge_state(_purgeableState, NO);
+            if (state == MTLPurgeableStateEmpty || state == MTLPurgeableStateNonVolatile ||
+                (state == MTLPurgeableStateVolatile && previous != MTLPurgeableStateEmpty)) {
+                _purgeableState = state;
+                _purgeGen.fetch_add(1u, std::memory_order_acq_rel);
+            }
+            return previous;
+        }
+    }
     if (state == MTLPurgeableStateKeepCurrent) {
         NMV2_LOCK(self) {
             return nm_v2_effective_purge_state(_purgeableState, _backingPurged);
@@ -17225,7 +17405,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
         NMV2_LOCK(self) {
             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
             const BOOL emptyHeap = nm_v2_volatile_backing_purge_enabled() &&
-                                   (_usedBytes == 0ULL && _res.token_id != 0 &&
+                                   (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                     _freeRanges.size() == 1u &&
                                     _freeRanges[0].first == 0ULL &&
                                     _freeRanges[0].second == _res.size_bytes);
@@ -17244,7 +17424,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
                 NMV2_LOCK(self) {
                     prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
                     const BOOL emptyHeap = nm_v2_volatile_backing_purge_enabled() &&
-                                           (_usedBytes == 0ULL && _res.token_id != 0 &&
+                                           (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                             _freeRanges.size() == 1u &&
                                             _freeRanges[0].first == 0ULL &&
                                             _freeRanges[0].second == _res.size_bytes);
@@ -17264,7 +17444,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
         NMV2_LOCK(self) {
             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
             const BOOL emptyHeap = nm_v2_volatile_backing_purge_enabled() &&
-                                   (_usedBytes == 0ULL && _res.token_id != 0 &&
+                                   (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                     _freeRanges.size() == 1u &&
                                     _freeRanges[0].first == 0ULL &&
                                     _freeRanges[0].second == _res.size_bytes);
@@ -17291,7 +17471,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
         NMV2_LOCK(self) {
             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
             const BOOL emptyHeap = nm_v2_volatile_backing_purge_enabled() &&
-                                   (_usedBytes == 0ULL && _res.token_id != 0 &&
+                                   (_liveChildren == 0 && _usedBytes == 0ULL && _res.token_id != 0 &&
                                     _freeRanges.size() == 1u &&
                                     _freeRanges[0].first == 0ULL &&
                                     _freeRanges[0].second == _res.size_bytes);
@@ -17498,7 +17678,7 @@ static void nm_v2_note_heap_nil(const char *site, MTLTextureDescriptor *desc,
             if ([a respondsToSelector:@selector(allocatedSize)]) {
                 total += (uint64_t)[a allocatedSize];
             } else if ([a isKindOfClass:[NMV2Heap class]]) {
-                total += ((NMV2Heap *)a)->_res.size_bytes;
+                total += [(NMV2Heap *)a size];
             }
         }
         _allocatedSize = total;
@@ -22861,9 +23041,10 @@ static void nm_v2_apply_residency_allocs_to_batch(NmV2CommandBatch *batch,
             }
         } else if ([a isKindOfClass:[NMV2Heap class]]) {
             NMV2Heap *h = (NMV2Heap *)a;
-            if (h->_res.token_id != 0) {
-                nm_v2_batch_use_resource(batch, h->_res.token_id, h->_res.token_generation,
-                                         h->_res.token_kind, h->_res.token_flags, 0u);
+            const NmV2ResourceInfo pinned = [h _pinBacking];
+            if (pinned.token_id != 0) {
+                nm_v2_batch_use_resource(batch, pinned.token_id, pinned.token_generation,
+                                         pinned.token_kind, pinned.token_flags, 0u);
             }
         }
     }
@@ -27218,20 +27399,37 @@ static inline void nm_v2_tex_ensure_pod(NMV2Texture *tex) {
             if (sLoad == NM_LOAD_ACTION_LOAD) sLoad = NM_LOAD_ACTION_DONT_CARE;
             if (sStore == NM_STORE_ACTION_STORE) sStore = NM_STORE_ACTION_DONT_CARE;
         }
+        const BOOL sameCombinedDS =
+            (depth0Tex != nil) &&
+            (depth0Tex->_nmPixelFormat == NM_FMT_DEPTH32_FLOAT_STENCIL8) &&
+            (((stencilAtt.texture == depthRawTex) &&
+              (stencilAtt.level == depthRawLevel) &&
+              (stencilAtt.slice == depthRawSlice)) ||
+             (stex->_parentTexture == depthRawTex &&
+              stex->_nmPixelFormat == NM_FMT_STENCIL8 &&
+              (stex->_parentRelativeLevel + stencilAtt.level) == depthRawLevel &&
+              (stex->_parentRelativeSlice + stencilAtt.slice) == depthRawSlice &&
+              stex->_desc.width == depth0Tex->_desc.width &&
+              stex->_desc.height == depth0Tex->_desc.height));
+        // A separate or stencil-only D32S8 attachment (including same texture at a different
+        // level/slice) must reference the S8 plane, not the start of the combined allocation.
+        if (!sameCombinedDS && stex->_nmPixelFormat == NM_FMT_DEPTH32_FLOAT_STENCIL8 &&
+            stex->_layout == NM_LAYOUT_TILED_6_3) {
+            const MTLTextureType viewType = stex->_hwSampleCount > 1u ? MTLTextureType2DMultisample : MTLTextureType2D;
+            id view = [stex newTextureViewWithPixelFormat:(MTLPixelFormat)261 /* MTLPixelFormatX32_Stencil8 */
+                                              textureType:viewType
+                                                   levels:NSMakeRange(0, 1)
+                                                   slices:NSMakeRange(0, 1)];
+            if (![view isKindOfClass:[NMV2Texture class]]) {
+                NMV2_LOCK(self) {
+                    _error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @"D32S8 stencil plane view targeting failed");
+                }
+                return nil;
+            }
+            stex = (NMV2Texture *)view;
+            if (passTextureCount < 20u) passTextures[passTextureCount++] = stex;
+        }
         if (depth0Tex != nil) {
-            // Pass D1/D2 P1: Compare raw texture/level/slice identity so non-zero mip/slice subviews match!
-            // Also collapse an X32_Stencil8 plane view of the same Depth32Float_Stencil8 parent texture.
-            const BOOL sameCombinedDS =
-                (depth0Tex->_nmPixelFormat == NM_FMT_DEPTH32_FLOAT_STENCIL8) &&
-                (((stencilAtt.texture == depthRawTex) &&
-                  (stencilAtt.level == depthRawLevel) &&
-                  (stencilAtt.slice == depthRawSlice)) ||
-                 (stex->_parentTexture == depthRawTex &&
-                  stex->_nmPixelFormat == NM_FMT_STENCIL8 &&
-                  (stex->_parentRelativeLevel + stencilAtt.level) == depthRawLevel &&
-                  (stex->_parentRelativeSlice + stencilAtt.slice) == depthRawSlice &&
-                  stex->_desc.width == depth0Tex->_desc.width &&
-                  stex->_desc.height == depth0Tex->_desc.height));
             if (sameCombinedDS) {
                 const BOOL dsNeedsIo =
                     (rp.render_mode == NM_RENDER_MODE_SYSMEM ||
@@ -30613,11 +30811,12 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
         }
     }
     for (NMV2Heap *h in _declaredHeaps) {
-        if (h && h->_res.token_id != 0) {
+        const NmV2ResourceInfo pinned = [h _pinBacking];
+        if (h && pinned.token_id != 0) {
             // Metal spec: useHeap: grants read-only residency; writable heap resources require useResource:usage:Write.
             const int32_t rc = nm_v2_batch_use_resource(
-                _cmdBuf->_batch, h->_res.token_id, h->_res.token_generation,
-                h->_res.token_kind, h->_res.token_flags, 0u);
+                _cmdBuf->_batch, pinned.token_id, pinned.token_generation,
+                pinned.token_kind, pinned.token_flags, 0u);
             if (rc != NM_V2_OK) {
                 NMV2_LOCK(_cmdBuf) {
                     if (!_cmdBuf->_error) _cmdBuf->_error = nm_make_error(rc, @"compute replay useHeap failed");
@@ -30752,15 +30951,16 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
 - (void)useHeap:(id<MTLHeap>)heap {
     if (!_cmdBuf || !_cmdBuf->_batch || ![heap isKindOfClass:[NMV2Heap class]]) return;
     NMV2Heap *h = (NMV2Heap *)heap;
-    if (h->_res.token_id != 0) {
+    const NmV2ResourceInfo pinned = [h _pinBacking];
+    if (pinned.token_id != 0) {
         if (!_declaredHeaps) _declaredHeaps = [[NSMutableArray alloc] init];
         if ([_declaredHeaps indexOfObjectIdenticalTo:h] == NSNotFound) {
             [_declaredHeaps addObject:h];
         }
         // Metal spec: useHeap: makes heap resources resident for read-only shader access.
         const int32_t rc = nm_v2_batch_use_resource(
-            _cmdBuf->_batch, h->_res.token_id, h->_res.token_generation,
-            h->_res.token_kind, h->_res.token_flags, 0u);
+            _cmdBuf->_batch, pinned.token_id, pinned.token_generation,
+            pinned.token_kind, pinned.token_flags, 0u);
         if (rc != NM_V2_OK) {
             NMV2_LOCK(_cmdBuf) {
                 if (!_cmdBuf->_error) _cmdBuf->_error = nm_make_error(rc, @"compute useHeap failed");
@@ -34089,12 +34289,13 @@ struct NMV2DrawTail {
     if (_ended || !_cmdBuf || !_cmdBuf->_batch || ![heap isKindOfClass:[NMV2Heap class]]) return;
     if (_pendingIndexedDrawCount > 0u && ![self _flushPendingIndexedDraws]) return;
     NMV2Heap *h = (NMV2Heap *)heap;
-    if (h->_res.token_id != 0) {
+    const NmV2ResourceInfo pinned = [h _pinBacking];
+    if (pinned.token_id != 0) {
         // Metal spec: useHeap: makes heap resources resident for read-only shader access;
         // writable resources must be declared explicitly via useResource:usage:MTLResourceUsageWrite.
         const int32_t rc = nm_v2_batch_use_resource(
-            _cmdBuf->_batch, h->_res.token_id, h->_res.token_generation,
-            h->_res.token_kind, h->_res.token_flags, 0u);
+            _cmdBuf->_batch, pinned.token_id, pinned.token_generation,
+            pinned.token_kind, pinned.token_flags, 0u);
         if (rc != NM_V2_OK) {
             [self _recordError:rc message:@"render useHeap failed"];
             return;
@@ -38479,7 +38680,7 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
 
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor {
     NMV2DeviceState *st = nm_v2_state(self);
-    if (!st || !st->_dev || !descriptor || descriptor.size == 0) return nil;
+    if (!st || !st->_dev || !descriptor || descriptor.size == 0 || descriptor.size > UINT64_MAX - 4095u) return nil;
     static const bool sLogAllocs = []() {
         const char *e = getenv("NATIVE_METAL_LOG_ALLOCS");
         return e && e[0] != '\0' && e[0] != '0';
@@ -38494,8 +38695,19 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
     }();
     const uint32_t heapCpuMask =
         (sAllowA830GpuPrivateHeap && descriptor.storageMode == MTLStorageModePrivate) ? 0u : 3u;
+    // Frameworks can cache hundreds of empty heaps until a caller drains
+    // its autorelease pool. Avoid retaining their full private working set.
+    static const bool detachIdle = [] {
+        const char *e = getenv("NM_V2_IDLE_PRIVATE_HEAPS");
+        return !(e && e[0] == '0');
+    }();
+    const BOOL eligible = detachIdle && heapCpuMask == 0 && descriptor.type == MTLHeapTypeAutomatic &&
+                       alignedSize >= (1ULL << 20) && alignedSize <= UINT32_MAX &&
+                       nm_v2_state_chip_id(st) == NM_ADRENO830_CHIP_ID && !nm_v2_is_window_server_proc();
     NmV2ResourceInfo info{};
-    int32_t heapRc = nm_v2_resource_alloc_storage(st->_dev, NM_RES_HEAP, alignedSize, 4096, NM_FMT_NONE,
+    uint64_t poolEpoch = 0;
+    const BOOL reused = eligible && nm_v2_take_idle_heap(st, alignedSize, &info, &poolEpoch);
+    int32_t heapRc = reused ? NM_V2_OK : nm_v2_resource_alloc_storage(st->_dev, NM_RES_HEAP, alignedSize, 4096, NM_FMT_NONE,
                                                   NM_LAYOUT_LINEAR, (uint32_t)alignedSize, 1,
                                                   (uint32_t)alignedSize, 0, heapCpuMask, 3u, nullptr, &info);
     if (heapRc != NM_V2_OK) {
@@ -38522,6 +38734,8 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
     heap->_desc = [descriptor copy];
     heap->_freeRanges.push_back({0ULL, info.size_bytes});
     heap->_usedBytes = 0ULL;
+    heap->_canDetach = eligible;
+    heap->_heapPoolEpoch = poolEpoch;
     return heap;
 }
 
@@ -41658,6 +41872,9 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
                     if (!vr.inputs[k].sysval && vr.inputs[k].location == (uint32_t)a) {
                         const uint32_t cmask = vr.inputs[k].compmask & 0xFu;
                         attrDstRegid = (vr.inputs[k].regid & 0xFFu) | (cmask << 8u);
+                        // Only the A830 VFD accepts bit 12 for integer-to-float conversion.
+                        if (nm_v2_state_chip_id(st) == NM_ADRENO830_CHIP_ID && vr.inputs[k].interp_mode != 0u)
+                            attrDstRegid |= 1u << 12u;
                         foundAttr = YES;
                         break;
                     }

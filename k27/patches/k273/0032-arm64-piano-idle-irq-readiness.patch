@@ -1,0 +1,96 @@
+diff --git a/osfmk/arm64/piano_pm.c b/osfmk/arm64/piano_pm.c
+--- a/osfmk/arm64/piano_pm.c
++++ b/osfmk/arm64/piano_pm.c
+@@ -127,8 +127,33 @@
+ 	uint64_t pd_t0;
+ 	uint64_t icc_pmr, icc_bpr1, icc_ctlr, icc_igrpen1, icc_sre;
++	uint32_t startup_wfi;
++	bool     irq_ready;
+ 	bool     ready;
+ } __attribute__((aligned(128)));
+ 
+ static struct piano_idle_cpu piano_idle[MAX_CPUS];
++
++#define PIANO_GIC_CORES 8u
++extern volatile uint32_t armcpu_core_timer[PIANO_GIC_CORES], armcpu_core_sgi[PIANO_GIC_CORES];
++
++/* A secondary can reach its first idle before either interrupt source
++ * has been serviced. Use plain WFI until both have actually been taken.
++ * Do not arm a timer here or change any of XNU's pending deadlines. */
++static inline bool
++piano_idle_irq_ready(struct piano_idle_cpu *pc, unsigned cpu)
++{
++	if (pc->irq_ready) {
++		return true;
++	}
++	if (cpu >= PIANO_GIC_CORES || cpu == (unsigned)ml_get_boot_cpu_number() ||
++	    (pc->startup_wfi >= 8 && armcpu_core_timer[cpu] && armcpu_core_sgi[cpu])) {
++		pc->irq_ready = true;
++		return true;
++	}
++	if (pc->startup_wfi < UINT32_MAX) {
++		pc->startup_wfi++;
++	}
++	return false;
++}
+ 
+ bool piano_cpuidle_on;                     /* the idle loop calls piano_cpuidle_enter() */
+@@ -422,4 +447,7 @@
+ piano_idle_pick(struct piano_idle_cpu *pc, int cpu, int max, uint64_t now, uint64_t until, uint32_t *param)
+ {
++	if (__improbable(!piano_idle_irq_ready(pc, (unsigned)cpu))) {
++		return 0;
++	}
+ 	struct piano_pm_pick p = {
+ 		.table = pc->table, .residency = pc->residency_abs, .disabled = pc->disabled, .max = max, .now = now, .until = until,
+@@ -666,5 +694,12 @@
+ 	for (unsigned cpu = 0; cpu <= max && cpu < MAX_CPUS && n + 1 < len; cpu++) {
+ 		n += piano_cpuidle_line(buf + n, len - n, cpu, false);
+-		n += (size_t)snprintf(buf + n, len > n ? len - n : 0, "\n");
++		if (cpu < PIANO_GIC_CORES && n < len) {
++			n += (size_t)snprintf(buf + n, len - n, " irq-ready=%u startup-wfi=%u timer=%u ipi=%u",
++			    (unsigned)piano_idle[cpu].irq_ready, piano_idle[cpu].startup_wfi,
++			    armcpu_core_timer[cpu], armcpu_core_sgi[cpu]);
++		}
++		if (n < len) {
++			n += (size_t)snprintf(buf + n, len - n, "\n");
++		}
+ 	}
+ 	if (n + 1 < len) {
+@@ -1536,4 +1571,8 @@
+ 	uint64_t deadline;
+ 	clock_interval_to_deadline(1000, NSEC_PER_MSEC, &deadline);
++	uint64_t next_kick;
++	clock_interval_to_deadline(10, NSEC_PER_MSEC, &next_kick);
++	unsigned park_kicks = 0;
++	uint32_t park_retried = 0;
+ 	while ((os_atomic_load(&piano_parked, acquire) & want) != want) {
+ 		if (piano_cancel_take(false, cancel_who, cancel_why)) {   /* k27 0064: a driver's cancel while the others park */
+@@ -1543,7 +1582,26 @@
+ 		if (mach_absolute_time() > deadline) {
+ 			missing = want & ~os_atomic_load(&piano_parked, acquire);
+-			abort_why = "did not park within 1 s";
++			if (missing) {
++				abort_why = "did not park within 1 s";
++			}
+ 			break;
+ 		}
++		/* A scheduler wakeup may share an in-flight IPI. Nudge only
++		 * missing workers, bounded by the same one-second deadline.
++		 * Neither a nudge nor its delivery counts as a park or freeze. */
++		if (park_kicks < 8 && mach_absolute_time() >= next_kick) {
++			uint32_t outstanding = want & ~os_atomic_load(&piano_parked, acquire);
++			if (outstanding) {
++				piano_park_signal(outstanding);
++				park_retried |= outstanding;
++				park_kicks++;
++			}
++			clock_interval_to_deadline(100, NSEC_PER_MSEC, &next_kick);
++		}
+ 		delay(50);
++	}
++
++	if (park_kicks) {
++		printf("piano-sleep: suspend %u: park retries %u for CPUs %#x, outstanding %#x\n",
++		    n, park_kicks, park_retried, want & ~os_atomic_load(&piano_parked, acquire));
+ 	}

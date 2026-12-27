@@ -389,6 +389,7 @@ void PianoAudioDevice::publish(IORegistryEntry *e) {
     if (OSArray *a = controls()) { e->setProperty("controls", a); a->release(); }
     e->setProperty("piano-audio-transport", gTransport->name);
     e->setProperty("piano-audio-control-contract", "levl/vlme");
+    e->setProperty("piano-audio-datasource-contract", isInput ? "slct/dsrc:inpt/imic" : "slct/dsrc:outp/ispk");
     e->setProperty("piano-audio-level-map-contract", "range-array:raw0-100:db-fixed32.32:-36-0");
     e->setProperty("piano-audio-notification-contract", "counted-cval64:raw-integer");
     e->setProperty("piano-audio-timing-contract", tp.contract);
@@ -411,7 +412,7 @@ OSArray *PianoAudioDevice::controls() const {
     if (level) { a->setObject(level); level->release(); }
     if (mute) { a->setObject(mute); mute->release(); }
     piano_audio_add_data_source<OSDictionary, OSNumber, OSString>(a, ControlDataSource, isInput, kOSBooleanTrue,
-        [](OSDictionary *d, const char *key, uint32_t v) { return setNumber(d, key, v); });
+        [](OSDictionary *d, const char *key, uint32_t v) { return setNumber(d, key, v); }, kOSBooleanFalse);
     return a;
 }
 
@@ -648,6 +649,7 @@ IOReturn PianoAudioUserClient::externalMethod(uint32_t selector, IOExternalMetho
         OSDictionary *d = OSDictionary::withCapacity(1);
         if (!d) return kIOReturnNoMemory;
         IOReturn result = kIOReturnSuccess;
+        bool applyProps = true;
         if (id == ControlVolume) {
             const int p = piano_audio_control_decode(device->isInput, id, raw);
             if (p < 0 || p > 100) result = kIOReturnBadArgument;
@@ -657,13 +659,18 @@ IOReturn PianoAudioUserClient::externalMethod(uint32_t selector, IOExternalMetho
             const int m = piano_audio_control_decode(device->isInput, id, raw);
             if (m < 0) result = kIOReturnBadArgument;
             else d->setObject(piano_audio_mute_key(device->isInput), m ? kOSBooleanTrue : kOSBooleanFalse);
+        } else if (id == ControlDataSource) {
+            applyProps = false;
+            if (!piano_audio_data_source_accepts(device->isInput, raw)) result = kIOReturnUnsupported;
         } else {
             result = kIOReturnBadArgument;
         }
-        if (result == kIOReturnSuccess) result = device->apply(d, this);
+        if (result == kIOReturnSuccess && applyProps) result = device->apply(d, this);
         d->release();
         if (!result) {
-            const uint32_t applied = id == ControlMute ? (device->masterMute ? 1U : 0U) : device->volumePercent;
+            const uint32_t applied = id == ControlDataSource
+                ? piano_audio_data_source_value(device->isInput)
+                : (id == ControlMute ? (device->masterMute ? 1U : 0U) : device->volumePercent);
             const mach_msg_return_t sent = sendControlNotification(id, applied);
             // Bounded receipt/apply/send witness; no changes to transport timing.
             if (__sync_fetch_and_add(&controlLogCount, 1) < 32)

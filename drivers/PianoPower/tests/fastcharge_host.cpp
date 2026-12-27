@@ -282,9 +282,9 @@ static void caps() {
   CHECK(p.icl <= 500 && p.fcc <= 1000);
   p.board.milli_c[PIANO_BOARD_TEMP_CHARGER] = 30000; p.ticks(7);
   CHECK(p.icl == 2500 && p.fcc == 3500);
-  // a pack at 46 C: 5 V again (the 45 C rule), the currents back to stage A
+  // a pack at 55 C: 5 V again (55 C JEITA limit), the currents back to stage A
   const auto start = p.writes.size();
-  for (auto &g : p.packs) g.tempDeciC = 460;
+  for (auto &g : p.packs) g.tempDeciC = 550;
   p.ticks(6);
   CHECK(p.wrote(PIANO_CHG_PD_FIXED, 5000, start) && p.bus == 5000 && p.fcc <= 1500 && p.icl <= 1600);
   for (auto &g : p.packs) g.tempDeciC = 300;
@@ -498,14 +498,14 @@ static void ppsThermals() {
   Bench b(ppsBank(), ppsOptions());
   CHECK(b.untilOn() && b.icl == 2500);
   auto start = b.writes.size();
-  b.skin.virtual_milli_c = 42000; b.ticks(10);
+  b.skin.virtual_milli_c = 55000; b.ticks(10);
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
   CHECK(b.wrote(PIANO_CHG_PPS, piano_charge_pps_word(9000, 1600), start) && b.icl == 1600);
-  b.skin.virtual_milli_c = 44000; start = b.writes.size(); b.ticks(8);
+  b.skin.virtual_milli_c = 58000; start = b.writes.size(); b.ticks(8);
   CHECK(b.bus == 5000 && b.link.st.pps_skin_hot && b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
   b.skin.virtual_valid = 0; b.ticks(6);
   CHECK(b.bus == 5000 && b.link.st.pps_skin_hot);
-  b.skin.virtual_valid = 1; b.skin.virtual_milli_c = 41999;
+  b.skin.virtual_valid = 1; b.skin.virtual_milli_c = 54999;
   CHECK(b.untilOn() && b.icl == 2500);
   b.board.milli_c[PIANO_BOARD_TEMP_CHARGER] = 75000; start = b.writes.size(); b.ticks(12);
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
@@ -583,22 +583,19 @@ static void pdFallbacks() {
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start) && b.bus == 5000 && b.icl <= 500);
 }
 
-// piano-power-fv-hot: 4060 mV from 48 C, the warm hold at that float, 4400 again below 46 C; the 80/75 limit unchanged.
+// piano-power-fv-hot: 4060 mV from 55 C, the warm hold at that float, 4400 again below 53 C; the 80/75 limit unchanged.
 static void warmFloat() {
   Options o; o.hv = 0; o.fvHot = true;
   Bench b(fixedOnly(), o);
   b.ticks(4);
   CHECK(!b.count(PIANO_CHG_FV) && b.fv == 4400);
-  for (auto &g : b.packs) {g.tempDeciC = 485; g.voltageMv = 4000;}
+  for (auto &g : b.packs) {g.tempDeciC = 555; g.voltageMv = 4000;}
   b.ticks(3);
-  CHECK(b.fv == 4060 && b.link.st.term_hot && !b.link.st.fv_hold && b.enable);
-  for (auto &g : b.packs) g.voltageMv = 4080;   // above the warm float: held
+  CHECK(b.fv == 4060 && b.link.st.term_hot && !b.link.st.fv_hold && !b.enable);
+  for (auto &g : b.packs) {g.tempDeciC = 540; g.voltageMv = 4080;}   // 54 C: still in warm float + JEITA hysteresis to 53
   b.ticks(2);
-  CHECK(b.link.st.fv_hold && !b.enable && b.link.plan.why_off == PIANO_CHG_OFF_WARM_FV);
-  for (auto &g : b.packs) g.tempDeciC = 470;   // 47 C: still the warm row (hysteresis to 46)
-  b.ticks(2);
-  CHECK(b.fv == 4060 && !b.enable);
-  for (auto &g : b.packs) g.tempDeciC = 455;
+  CHECK(b.fv == 4060 && b.link.st.fv_hold && !b.enable && b.link.plan.why_off == PIANO_CHG_OFF_HOT);
+  for (auto &g : b.packs) g.tempDeciC = 525;
   b.ticks(3);
   CHECK(b.fv == 4400 && !b.link.st.term_hot && !b.link.st.fv_hold && b.enable);
   CHECK(b.link.cfg.limit && b.link.cfg.stop_pct == 80 && b.link.cfg.resume_pct == 75);
@@ -612,11 +609,11 @@ static void warmFloat() {
   for (auto &g : d.packs) {g.tempDeciC = 500; g.voltageMv = 4200;}
   d.ticks(6);
   CHECK(!d.count(PIANO_CHG_FV) && d.fv == 4400);
-  // with 9 V on and the pack warming through 46 to 48 C: 5 V first (45 C), then the warm float
+  // with 9 V on and the pack warming to 55 C: 5 V + warm float
   Options h; h.caps = h.fvHot = true;
   Bench w(xiaomi67(), h);
   CHECK(w.untilOn());
-  for (auto &g : w.packs) g.tempDeciC = 490;
+  for (auto &g : w.packs) g.tempDeciC = 555;
   w.ticks(6);
   CHECK(w.bus == 5000 && w.fv == 4060 && w.fcc <= 1500);
 }
@@ -652,6 +649,68 @@ static void codec() {
         !piano_charge_qc_icl_9v(PIANO_CHG_T_PD) && piano_charge_qc_fcc_9v(PIANO_CHG_T_HVDCP) == 2600);
 }
 
+// 5 V PMIH010x AICL brownout prevention (<4620 mV pre-emptive cap) & collapse step-down (700 -> 500 mA)
+// on Schottky-dropped Type-C hub.
+static void aiclCollapseStepDown() {
+  PianoChargeConfig cfg;
+  piano_charge_config_default(&cfg);
+  PianoChargeState st;
+  piano_charge_init(&st);
+  PianoChargeInput in{};
+  in.now_ms = 10000;
+  in.generation = 1;
+  in.valid = PIANO_CHG_IN_BUS | PIANO_CHG_IN_TYPE | PIANO_CHG_IN_ICL | PIANO_CHG_IN_ENABLE |
+             PIANO_CHG_IN_GAUGES | PIANO_CHG_IN_IBUS | PIANO_CHG_IN_AICL;
+  in.bus_mv = 4540;
+  in.type = PIANO_CHG_T_CDP;
+  in.icl_ma = 100;
+  in.enable = 1;
+  in.soc_max_pct = in.soc_min_pct = 31;
+  in.vbat_max_mv = 3810;
+  in.t_warm_dc = in.t_cool_dc = 220;
+  in.ibat_ma = -1200;
+  in.ibus_ma = 690;
+  in.aicl_ma = 700;
+
+  // 1) Pre-emptive sagging-5V guard: at 4540 mV (< 4620 mV) with settled PMIC AICL 700 mA,
+  //    CDP caps initial ICL to 700 mA instead of 900 mA so PMIH010x never trips MISC aicl-fail!
+  PianoChargePlan pl{};
+  piano_charge_decide(&cfg, &in, &st, &pl);
+  CHECK(pl.icl_ma == 700);
+  for (uint8_t i = 0; i < pl.writes; ++i) piano_charge_ack(&st, pl.write[i].property, pl.write[i].value, 0);
+  in.icl_ma = 700;
+
+  // 2) If AICL still collapses to 50 mA / 47 mA for 2 consecutive cycles, steps down 700 -> 500 mA!
+  in.ibus_ma = 47;
+  in.aicl_ma = 50;
+  in.now_ms += 5000;
+  piano_charge_decide(&cfg, &in, &st, &pl);
+  CHECK(pl.icl_ma == 700 && st.aicl5_hits == 1);
+
+  in.now_ms += 5000;
+  piano_charge_decide(&cfg, &in, &st, &pl);
+  CHECK(pl.icl_ma == 500 && st.aicl5_cap_ma == 500);
+  bool wrote500 = false;
+  for (uint8_t i = 0; i < pl.writes; ++i) {
+    if (pl.write[i].property == PIANO_CHG_ICL && pl.write[i].value == 500) wrote500 = true;
+    piano_charge_ack(&st, pl.write[i].property, pl.write[i].value, 0);
+  }
+  CHECK(wrote500);
+  in.icl_ma = 500;
+
+  // Once PMIH010x AICL settles at 500 mA, cap holds steadily while VBUS < 4650 mV (even past 120 s).
+  in.aicl_ma = 500;
+  in.ibus_ma = 490;
+  in.now_ms += 130000;
+  piano_charge_decide(&cfg, &in, &st, &pl);
+  CHECK(pl.icl_ma == 500 && st.aicl5_cap_ma == 500);
+
+  // If stiff VBUS (>= 4650 mV) arrives, after the 120 s retry window expires it cleanly restores 900 mA.
+  in.bus_mv = 4950;
+  piano_charge_decide(&cfg, &in, &st, &pl);
+  CHECK(pl.icl_ma == 900 && st.aicl5_cap_ma == 0);
+}
+
 int main() {
   dailyUnchanged();
   order();
@@ -664,6 +723,7 @@ int main() {
   pdFallbacks();
   warmFloat();
   codec();
+  aiclCollapseStepDown();
   std::printf("fast charge (charge/pd1): %u checks / %u failures\n", checks, failures);
   return failures ? 1 : 0;
 }

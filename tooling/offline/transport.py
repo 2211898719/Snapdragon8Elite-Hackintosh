@@ -477,8 +477,16 @@ class PosixSerialChannel(_FramedChannelMixin):
             raise PermissionError(LINUX_ACCESS_HELP) from None
         tty.setraw(self.fd)
         attrs = termios.tcgetattr(self.fd)
+        attrs[2] |= termios.CLOCAL | termios.CREAD | termios.CS8
         attrs[4] = attrs[5] = termios.B115200
         termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        if sys.platform == "darwin":
+            try:
+                import fcntl
+
+                fcntl.ioctl(self.fd, 0x20007479)  # TIOCSDTR: wake Linux f_acm gadget
+            except OSError:
+                pass
         self.partial = b""
         self.lines: deque[bytes] = deque()
         self.sequence = 0

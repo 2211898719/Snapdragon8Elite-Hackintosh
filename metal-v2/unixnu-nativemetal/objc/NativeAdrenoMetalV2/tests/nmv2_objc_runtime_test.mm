@@ -3524,7 +3524,45 @@ static void test_chip_aware_single_sample_and_air_flags(id<MTLDevice> dev) {
     assert(nm_v2_host_test_air_compile_flags(dev, YES, 1u) == (kBaseFlags | NM_AIR_FLAG_FS_DESC_SET_1));
     unsetenv("NATIVE_METAL_TIER2_ARGBUF");
 
-    // 3. Unknown/zero chip_id falls back to Adreno 740 default (SINGLE_SAMPLE=YES, TIER2_ARGBUF=YES).
+    // 3. Adreno 830 (0x44050001): default SINGLE_SAMPLE=YES (no-VSC/no-LRZ pm4-a830), opt-in 4x via =0,
+    //    and >= 1MP non-compositor Memoryless Depth receives DDR backing while small Depth/Color stay zero-DDR.
+    (void)nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_830);
+    unsetenv("NATIVE_METAL_SINGLE_SAMPLE");
+    assert(nm_v2_host_test_air_compile_flags(dev, NO, 1u) == kA740VsDefault);
+    assert(nm_v2_host_test_air_compile_flags(dev, YES, 4u) == kA740FsDefault);
+    id<MTLTexture> a830DevMs = [dev newTextureWithDescriptor:msDesc];
+    assert(a830DevMs != nil && nm_v2_host_test_texture_hw_sample_count(a830DevMs) == 1u);
+    setenv("NATIVE_METAL_SINGLE_SAMPLE", "0", 1);
+    id<MTLTexture> a830OverrideMs = [dev newTextureWithDescriptor:msDesc];
+    assert(a830OverrideMs != nil && nm_v2_host_test_texture_hw_sample_count(a830OverrideMs) == 4u);
+    unsetenv("NATIVE_METAL_SINGLE_SAMPLE");
+    {
+        MTLTextureDescriptor *bigMemDs =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                               width:2048 height:1536 mipmapped:NO];
+        bigMemDs.storageMode = MTLStorageModeMemoryless;
+        bigMemDs.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> a830BigDs = [dev newTextureWithDescriptor:bigMemDs];
+        assert(a830BigDs != nil && a830BigDs.allocatedSize > 0u);
+
+        MTLTextureDescriptor *smallMemDs =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                                               width:256 height:256 mipmapped:NO];
+        smallMemDs.storageMode = MTLStorageModeMemoryless;
+        smallMemDs.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> a830SmallDs = [dev newTextureWithDescriptor:smallMemDs];
+        assert(a830SmallDs != nil && a830SmallDs.allocatedSize == 0u);
+
+        MTLTextureDescriptor *bigMemStencil =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
+                                                               width:2048 height:1536 mipmapped:NO];
+        bigMemStencil.storageMode = MTLStorageModeMemoryless;
+        bigMemStencil.usage = MTLTextureUsageRenderTarget;
+        id<MTLTexture> a830BigSt = [dev newTextureWithDescriptor:bigMemStencil];
+        assert(a830BigSt != nil && a830BigSt.allocatedSize == 0u);
+    }
+
+    // 4. Unknown/zero chip_id falls back to Adreno 740 default (SINGLE_SAMPLE=YES, TIER2_ARGBUF=YES).
     (void)nm_v2_host_test_set_chip_id(dev, 0u);
     assert(nm_v2_host_test_air_compile_flags(dev, NO, 1u) == kA740VsDefault);
     assert(nm_v2_host_test_air_compile_flags(dev, YES, 1u) == kA740FsDefault);

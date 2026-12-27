@@ -201,9 +201,12 @@ def _make_host_trial_boot_cb(ch, fb_exe: str | None, serial: str | None, skip_tr
         if not returned:
             raise TimeoutError("Tablet did not return to fastboot after trial boot; boot_a was NOT flashed.")
 
-        print("Trial boot succeeded! Flashing AVB-sealed Stage 0 combined boot_a...", flush=True)
-        fb.flash("boot_a", signed_boot_a)
-        fb.set_active("a")
+        cur_slot = fb.variable("current-slot").lower().lstrip("_")
+        if cur_slot not in ("a", "b"):
+            cur_slot = "b" if signed_boot_a.name.startswith("boot_b") else "a"
+        target_part = f"boot_{cur_slot}"
+        print(f"Trial boot succeeded! Flashing AVB-sealed Stage 0 combined {target_part} (keeping active slot '{cur_slot}')...", flush=True)
+        fb.flash(target_part, signed_boot_a)
 
     return _trial_and_flash
 

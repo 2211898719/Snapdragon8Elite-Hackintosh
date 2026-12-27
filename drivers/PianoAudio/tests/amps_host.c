@@ -21,11 +21,13 @@ static struct {
     int fail_after;   // transfers after this many fail (-1 none)
     int fail_once;
     unsigned transfers;
+    unsigned delayed_release_mask, releases[4];
 } m;
 
 static void defaults(struct Amp *a)
 {
     memset(a->reg, 0, sizeof a->reg);
+    a->reg[FS19XX_REG_REVID] = 0xa3;
     a->reg[FS19XX_REG_DEVID] = a->devid; a->reg[FS19XX_REG_CHIPINI] = 0x0300; a->reg[FS19XX_REG_PWRCTRL] = FS19XX_PWRCTRL_PWDN;
     a->reg[FS19XX_REG_VOLCTRL] = 0xffc0; a->reg[FS19XX_REG_DACCTRL] = FS19XX_DACCTRL_MUTE;
 }
@@ -63,12 +65,22 @@ static int transfer(void *ctx, uint8_t address, const uint8_t *out, uint32_t out
 }
 static void sleep_us(void *ctx, uint32_t us) {(void)ctx; m.now_us += us;}
 static const Fs19xxBus bus = {0, transfer, sleep_us};
+static int alias_bottom_left, alias_latched, bottom_latched;
 static int reset(void *owner, unsigned slot, int release)
 {
     (void)owner;
     event('R', (int)slot, 0, (uint16_t)release);
+    if (alias_bottom_left && (slot == 1 || slot == 2)) {
+        if (slot == 1) alias_latched = release;
+        else bottom_latched = release;
+        m.amp[2].released = alias_latched || bottom_latched;
+        if (!m.amp[2].released) defaults(&m.amp[2]);
+        return 0;
+    }
     if (!release || !m.amp[slot].released) defaults(&m.amp[slot]);
     m.amp[slot].released = release;
+    if (release && ++m.releases[slot] == 2 && (m.delayed_release_mask & (1u << slot)))
+        m.amp[slot].present = 1;
     return 0;
 }
 static void done(void *owner) {(void)owner; m.dones++;}
@@ -101,15 +113,115 @@ int main(void)
     const unsigned before = m.events;
     CHECK(audio_amps_start(&g, 160) == AudioAmpsErrState && m.events == before);
 
+    // A single amp missed the shared reset. Only its own line is retried.
+    for (unsigned late = 0; late < AUDIO_AMPS; ++late) {
+        model();
+        m.amp[late].present = 0;
+        m.delayed_release_mask = 1u << late;
+        audio_amps_init(&g, &io);
+        CHECK(audio_amps_probe(&g) == 0xf && m.dones == 2);
+        CHECK(m.events == 10 && m.ev[8].kind == 'R' && m.ev[8].slot == late && m.ev[8].value == 0);
+        CHECK(m.ev[9].slot == late && m.ev[9].value == 1 && m.ev[9].at - m.ev[8].at >= 20000);
+        CHECK(m.now_us - m.ev[9].at >= 15000 && g.amp[late].devid == FS19XX_DEVID);
+        for (unsigned i = 0; i < AUDIO_AMPS; ++i) CHECK(m.releases[i] == (i == late ? 2u : 1u));
+    }
+    model();
+    for (unsigned i = 0; i < AUDIO_AMPS; ++i) m.amp[i].present = 0;
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0 && m.dones == 1 && m.events == 8);
+
     // all four or none: one silent, one foreign
     model();
     m.amp[1].present = 0;
     m.amp[3].devid = 0x1700;
     audio_amps_init(&g, &io);
     CHECK(audio_amps_probe(&g) == 0x5 && g.probe[1] == Fs19xxErrTimeout && g.probe[3] == Fs19xxErrId);
+    CHECK(m.releases[1] == 2 && m.releases[3] == 1 && m.dones == 2);
     CHECK(audio_amps_configure(&g, fsm, fsm_bytes, 1) == AudioAmpsErrMissing && !g.present && !g.released);
     for (int i = 0; i < 4; ++i) CHECK(!m.amp[i].released);   // held in reset again
 
+    // An intermittent response at 0x37 is insufficient for reliable full-group playback.
+    model();
+    m.amp[1].present = 0;
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xd);
+    m.amp[1].present = 1;
+    CHECK(audio_amps_recover_stereo(&g) == 0xc && g.lower_pair && g.response[1] == 2);
+    audio_amps_hold(&g);
+    // All IDs can read normally at the probe even when the top right
+    // loses its address later. The explicit stereo path still isolates it.
+    model();
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xf);
+    CHECK(audio_amps_recover_stereo(&g) == 0xc && g.lower_pair && g.response[1] == 2);
+    CHECK(!m.amp[0].released && !m.amp[1].released);
+    CHECK(audio_amps_configure(&g, fsm, fsm_bytes, 1) == AudioAmpsOk && g.configured == 0xc);
+    CHECK(!audio_amps_read(&g) && audio_amps_all_down(&g));
+    audio_amps_hold(&g);
+    for (unsigned i = 0; i < m.events; ++i) CHECK(m.ev[i].kind != 'W' || m.ev[i].slot >= 2);
+    model();
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xf);
+    g.amp[1].revid = 0xff;
+    CHECK(!audio_amps_recover_stereo(&g) && !g.released && !g.lower_pair && !g.present);
+    for (int i = 0; i < 4; ++i) CHECK(!m.amp[i].released);
+    model();
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xf);
+    g.reset_errors++;
+    CHECK(!audio_amps_recover_stereo(&g) && !g.released && !g.lower_pair && !g.present);
+    // A foreign ID on the next transaction is never a degraded mode.
+    model();
+    m.amp[1].present = 0;
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xd);
+    m.amp[1].devid = 0x1700;
+    m.amp[1].present = 1;
+    CHECK(!audio_amps_recover_stereo(&g) && !g.released && !g.lower_pair);
+    // One board variant answers on 0x34 with either diagonal
+    // pad released. Only talk to BL while both top pads are held low.
+    model();
+    m.amp[1].present = 0;
+    alias_bottom_left = 1;
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xd);
+    CHECK(audio_amps_recover_stereo(&g) == 0xc && g.lower_pair);
+    CHECK(g.response[1] == 4 && g.response[2] == 4 && g.response[3] == 8);
+    CHECK(m.amp[2].released && m.amp[3].released);
+    CHECK(audio_amps_configure(&g, fsm, fsm_bytes, 1) == AudioAmpsOk && g.configured == 0xc);
+    CHECK(!audio_amps_read(&g) && audio_amps_all_down(&g));
+    CHECK(!audio_amps_start_capped(&g, 255, 255) && g.started == 0xc);
+    CHECK(!audio_amps_unmute(&g));
+    audio_amps_hold(&g);
+    alias_bottom_left = 0;
+
+    // Only the verified stereo set is addressed. No power, preset or gain
+    // writes to the isolated pair. Any fault in the active set still counts.
+    model();
+    m.amp[1].present = 0;
+    audio_amps_init(&g, &io);
+    CHECK(audio_amps_probe(&g) == 0xd);
+    CHECK(audio_amps_recover_stereo(&g) == 0xc && g.lower_pair);
+    CHECK(!m.amp[0].released && !m.amp[1].released && m.amp[2].released && m.amp[3].released);
+    CHECK(audio_amps_configure(&g, fsm, fsm_bytes, 1) == AudioAmpsOk && g.configured == 0xc);
+    CHECK(!audio_amps_read(&g) && audio_amps_all_down(&g));
+    CHECK(!audio_amps_start_capped(&g, 255, 255) && g.started == 0xc);
+    CHECK(audio_amps_gain_slot(&g, 0, 200, 200) == AudioAmpsErrState);
+    CHECK(!audio_amps_gain_slot(&g, 3, 255, 255));
+    CHECK(g.amp[2].gain == AUDIO_AMPS_TEST_GAIN && g.amp[3].gain == AUDIO_AMPS_TEST_GAIN);
+    CHECK(!audio_amps_unmute(&g));
+    AudioAmpsPoll pair = {0};
+    for (unsigned i = 1; i <= 2u * FS19XX_STATUS_FIELDS; ++i)
+        CHECK(audio_amps_poll(&g, &pair) == (i == 2u * FS19XX_STATUS_FIELDS));
+    CHECK(!audio_amps_check(&g));
+    m.amp[3].reg[FS19XX_REG_STATUS] |= 0x0100;
+    CHECK(!audio_amps_read(&g) && audio_amps_check(&g) == 8);
+    m.fail_after = 0;
+    AudioAmpsPoll fault = {0};
+    CHECK(audio_amps_poll(&g, &fault) == -1 && fault.failed == 4);
+    CHECK(audio_amps_off(&g) && !g.released && !g.lower_pair);
+    for (unsigned i = 0; i < m.events; ++i) CHECK(m.ev[i].kind != 'W' || m.ev[i].slot >= 2);
+    for (unsigned i = 0; i < 4; ++i) CHECK(!m.amp[i].released);
     // the preset refused: not the stock file without "any"; nothing configured, all held
     model();
     audio_amps_init(&g, &io);

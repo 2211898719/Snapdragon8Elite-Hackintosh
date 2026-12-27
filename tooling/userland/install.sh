@@ -550,6 +550,12 @@ while IFS=$TAB read -r unit kind on mode owner group want staged dest label; do
     continue
   fi
   keep "$dest" "$dst" || { say "$dest: no copy of the file it replaces could be kept: not installed ($unit)"; FAILED=1; continue; }
+  if [ "$(uname -s)" = Darwin ] && [ "$NOCHOWN" != 1 ]; then
+    groot_cur=$(gpu_bundle_root "$dest")
+    if [ -n "$groot_cur" ] && [ -e "$R$groot_cur" ]; then
+      chflags -R norestricted "$R$groot_cur" 2> /dev/null || true
+    fi
+  fi
   if [ "$NOCHOWN" = 1 ]; then install -S -m "$mode" "$src" "$dst"; else install -S -o "$owner" -g "$group" -m "$mode" "$src" "$dst"; fi
   if [ $? != 0 ]; then say "$dest: install failed ($unit)"; FAILED=1; continue; fi
   say "$dest: installed (sha256 ${want%"${want#????????????????}"})"

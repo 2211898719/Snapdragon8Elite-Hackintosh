@@ -18,10 +18,22 @@ anchor, ring overrun, changing copied samples, or cleanup failure is a failure.
 Successful explicit stop/unmapping is recorded in `PREFIX.done` and stdout.
 The default input controls are not changed by capture itself.
 
+For an unattended acoustic test, prefer `--measure UNIQUE_PREFIX MAX_SECONDS`.
+Use the same ready, stop and done markers. This mode writes no WAV or other
+PCM data. The output gives the RMS, peak, clipping count and six Goertzel
+band levels in linear S16 units for each 100 ms window. Use 997 Hz on the
+left and 1501 Hz on the right in separate bursts, with silence between them.
+Compare each tone with both adjacent reference bands and the same carrier
+during silence. Reject missing or reversed bursts, clipping, a missing stop
+or any delivery error. A passing meter self-test alone only validates the
+instrument. An independent acoustic source can establish microphone pickup
+when the speaker path is offline. A speaker-to-microphone loop also needs
+the matching output and input hardware counters.
+
 The fixed 7680-frame ring publishes timestamps at each wrap. The probe reads
-each 480-frame block at least 20 ms after its end on the interpolated engine
-clock, verifies the copy again after 2 ms, and reserves 20 ms before
-overwrite. A delayed poll can catch up while the unread PCM is still inside
+one to eight whole 480-frame blocks per poll. Even the newest block ends at
+least 20 ms behind the interpolated engine clock. The probe verifies all
+blocks again after 2 ms and reserves 20 ms before the oldest is overwritten. A delayed poll can catch up while the unread PCM is still inside
 that window. `CAPTURE_TIMING` reports the maximum gap between coherent polls
 and the number of split timestamp reads. `CAPTURE_CHECK_FAIL` identifies a
 failed check and logs the last observed clock, anchor, seed and reader cursor.

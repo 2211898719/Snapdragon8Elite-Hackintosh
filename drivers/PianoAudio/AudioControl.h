@@ -8,13 +8,18 @@
 /* IOAudio2 uses the IOAudioFamily type/subtype pair: the base class is the
  * control type and class is its subtype.  In particular, a device volume is
  * levl/vlme, while the output mute is togl/mute. */
-#define PIANO_AUDIO_CONTROL_BASE_LEVEL 0x6c65766cU   /* 'levl' */
-#define PIANO_AUDIO_CONTROL_CLASS_VOLUME 0x766c6d65U /* 'vlme' */
-#define PIANO_AUDIO_CONTROL_BASE_TOGGLE 0x746f676cU  /* 'togl' */
-#define PIANO_AUDIO_CONTROL_CLASS_MUTE 0x6d757465U   /* 'mute' */
-#define PIANO_AUDIO_CONTROL_SCOPE_OUTPUT 0x6f757470U /* 'outp' */
-#define PIANO_AUDIO_CONTROL_SCOPE_INPUT 0x696e7074U  /* 'inpt' */
+#define PIANO_AUDIO_CONTROL_BASE_LEVEL 0x6c65766cU      /* 'levl' */
+#define PIANO_AUDIO_CONTROL_CLASS_VOLUME 0x766c6d65U    /* 'vlme' */
+#define PIANO_AUDIO_CONTROL_BASE_TOGGLE 0x746f676cU     /* 'togl' */
+#define PIANO_AUDIO_CONTROL_CLASS_MUTE 0x6d757465U      /* 'mute' */
+#define PIANO_AUDIO_CONTROL_BASE_SELECTOR 0x736c6374U   /* 'slct' */
+#define PIANO_AUDIO_CONTROL_CLASS_DATASOURCE 0x64737263U /* 'dsrc' */
+#define PIANO_AUDIO_CONTROL_SCOPE_OUTPUT 0x6f757470U    /* 'outp' */
+#define PIANO_AUDIO_CONTROL_SCOPE_INPUT 0x696e7074U     /* 'inpt' */
 #define PIANO_AUDIO_CONTROL_ELEMENT_MAIN 0U
+#define PIANO_AUDIO_TRANSPORT_BUILTIN 0x626c746eU       /* 'bltn' */
+#define PIANO_AUDIO_DATASOURCE_INTERNAL_MIC 0x696d6963U /* 'imic' */
+#define PIANO_AUDIO_DATASOURCE_INTERNAL_SPK 0x6973706bU /* 'ispk' */
 #define PIANO_AUDIO_VOLUME_MIN_DB (-36)
 
 static inline int piano_audio_control_percent(uint64_t raw)
@@ -45,6 +50,14 @@ static inline int piano_audio_input_percent(uint64_t raw)
     union { uint32_t u; float f; } f = {(uint32_t)raw};
     /* Integer garbage must not become a subnormal Float32 zero. */
     return (f.u & 0x7f800000U) && f.f >= 0.0f && f.f <= 1.0f ? (int)(f.f * 100.0f + 0.5f) : -1;
+}
+static inline uint32_t piano_audio_data_source_value(int input)
+{
+    return input ? PIANO_AUDIO_DATASOURCE_INTERNAL_MIC : PIANO_AUDIO_DATASOURCE_INTERNAL_SPK;
+}
+static inline int piano_audio_data_source_accepts(int input, uint64_t raw)
+{
+    return raw == (uint64_t)piano_audio_data_source_value(input);
 }
 static inline int piano_audio_control_decode(int input, uint32_t id, uint64_t raw)
 {

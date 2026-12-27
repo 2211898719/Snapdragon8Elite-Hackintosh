@@ -17,7 +17,7 @@
 #define PIANO_AUDIO_IN_FLIGHT 4u
 #define PIANO_AUDIO_TIMING_LEGACY 0u
 #define PIANO_AUDIO_TIMING_NEW 1u
-#define PIANO_AUDIO_RING_CONTRACT "fixed-ring7680:fifo4096:batch240-480"
+#define PIANO_AUDIO_RING_CONTRACT "fixed-ring7680:fifo16384:batch240-480"
 
 typedef struct {
     uint32_t ringFrames, periodFrames, zeroTimePeriod, ioBufferFrames, latency, safetyOffset;

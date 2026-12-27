@@ -165,7 +165,8 @@ struct Bench {
 
   void readCycle() {
     if (mca.cursor >= McaFields) piano_mca_refresh(&mca);
-    for (unsigned i = 0; i < McaFields; ++i) {
+    // This unguarded model never queries the optional OS4-only verification latch.
+    for (unsigned i = 0; i <= McaLpd; ++i) {
       uint8_t wire[PIANO_MCA_REQUEST_BYTES];
       auto reply = request(wire, PIANO_MCA_OP_READ);
       uint8_t *payload = reply.data() + 24;
@@ -199,7 +200,7 @@ struct Bench {
 
   void continueRead(const Reply &reply, unsigned index) {
     CHECK(piano_mca_receive(&mca, reply.data(), reply.size()) ==
-          (index + 1 == McaFields ? McaCycleDone : McaAnswer));
+          (index == McaLpd ? McaCycleDone : McaAnswer));
   }
 
   Reply transmit() {
@@ -314,7 +315,8 @@ static void healthStress(Adapter adapter) {
     b.checkHeld();
     CHECK(b.raises == raises && b.ppsWrites == ppsWrites && !b.resumes);
     if (i >= 10) CHECK(b.bus == (b.connected ? 5000u : 0u));
-    if (i == 250 || i == 350) CHECK(b.fv == 4060);
+    if (i == 250) CHECK(b.fv == 4400);
+    if (i == 350) CHECK(b.fv == 4060);
     if (i == 501) CHECK(b.fv == 4400);
   }
   CHECK(b.withdrawals == (adapter.hv ? 1u : 0u));
@@ -495,21 +497,21 @@ static void hotFloat() {
     warm.regs[kGaugeTemperature] = uint16_t(2732 + deciC);
     b.tick(1000);
   };
-  temperature(479);
+  temperature(549);
   CHECK(b.fv == 4400 && b.enable && !b.link.st.term_hot);
-  temperature(480);
+  temperature(550);
   CHECK(b.fv == 4060 && !b.enable && b.link.st.term_hot && b.link.st.fv_hold);
-  CHECK(b.link.plan.why_off == PIANO_CHG_OFF_WARM_FV);
+  CHECK(b.link.plan.why_off == (b.link.cfg.limit ? PIANO_CHG_OFF_HOT : PIANO_CHG_OFF_WARM_FV));
   warm.regs[kGaugeVoltage] = 3910;
-  temperature(460);
+  temperature(530);
   CHECK(b.fv == 4060 && !b.enable && b.link.st.fv_hold && b.bus == 5000);
   warm.regs[kGaugeVoltage] = 3909;
-  temperature(460);
-  CHECK(b.fv == 4060 && b.enable && !b.link.st.fv_hold);
+  temperature(530);
+  CHECK(b.fv == 4060 && !b.link.st.fv_hold && (b.link.cfg.limit ? !b.enable : b.enable != 0));
   warm.regs[kGaugeVoltage] = 4055;
-  temperature(460);
+  temperature(530);
   CHECK(b.fv == 4060 && !b.enable && b.link.st.fv_hold);
-  temperature(459);
+  temperature(529);
   CHECK(b.fv == 4400 && b.enable && !b.link.st.term_hot && !b.link.st.fv_hold && b.bus == 5000);
   b.startCharging();
 }

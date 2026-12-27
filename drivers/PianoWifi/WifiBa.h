@@ -39,7 +39,24 @@ static_assert(kReoQueueQosBytes == 512 && kReoQueueExtCount == 3,
 constexpr uint32_t kBaTids = 8;                     // the QoS user priorities an agreement can name
 constexpr uint32_t kBaRequestBody = 9, kBaResponseBody = 9, kBaDelbaBody = 6;
 constexpr uint32_t kBaFrameSlot = 128;              // one response frame per TID in the action frame buffer
-constexpr uint32_t kBaDescBase = 0x0ba00000;        // the management frames' completion ids of the responses (TID in the low bits)
+// WCN7860 completions truncate the high bits of a WMI management ID.
+// Use disjoint low-nine-bit ranges: join 1..127, STA BA 128..255,
+// AWDL BA 256..383, AWDL ROC 384..511. The STA reply's low bits always
+// identify its own DMA slot, independent of the other seven live TIDs.
+constexpr uint32_t kBaDescBase = 0x080u, kAwdlBaDescBase = 0x100u, kBaDescSeqMask = 0x07fu;
+inline constexpr uint32_t baReplyId(uint32_t tid, uint32_t sequence)
+{
+  return kBaDescBase | ((sequence * kBaTids) & kBaDescSeqMask) | (tid & (kBaTids - 1u));
+}
+inline constexpr uint32_t awdlBaReplyId(uint32_t sequence)
+{
+  return kAwdlBaDescBase | (sequence & kBaDescSeqMask);
+}
+inline constexpr bool baReplyInRange(uint32_t id, uint32_t base)
+{
+  return (id & ~kBaDescSeqMask) == base;
+}
+static_assert(kBaTids == 8u && (kBaDescBase | kBaDescSeqMask) < kAwdlBaDescBase);
 // piano-wifi-rxba's values
 enum BaMode : uint32_t { kBaModeOff = 0, kBaModeAccept = 1, kBaModeDecline = 2, kBaModeAcceptAmsdu = 3 };
 
@@ -224,5 +241,57 @@ inline bool reoPoolTake(ReoPool &p, uint32_t n, uint8_t **va, uint64_t *bus, boo
   ++p.takes;
   return true;
 }
+
+// With monitor routing active, the station can deliver many unicast frames
+// via RXDMA without advancing its REO queue. Track only complete, delivered
+// QoS data from the mapped station peer, within one queue configuration.
+// Never amend a descriptor still owned or cached by the device.
+struct BaMonitorGap {
+  uint32_t packets = 0;
+  uint16_t first = 0, next = 0;
+
+  void observe(uint16_t sn)
+  {
+    if (sn > kReoQueueSsnMask) return;
+    // A retry or a late packet cannot move the high water mark backwards.
+    if (packets && ((uint32_t(sn) - next) & kReoQueueSsnMask) >= 2048u) return;
+    if (!packets) first = sn;
+    next = uint16_t((sn + 1u) & kReoQueueSsnMask);
+    if (packets < ~uint32_t(0)) ++packets;
+  }
+
+  // Advance in the station's 12-bit sequence space. Missing MPDUs
+  // count toward the span. Retries and late frames do not.
+  uint32_t span() const { return packets ? ((uint32_t(next) - first) & kReoQueueSsnMask) : 0u; }
+
+  // WifiSta installs one queue per TID before the first ADDBA. A TID
+  // that has not negotiated BA (or completed DELBA) must keep the same
+  // one-frame window. Never infer a larger window from traffic volume.
+  static uint32_t currentWindow(bool routed, uint32_t installed, bool active, uint32_t window)
+  {
+    if (!routed || installed != kStaTids) return 0;
+    if (!active) return window <= 1u ? 1u : 0u;
+    return window <= kBaWindowHe ? window : 0u;
+  }
+
+  bool eligible(uint32_t window) const
+  {
+    return window && window <= kBaWindowHe && packets >= 2u * kBaWindowHe;
+  }
+
+  // Keep a margin for subsequent station joins. This optional path must
+  // never wrap the pool or reuse a queue address on a powered radio.
+  uint64_t prepare(ReoPool &p, uint32_t tid, uint32_t window) const
+  {
+    if (!eligible(window) || tid >= kBaTids || !p.va || !p.bus || p.wraps ||
+        p.used > p.bytes || (p.used % kReoPoolStep) || (p.bus & 127u) ||
+        p.bytes - p.used < 129u * kReoPoolStep || p.bus > ~uint64_t(0) - p.bytes) return 0;
+    uint8_t *va = nullptr;
+    uint64_t bus = 0;
+    if (!reoPoolTake(p, kReoPoolStep, &va, &bus, nullptr)) return 0;
+    reoQueueInit(va, tid, window, next);
+    return bus;
+  }
+};
 
 }  // namespace pianowifi

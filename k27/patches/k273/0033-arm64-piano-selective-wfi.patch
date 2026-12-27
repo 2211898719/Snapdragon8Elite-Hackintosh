@@ -1,0 +1,82 @@
+diff --git a/osfmk/arm64/piano_pm.c b/osfmk/arm64/piano_pm.c
+--- a/osfmk/arm64/piano_pm.c
++++ b/osfmk/arm64/piano_pm.c
+@@ -128,4 +128,5 @@
+ 	uint64_t icc_pmr, icc_bpr1, icc_ctlr, icc_igrpen1, icc_sre;
+ 	uint32_t startup_wfi;
++	_Atomic uint32_t idle_path;   /* 0 awake, 1 WFI, 2..4 PSCI, 5 fallback WFI */
+ 	bool     irq_ready;
+ 	bool     ready;
+@@ -135,4 +136,5 @@
+ 
+ #define PIANO_GIC_CORES 8u
++static uint32_t piano_idle_wfi_mask;   /* optional secondary WFI-only override */
+ extern volatile uint32_t armcpu_core_timer[PIANO_GIC_CORES], armcpu_core_sgi[PIANO_GIC_CORES];
+ 
+@@ -450,4 +452,12 @@
+ 		return 0;
+ 	}
++	/* A secondary that stops after early PSCI returns cannot answer
++	 * scheduler IPIs or park for system sleep. Keep the selected CPUs
++	 * online in WFI. This path does not vote in piano_idle_mask: another
++	 * CPU must not suspend their domain on the strength of a WFI. Both
++	 * the idle thread and the park worker use this same decision. */
++	if (__improbable(piano_idle_wfi_mask & (1u << (unsigned)cpu))) {
++		return 0;
++	}
+ 	struct piano_pm_pick p = {
+ 		.table = pc->table, .residency = pc->residency_abs, .disabled = pc->disabled, .max = max, .now = now, .until = until,
+@@ -481,4 +491,5 @@
+ {
+ 	const int cpu = cdp->cpu_number;
++	os_atomic_store(&pc->idle_path, (uint32_t)level + 1, relaxed);
+ 	if (level > 0) {
+ 		uint32_t param = power_state;
+@@ -501,4 +512,5 @@
+ 			pc->denied[level]++;
+ 			level = 1;
++			os_atomic_store(&pc->idle_path, 2, relaxed);
+ 			called = piano_counter();
+ 			r = (int64_t)piano_pm_call(PSCI_CPU_SUSPEND64, pc->table[1].param, piano_resume_pa, (uint64_t)cpu);
+@@ -512,4 +524,5 @@
+ 				pc->disabled[level] = 1;
+ 			}
++			os_atomic_store(&pc->idle_path, 5, relaxed);
+ 			__builtin_arm_dsb(DSB_SY);
+ 			__builtin_arm_wfi();
+@@ -527,4 +540,5 @@
+ 				}
+ 				if (piano_cpuidle_quick_wfi) {
++					os_atomic_store(&pc->idle_path, 5, relaxed);
+ 					__builtin_arm_dsb(DSB_SY);
+ 					__builtin_arm_wfi();
+@@ -542,4 +556,5 @@
+ 		__builtin_arm_wfi();
+ 	}
++	os_atomic_store(&pc->idle_path, 0, relaxed);
+ 	pc->entries[level]++;
+ 	pc->ticks[level] += piano_counter() - t0;
+@@ -577,4 +592,5 @@
+ 	__builtin_arm_wsr64(ICC_IGRPEN1_EL1, pc->icc_igrpen1);
+ 	__builtin_arm_isb(ISB_SY);
++	os_atomic_store(&pc->idle_path, 0, relaxed);
+ 	ClearIdlePop(FALSE);   /* the decrementer again: its compare value did not survive the reset */
+ 	pc->pd_pending = 0;
+@@ -695,7 +711,8 @@
+ 		n += piano_cpuidle_line(buf + n, len - n, cpu, false);
+ 		if (cpu < PIANO_GIC_CORES && n < len) {
+-			n += (size_t)snprintf(buf + n, len - n, " irq-ready=%u startup-wfi=%u timer=%u ipi=%u",
++			n += (size_t)snprintf(buf + n, len - n, " irq-ready=%u startup-wfi=%u timer=%u ipi=%u wfi-only=%u path=%u",
+ 			    (unsigned)piano_idle[cpu].irq_ready, piano_idle[cpu].startup_wfi,
+-			    armcpu_core_timer[cpu], armcpu_core_sgi[cpu]);
++			    armcpu_core_timer[cpu], armcpu_core_sgi[cpu],
++			    (piano_idle_wfi_mask >> cpu) & 1u, os_atomic_load(&piano_idle[cpu].idle_path, relaxed));
+ 		}
+ 		if (n < len) {
+@@ -804,4 +821,6 @@
+ 	PE_parse_boot_argn("piano-cpuidle-quick-wfi", &piano_cpuidle_quick_wfi, sizeof(piano_cpuidle_quick_wfi));
+ 	PE_parse_boot_argn("piano-cpuidle-period", &piano_cpuidle_period, sizeof(piano_cpuidle_period));
++	PE_parse_boot_argn("piano-idle-wfi-mask", &piano_idle_wfi_mask, sizeof(piano_idle_wfi_mask));
++	piano_idle_wfi_mask &= ((1u << PIANO_GIC_CORES) - 1u) & ~(1u << (unsigned)ml_get_boot_cpu_number());
+ 	piano_cpuidle_pd = pd == 1;
+ 	piano_pm_domains_setup((int)level);

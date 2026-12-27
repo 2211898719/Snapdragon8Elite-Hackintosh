@@ -9,13 +9,15 @@ D=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/piano-pm.XXXXXX")
 trap 'rm -rf -- "$T"' EXIT
 S=$D/tooling/k27/piano-pm
-for t in test_piano_pm_policy test_piano_s2idle_policy; do
+for t in test_piano_pm_policy test_piano_s2idle_policy test_piano_wake_guard; do
   "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O2 -I "$S" "$S/$t.c" -o "$T/$t"
   "$T/$t"
   "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I "$S" \
     "$S/$t.c" -o "$T/${t}_san"
   "$T/${t}_san"
 done
+python3 "$D/tooling/k27/check-policy-header.py" osfmk/arm64/piano_wake_guard.h "$S/piano_wake_guard.h" \
+  "$D"/k27/patches/k273/0034-*.patch
 for pair in 0061:piano_pm_policy.h 0064:piano_s2idle_policy.h; do
   python3 "$D/tooling/k27/check-policy-header.py" "osfmk/arm64/${pair#*:}" "$S/${pair#*:}" \
     "$D"/k27/patches/k27/"${pair%%:*}"-*.patch

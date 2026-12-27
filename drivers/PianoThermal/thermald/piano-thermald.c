@@ -16,13 +16,16 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "ThermalNotifyMap.h"
 
 // The kext's string property and the re-read interval (seconds): cheap enough to stay responsive
-// without a notification, which IOService::setProperty alone never sends.
+// without a notification, which IOService::setProperty alone never sends. While a debounced
+// transition is pending, re-sample every 0.5 s so sustained pressure publishes right on schedule.
 #define ERHAI_THERMAL_STATE_PROP_ALT "ThermalState"
 #define ERHAI_THERMAL_SYNC_SECONDS 5.0
+#define ERHAI_THERMAL_PENDING_SYNC_SECONDS 0.5
 
 _Static_assert((int)kOSThermalPressureLevelNominal == ERHAI_OSX_THERMAL_PRESSURE_NOMINAL,
                "Nominal OSThermalPressureLevel mismatch");
@@ -40,7 +43,18 @@ static io_service_t gService = 0;
 static io_object_t gInterest = 0;
 static int gNotifyToken = NOTIFY_TOKEN_INVALID;
 static uint64_t gLastPressure = UINT64_MAX;
+static ErhaiThermalDebounce gDebounce = { false, 0, 0, false, 0, 0, 0 };
+static bool gImmediateMode = false;
 static bool gStderr = false;
+static CFRunLoopTimerRef gTimer = NULL;
+
+static uint64_t monotonic_now_ns(void)
+{
+    struct timespec ts = { 0, 0 };
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0)
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 
 static void publish_pressure_level(int64_t rawState, uint64_t pressure)
 {
@@ -125,7 +139,20 @@ static void sync_from_service(io_service_t service)
     if (!read_thermal_state(service, ERHAI_THERMAL_STATE_PROP, &state) &&
         !read_thermal_state(service, ERHAI_THERMAL_STATE_PROP_ALT, &state))
         return;
-    publish_pressure_level(state, erhai_thermal_pressure_from_state(state));
+    if (gImmediateMode) {
+        publish_pressure_level(state, erhai_thermal_pressure_from_state(state));
+        return;
+    }
+    uint64_t nextPressure = 0;
+    int64_t nextState = 0;
+    if (erhai_thermal_debounce_step(&gDebounce, state, monotonic_now_ns(), &nextPressure, &nextState)) {
+        publish_pressure_level(nextState, nextPressure);
+    }
+    if (gTimer) {
+        const CFAbsoluteTime delay = gDebounce.pending ? ERHAI_THERMAL_PENDING_SYNC_SECONDS
+                                                       : ERHAI_THERMAL_SYNC_SECONDS;
+        CFRunLoopTimerSetNextFireDate(gTimer, CFAbsoluteTimeGetCurrent() + delay);
+    }
 }
 
 static void detach_service(void)
@@ -148,6 +175,7 @@ static void on_service_interest(void *refcon, io_service_t service, uint32_t mes
         sync_from_service(service);
     } else if (messageType == kIOMessageServiceIsTerminated) {
         detach_service();
+        gDebounce = (ErhaiThermalDebounce){ true, ERHAI_OSX_THERMAL_PRESSURE_NOMINAL, 0, false, 0, 0, 0 };
         publish_pressure_level(0, ERHAI_OSX_THERMAL_PRESSURE_NOMINAL);
     }
 }
@@ -171,8 +199,6 @@ static void on_service_matched(void *refcon, io_iterator_t iterator)
 // IOService::setProperty does not post kIOMessageServicePropertyChange on its own, so the kext's string
 // property would otherwise be read once at match: a low-frequency re-read on the same run loop keeps the
 // published level current (both callbacks run on the main thread; no locking needed).
-static CFRunLoopTimerRef gTimer = NULL;
-
 static void timer_resync(CFRunLoopTimerRef timer, void *info)
 {
     (void)timer;
@@ -208,6 +234,7 @@ int main(int argc, char **argv)
     }
 
     if (doOnce) {
+        gImmediateMode = true;
         io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault,
                                                        IOServiceMatching(ERHAI_THERMAL_SERVICE_CLASS));
         if (svc) {
@@ -220,6 +247,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    gDebounce = (ErhaiThermalDebounce){ true, ERHAI_OSX_THERMAL_PRESSURE_NOMINAL, 0, false, 0, 0, 0 };
     publish_pressure_level(0, ERHAI_OSX_THERMAL_PRESSURE_NOMINAL);
 
     gPort = IONotificationPortCreate(kIOMainPortDefault);

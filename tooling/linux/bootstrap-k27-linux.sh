@@ -524,10 +524,25 @@ if not m or "\"('options')\"" not in m.group(1) or '"()"' in m.group(1):
 PYEOF
       build_src="$patch_src/ArmDTPlatform.cpp"
       src_dir="$patch_src"
+    elif [ "$name" = ArmCpu ]; then
+      # The Darwin assembler treats ';' as a comment. In particular it
+      # drops the SGI write after the first barrier in signalCPU.
+      pfile="$M/patches/drivers/ArmCpu-arm64-assembly.patch"
+      patch_src="$WORK/platform/$name-src"
+      mkdir -p "$patch_src"
+      cp "$src" "$patch_src/ArmCpu.cpp"
+      git -C "$patch_src" init -q
+      git -C "$patch_src" apply --check "$pfile"
+      git -C "$patch_src" apply "$pfile"
+      rm -rf "$patch_src/.git"
+      build_src="$patch_src/ArmCpu.cpp"
     fi
     PIANO_K27_TREE="$M" python3 "$D/tooling/k27/build-native-kext.py" "$name" "$build_src" \
       --out "$WORK/platform/$name" -I "$src_dir"
     xcrun libtool -static -o "$P/$name/lib$name.a" "$WORK/platform/$name"/*.o
+    if [ "$name" = ArmCpu ]; then
+      python3 "$D/tooling/k27/check-armcpu-ipi.py" "$P/$name/lib$name.a"
+    fi
   done
 }
 
@@ -551,6 +566,7 @@ stage_kernel() {
   fi
   [ -f "$k" ] || { echo "Error: no unstripped kernel in ${k%/*}" >&2; return 1; }
   mkdir -p "$OUT" "$M/out/k27"
+  python3 "$D/tooling/k27/check-armcpu-ipi.py" "$k"
   cp "$k" "$OUT/kernel-k27-native.macho"
   cp "$k" "$M/out/k27/kernel-k27-$TOP-native.macho"
   ( cd "$OUT" && piano_sha256_lines kernel-k27-native.macho > kernel-k27-native.macho.sha256 && cat kernel-k27-native.macho.sha256 )

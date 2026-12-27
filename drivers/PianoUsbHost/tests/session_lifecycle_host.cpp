@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <cstdio>
+#include <map>
 #include "ControllerLoan.h"
 #include "UsbcDrSwapBroker.h"
+#include "XhciHost.h"
 
 int main()
 {
@@ -72,6 +74,66 @@ int main()
     if (!cmd3.cancel || b.state() != pianousbc::DrSwapState::Off ||
         b.reason() != pianousbc::DrSwapReason::PolicyExpired)
       return 21;
+  }
+
+  // 5. Pin D concurrent QMP USB3 + live DP2 bring-up in qmpSwitchOrientation (zero DP_COM_SW_RESET / zero BCR pulse).
+  {
+    struct FakeQmpHal {
+      std::map<uint64_t, uint32_t> regs;
+      unsigned bcrWrites = 0;
+      unsigned dpComSwResets = 0;
+      unsigned dpResetAsserts = 0;
+      uint32_t rd(uint64_t pa) const {
+        auto it = regs.find(pa);
+        return it == regs.end() ? 0u : it->second;
+      }
+      void wr(uint64_t pa, uint32_t v) {
+        if (pa == pianohw::kGcc + kGccUsb3PhyPrimBcr ||
+            pa == pianohw::kGcc + kGccUsb3DpPhyPrimBcr)
+          ++bcrWrites;
+        if (pa == kQmp + kDpComSwReset && (v & 1u))
+          ++dpComSwResets;
+        if (pa == kQmp + kDpComResetOvrd && (v & 0x3u))
+          ++dpResetAsserts;
+        regs[pa] = v;
+        if (pa == kQmp + kPcs + kPcsStart && (v & 3u) == 3u)
+          regs[kQmp + kPcs + kPcsStatus1] = 0u; // PCS READY
+      }
+      void delayUs(uint32_t) {}
+      void sleepMs(uint32_t) {}
+      bool glueClocked() const { return true; }
+    };
+
+    FakeQmpHal hal;
+    // Live DP2 in reverse (CC2) orientation: PHY_MODE=0x2 (DP), TYPEC=0x3 (MUX|VAL), DP reset clear (0x0c = USB3 held).
+    hal.regs[kQmp + kDpComPhyMode] = kPhyModeDp;
+    hal.regs[kQmp + kDpComTypec] = kTypecPortSelectMux | kTypecPortSelectVal;
+    hal.regs[kQmp + kDpComPowerDown] = 1u;
+    hal.regs[kQmp + kDpComResetOvrd] = 0x0cu;
+    hal.regs[kQmp + kPcs + kPcsStatus1] = kPcsPhyStatus; // USB3 PCS dark initially
+    hal.regs[pianohw::kQscratch + pianohw::kQsGeneralCfg] =
+        pianohw::kQsPipeUtmiClkSel | pianohw::kQsPipe3PhystatusSw;
+
+    QmpUsb3Snapshot snap;
+    snap.valid = true;
+    snap.nonZero = 1;
+    snap.serdes[0] = 0x5au;
+
+    // 5a. Pin C/E (allowPinD = false) refuses to touch QMP when DP is active.
+    const QmpOrientResult rSkip = qmpSwitchOrientation(hal, true, &snap, true, false);
+    if (rSkip.ok || !rSkip.skippedDp) return 22;
+
+    // 5b. Pin D (allowPinD = true) with mismatched orientation (normal vs live reverse DP2) refuses cleanly.
+    const QmpOrientResult rConflict = qmpSwitchOrientation(hal, false, &snap, true, true);
+    if (rConflict.ok || !rConflict.skippedDp) return 23;
+
+    // 5c. Pin D (allowPinD = true) with matching reverse orientation upgrades 0x2 -> 0x3 and brings up USB3 PCS
+    //     with ZERO GCC BCR pulses, ZERO DP_COM_SW_RESET pulses, and ZERO DP reset [1:0] assertions!
+    const QmpOrientResult rPinD = qmpSwitchOrientation(hal, true, &snap, true, true);
+    if (!rPinD.ok || !rPinD.pinDPreserved || !rPinD.restoredSnap) return 24;
+    if (rPinD.afterMode != (kPhyModeUsb3 | kPhyModeDp)) return 25;
+    if (hal.bcrWrites != 0 || hal.dpComSwResets != 0 || hal.dpResetAsserts != 0) return 26;
+    if ((hal.regs[kQmp + kDpComResetOvrd] & 0x0fu) != 0u) return 27;
   }
 
   std::printf("PASS: session_lifecycle_host\n");

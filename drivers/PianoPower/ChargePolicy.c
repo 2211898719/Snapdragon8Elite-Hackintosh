@@ -21,24 +21,24 @@
 #define PPS_REFRESH_MS 4000u     /* leave room for the serialized MCA cycle and reply */
 #define PPS_EXPIRE_MS 8000u      /* stop trusting PPS before the 10 s USB PD request interval */
 #define PPS_WITHDRAW_RETRY_MS 2000u
-#define PPS_SKIN_REDUCE_DC 420   /* virtual skin, 0.1 degC */
-#define PPS_SKIN_STOP_DC 440
+#define PPS_SKIN_REDUCE_DC 550   /* virtual skin, 0.1 degC (55.0 degC) */
+#define PPS_SKIN_STOP_DC 580
 #define NOTIFY_HOLD_MS 3000u      /* T-14b: a UCSI notification in flight younger than this holds the limits in force, */
 #define NOTIFY_HOLD_MAX 3u        /* for at most this many decisions in a row; then the contract counts as lost */
 #define HV_PD_ROW_MA 1600u       /* stock in_pd: a fixed 9 V PD source's input row; above it only with T-14 9 V's connector rule */
-#define HV_SKIN_TIER1_DC 410     /* 41.0 degC -> 2200 mA (cools < 40.0 degC) */
-#define HV_SKIN_TIER2_DC 420     /* 42.0 degC -> 1900 mA (cools < 41.0 degC) */
-#define HV_SKIN_TIER3_DC 430     /* 43.0 degC -> 1600 mA (cools < 42.0 degC) */
+#define HV_SKIN_TIER1_DC 550     /* 55.0 degC -> 2200 mA (cools < 54.0 degC) */
+#define HV_SKIN_TIER2_DC 560     /* 56.0 degC -> 1900 mA (cools < 55.0 degC) */
+#define HV_SKIN_TIER3_DC 570     /* 57.0 degC -> 1600 mA (cools < 56.0 degC) */
 #define HV_SKIN_HYST_DC 10       /* 1.0 degC cool-down hysteresis on step-up */
 #define HV_PDO_STEP1_MA 2000u    /* rung 1: 18.0 W intermediate probe */
 #define HV_PDO_SAG_MV 8200       /* VBUS sag threshold under stepped Fixed 9 V */
 #define HV_PDO_RESET_MS 10000u   /* < 10 s VBUS dropout while stepped = USB-PD Hard_Reset OCP latch */
 #define FCC_TBAT_MIN 15
-#define FCC_DERATE_FROM 48
+#define FCC_DERATE_FROM 55
 #define FCC_DERATE_STEP 300u
 #define FCC_RAISE_MS 30000u
-#define TERM_HOT_C 48
-#define TERM_COOL_C 46
+#define TERM_HOT_C 55
+#define TERM_COOL_C 53
 #define LIMIT_HOT_C 55           /* the battery-health mode's own stop window, inside the firmware's 0-55 degC JEITA */
 #define LIMIT_HOT_RELEASE_C 53
 #define LIMIT_COLD_C 0
@@ -84,7 +84,7 @@ static const uint32_t kRampSteps[] = {1500u, 2000u, 2500u, 3000u};
 #define KICK_SOC_MAX 95          /* not near full: there 0 mA is the charger's termination */
 #define KICK_FV_MARGIN_MV 30     /* the higher pack at least this far below the float voltage in force */
 #define KICK_T_MIN_C 15          /* the coolest reading at least (the charge current's own floor below) */
-#define KICK_T_MAX_C 45          /* the warmest at most (the firmware's JEITA window is 0-55) */
+#define KICK_T_MAX_C 54          /* the warmest at most (the firmware's JEITA window is 0-55) */
 #define KICK_SETTLE_MS 15000u    /* the first gauge reading this long after the resume judges the restart */
 #define KICK_CHARGING_MA 50      /* the packs taking this much: charging again */
 #define KICK_GAP_MS 120000u      /* between two restarts */
@@ -236,10 +236,10 @@ uint32_t piano_charge_icl_9v(int cls, uint32_t source_ma)
 uint32_t piano_charge_hv_skin_cap(uint8_t tier)
 {
     switch (tier) {
-    case 0: return PIANO_CHG_ICL_ABS_MAX;   /* 2500 mA (< 41.0 C or skin unavailable) */
-    case 1: return 2200u;                   /* 41.0..41.9 C -> 19.8 W */
-    case 2: return 1900u;                   /* 42.0..42.9 C -> 17.1 W */
-    default: return HV_PD_ROW_MA;           /* >= 43.0 C or hot hold -> 1600 mA (14.4 W) */
+    case 0: return PIANO_CHG_ICL_ABS_MAX;   /* 2500 mA (< 55.0 C or skin unavailable) */
+    case 1: return 2200u;                   /* 55.0..55.9 C -> 19.8 W */
+    case 2: return 1900u;                   /* 56.0..56.9 C -> 17.1 W */
+    default: return HV_PD_ROW_MA;           /* >= 57.0 C or hot hold -> 1600 mA (14.4 W) */
     }
 }
 
@@ -385,7 +385,7 @@ int piano_charge_write_allowed(const PianoChargeConfig *c, uint32_t property, ui
     case PIANO_CHG_ICL: return bytes == 4 && value >= PIANO_CHG_ICL_DEFAULT && value <= piano_charge_icl_max(c);
     case PIANO_CHG_FV:
         return bytes == 4 && (value == PIANO_CHG_FV_DEFAULT ||
-                              (c->full_charge && !c->strict_contract && (value == PIANO_CHG_FV_FULL || value == PIANO_CHG_FV_HOT)) ||
+                              (c->full_charge && (value == PIANO_CHG_FV_FULL || value == PIANO_CHG_FV_HOT)) ||
                               (c->fv_hot && c->strict_contract && value == PIANO_CHG_FV_HOT));
     case PIANO_CHG_PD_FIXED: return bytes == 4 && (value == 5000 || (c->hv && value == HV_MV));
     case PIANO_CHG_QC_VOLT: return bytes == 4 && (c->qc3 || (c->qc && c->strict_contract)) && (value == 5000 || value == HV_MV);
@@ -454,6 +454,7 @@ static void forget(PianoChargeState *s, uint64_t now)
     s->icl_set = s->fcc_set = s->fv_set = 0;
     s->enable_set = UNKNOWN_ENABLE;
     s->volt_set_prop = s->volt_set_value = s->volt_want_prop = s->volt_want_value = 0;
+    s->fixed9_refusals = 0;
     s->touched = s->pending = 0;
     s->hv_icl_relocks = 0;
     s->hv_icl_relock_ms = 0;
@@ -461,6 +462,9 @@ static void forget(PianoChargeState *s, uint64_t now)
     s->hv_pdo_stage = 0;
     s->hv_pdo_rb_miss = 0;
     s->hv_pdo_verified_ma = 0;
+    s->aicl5_hits = s->aicl5_relocks = 0;
+    s->aicl5_cap_ma = 0;
+    s->aicl5_retry_ds = 0;
     reset_tries(s);
     s->fcc_full = 0;
     s->hv = PIANO_CHG_HV_OFF;
@@ -494,6 +498,15 @@ void piano_charge_ack(PianoChargeState *s, uint32_t property, uint32_t value, in
         (s->pending & (1u << slot))) {
         if (retcode) s->pps_failed = 1;
         else {s->pps_acked = 1; s->hv_asked_ms = s->pending_ms[slot];}
+    }
+    if (slot == PIANO_CHG_S_VOLT) {
+        /* 512 is the explicit MCA refusal observed for 0x21018. A timeout, queue failure,
+         * late answer or different command cannot establish that the bus never moved. */
+        if (retcode == 512 && property == PIANO_CHG_PD_FIXED && value == HV_MV &&
+            s->hv == PIANO_CHG_HV_ASKED && s->volt_want_prop == property && s->volt_want_value == value &&
+            (s->pending & (1u << slot)) && s->fixed9_refusals == s->tries[slot] && s->tries[slot] < TRIES)
+            s->fixed9_refusals++;
+        else s->fixed9_refusals = 0;
     }
     s->pending &= (uint8_t)~(1u << slot);
     if (retcode) {
@@ -964,7 +977,7 @@ static int notify_hold(const PianoChargeConfig *c, const PianoChargeInput *in, c
     if (s->hv == PIANO_CHG_HV_ON) {
         if (s->hv_pps && (!piano_charge_pps_enabled(c) || piano_charge_pps_expired(s, now) || s->pps_failed ||
                          (in->safety & PIANO_CHG_SAFE_ALL) != PIANO_CHG_SAFE_ALL || !t->valid ||
-                         t->cool < 15 || t->warm > 45 || s->conn_hot || s->chgr_hot ||
+                         t->cool < 15 || t->warm >= 55 || s->conn_hot || s->chgr_hot ||
                          pps_thermal_cap(c, in, s) < ((s->volt_want_value & 0xffffu) * 50))) return 0;
         return in->bus_mv >= HV_MIN_MV && in->bus_mv <= HV_MAX_MV;
     }
@@ -977,7 +990,7 @@ static int strict_contract(const PianoChargeInput *in)
     return (in->valid & PIANO_CHG_IN_CONTRACT) && !in->contract_notify_pending && in->contract_generation &&
            in->contract_link_generation == in->generation &&
            (in->contract_protocol == 1 || in->contract_protocol == 2) &&
-           in->contract_mv >= 4500 && in->contract_mv <= 10000 &&
+           in->contract_mv >= 4500 && in->contract_mv <= 11000 &&
            in->contract_ma >= PIANO_CHG_ICL_DEFAULT && in->contract_ma <= 5000;
 }
 
@@ -1042,8 +1055,24 @@ static void strict_fallback(const PianoChargeInput *in, PianoChargeState *s, Pia
     }
 }
 
+/* Never infer a refusal from a timeout, a send error or a stale voltage reading. */
+static int fixed9_denied(const PianoChargeState *s)
+{
+    return s->hv == PIANO_CHG_HV_ASKED && !s->hv_pps && !s->hv_qc && !s->volt_set_prop &&
+           s->fixed9_refusals == TRIES && s->tries[PIANO_CHG_S_VOLT] == TRIES &&
+           s->volt_want_prop == PIANO_CHG_PD_FIXED && s->volt_want_value == HV_MV &&
+           !(s->pending & (1u << PIANO_CHG_S_VOLT)) && !s->contract_recheck;
+}
+
 /* Bounded buck session. A voltage transition is only planned after the reduced currents are ACKed and ICL is read back;
  * the actual new RDO plus VBUS, not that voltage request's ACK, authorizes the larger input current. */
+static int fv_expected_ok(const PianoChargeConfig *c, const PianoChargeInput *in)
+{
+    if (!(in->valid & PIANO_CHG_IN_FV)) return 0;
+    if (in->fv_raw == piano_charge_fv_raw(PIANO_CHG_FV_DEFAULT)) return 1;
+    return c->full_charge && in->fv_raw == piano_charge_fv_raw(PIANO_CHG_FV_FULL);
+}
+
 static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in, PianoChargeState *s, PianoChargePlan *p,
                           const Temps *t, uint64_t now, int charge_ok)
 {
@@ -1054,6 +1083,10 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         s->contract_notify_since = in->contract_notify_ms;
     } else if (in->contract_notify_ms < s->contract_notify_since) s->contract_notify_since = in->contract_notify_ms;
     const int contract = strict_contract(in);
+    /* A GET for the current RDO may cross the settle deadline. Allow one bounded
+     * status cycle for readback only, with the transition current limits in force. */
+    const int confirming = fixed9_denied(s) && now < s->hv_asked_ms + HV_SETTLE_MS + 5000 &&
+                           (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= 4500 && in->bus_mv <= 5500;
     /* charge/mipps2: 5 V confirmed on a fixed contract, or on a PPS contract at 5 V whose APDO the latest list holds (the firmware
      * moved to a verified MiPPS adapter's vendor object by itself): the next stage may then be asked */
     const int at5 = contract && in->contract_mv < HV_5V_MAX_MV && (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv < HV_5V_MAX_MV &&
@@ -1061,7 +1094,7 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
                      (in->contract_protocol == 2 && piano_charge_listed_object(in, 1, in->contract_mv, in->contract_ma)));
     /* With no PD contract, a fresh measured5V plus our explicit5V ACK can finish withdrawal; it never authorizes a new HV. */
     const int returned5 = (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= ONLINE_MV && in->bus_mv < HV_5V_MAX_MV &&
-                          (!contract || (in->contract_protocol == 1 && in->contract_mv < HV_5V_MAX_MV));
+                          (!contract || at5);
     const int at9 = contract && in->contract_mv >= HV_MIN_MV && in->contract_mv <= HV_MAX_MV &&
                     (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= HV_MIN_MV && in->bus_mv <= HV_MAX_MV;
     /* T-14b: only a fresh snapshot carries a generation (ChargeLink omits the contract while a UCSI notification is in flight,
@@ -1071,6 +1104,15 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         if (s->contract_generation && s->contract_generation != in->contract_generation) s->contract_recheck = 1;
         s->contract_generation = in->contract_generation;
     }
+    /* The 9 V path consumes recheck behind its transition barrier. A settled 5 V
+     * session (fixed vSafe5V or listed 5 V APDO) also needs to retire it, or every
+     * periodic UCSI GET drops ICL to 100 mA. Wait for a second snapshot and readback. */
+    if (s->contract_recheck && at5 && returned5 &&
+        s->contract_restore_generation == in->contract_generation && !volt_raised(s) &&
+        !s->contract_transition && !s->contract_mode_change && !s->pending &&
+        (in->valid & PIANO_CHG_IN_ICL) && s->icl_set && in->icl_ma == (int32_t)s->icl_set &&
+        s->icl_set <= in->contract_ma)
+        s->contract_recheck = 0;
     if (contract && s->contract_restore_generation != in->contract_generation) {
         s->contract_restore_generation = in->contract_generation;
         if (s->contract_mode_change || (s->volt_want_prop == PIANO_CHG_PD_FIXED && s->volt_want_value == 5000)) {
@@ -1126,9 +1168,9 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
     if (!contract) {
         const int healthy = gauge_fresh(in, now) && t->valid &&
                             (in->safety & PIANO_CHG_SAFE_ALL) == PIANO_CHG_SAFE_ALL && !in->faults &&
-                            t->cool >= 15 && t->warm <= 45 && !s->conn_hot && !s->chgr_hot &&
+                            t->cool >= 15 && t->warm < 55 && !s->conn_hot && !s->chgr_hot &&
                             (in->valid & PIANO_CHG_IN_VERIFY) && in->verify == 0 &&
-                            (in->valid & PIANO_CHG_IN_FV) && in->fv_raw == piano_charge_fv_raw(PIANO_CHG_FV_DEFAULT);
+                            fv_expected_ok(c, in);
         const int notify_observing = in->contract_notify_pending && s->hv == PIANO_CHG_HV_ON &&
                                      now >= in->contract_notify_ms && now >= s->contract_notify_since &&
                                      now - s->contract_notify_since < 5000 && healthy &&
@@ -1142,8 +1184,9 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         }
         /* A requested voltage change necessarily invalidates the old RDO while UCSI rereads it. This is a short observation
          * gap, not authority to draw or request more: only the already issued request may settle behind a 100mA limit. */
-        const int observing = in->contract_observing && s->hv == PIANO_CHG_HV_ASKED &&
-                              now < s->hv_asked_ms + HV_SETTLE_MS && healthy;
+        const int observing = (in->contract_observing || (confirming && in->contract_notify_pending)) &&
+                              s->hv == PIANO_CHG_HV_ASKED &&
+                              (now < s->hv_asked_ms + HV_SETTLE_MS || confirming) && healthy;
         if (observing) {
             s->contract_transition = 1;
             s->transition_ma = PIANO_CHG_ICL_DEFAULT;
@@ -1161,9 +1204,9 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         strict_fallback(in, s, p, PIANO_CHG_FALLBACK_GAUGE); return 0;
     }
     if ((in->safety & PIANO_CHG_SAFE_ALL) != PIANO_CHG_SAFE_ALL || in->faults ||
-        t->cool < 15 || t->warm > 45 || s->conn_hot || s->chgr_hot ||
+        t->cool < 15 || t->warm >= 55 || s->conn_hot || s->chgr_hot ||
         !(in->valid & PIANO_CHG_IN_VERIFY) || in->verify ||
-        !(in->valid & PIANO_CHG_IN_FV) || in->fv_raw != piano_charge_fv_raw(PIANO_CHG_FV_DEFAULT)) {
+        !fv_expected_ok(c, in)) {
         if (pps_active) s->hv_retry_ms = now + HV_WAIT_MS;
         strict_fallback(in, s, p, PIANO_CHG_FALLBACK_SAFETY); return 0;
     }
@@ -1215,6 +1258,30 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         s->contract_transition = 0;
         s->hv = PIANO_CHG_HV_ON;
         s->hv_pps = (uint8_t)pps;
+        /* These windows are mutually exclusive. After a reduced contract has
+         * cooled for 30 s, withdraw through the normal 5 V barrier once.
+         * Only 60 s of verified cool full service replenishes that attempt.
+         * No retry on rejection, lost readback or a brief full contract. */
+        const uint32_t observe_ma = s->compact_retried ? 2500u : 1600u;
+        if (pps && pps_active && in->compact_full_history && requested_ma == observe_ma &&
+            budget == 2500 && in->contract_ma == observe_ma && in->contract_object == 6 &&
+            s->ladder_obj == 6 && !s->hv_skin_tier && skin_valid(in) && in->t_skin_dc >= 0 &&
+            in->t_skin_dc < HV_SKIN_TIER1_DC - HV_SKIN_HYST_DC && !s->pps_failed && !s->pps_skin_hot && s->pps_acked &&
+            !s->pending && !in->cp_first && !in->mipps_pending) {
+            if (!s->compact_cool_ms || now < s->compact_last_ms || now - s->compact_last_ms > 7500)
+                s->compact_cool_ms = now;
+            s->compact_last_ms = now;
+            if (now - s->compact_cool_ms >= (s->compact_retried ? 60000u : 30000u)) {
+                s->compact_cool_ms = s->compact_last_ms = 0;
+                if (s->compact_retried) s->compact_retried = 0;
+                else {
+                    s->compact_retried = 1;
+                    s->hv_retry_ms = now + HV_WAIT_MS;
+                    strict_fallback(in, s, p, PIANO_CHG_FALLBACK_MODE);
+                    return 0;
+                }
+            }
+        } else s->compact_cool_ms = s->compact_last_ms = 0;
         const uint32_t base_budget = umin(in->contract_ma, budget);
         uint32_t eff_budget = base_budget;
         if (!pps && hv_caps(c) && c->hv_pdo_step && !s->hv_pdo_latched) {
@@ -1280,6 +1347,18 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
     }
     if (s->hv == PIANO_CHG_HV_ASKED) {
         if (now < s->hv_asked_ms + HV_SETTLE_MS) return 0;
+        if (fixed9_denied(s) && returned5 && in->contract_protocol == 1 && in->contract_mv == 5000 &&
+            in->bus_mv >= 4500 && in->bus_mv <= 5500) {
+            /* Refresh the clamp from the live contract, not the transient 100 mA
+             * observation budget. Never release it until both writes and ICL agree. */
+            s->transition_ma = umin(500, in->contract_ma);
+            if (strict_barrier(in, s)) want_volt(s, 0, 0);
+            else if (confirming) {
+                s->transition_ma = PIANO_CHG_ICL_DEFAULT;
+                p->fallback = PIANO_CHG_FALLBACK_READBACK;
+                return 0;
+            }
+        }
         s->hv = PIANO_CHG_HV_BLOCKED;
         strict_fallback(in, s, p, PIANO_CHG_FALLBACK_TIMEOUT);
         return 0;
@@ -1299,6 +1378,11 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
      * apply_policy, v1.4.0 L5276-5282; hv_step waits while VERIFY_PROCESS reads non-zero, L2242), and only an object the latest
      * 0x21011 list advertises */
     if (in->mipps_pending || in->cp_first) {p->ladder_refusal = PIANO_CHG_LREF_ORDER; return 0;}
+    /* Wait only at the initial 5 V contract. A valid warm sample
+     * still takes the ordinary derating path; a missing one times out
+     * to the unmodified conservative budget. No new authority here. */
+    if (pps && !pps_active && in->compact_sampling && !skin_valid(in) && s->hv == PIANO_CHG_HV_OFF &&
+        !s->contract_transition && !s->volt_want_prop && !s->volt_set_prop) return 0;
     unsigned object = pps && in->pps9_object ? in->pps9_object :
                       piano_charge_listed_object(in, pps, HV_MV, pps ? budget : HV_FIXED_MIN_MA);
     /* no 0x21011 list this cycle (a UCSI PPM with its own PDO list): the validated contract's own source list is the advertisement
@@ -1313,6 +1397,9 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
     s->transition_ma = umin(500, umin(in->contract_ma, budget));
     s->contract_transition = 1;
     if (!strict_barrier(in, s)) {p->fallback = PIANO_CHG_FALLBACK_READBACK; return 0;}
+    /* This contract has just passed the same current barrier a generation
+     * recheck requires. Later changes still re-arm it while the request settles. */
+    s->contract_recheck = 0;
     s->hv = PIANO_CHG_HV_ASKED;
     s->hv_pps = (uint8_t)pps;
     s->hv_qc = 0;
@@ -1320,6 +1407,7 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
     s->hv_asked_ms = now;
     s->pps_acked = 0;
     s->pps_failed = 0;
+    s->fixed9_refusals = 0;
     s->ladder_obj = (uint8_t)object;
     want_volt(s, pps ? PIANO_CHG_PPS : PIANO_CHG_PD_FIXED,
               pps ? piano_charge_pps_word(HV_MV, budget) : HV_MV);
@@ -1329,7 +1417,7 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
 
 /* cfg.qc (charge/pd1): the strict session's QC2/QC3 9 V. No PD contract exists for an HVDCP source, so what stands in for it is the
  * firmware's own classification (type 5-8, read every cycle) and a fresh UCSI status of a connected non-PD sink; everything else is
- * the PD session's: the same health, temperature (15-45 degC), board, CP-off, LPD/DTPT, verify and float gates, the reduced-current
+ * the PD session's: the same health, board, CP-off, LPD/DTPT, verify and float gates, a 15-45 degC QC window, the reduced-current
  * barrier before the request, 15 s for the bus to reach 8.0-9.6 V, and 0x2011 = 5000 on any loss (a health stop or mode 0 may ask
  * again later; a lost or unreached 9 V waits for the next attach). Ubuntu's request_volt/hv_step for a QC type, read as a
  * specification. */
@@ -1351,7 +1439,7 @@ static uint32_t strict_qc(const PianoChargeConfig *c, const PianoChargeInput *in
     const int healthy = gauge_fresh(in, now) && t->valid && (in->safety & PIANO_CHG_SAFE_ALL) == PIANO_CHG_SAFE_ALL &&
                         !in->faults && t->cool >= 15 && t->warm <= 45 && !s->conn_hot && !s->chgr_hot &&
                         (in->valid & PIANO_CHG_IN_VERIFY) && in->verify == 0 &&
-                        (in->valid & PIANO_CHG_IN_FV) && in->fv_raw == piano_charge_fv_raw(PIANO_CHG_FV_DEFAULT);
+                        fv_expected_ok(c, in);
     const int wanted = charge_ok && c->hv && c->writes;
     const uint8_t why = !charge_ok ? PIANO_CHG_FALLBACK_HEALTH : !c->hv || !c->writes ? PIANO_CHG_FALLBACK_MODE :
                         !qc || !nonpd ? PIANO_CHG_FALLBACK_SOURCE : PIANO_CHG_FALLBACK_SAFETY;
@@ -1552,7 +1640,7 @@ static void plan_fv(const PianoChargeConfig *c, const PianoChargeInput *in, Pian
                     uint64_t now, const Temps *t)
 {
     uint32_t target = 0;
-    if (c->full_charge && !c->strict_contract) target = piano_charge_fv_target(&s->term_hot, t->valid, t->warm);
+    if (c->full_charge) target = piano_charge_fv_target(&s->term_hot, t->valid, t->warm);
     else if (c->strict_contract && c->fv_hot && s->term_hot) target = PIANO_CHG_FV_HOT;   /* protection() keeps term_hot */
     else if (s->touched & (1u << PIANO_CHG_S_FV)) target = PIANO_CHG_FV_DEFAULT;   /* the option went off: the firmware's own */
     p->fv_mv = target;
@@ -1621,7 +1709,7 @@ static int protection(const PianoChargeConfig *c, const PianoChargeInput *in, Pi
         if (t->cool < LIMIT_COLD_C) {if (!s->cold) p->events |= PIANO_CHG_EV_COLD; s->cold = 1;}
         else if (t->cool >= LIMIT_COLD_RELEASE_C) s->cold = 0;
     }
-    /* cfg.fv_hot (charge/pd1): the warm row's float, 4060 mV from 48 degC (the warmest reading) until below 46; a missing
+    /* cfg.fv_hot (charge/pd1): the warm row's float, 4060 mV from 55 degC (the warmest reading) until below 53; a missing
      * temperature keeps the last state (the strict session holds the currents at their floors without one). The higher pack at
      * that float (within 5 mV) holds charging until 150 mV below it or the warm row ends (the Ubuntu port's voltage hold). */
     if (c->strict_contract && c->fv_hot) {
@@ -1702,6 +1790,9 @@ static void detached(const PianoChargeConfig *c, const PianoChargeInput *in, Pia
     s->hv_pdo_stage = 0;
     s->hv_pdo_rb_miss = 0;
     s->hv_pdo_verified_ma = 0;
+    s->aicl5_hits = s->aicl5_relocks = 0;
+    s->aicl5_cap_ma = 0;
+    s->aicl5_retry_ds = 0;
     s->volt_set_prop = s->volt_set_value = s->volt_want_prop = s->volt_want_value = 0;   /* the next source starts at 5 V */
     s->fcc_full = 0;
     s->stop_noted = s->fw_noted = 0;
@@ -1791,7 +1882,7 @@ static int32_t fv_in_force(const PianoChargeInput *in)
  * ours is lifted at the next decision once the 0 is through), so a restart cut short anywhere (a refusal, no answer, a detach, a
  * sleep, a shutdown, a new generation) still ends with 0x2003 = 1. Conditions to start: the policy's input limit and charge current
  * taken and nothing of them in flight, charging allowed (battery health, its hot and cold stops), the firmware's own enable reading
- * 1 (a 0 of its own is never overridden), both packs read at most 95 % and 30 mV below the float voltage in force, 15-45 degC, the
+ * 1 (a 0 of its own is never overridden), both packs read at most 95 % and 30 mV below the float voltage in force, 15-54 degC, the
  * packs within 30 mA of 0 on two gauge readings 20 s apart or more, and at the decision the bus at 4.65 V or more and its current
  * 150 mA or more below the limit it is held to (limit_ma). */
 static void kick(const PianoChargeConfig *c, const PianoChargeInput *in, PianoChargeState *s, PianoChargePlan *p, uint64_t now,
@@ -1958,6 +2049,8 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
             s->hv_pdo_was_stepped = 0;
         }
         s->attached = 1;
+        s->compact_retried = 0;
+        s->compact_cool_ms = s->compact_last_ms = 0;
         s->attach_ms = now;
         s->type = -1;
         s->hv = PIANO_CHG_HV_OFF;
@@ -1968,6 +2061,9 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
         s->stop_noted = s->fw_noted = 0;
         s->rp_noted = 0;
         s->rp_taken_ms = 0;
+        s->aicl5_hits = s->aicl5_relocks = 0;
+        s->aicl5_cap_ma = 0;
+        s->aicl5_retry_ds = 0;
         reset_tries(s);
         kick_reset(s, 1);
         p->events |= PIANO_CHG_EV_ATTACH;
@@ -1986,6 +2082,9 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
                 if (s->hv_retry_ms < now + HV_RENEG_MS) s->hv_retry_ms = now + HV_RENEG_MS;
             }
             s->type = in->type;
+            s->aicl5_hits = s->aicl5_relocks = 0;
+            s->aicl5_cap_ma = 0;
+            s->aicl5_retry_ds = 0;
             reset_tries(s);
             s->fcc_full = 0;
         }
@@ -2038,7 +2137,7 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
                    hv_caps(c) ? PIANO_CHG_ICL_ABS_MAX : icl_cap(c));
         /* T-14 9 V + r9.14 smooth thermal derating: with cfg.hv_caps a fixed 9 V PD contract gets up to 2500 mA
          * (22.5 W, FCC 3500 mA) when connector < 50 C (required) and charger < 75 C (when valid), smoothly derated
-         * across virtual skin tiers (<41 C: 2500, 41..42 C: 2200, 42..43 C: 1900, >=43 C or hot hold: 1600 mA with
+         * across virtual skin tiers (<55 C: 2500, 55..56 C: 2200, 56..57 C: 1900, >=57 C or hot hold: 1600 mA with
          * 1.0 C cool-down hysteresis); tolerates VirtualSkinValid == 0; otherwise capped at the 1600 mA stock PD row. */
         if (hv_caps(c) && !s->hv_qc && cls == PIANO_CHG_C_PD) {
             int32_t charger = 0;
@@ -2067,6 +2166,62 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
         }
     }
     if (hv_on && s->ramp_ma) ramp_restart(s);
+    if (hv_on && s->aicl5_cap_ma) {
+        s->aicl5_hits = s->aicl5_relocks = 0;
+        s->aicl5_cap_ma = 0;
+        s->aicl5_retry_ds = 0;
+    }
+    /* 5 V PMIH010x AICL brownout prevention & collapse recovery (observed on Xiaomi Type-C 5-in-1 Hub
+     * with ~0.47 V pass-through Schottky diode drop: unloaded/700 mA VBUS reads 4.53-4.54 V, and writing
+     * CDP 900 mA pulls VBUS below PMIH010x's ~4.40 V collapse threshold, latching MISC aicl-fail 0x04 at
+     * 50 mA / ibus 47 mA). First, on any < 4620 mV sagging 5 V bus, never plan ICL above the PMIC's
+     * already-settled 500..800 mA AICL ceiling (or 700 mA at >= 4520 mV, 500 mA below 4520 mV) so
+     * aicl-fail never trips. Second, if AICL still collapses for 2 consecutive cycles while charging is
+     * enabled and packs are starving (<50 mA), step ICL down (1500->1000->700->500 mA, or bounded 500 mA
+     * re-write); hold the cap while VBUS remains < 4.65 V and retry after 120 s if VBUS stiffens. */
+    if (!hv_on && !volt_raised(s) && !s->contract_transition) {
+        const uint64_t now_ds = now / 100ULL;
+        if (!s->icl_set && !s->aicl5_cap_ma &&
+            (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= ONLINE_MV && in->bus_mv < 4620 &&
+            (in->valid & PIANO_CHG_IN_AICL) && in->aicl_ma >= 500 && (uint32_t)in->aicl_ma < icl) {
+            s->aicl5_cap_ma = (uint16_t)in->aicl_ma;
+            const uint64_t retry_ds = now_ds + 1200ULL;
+            s->aicl5_retry_ds = retry_ds > 0xffffffffULL ? 0xffffffffu : (uint32_t)(retry_ds ? retry_ds : 1ULL);
+        }
+        if (s->aicl5_cap_ma && (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= RAMP_UP_MV &&
+            s->aicl5_retry_ds && now_ds >= (uint64_t)s->aicl5_retry_ds) {
+            s->aicl5_cap_ma = 0;
+            s->aicl5_hits = s->aicl5_relocks = 0;
+            s->aicl5_retry_ds = 0;
+        }
+        const int icl_settled = !(s->pending & (1u << PIANO_CHG_S_ICL)) && s->icl_set >= 500u &&
+                                (!(in->valid & PIANO_CHG_IN_ICL) || in->icl_ma + ICL_SLACK_MA >= (int32_t)s->icl_set);
+        const int chg_active = charge_ok && !s->disabled && (!(in->valid & PIANO_CHG_IN_ENABLE) || in->enable == 1);
+        const int starving = !(in->valid & PIANO_CHG_IN_GAUGES) ||
+                             (in->ibat_ma < KICK_CHARGING_MA && in->soc_max_pct <= KICK_SOC_MAX);
+        const int aicl_collapsed = icl_settled && chg_active && starving &&
+                                   (in->valid & PIANO_CHG_IN_BUS) && in->bus_mv >= ONLINE_MV && in->bus_mv < HV_5V_MAX_MV &&
+                                   (in->valid & PIANO_CHG_IN_AICL) && in->aicl_ma > 0 && in->aicl_ma <= (int32_t)PIANO_CHG_ICL_DEFAULT &&
+                                   (in->valid & PIANO_CHG_IN_IBUS) && in->ibus_ma >= 0 && in->ibus_ma <= 150;
+        if (aicl_collapsed) {
+            if (++s->aicl5_hits >= 2u) {
+                s->aicl5_hits = 0;
+                if (s->icl_set > 500u) {
+                    const uint16_t next_cap = s->icl_set > 1000u ? 1000u : (s->icl_set > 700u ? 700u : 500u);
+                    s->aicl5_cap_ma = next_cap;
+                    const uint64_t retry_ds = now_ds + 1200ULL;
+                    s->aicl5_retry_ds = retry_ds > 0xffffffffULL ? 0xffffffffu : (uint32_t)(retry_ds ? retry_ds : 1ULL);
+                    if (s->ramp_ma > next_cap) ramp_restart(s);
+                } else if (in->bus_mv >= 4450 && s->aicl5_relocks < 2u) {
+                    s->aicl5_relocks++;
+                    s->icl_set = 0;
+                }
+            }
+        } else if (!(s->pending & (1u << PIANO_CHG_S_ICL))) {
+            s->aicl5_hits = 0;
+        }
+        if (s->aicl5_cap_ma && icl > s->aicl5_cap_ma) icl = s->aicl5_cap_ma;
+    }
     if (c->strict_contract) {
         if (!icl) icl = PIANO_CHG_ICL_DEFAULT;
         if (is_pd(cls)) {
@@ -2245,8 +2400,8 @@ void piano_charge_shutdown(const PianoChargeConfig *c, const PianoChargeInput *i
 #define CP_CELL_OCP_MA 7000
 #define CP_TBAT_MIN 15
 #define CP_TBAT_FULL 18
-#define CP_TBAT_WARM 40
-#define CP_TBAT_EXIT 45
+#define CP_TBAT_WARM 55
+#define CP_TBAT_EXIT 55
 #define CP_TBAT_HYS 2
 #define CP_HOLD_MS 30000u
 #define CP_RAMP_MS 15000u
@@ -2264,7 +2419,7 @@ uint32_t piano_charge_cp_ibat_ma(const PianoChargeCpInput *in, PianoChargeCpStat
 {
     if (!in->verified || !in->t_valid) return 0;
     const uint8_t profile = in->full_charge && in->soc_valid && in->soc_max_pct < CP_FFC_SOC && in->t_cool_c >= CP_TBAT_FULL &&
-                            in->t_warm_c < 48 ? PIANO_CHG_CP_FFC : PIANO_CHG_CP_NORMAL;
+                            in->t_warm_c < 55 ? PIANO_CHG_CP_FFC : PIANO_CHG_CP_NORMAL;
     if (profile != s->profile) {s->profile = profile; s->stage = 0;}
     const int32_t vbat_max = profile == PIANO_CHG_CP_FFC ? CP_VBAT_FFC_MV : in->full_charge ? CP_VBAT_NORMAL_MV : CP_VBAT_DEFAULT_MV;
     const int32_t cell = in->cell_ma_max < 0 ? -in->cell_ma_max : in->cell_ma_max;
@@ -2283,7 +2438,7 @@ uint32_t piano_charge_cp_ibat_ma(const PianoChargeCpInput *in, PianoChargeCpStat
     uint32_t source = umin(in->apdo_ma, CP_SOURCE_MAX_MA);
     source = umin(source, CP_POWER_MW * 1000u / umax(in->vbus_mv, 6000));
     ma = umin(ma, umin(source, CP_IBAT_MAX_MA / 2) * 2);
-    /* warm: 4.5 A from 40 degC, held 30 s, then back 0.5 A per 15 s once 2 degC cooler */
+    /* The exit gate above takes precedence when the warm and exit thresholds coincide. */
     if (!s->warm_valid) {s->warm_valid = 1; s->warm_ma = CP_IBAT_MAX_MA; s->warm_ms = in->now_ms;}
     if (in->t_warm_c >= CP_TBAT_WARM) {
         s->warm_ma = CP_REDUCED_MA;

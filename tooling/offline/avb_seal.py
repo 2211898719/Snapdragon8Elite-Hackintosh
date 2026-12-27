@@ -11,13 +11,17 @@ Requires Python ``cryptography`` only when generating keys or signing; inspectio
 """
 from __future__ import annotations
 
+import base64
+from dataclasses import dataclass
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import struct
+import subprocess
 
 DEVICE = Path(__file__).resolve().parents[2]
 _ps_spec = importlib.util.spec_from_file_location("pack_selector", DEVICE / "tooling/switch/pack-selector.py")
@@ -56,33 +60,152 @@ def _avb_encode_rsa4096_pubkey(public_key) -> bytes:
     )
 
 
+_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+@dataclass(frozen=True)
+class _RsaPubNumbers:
+    n: int
+    e: int
+
+
+@dataclass(frozen=True)
+class _RsaPubKey:
+    n: int
+    e: int
+
+    def public_numbers(self) -> _RsaPubNumbers:
+        return _RsaPubNumbers(self.n, self.e)
+
+
+class _StdlibRsa4096Key:
+    """Zero-pip-dependency RSA-4096 private key (RFC 8017 PKCS#1 v1.5 SHA-256)."""
+
+    def __init__(self, n: int, e: int, d: int, pem_bytes: bytes) -> None:
+        if n.bit_length() != 4096:
+            raise ValueError(f"expected 4096-bit RSA modulus, got {n.bit_length()} bits")
+        self.n = n
+        self.e = e
+        self.d = d
+        self.pem_bytes = pem_bytes
+
+    def public_key(self) -> _RsaPubKey:
+        return _RsaPubKey(self.n, self.e)
+
+    def sign_pkcs1v15_sha256(self, message: bytes) -> bytes:
+        digest = hashlib.sha256(message).digest()
+        t = _SHA256_DIGEST_INFO + digest
+        ps_len = AVB_RSA4096_BYTES - len(t) - 3
+        em = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + t
+        m_int = int.from_bytes(em, "big")
+        s_int = pow(m_int, self.d, self.n)
+        if pow(s_int, self.e, self.n) != m_int:
+            raise ValueError("RSA-4096 self-check failed on generated PKCS#1 v1.5 signature")
+        return s_int.to_bytes(AVB_RSA4096_BYTES, "big")
+
+
+def _asn1_read_tlv(buf: bytes, pos: int = 0) -> tuple[int, bytes, int]:
+    tag = buf[pos]
+    pos += 1
+    first = buf[pos]
+    pos += 1
+    if first < 0x80:
+        length = first
+    else:
+        nlen = first & 0x7F
+        length = int.from_bytes(buf[pos : pos + nlen], "big")
+        pos += nlen
+    val = buf[pos : pos + length]
+    if len(val) != length:
+        raise ValueError("truncated ASN.1 DER structure")
+    return tag, val, pos + length
+
+
+def _parse_rsa_pem_stdlib(pem_bytes: bytes) -> _StdlibRsa4096Key:
+    lines = [
+        ln.strip()
+        for ln in pem_bytes.decode("ascii", errors="ignore").splitlines()
+        if ln.strip() and not ln.strip().startswith("-----")
+    ]
+    der = base64.b64decode("".join(lines))
+    tag, seq, _ = _asn1_read_tlv(der, 0)
+    if tag != 0x30:
+        raise ValueError("invalid RSA private key DER outer SEQUENCE")
+    # Distinguish PKCS#1 RSAPrivateKey vs PKCS#8 PrivateKeyInfo (version, AlgorithmIdentifier SEQUENCE, OCTET STRING).
+    _, _, p1 = _asn1_read_tlv(seq, 0)
+    next_tag, _, p2 = _asn1_read_tlv(seq, p1)
+    if next_tag == 0x30:
+        oct_tag, oct_val, _ = _asn1_read_tlv(seq, p2)
+        if oct_tag != 0x04:
+            raise ValueError("invalid PKCS#8 PrivateKeyInfo OCTET STRING")
+        inner_tag, seq, _ = _asn1_read_tlv(oct_val, 0)
+        if inner_tag != 0x30:
+            raise ValueError("invalid PKCS#8 inner RSAPrivateKey SEQUENCE")
+    ints: list[int] = []
+    pos = 0
+    while pos < len(seq) and len(ints) < 4:
+        itag, ival, pos = _asn1_read_tlv(seq, pos)
+        if itag != 0x02:
+            raise ValueError("expected ASN.1 INTEGER in RSAPrivateKey")
+        ints.append(int.from_bytes(ival, "big"))
+    if len(ints) < 4:
+        raise ValueError("truncated RSAPrivateKey fields")
+    _, n, e, d = ints[:4]
+    return _StdlibRsa4096Key(n=n, e=e, d=d, pem_bytes=pem_bytes)
+
+
 def generate_rsa4096_key(out_path: Path | None = None):
     """Generate a local RSA-4096 private key (optional 0600 PEM save). Never bundle or commit keys."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
 
-    key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
-    if out_path is not None:
-        out_path = Path(out_path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        pem = key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
+        key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+        if out_path is not None:
+            out_path = Path(out_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            pem = key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+            out_path.write_bytes(pem)
+            try:
+                os.chmod(out_path, 0o600)
+            except OSError:
+                pass
+        return key
+    except ModuleNotFoundError:
+        openssl_bin = shutil.which("openssl")
+        if not openssl_bin:
+            raise RuntimeError("neither Python 'cryptography' nor 'openssl' CLI is available to generate RSA-4096 key")
+        proc = subprocess.run(
+            [openssl_bin, "genrsa", "4096"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-        out_path.write_bytes(pem)
-        try:
-            os.chmod(out_path, 0o600)
-        except OSError:
-            pass
-    return key
+        pem = proc.stdout
+        if out_path is not None:
+            out_path = Path(out_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(pem)
+            try:
+                os.chmod(out_path, 0o600)
+            except OSError:
+                pass
+        return _parse_rsa_pem_stdlib(pem)
 
 
 def load_rsa4096_key(key_path: Path):
     """Load an unencrypted PEM RSA-4096 private key."""
-    from cryptography.hazmat.primitives import serialization
+    raw = Path(key_path).read_bytes()
+    try:
+        from cryptography.hazmat.primitives import serialization
 
-    return serialization.load_pem_private_key(Path(key_path).read_bytes(), password=None)
+        return serialization.load_pem_private_key(raw, password=None)
+    except ModuleNotFoundError:
+        return _parse_rsa_pem_stdlib(raw)
 
 
 def _hash_descriptor(image_data: bytes, partition_name: str, salt: bytes) -> bytes:
@@ -121,9 +244,6 @@ def seal_boot_image(
     release_string: str = "piano-offline-avb 1.0",
 ) -> bytes:
     """Append an AVB 2.0 SHA256_RSA4096 vbmeta + footer to an unsigned boot image and pad to ``partition_size``."""
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import padding
-
     if rollback_index <= 0:
         raise ValueError("rollback_index must be positive (copy it from stock boot_a)")
     if not props:
@@ -185,7 +305,13 @@ def seal_boot_image(
     assert len(header) == AVB_HEADER_SIZE
 
     digest = hashlib.sha256(header + aux_block).digest()
-    signature = private_key.sign(header + aux_block, padding.PKCS1v15(), hashes.SHA256())
+    if isinstance(private_key, _StdlibRsa4096Key):
+        signature = private_key.sign_pkcs1v15_sha256(header + aux_block)
+    else:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        signature = private_key.sign(header + aux_block, padding.PKCS1v15(), hashes.SHA256())
     assert len(signature) == AVB_RSA4096_BYTES
 
     auth_block = digest + signature + bytes(auth_block_size - auth_raw_size)

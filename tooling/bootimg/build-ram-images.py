@@ -265,7 +265,11 @@ BOOT_ARGS_SET = 'ram'
 
 def boot_entry_args(ba, base, *, force=False):
     """Two loader lines sharing one ADT tail. Reserve the longer CPU suffix when sizing the prefix."""
-    base, tail = ba.fit(base, BOOT_ARGS_SET, reserve=len(' sheng-smp=1'), force=force)
+    # PianoA830 reads the Client2 selector via PE_parse_boot_argn after
+    # the ADT merge. Keep the other Metal options on the loader line.
+    extra = ('piano-metal-v2-client',) if 'piano-metal-v2-client=2' in base else ()
+    base, tail = ba.fit(base, BOOT_ARGS_SET, reserve=len(' sheng-smp=1'), force=force,
+                        extra_tail_keys=extra)
     one = ' '.join(base + ['cpus=1'])
     smp = ' '.join(base + ['sheng-smp=1'])
     limit = ba.line_max(base)

@@ -53,6 +53,8 @@ typedef struct {
     int dsp;                 /* level 2 reached "APM ready" in this boot: levels 4, 6 and 7 need it */
     int ports;               /* the GPR port set (audio_ports) the link answered on */
     int lpass_read;          /* level 4: the VA macro's and the LPI pins' registers read while the votes hold */
+    int allow_mic_only;     /* level 10, opt-in, all speaker pads verified held in reset */
+    int recover_stereo;      /* explicit board opt-in, stock preset and silent bring-up only */
     int preset_any;          /* level 5: a valid preset that is not the stock file is taken */
     int mic;                 /* level 6: the microphone graphs opened, prepared and closed too */
     uint32_t silence_ms;     /* level 6: the silent stream (<= AUDIO_SILENCE_MAX_MS) */
@@ -151,7 +153,8 @@ typedef struct {
     const char *failed_step[8];
     uint32_t failed_status[8];
     uint32_t sends, queue_full, received, stray, timeouts;
-    int kept;                            /* keep was asked and levels 4-6 passed: the hardware is left for AudioLive */
+    int kept;                            /* DSP resources handed to AudioLive */
+    int mic_only;                        /* no playback plan or amplifier writes are permitted */
 } AudioSession;
 
 /* guard: level 2's (AudioLink.guard), null without the DSP. */

@@ -88,6 +88,7 @@ struct BoardPin {
   Region page;
   uint32_t ctl, io;   // as found when first mapped
   bool noted;
+  unsigned releases;
 };
 BoardPin gPin[kPinCount];
 
@@ -104,6 +105,8 @@ bool pinMap(unsigned i)
   return true;
 }
 
+void delayUs(void *, unsigned us);
+
 // ---- the amplifiers' reset lines (active low): the value first, then GPIO with the output enabled (AudioPins.h resetCtl)
 int ampReset(void *, unsigned slot, int release)
 {
@@ -114,6 +117,20 @@ int ampReset(void *, unsigned slot, int release)
   const uint32_t ctl = resetCtl(p.ctl);
   wr32(p.page.va + 4, resetIo(release != 0));
   wr32(p.page.va, ctl);
+  // The initial output write may precede the eGPIO handover on the two
+  // right-hand amplifiers. Reapply the same value once the AP owns the pad.
+  if (foreign(p.ctl)) wr32(p.page.va + 4, resetIo(release != 0));
+  delayUs(nullptr, 20);
+  const uint32_t after = rd32(p.page.va + 4);
+  const uint32_t mode = rd32(p.page.va);
+  // Require both the output latch and pad sample, including an asserted
+  // reset. A mismatched pad cannot be counted as an isolated amplifier.
+  const uint32_t check = kCtlOe | kCtlFunction | (ctl & kCtlEgpioEnable);
+  const bool ok = (mode & check) == (ctl & check) && (after & (kIoOut | 1u)) == (release ? (kIoOut | 1u) : 0u);
+  if ((release && p.releases++ < 4) || !ok)
+    piano_audio_log("reset %s gpio%u %s: CTL %08x IO %08x %s", kAmps[slot].position, kPins[i].gpio,
+                    release ? "release" : "hold", mode, after, ok ? "verified" : "MISMATCH");
+  if (!ok) return -1;
   if (!p.noted) {
     p.noted = true;
     piano_audio_log("reset %s gpio%u: CTL %08x IO %08x as found (%s%s) -> CTL %08x, driven", kAmps[slot].position, kPins[i].gpio, p.ctl, p.io,
@@ -529,7 +546,7 @@ void presetLoad(AudioSessionOps &ops)
   int noEsp = 0;
   if (presetPinned(ops, &noEsp)) return;
   if (noEsp) {
-    strlcpy(gPresetText, "no ESP (NativeUfs did not publish \"esp\" within 120 s) and none in this boot's addon", sizeof gPresetText);
+    strlcpy(gPresetText, "no readable macos_esp or esp and none in this boot's addon", sizeof gPresetText);
     piano_audio_log("preset: %s", gPresetText);
     return;
   }

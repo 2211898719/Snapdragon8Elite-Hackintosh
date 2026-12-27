@@ -12,6 +12,11 @@ namespace pianowifi {
 struct WifiJoinRequest {
   static constexpr uint64_t kTimeoutMs = 9500; // handshake after the worker takes the profile
   static constexpr uint64_t kAcceptTimeoutMs = 22000; // cold radio startup and scan
+  // Wait for the native supplicant to reconcile its scan after resume.
+  // A fresh SET20 supersedes the longer retained-profile grace period.
+  static constexpr uint64_t kWakeGraceMs = 800;
+  static constexpr uint64_t kRestartSettleMs = 320;
+  bool wakeFallback = false;
   bool nativeOwner = false;
   uint32_t generation = 0;
   uint32_t radioRestart = 0;
@@ -21,6 +26,7 @@ struct WifiJoinRequest {
 
   void accept(uint32_t gen, uint64_t now, uint32_t restart) {
     nativeOwner = true;
+    wakeFallback = false;
     generation = gen;
     radioRestart = restart;
     deadline = now + kAcceptTimeoutMs;
@@ -30,8 +36,9 @@ struct WifiJoinRequest {
   void cancel() { nativeOwner = true; terminal = 2; }
   // The same request again on the pass that runs it (a wake's restart, a rejoin after the access point
   // ended the association): its receipt belongs to that pass.
-  void rearm(uint64_t now, uint32_t restart) {
+  void rearm(uint64_t now, uint32_t restart, bool fromSleep = false) {
     if (!nativeOwner || !generation) return;
+    wakeFallback = fromSleep;
     radioRestart = restart;
     deadline = now + kAcceptTimeoutMs;
     consumed = false;
@@ -39,6 +46,14 @@ struct WifiJoinRequest {
   }
   uint32_t result(uint64_t now) const { return !terminal && now >= deadline ? 9u : terminal; }
   bool canStart(uint64_t now) const { return !nativeOwner || (!consumed && !result(now)); }
+  bool canStartAfterScan(uint64_t now, uint64_t scanReadyAt, bool firstAfterRadioRestart = false) const {
+    if (!canStart(now)) return false;
+    // A new SET20 replaces the retained request, but a fresh profile can
+    // also arrive while the restarted radio is still returning scan credits.
+    const uint64_t wait = wakeFallback ? kWakeGraceMs :
+                          (nativeOwner && firstAfterRadioRestart ? kRestartSettleMs : 0);
+    return !wait || (now >= scanReadyAt && now - scanReadyAt >= wait);
+  }
   void consume(uint64_t now = 0) {
     if (nativeOwner) { consumed = true; deadline = now + kTimeoutMs; }
   }

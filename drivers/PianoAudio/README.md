@@ -87,7 +87,16 @@ and producer context unavailable during publication uses `producer_late_us=42949
 No PCM is recorded. Times ending in `_ms` share the tick's mach-absolute domain;
 `hal_host` is mach ticks. `slip` is signed two's complement in the unsigned CSV.
 A software short read is not a DSP hardware empty indication. Existing counters,
-FIFO geometry, timing, gain and mic algorithms remain unchanged.
+HAL timing, gain and mic algorithms remain unchanged.
+
+The stereo recovery path starts buffering at the first nonzero callback
+while the graph is coming up. The 16384-frame stereo FIFO is independent of
+the 7680-frame HAL ring. Startup occupancy is limited to 200 ms and extra lead is reclaimed
+only in digital silence. The normal four silent DSP periods, reserved PCM,
+amplifier status checks and fade still precede audible playback.
+`piano-audio-onset` counts buffered frames, rejected zero and nonzero
+blocks in frames, reclaimed silence and stale lead. These are cumulative
+diagnostics. They do not measure acoustic output.
 
 Host tests exercise three duplex sleep cycles, quiet overlap, ordered undo,
 control retention, a pending MAP reply, lost MAP retaining ownership, ledger

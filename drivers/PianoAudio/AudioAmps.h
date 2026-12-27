@@ -7,7 +7,8 @@
  * committed, never disassembled. It is taken only when it is the stock file Ubuntu runs (size and SHA-256, AudioSha256.h), unless the
  * owner says otherwise; whatever it holds, Fs19xx.c's filter keeps every amplifier powered down, muted and capped while it is applied.
  *
- * The rules of this file: all four or none (a missing or failing amplifier shuts the others down and holds all four in reset); no
+ * The default is all four or none. A boot opt-in can isolate an unreliable upper pair before configuration. Only a second,
+ * independently identified lower stereo pair may then run. A failure of any member always shuts down the entire group. No
  * amplifier is powered up but by audio_amps_start, which caps the gain at FS19XX_GAIN_TEST (160, -35.6 dB: the unattended-test gain),
  * or by audio_amps_start_capped (levels 8-10's playing gain: never above the core's hard limit 243, the caller's cap 231 unless
  * speaker protection runs), and both leave them muted;
@@ -46,6 +47,8 @@ typedef struct {
     Fs19xx amp[AUDIO_AMPS];
     int probe[AUDIO_AMPS], find[AUDIO_AMPS], config[AUDIO_AMPS];   /* each amplifier's last result (Fs19xx*, Fsm*) */
     unsigned present, configured, started;                           /* bit per slot */
+    unsigned lower_pair;   /* only after a successful reset-isolation check, never selected by a stream */
+    unsigned response[AUDIO_AMPS]; /* bit per address, each line released alone, before configuring anything */
     int released;                                                    /* the reset lines were driven high */
     int preset, preset_fsm, stock;                                   /* the preset's verdict (AudioPreset*), fsm_check's, stock 1/0 */
     uint32_t preset_bytes;
@@ -66,8 +69,16 @@ const char *audio_amps_error(int error);
 /* The reset lines held low 10 ms, then released; 5 ms later each amplifier probed (DEVID polled for up to 100 ms). Returns the slots
  * that answered as an FS19xx (bit per slot). */
 unsigned audio_amps_probe(AudioAmps *g);
+/* Check each reset line separately and leave both top devices in reset,
+ * including when 0x37 was briefly available. No configuration or power writes.
+ * Never enables a reduced group on a wrong ID, reset fault or bus mismatch. */
+unsigned audio_amps_recover_stereo(AudioAmps *g);
+static inline unsigned audio_amps_mask(const AudioAmps *g)
+{
+    return g->lower_pair ? 0xcu : (1u << AUDIO_AMPS) - 1u;
+}
 /* The preset checked, then each amplifier's block found and applied (soft reset, coefficient, common table, music scene, shut down).
- * AudioAmpsOk when all four are configured; otherwise all four are held in reset again and the first error is returned. */
+ * AudioAmpsOk when the complete selected group is configured; otherwise all four are held in reset again and the first error is returned. */
 int audio_amps_configure(AudioAmps *g, const uint8_t *preset, uint32_t size, int any);
 /* The status of the amplifiers that answered (into g->status; the first reading after an unmute also into g->first). Returns the
  * slots whose reads failed. */
@@ -81,7 +92,7 @@ typedef struct {
 int audio_amps_poll(AudioAmps *g, AudioAmpsPoll *poll);
 /* After audio_amps_read: every configured amplifier powered down (PWDN set). */
 int audio_amps_all_down(const AudioAmps *g);
-/* Power all four configured amplifiers up, muted, at min(gain, AUDIO_AMPS_TEST_GAIN). 0; or all of them shut down again. */
+/* Power every configured amplifier up, muted, at min(gain, AUDIO_AMPS_TEST_GAIN). 0; or all of them shut down again. */
 int audio_amps_start(AudioAmps *g, unsigned gain);
 /* The same at min(gain, cap, FS19XX_GAIN_HARD_LIMIT): levels 8-10's playing gain (cap 160 at level 8, 231 from level 9, 243 under
  * speaker protection). */

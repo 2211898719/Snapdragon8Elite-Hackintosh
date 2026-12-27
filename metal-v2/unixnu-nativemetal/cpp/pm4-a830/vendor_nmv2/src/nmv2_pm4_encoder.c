@@ -36,6 +36,11 @@
                            NMV2_BARRIER_STATE_CCU_INVALIDATED | \
                            NMV2_BARRIER_STATE_WFI_DONE)
 
+/* Internal stream->flags bit: active render pass has stencil_present && !depth_present
+ * (standalone STENCIL8 or D32S8 stencil-only view). Used to select LATE_Z on draws with
+ * an active fragment shader while preserving EARLY_Z on FS-bypass draws. */
+#define NMV2_STREAM_FLAG_STENCIL_ONLY_PASS (1u << 0)
+
 /* MAPS-B4 (supersedes fix15a 变更1): fix14's blanket per-blit `CP_WAIT_FOR_IDLE` cost 38 -> 112
  * Transient misses, so fix15a defaulted it off — which also dropped the trailing `EV_CCU_CLEAN_COLOR`
  * and let the next tile's `BLIT_EVENT_CLEAR` / depth `EV_CCU_RESOLVE` overwrite `gmem_offset = 0`
@@ -458,6 +463,17 @@ static uint32_t pack_depth_clear_for_fmt(uint32_t fmt, float v) {
         float c = clamp01(v);
         uint32_t u = (uint32_t)(c * 65535.0f + 0.5f);
         return (u > 65535u) ? 65535u : u;
+    }
+    return pack_d32_clear(v);
+}
+
+/* A2D 2D clear uses R2D_FLOAT32 + OUTPUT_IFMT_2D_FLOAT for DEPTH16_UNORM
+ * (matching Mesa Turnip tu_clear_blit.cc format_to_ifmt / r2d_clear_value),
+ * so RB_A2D_CLEAR_COLOR_DW0 expects a quantized float32 [0.0, 1.0]. */
+static uint32_t pack_depth_clear_a2d_for_fmt(uint32_t fmt, float v) {
+    if (fmt == NMV2_FMT_DEPTH16_UNORM) {
+        uint32_t u = pack_depth_clear_for_fmt(fmt, v);
+        return f32_bits((float)u / 65535.0f);
     }
     return pack_d32_clear(v);
 }
@@ -1593,10 +1609,12 @@ nmv2_status_t nmv2_a830_map_pixel_format(uint32_t pixel_format, nmv2_a830_format
         return NMV2_OK;
 
     case NMV2_FMT_DEPTH16_UNORM:
+        /* Mesa Turnip tu_clear_blit.cc: FMT6_16_UNORM must pair with R2D_FLOAT32 +
+         * OUTPUT_IFMT_2D_FLOAT in A2D (R2D_INT16 + UINT hangs A830 A2D/UCHE). */
         out_info->fmt = NMV2_FMT6_16_UNORM;
         out_info->swap = NMV2_SWAP_WZYX;
-        out_info->r2d_ifmt = NMV2_R2D_INT16;
-        out_info->a2d_out_type = NMV2_OUTPUT_IFMT_2D_UINT;
+        out_info->r2d_ifmt = NMV2_R2D_FLOAT32;
+        out_info->a2d_out_type = NMV2_OUTPUT_IFMT_2D_FLOAT;
         out_info->bpp = 2u;
         out_info->is_depth = true;
         return NMV2_OK;
@@ -4213,7 +4231,7 @@ static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
             nmv2_rect_t area = { 0u, 0u, desc->render_width, desc->render_height };
             if (area.width > desc->depth_surface.width) area.width = desc->depth_surface.width;
             if (area.height > desc->depth_surface.height) area.height = desc->depth_surface.height;
-            uint32_t dclear[4] = { pack_depth_clear_for_fmt(desc->depth_surface.format, (float)desc->clear_depth), 0u, 0u, 0u };
+            uint32_t dclear[4] = { pack_depth_clear_a2d_for_fmt(desc->depth_surface.format, (float)desc->clear_depth), 0u, 0u, 0u };
             st = emit_clear_2d_raw(stream, &desc->depth_surface, &dinfo, &area, dclear);
             if (st != NMV2_OK) return st;
         }
@@ -4413,6 +4431,7 @@ static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
     if (st != NMV2_OK) return st;
 
     /* Depth/stencil binding (A830 requires TILE6_3 on depth/stencil surfaces) */
+    stream->flags &= ~NMV2_STREAM_FLAG_STENCIL_ONLY_PASS;
     if (depth_present) {
         enum nmv2_a6xx_tile_mode dtile = NMV2_TILE6_3;
         enum nmv2_a6xx_depth_format hw_dfmt =
@@ -4436,6 +4455,7 @@ static nmv2_status_t emit_rp_begin_internal(nmv2_pm4_stream_t *stream,
         st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_GRAS_SU_DEPTH_BUFFER_INFO, (uint32_t)hw_dfmt);
         if (st != NMV2_OK) return st;
     } else if (stencil_present) {
+        stream->flags |= NMV2_STREAM_FLAG_STENCIL_ONLY_PASS;
         /* Adreno 830: DEPTH6_NONE disables the entire Z/S unit (including a separate
          * stencil), so a stencil-only pass keeps the unit alive with DEPTH6_32|TILE6_3
          * (Mesa Turnip tu_cmd_buffer.cc / pm4-a740 gmem_a740.cpp) or Liquid Glass
@@ -4650,6 +4670,10 @@ static nmv2_status_t emit_rp_end_internal(nmv2_pm4_stream_t *stream,
     bool stencil_present = (desc->stencil_surface.bo != NULL) ||
                            ((desc->stencil_surface_flags & NMV2_SURFACE_FLAG_MEMORYLESS) != 0u &&
                             desc->stencil_surface.format != NMV2_FMT_INVALID);
+
+    // Fast tile replay shares the pass state until the final teardown.
+    if (!plan->use_gmem || gphase != NMV2_GMEM_PHASE_TILE_FAST)
+        stream->flags &= ~NMV2_STREAM_FLAG_STENCIL_ONLY_PASS;
 
     if (plan->use_gmem) {
         if (gphase == NMV2_GMEM_PHASE_PASS_ONLY) {
@@ -4923,6 +4947,18 @@ gmem_pass_sysmem_teardown:
     return NMV2_OK;
 }
 
+void nmv2_pm4_configure_pass_stream_flags(nmv2_pm4_stream_t *stream,
+                                          const nmv2_render_pass_desc_t *desc) {
+    if (!stream) return;
+    stream->flags &= ~NMV2_STREAM_FLAG_STENCIL_ONLY_PASS;
+    if (!desc) return;
+    const bool depth_present = (desc->depth_surface.format != NMV2_FMT_INVALID);
+    const bool stencil_present = (desc->stencil_surface.format != NMV2_FMT_INVALID);
+    if (!depth_present && stencil_present) {
+        stream->flags |= NMV2_STREAM_FLAG_STENCIL_ONLY_PASS;
+    }
+}
+
 nmv2_status_t nmv2_pm4_emit_gmem_tile_begin(nmv2_pm4_stream_t *stream,
                                             const nmv2_render_pass_desc_t *desc,
                                             const nmv2_gmem_plan_t *plan,
@@ -5168,7 +5204,11 @@ static nmv2_status_t emit_draw_depth_stencil_state(nmv2_pm4_stream_t *stream,
                                                    const nmv2_draw_desc_t *draw,
                                                    bool extra_late_z) {
     const nmv2_depth_stencil_desc_t *ds = &draw->depth_stencil;
-    bool late_z = (draw->fs && draw->fs->writes_pos) || extra_late_z;
+    const bool stencil_only_pass = (stream->flags & NMV2_STREAM_FLAG_STENCIL_ONLY_PASS) != 0u;
+    const bool fs_bypass = (draw->fs == NULL);
+    // FS bypass (RB_RENDER_CNTL.FS_DISABLE) requires EARLY_Z. Otherwise keep early Z off the dummy Z32 plane.
+    bool late_z = !fs_bypass && (draw->fs->writes_pos || extra_late_z ||
+                                 (stencil_only_pass && ds->stencil_test_enable != 0u));
     bool ds_active = (ds->depth_test_enable != 0u) ||
                      (ds->depth_write_enable != 0u) ||
                      (ds->stencil_test_enable != 0u);
@@ -6105,53 +6145,55 @@ nmv2_status_t nmv2_pm4_emit_draw_with_cabi_state(nmv2_pm4_stream_t *stream, cons
         } /* !skip_pso_imm */
 
         /* 5. VFD vertex buffers + fetch/dest + sysvals (vertex_id / instance_id) */
-        uint32_t vtx_regid  = cabi->vfd_vertex_regid & 0xFFu;
-        uint32_t inst_regid = cabi->vfd_instance_regid & 0xFFu;
-        uint32_t attr_cnt   = (cabi->has_cabi_vfd && cabi->vfd_attr_count <= 16u)
-                                  ? cabi->vfd_attr_count : 0u;
-        if (attr_cnt > 0u) {
-            uint32_t bind_cnt = (cabi->vfd_binding_count <= 16u) ? cabi->vfd_binding_count : 16u;
-            for (uint32_t bi = 0u; bi < bind_cnt; bi++) {
-                if (cabi->vfd_vb_va[bi] == 0ULL) continue;
-                uint32_t vb_regs[4] = {
-                    (uint32_t)(cabi->vfd_vb_va[bi] & 0xFFFFFFFFu),
-                    (uint32_t)(cabi->vfd_vb_va[bi] >> 32),
-                    cabi->vfd_vb_size[bi],
-                    cabi->vfd_vb_stride[bi]
-                };
-                st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_VERTEX_BUFFER_BASE(bi), vb_regs, 4u);
-                if (st != NMV2_OK) return st;
+        if (!cabi->skip_vfd) {
+            uint32_t vtx_regid  = cabi->vfd_vertex_regid & 0xFFu;
+            uint32_t inst_regid = cabi->vfd_instance_regid & 0xFFu;
+            uint32_t attr_cnt   = (cabi->has_cabi_vfd && cabi->vfd_attr_count <= 16u)
+                                      ? cabi->vfd_attr_count : 0u;
+            if (attr_cnt > 0u) {
+                uint32_t bind_cnt = (cabi->vfd_binding_count <= 16u) ? cabi->vfd_binding_count : 16u;
+                for (uint32_t bi = 0u; bi < bind_cnt; bi++) {
+                    if (cabi->vfd_vb_va[bi] == 0ULL) continue;
+                    uint32_t vb_regs[4] = {
+                        (uint32_t)(cabi->vfd_vb_va[bi] & 0xFFFFFFFFu),
+                        (uint32_t)(cabi->vfd_vb_va[bi] >> 32),
+                        cabi->vfd_vb_size[bi],
+                        cabi->vfd_vb_stride[bi]
+                    };
+                    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_VERTEX_BUFFER_BASE(bi), vb_regs, 4u);
+                    if (st != NMV2_OK) return st;
+                }
+                for (uint32_t ai = 0u; ai < attr_cnt; ai++) {
+                    uint32_t fetch[2] = {
+                        cabi->vfd_fetch_instr[ai],
+                        cabi->vfd_fetch_step_rate[ai]
+                    };
+                    st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_FETCH_INSTR_INSTR(ai), fetch, 2u);
+                    if (st != NMV2_OK) return st;
+                    st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_DEST_CNTL_INSTR(ai),
+                                           cabi->vfd_dest_cntl[ai]);
+                    if (st != NMV2_OK) return st;
+                }
             }
-            for (uint32_t ai = 0u; ai < attr_cnt; ai++) {
-                uint32_t fetch[2] = {
-                    cabi->vfd_fetch_instr[ai],
-                    cabi->vfd_fetch_step_rate[ai]
-                };
-                st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_FETCH_INSTR_INSTR(ai), fetch, 2u);
-                if (st != NMV2_OK) return st;
-                st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_DEST_CNTL_INSTR(ai),
-                                       cabi->vfd_dest_cntl[ai]);
-                if (st != NMV2_OK) return st;
-            }
+            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_CNTL_0,
+                                   (attr_cnt & 0x3Fu) | ((attr_cnt & 0x3Fu) << 8));
+            if (st != NMV2_OK) return st;
+            uint32_t sideband_cnt = ((vtx_regid != 0xFCu) ? 1u : 0u) +
+                                    ((inst_regid != 0xFCu) ? 1u : 0u);
+            st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_PC_VS_INPUT_CNTL,
+                                   nmv2_a8xx_pc_vs_input_cntl(attr_cnt, sideband_cnt));
+            if (st != NMV2_OK) return st;
+            uint32_t vfd_sys[6] = {
+                vtx_regid | (inst_regid << 8) | 0xFCFC0000u,
+                0x0000FCFCu,
+                0xFCFCFCFCu,
+                0x000000FCu,
+                0x0000FCFCu,
+                (cabi->primid_loc != 255u) ? 1u : 0u
+            };
+            st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_CNTL_1, vfd_sys, 6u);
+            if (st != NMV2_OK) return st;
         }
-        st = nmv2_pm4_emit_reg(stream, NMV2_REG_A6XX_VFD_CNTL_0,
-                               (attr_cnt & 0x3Fu) | ((attr_cnt & 0x3Fu) << 8));
-        if (st != NMV2_OK) return st;
-        uint32_t sideband_cnt = ((vtx_regid != 0xFCu) ? 1u : 0u) +
-                                ((inst_regid != 0xFCu) ? 1u : 0u);
-        st = nmv2_pm4_emit_reg(stream, NMV2_REG_A8XX_PC_VS_INPUT_CNTL,
-                               nmv2_a8xx_pc_vs_input_cntl(attr_cnt, sideband_cnt));
-        if (st != NMV2_OK) return st;
-        uint32_t vfd_sys[6] = {
-            vtx_regid | (inst_regid << 8) | 0xFCFC0000u,
-            0x0000FCFCu,
-            0xFCFCFCFCu,
-            0x000000FCu,
-            0x0000FCFCu,
-            (cabi->primid_loc != 255u) ? 1u : 0u
-        };
-        st = nmv2_pm4_emit_pkt4(stream, NMV2_REG_A6XX_VFD_CNTL_1, vfd_sys, 6u);
-        if (st != NMV2_OK) return st;
     } else {
     /* 4. VS -> VPC -> PS Linkage */
     uint32_t link_regid[32] = { 0 };

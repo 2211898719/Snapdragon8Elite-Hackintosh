@@ -7,6 +7,7 @@
 //   c++ -std=c++20 -Wall -Wextra -Werror -I drivers/PianoPower drivers/PianoPower/tests/policy_host.cpp /tmp/ChargePolicy.o -o /tmp/policy_host && /tmp/policy_host
 // (tooling/k27/build-native-piano-power.sh runs it before the kext; the wiring into PianoPower is tested in power_host.cpp.)
 #include <algorithm>
+#include <tuple>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -258,13 +259,13 @@ static void testTables()
         piano_charge_is_qc3(7) && piano_charge_is_qc3(8) && !piano_charge_is_qc3(5));
   CHECK(piano_charge_fcc_full(PIANO_CHG_C_PD, 1) == 3000 && piano_charge_fcc_full(PIANO_CHG_C_PD_PPS, 1) == 3500);
 
-  // temperature: 500 below 15, full to 48, -300 per degree above, 500 at least
+  // temperature: 500 below 15, full to 55, -300 per degree above, 500 at least
   CHECK(piano_charge_fcc_thermal(2000, 0, 30) == 500);
   CHECK(piano_charge_fcc_thermal(2000, 1, 14) == 500 && piano_charge_fcc_thermal(2000, 1, 15) == 2000);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 48) == 2000 && piano_charge_fcc_thermal(2000, 1, 49) == 1700);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 52) == 800 && piano_charge_fcc_thermal(2000, 1, 53) == 500);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 60) == 500 && piano_charge_fcc_thermal(3500, 1, 49) == 3200);
-  CHECK(piano_charge_fcc_thermal(500, 1, 50) == 500 && piano_charge_fcc_thermal(0, 1, 30) == 0);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 55) == 2000 && piano_charge_fcc_thermal(2000, 1, 56) == 1700);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 59) == 800 && piano_charge_fcc_thermal(2000, 1, 60) == 500);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 65) == 500 && piano_charge_fcc_thermal(3500, 1, 56) == 3200);
+  CHECK(piano_charge_fcc_thermal(500, 1, 56) == 500 && piano_charge_fcc_thermal(0, 1, 30) == 0);
   CHECK(piano_charge_fcc_thermal(2000, 1, -5) == 500);
 
   // PDOs
@@ -283,12 +284,12 @@ static void testTables()
   CHECK(piano_charge_pdo_5v_ma(d, 0) == 0);
   CHECK(piano_charge_pps_word(9000, 3000) == (450u << 16 | 60u));
 
-  // float voltage: 4480, 4060 from 48 degC until below 46, hot without a temperature
+  // float voltage: 4480, 4060 from 55 degC until below 53, hot without a temperature
   uint8_t hot = 0;
   CHECK(piano_charge_fv_target(&hot, 1, 30) == 4480 && !hot);
-  CHECK(piano_charge_fv_target(&hot, 1, 48) == 4060 && hot);
-  CHECK(piano_charge_fv_target(&hot, 1, 46) == 4060);
-  CHECK(piano_charge_fv_target(&hot, 1, 45) == 4480);
+  CHECK(piano_charge_fv_target(&hot, 1, 55) == 4060 && hot);
+  CHECK(piano_charge_fv_target(&hot, 1, 53) == 4060);
+  CHECK(piano_charge_fv_target(&hot, 1, 52) == 4480);
   CHECK(piano_charge_fv_target(&hot, 0, 30) == 4060);
   CHECK(piano_charge_fv_raw(4400) == 5200 && piano_charge_fv_raw(4480) == 5360 && piano_charge_fv_raw(4060) == 4520);
 
@@ -485,10 +486,10 @@ static void testThermal()
 {
   Sim s;
   s.cfg.icl_cap_ma = 2500; s.cfg.fcc_cap_ma = 3500;
-  s.temp(50);
+  s.temp(57);
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 1400));   // 2000 - 2 x 300
-  s.temp(54);
+  s.temp(61);
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 500));    // down at once
   s.temp(30);
@@ -502,7 +503,7 @@ static void testThermal()
   CHECK(s.wrote(PIANO_CHG_FCC, 1100));
   for (int i = 0; i < 10; ++i) s.step(30000);
   CHECK(s.fcc == 2000);
-  s.temp(49);                            // a degree to spare going up: 49 gives 1700 at once going down
+  s.temp(56);                            // a degree to spare going up: 56 gives 1700 at once going down
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 1700));
   s.temp(10);
@@ -515,10 +516,10 @@ static void testThermal()
   t.tbatC = 200;   // implausible: ignored
   t.step();
   CHECK(t.wrote(PIANO_CHG_FCC, 500));
-  // the warmer reading counts: the firmware 30, a pack 49
+  // the warmer reading counts: the firmware 30, a pack 56
   Sim u;
   u.cfg.icl_cap_ma = 2500; u.cfg.fcc_cap_ma = 3500;
-  u.tbatC = 30; u.tWarmDc = 495; u.tCoolDc = 300;
+  u.tbatC = 30; u.tWarmDc = 565; u.tCoolDc = 300;
   u.step();
   CHECK(u.wrote(PIANO_CHG_FCC, 1700));
 
@@ -529,9 +530,9 @@ static void testThermal()
   CHECK(f.wrote(PIANO_CHG_FV, 4480) && f.index(PIANO_CHG_FV) == int(f.plan.writes) - 1);   // the last write
   f.step();
   CHECK(!f.wrote(PIANO_CHG_FV) && f.fv == 4480);
-  f.temp(48); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4060));
-  f.temp(47); f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
-  f.temp(45); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4480));
+  f.temp(55); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4060));
+  f.temp(54); f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
+  f.temp(52); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4480));
   f.cfg.full_charge = 0; f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4400));
   f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
   f.step(); CHECK(f.plan.writes == 0 && f.plan.fv_mv == 0);
@@ -940,20 +941,14 @@ static void testCp()
   e.full_charge = 1; e.running = 1;
   CHECK(piano_charge_cp_ibat_ma(&e, &n) == 7230);
   e.vbat_max_mv = 4473; CHECK(piano_charge_cp_ibat_ma(&e, &n) == 0);
-  // temperature
+  // temperature (55 C threshold)
   PianoChargeCpState w{};
-  PianoChargeCpInput t = cpIn(3800, 30, 37, 50);
+  PianoChargeCpInput t = cpIn(3800, 30, 52, 50);
   CHECK(piano_charge_cp_ibat_ma(&t, &w) == 8000);
-  t.t_warm_c = 38; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // no start from 38
-  t.running = 1; t.t_warm_c = 40; t.now_ms = 1000;
-  CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);
-  t.t_warm_c = 38; t.now_ms = 21000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);   // held 30 s
-  t.now_ms = 31000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5000);
-  t.now_ms = 40000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5000);
-  t.now_ms = 46000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5500);
-  t.t_warm_c = 39; t.now_ms = 80000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5500);   // not 2 degC cooler: no step
-  t.t_warm_c = 44; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);
-  t.t_warm_c = 45; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);
+  t.t_warm_c = 53; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // no start from 53
+  t.running = 1; t.t_warm_c = 54; t.now_ms = 1000;
+  CHECK(piano_charge_cp_ibat_ma(&t, &w) == 8000);
+  t.t_warm_c = 55; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // exit at 55 C JEITA limit
   PianoChargeCpState k{};
   PianoChargeCpInput u = cpIn(3800, 17, 20, 50);
   CHECK(piano_charge_cp_ibat_ma(&u, &k) == 4500);
@@ -1502,7 +1497,7 @@ static void testKick()
   CHECK(none([](Sim &s) {s.soc = 96;}));
   CHECK(none([](Sim &s) {s.vbat = 4375;}));                 // within 30 mV of 4400
   CHECK(none([](Sim &s) {s.loadBase = 1900; s.cfg.rp_cap_ma = 2000;}));   // 1900 of 2000: 100 mA to spare
-  CHECK(none([](Sim &s) {s.temp(46);}));
+  CHECK(none([](Sim &s) {s.temp(55);}));
   CHECK(none([](Sim &s) {s.temp(14);}));
   CHECK(none([](Sim &s) {s.cfg.kick = 0;}));
   CHECK(none([](Sim &s) {s.cfg.writes = 0;}));
@@ -1589,6 +1584,7 @@ static void testKick()
 struct StrictSim : Sim {
   bool contractValid = true, sourceValid = true, contractFollows = true, contractObserving = false;
   bool notifyPending = false, refuseFixed5 = false;
+  int fixed9Error = 0, fixed9Attempts = 0, fixed5Attempts = 0;
   uint64_t notifyMs = 0;
   bool iclReadable = true, busReadable = true;
   uint32_t contractGen = 1, contractLink = 1, contractMv = 5000, contractMa = 3000;
@@ -1634,6 +1630,12 @@ struct StrictSim : Sim {
         CHECK((in.valid & PIANO_CHG_IN_ICL) && uint32_t(in.icl_ma) <= st.transition_ma);
         CHECK(!(st.pending & ((1u << PIANO_CHG_S_ICL) | (1u << PIANO_CHG_S_FCC))));
       }
+      if (w.property == PIANO_CHG_PD_FIXED && w.value == 9000 && fixed9Error) {
+        ++fixed9Attempts;
+        piano_charge_ack(&st, w.property, w.value, fixed9Error);
+        continue;
+      }
+      if (w.property == PIANO_CHG_PD_FIXED && w.value == 5000) ++fixed5Attempts;
       if (refuseFixed5 && w.property == PIANO_CHG_PD_FIXED && w.value == 5000) {
         piano_charge_ack(&st,w.property,w.value,1); continue;
       }
@@ -1838,6 +1840,75 @@ static void testBootRampRetry()
 
 static void testContractSession()
 {
+  // A fixed source rejects both commands. Only unequivocal refusals can leave the barrier.
+  for (int first : {512, -60, -1}) {
+    StrictSim s;
+    s.refuseFixed5 = true;
+    s.fixed9Error = first;
+    for (int i = 0; i < 70; ++i) {
+      s.step(1000);
+      if (s.fixed9Attempts) s.fixed9Error = 512;
+      if (s.st.hv == PIANO_CHG_HV_ASKED) CHECK(s.icl <= 500 && s.fcc <= 500);
+    }
+    CHECK(s.fixed9Attempts == 3 && s.busMv == 5000);
+    if (first == 512) {
+      CHECK(!s.fixed5Attempts && !s.st.contract_transition && s.icl == 1500);
+      CHECK(s.st.hv == PIANO_CHG_HV_BLOCKED && !s.st.volt_set_prop);
+      s.soc = 85; s.step(); CHECK(!s.enable);
+    } else {
+      CHECK(s.fixed5Attempts && s.st.contract_transition && s.icl <= 500);
+    }
+  }
+  // A replug can leave a generation recheck before the 9 V barrier. The UCSI
+  // status GET can then straddle the 15 s deadline, with a delayed ICL ACK.
+  for (int gap = 0; gap < 3; ++gap) {
+    StrictSim s; s.fixed9Error = 512; s.refuseFixed5 = true;
+    s.cfg.hv = 2; s.cfg.hv_order = 1; s.cfg.limit = 0; s.soc = 91;
+    s.pd({{5000,5000,3000},{9000,9000,3000}});
+    s.step(); ++s.contractGen;
+    for (int i = 0; i < 40 && s.fixed9Attempts < 3; ++i) {
+      if (!s.fixed9Attempts) s.st.contract_recheck = 1;
+      s.step(500);
+    }
+    CHECK(s.fixed9Attempts == 3);
+    s.contractValid = s.sourceValid = false; s.notifyPending = s.contractObserving = true;
+    s.contractObserving = gap != 1;
+    s.notifyMs = s.st.hv_asked_ms + 14900;
+    s.step(s.st.hv_asked_ms + 15010 - s.now);
+    CHECK(s.icl <= 100 && s.fcc <= 500);
+    if (gap == 2) {
+      s.step(6000); CHECK(s.st.contract_transition && s.icl <= 100);
+      continue;
+    }
+    s.contractValid = s.sourceValid = true; s.notifyPending = s.contractObserving = false;
+    s.iclReadable = gap == 0; s.step(50);
+    if (!s.iclReadable) CHECK(s.icl <= 500);
+    s.iclReadable = true; s.run(8);
+    CHECK(!s.fixed5Attempts && !s.st.contract_transition && s.icl >= 1500);
+  }
+  // A stale contract, late ACK, missing readback or out-of-window bus forbids cancellation.
+  for (int fault = 0; fault < 5; ++fault) {
+    StrictSim s; s.refuseFixed5 = true; s.fixed9Error = 512;
+    for (int i = 0; i < 40 && s.fixed9Attempts < 3; ++i) s.step(1000);
+    CHECK(s.fixed9Attempts == 3);
+    if (fault == 0) s.busMv = 5700;
+    if (fault == 1) s.iclReadable = false;
+    if (fault == 2) piano_charge_ack(&s.st, PIANO_CHG_PD_FIXED, 9000, 0);
+    if (fault == 3) s.contractValid = false;
+    if (fault == 4) ++s.contractGen;
+    for (int i = 0; i < 25; ++i) s.step(1000);
+    CHECK(s.st.contract_transition && s.icl <= 500 && s.fcc <= 500);
+  }
+  // A changed 5 V contract must not permanently disable short notification holds.
+  {
+    StrictSim s; s.cfg.hv = 0; s.run();
+    ++s.contractGen; s.contractMa = 1600; s.run(3);
+    CHECK(s.icl == 1500);
+    s.notifyPending = true; s.notifyMs = s.now; s.contractValid = false;
+    s.sourceValid = false; s.contractGen = 0; s.step(100);
+    CHECK(s.notifyHeld() && s.icl == 1500);
+    s.step(6000); CHECK(!s.notifyHeld() && s.icl <= 100);
+  }
   // An idle UCSI notification may be a delayedACK rather than a connector change. Inspect CCI behind100mA, without renewing a storm.
   {
     StrictSim s; s.run(); CHECK(s.st.hv == PIANO_CHG_HV_ON);
@@ -2195,13 +2266,12 @@ static void testT14FiveVoltMax()
     StrictSim s; daily(s, 1);
     for (unsigned i = 0; i < 3; ++i) {s.step(); CHECK(s.icl <= 1500);}
   }
-  // held off for a reason that may clear (a pack above 45 C on a 9 V source: SAFETY, still OFF): the row, not the 5 V contract;
+  // held off for a reason that may clear (a pack at 55 C on a 9 V source: JEITA/SAFETY): 5 V only;
   // cool again -> the 9 V session behind the barrier
   {
-    StrictSim s; daily(s, 1); s.temp(46);
+    StrictSim s; daily(s, 1); s.temp(55);
     s.run(40);
-    CHECK(s.st.hv == PIANO_CHG_HV_OFF && s.plan.fallback == PIANO_CHG_FALLBACK_SAFETY && s.busMv == 5000);
-    CHECK(s.icl == 1500 && maxIcl(s) == 1500);
+    CHECK(s.st.hv == PIANO_CHG_HV_OFF && s.busMv == 5000 && s.enable == 0);
     s.temp(40); s.run(20);
     CHECK(s.busMv == 9000 && s.icl == 2500);
   }
@@ -2232,11 +2302,11 @@ static void testT14FiveVoltMax()
     s.run(60); CHECK(s.icl == 3000);
     s.chgrDc = 850; s.boardValid |= PIANO_CHG_IN_CHGR; s.run(2); CHECK(s.icl == 500);
   }
-  // a warm pack: the charge current is derated from 48 C (and the 4060 mV float), the input limit does not follow the battery
+  // a warm pack: full current up to 54 C, 55 C JEITA stop
   {
     StrictSim s; daily(s, 1); s.follows9v = false; s.run(60); CHECK(s.icl == 3000 && s.fcc == 1500);
     s.temp(50); s.run(12);
-    CHECK(s.fcc <= 900 && s.icl == 3000);
+    CHECK(s.fcc == 1500 && s.icl == 3000);
     s.temp(56); s.run(4); CHECK(s.enable == 0);              // the firmware's and the policy's 55 C stop
   }
 }
@@ -2293,9 +2363,9 @@ static void testT14NineVolt()
     StrictSim s; daily(s); at9(s, 3000, 3000);
     s.safe &= ~PIANO_CHG_SAFE_DTPT; s.run(3); CHECK(s.fcc <= 500 && s.icl <= 2500);
   }
-  {   // a pack at 46 C: 5 V again (the 45 C rule), stage A currents; the charge current derates from 48 C at 5 V
+  {   // a pack at 55 C: 5 V again (55 C JEITA limit)
     StrictSim s; daily(s); at9(s, 3000, 3000);
-    s.temp(46); s.run(8); CHECK(s.busMv == 5000 && s.fcc <= 1500 && s.icl <= 1600);
+    s.temp(55); s.run(8); CHECK(s.busMv == 5000 && s.enable == 0);
   }
   {   // 80/75 unchanged: the hold at 80 % (5 V, charging off), 75 % resumes, 9 V again at 2500 behind the barrier
     StrictSim s; daily(s); at9(s, 3000, 3000);

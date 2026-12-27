@@ -64,6 +64,47 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(capture.InvalidCapture):
             capture.identity(duplicate)
 
+    def test_datasource_imic_and_ispk_domains(self):
+        out_probe = """pid_before pid=321 rc=0
+default_output phase=test status=0 device=50
+selected_device phase=test direction=output device=50 exact_mic_uid=0
+control_list_read phase=test status=0 count=2
+control phase=test id=52 class=0x766c6d65(vlme) base=0x6c65766c(levl) scope_status=0 scope=0x6f757470(outp) element_status=0 element=0 class_status=0 base_status=0 scalar_status=0 scalar=0.6 db_status=0 db=-14.4
+datasource_control phase=test id=54 status=0 item=0x6973706b(ispk) base=0x736c6374(slct) scope=0x6f757470(outp)
+control phase=test id=54 class=0x64737263(dsrc) base=0x736c6374(slct) scope_status=0 scope=0x6f757470(outp) element_status=0 element=0 class_status=0 base_status=0 scalar_status=2003332927 scalar=0 db_status=2003332927 db=0
+device_datasource phase=test direction=output status=0 source=0x6973706b(ispk) transport_status=0 transport=0x626c746e(bltn) siri_suitability=100
+device_volume phase=test element=0 status=0 size=4 scalar=0.6
+virtual_main phase=test status=0 size=4 scalar=0.6
+probe_rc=0
+pid_after pid=321 rc=0
+"""
+        in_probe = """pid_before pid=321 rc=0
+default_input phase=test status=0 device=61
+selected_device phase=test direction=input device=61 exact_mic_uid=1
+control_list_read phase=test status=0 count=2
+control phase=test id=62 class=0x766c6d65(vlme) base=0x6c65766c(levl) scope_status=0 scope=0x696e7074(inpt) element_status=0 element=0 class_status=0 base_status=0 scalar_status=0 scalar=1 db_status=0 db=0
+datasource_control phase=test id=64 status=0 item=0x696d6963(imic) base=0x736c6374(slct) scope=0x696e7074(inpt)
+control phase=test id=64 class=0x64737263(dsrc) base=0x736c6374(slct) scope_status=0 scope=0x696e7074(inpt) element_status=0 element=0 class_status=0 base_status=0 scalar_status=2003332927 scalar=0 db_status=2003332927 db=0
+device_datasource phase=test direction=input status=0 source=0x696d6963(imic) transport_status=0 transport=0x626c746e(bltn) siri_suitability=100
+device_volume phase=test element=0 status=0 size=4 scalar=1
+virtual_main phase=test status=0 size=4 scalar=1
+probe_rc=0
+pid_after pid=321 rc=0
+"""
+        self.assertEqual(capture.probe(out_probe, 60, require_datasource=True), "device=50 controls=52,54 domain=ispk")
+        self.assertEqual(capture.identity(in_probe, require_datasource=True), "device=61 controls=62,64 domain=imic pid=321")
+        with self.assertRaisesRegex(capture.InvalidCapture, "missing IOAudio2 DataSource"):
+            capture.probe(PROBE, 100, require_datasource=True)
+        for bad in (
+            in_probe.replace("0x696d6963(imic)", "0x64737263(dsrc)"),
+            in_probe.replace("0x696d6963(imic)", "0x6973706b(ispk)"),
+            in_probe.replace("siri_suitability=100", "siri_suitability=1"),
+            in_probe.replace("0x626c746e(bltn)", "0x76697274(virt)"),
+            out_probe.replace("0x6973706b(ispk)", "0x696d6963(imic)"),
+        ):
+            with self.subTest(bad=bad.splitlines()[5]), self.assertRaises(capture.InvalidCapture):
+                capture.probe(bad, require_datasource=True)
+
 
 if __name__ == "__main__":
     unittest.main()

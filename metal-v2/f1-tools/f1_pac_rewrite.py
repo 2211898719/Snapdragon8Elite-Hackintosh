@@ -28,14 +28,13 @@ TRAMP_RE = re.compile(r"^_nmb_pac_call_x(\d+)$")
 
 
 def path_matches_archive(obj_path: str, archive_name: str) -> bool:
-    """Return True only when obj_path names archive_name itself or a member Archive(member.o)."""
+    """Return True only when obj_path names archive_name itself or a member Archive([N])(member.o)."""
     p = obj_path.strip()
     if p == archive_name or p.endswith("/" + archive_name):
         return True
     if p.endswith(")"):
-        if p.startswith(archive_name + "("):
-            return True
-        if ("/" + archive_name + "(") in p:
+        esc = re.escape(archive_name)
+        if re.search(r"(?:^|/)" + esc + r"(?:\[\d+\])?\([^/()]+\)$", p):
             return True
     return False
 
@@ -224,8 +223,11 @@ def default_rewrite_script() -> Path:
     here = Path(__file__).resolve()
     candidates = [
         here.parent.parent / "stage4-tools" / "rust-pac-rewrite.py",
-        here.parents[4] / "reference" / "Snapdragon-Hackintosh" / "tools" / "stage4-native-metal" / "rust-pac-rewrite.py",
     ]
+    if len(here.parents) > 4:
+        candidates.append(
+            here.parents[4] / "reference" / "Snapdragon-Hackintosh" / "tools" / "stage4-native-metal" / "rust-pac-rewrite.py"
+        )
     for cand in candidates:
         if cand.is_file():
             return cand

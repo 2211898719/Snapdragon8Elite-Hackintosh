@@ -559,8 +559,35 @@ static void testMgmtTx()
   MgmtTxComplete complete;
   CHECK(assocParseMgmtTxComplete(complete, event, 4 + 5 * 4));
   CHECK(complete.seen && complete.descId == 0x11 && complete.status == kWmiMgmtTxStatusOk);
+  CHECK(!complete.ppdu);
+  put32(event + 16, 0x31410009u);
+  CHECK(assocParseMgmtTxComplete(complete, event, 24) && complete.ppdu == 0x31410009u);
+  put32(event, (3 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
+  CHECK(assocParseMgmtTxComplete(complete, event, 16) && !complete.ppdu);
+  put32(event, (5 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
   put32(event + 8, 1);
   CHECK(assocParseMgmtTxComplete(complete, event, 4 + 5 * 4) && complete.status == 1);
+  CHECK(!complete.hasRateInfo && !complete.rateKbps && !complete.retries);
+  put32(event, (8 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
+  put32(event + 24, 65000);
+  put32(event + 28, 5);
+  put32(event + 32, 2);
+  CHECK(assocParseMgmtTxComplete(complete, event, 36) && complete.hasRateInfo);
+  CHECK(complete.rateKbps == 65000 && complete.phy == 5 && complete.retries == 2);
+  CHECK(!complete.tsf);
+  put32(event + 36, 0xabcdu);
+  put32(event + 40, 0x1234u);
+  put32(event, (9 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
+  CHECK(assocParseMgmtTxComplete(complete, event, 40) && !complete.tsf);
+  put32(event, (10 * 4) | uint32_t(kWmiTagMgmtTxComplEvent) << kWmiTlvTagShift);
+  CHECK(assocParseMgmtTxComplete(complete, event, 44) && complete.tsf == 0x12340000abcdull);
+  put32(event, (4 * 4) | uint32_t(kWmiTagOffchanDataTxComplEvent) << kWmiTlvTagShift);
+  CHECK(assocParseMgmtTxComplete(complete, event, 20, true));
+  CHECK(complete.ppdu == 0x31410009u);
+  put32(event + 16, 0);
+  CHECK(assocParseMgmtTxComplete(complete, event, 20, true) && !complete.ppdu);
+  CHECK(!complete.tsf);
+  CHECK(!complete.hasRateInfo && !complete.rateKbps && !complete.phy && !complete.retries);
 }
 
 int main()

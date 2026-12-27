@@ -79,14 +79,19 @@ int32_t audio_ceiling_db(unsigned db)
 
 /* ------------------------------------------------------------------------------------------------ the two clocks */
 /* The ring's fill, sampled once a period where its owner reads or writes it, is noisy by up to a device period (480 frames: where
- * the other side's last 10 ms landed) and biased by where in that cycle the sample falls; so its slow average (1/64 a period) is held
- * at the level it settled at over the first 64 periods, give or take AUDIO_LIVE_SLIP_BAND: beyond, one frame slips a period
- * (+1: one too many, drop one; -1: one too few, repeat one). Only a drifting clock moves the average that far. */
+ * the other side's last 10 ms landed). On the burst-reserve path give each
+ * initial sample equal weight. Seeding an exponential average with its first refill
+ * gave that one refill 37% of the settled target, causing repeated frames
+ * for seconds after the burst. Once calibrated, track at 1/64 per period.
+ * A fixed 480-frame producer instead has a full-period phase step at HAL
+ * boundaries. Retain its original filtered calibration. Capture supplies
+ * its own fixed center and starts in the tracking phase. */
 static void drift_reset(AudioLiveDrift *d) {d->avg = 0; d->setpoint = 0; d->samples = 0;}
-static int drift_update(AudioLiveDrift *d, uint32_t fill)
+static int drift_update(AudioLiveDrift *d, uint32_t fill, int batched)
 {
     const int32_t f = (int32_t)fill * 64;
-    d->avg = d->samples ? d->avg + (f - d->avg) / 64 : f;
+    const int32_t divisor = (!d->samples || (batched && d->samples < 64)) ? (int32_t)d->samples + 1 : 64;
+    d->avg += (f - d->avg) / divisor;
     if (++d->samples < 64) return 0;
     if (d->samples == 64) {d->setpoint = d->avg; return 0;}
     d->samples = 65;
@@ -192,6 +197,7 @@ void audio_live_running(AudioLiveShared *sh, int output, int input)
         store(&sh->sound, 0);
         store(&sh->have_sound, 0);
         store(&sh->have_pcm, 0);
+        store(&sh->onset_cancelled, 0);
         __atomic_store_n(&sh->sound_at, 0u, __ATOMIC_RELEASE);
         __atomic_add_fetch(&sh->epoch, 1u, __ATOMIC_RELEASE);
     }
@@ -212,12 +218,20 @@ uint32_t audio_live_play(AudioLiveShared *sh, const int16_t *stereo, uint32_t fr
         __atomic_store_n(&sh->sound_at, now_ms, __ATOMIC_RELEASE);
         store(&sh->have_sound, 1);
     }
-    if (!load(&sh->accepting)) {
+    const int cold = !load(&sh->accepting);
+    if (cold) {
         if (any && !__atomic_exchange_n(&sh->sound, 1, __ATOMIC_ACQ_REL)) *wake = 1;   /* the first sound while the path is down */
-        sh->dropped += frames;
-        return frames;
+        /* Never fill the FIFO with idle zeroes. After the first nonzero
+         * callback keep time, including all following quiet intervals. */
+        if (!load(&sh->onset_open) || !load(&sh->want_out) || load(&sh->muted) ||
+            load(&sh->onset_cancelled) || (!any && !load(&sh->have_pcm))) {
+            sh->dropped += frames;
+            __atomic_fetch_add(any ? &sh->nonzero_dropped : &sh->silence_dropped, frames, __ATOMIC_RELAXED);
+            return frames;
+        }
     }
     const uint32_t n = audio_ring_write(&sh->out, stereo, frames);
+    if (cold) __atomic_fetch_add(&sh->onset_taken, n, __ATOMIC_RELAXED);
     if (any && n) {
         int accepted = n == frames ? any : 0;
         if (n != frames) for (uint32_t i = 0; i < 2u * n; ++i) accepted |= stereo[i];
@@ -225,6 +239,11 @@ uint32_t audio_live_play(AudioLiveShared *sh, const int16_t *stereo, uint32_t fr
     }
     sh->taken += n;
     sh->dropped += frames - n;
+    if (n < frames) {
+        int rejected = 0;
+        for (uint32_t i = 2u * n; i < 2u * frames; ++i) rejected |= stereo[i];
+        __atomic_fetch_add(rejected ? &sh->nonzero_dropped : &sh->silence_dropped, frames - n, __ATOMIC_RELAXED);
+    }
     return frames;
 }
 
@@ -265,7 +284,10 @@ uint32_t audio_live_capture(AudioLiveShared *sh, int16_t *mono, uint32_t frames)
 void audio_live_control(AudioLiveShared *sh, int volume_percent, int mute)
 {
     if (volume_percent >= 0 && volume_percent <= 100) __atomic_store_n(&sh->volume_q15, audio_volume_q15(volume_percent), __ATOMIC_RELEASE);
-    if (mute == 0 || mute == 1) store(&sh->muted, mute);
+    if (mute == 0 || mute == 1) {
+        store(&sh->muted, mute);
+        if (mute && load(&sh->onset_open) && load(&sh->have_pcm)) store(&sh->onset_cancelled, 1);
+    }
     sh->controls++;
 }
 
@@ -653,12 +675,36 @@ static void hold_tick(AudioLive *l, uint32_t now)
 /* 231 on the passthrough graph; 243 (Android's) only while this start is the stock protection pair (Fs19xx.h, AudioSpkProt.h) */
 static unsigned live_gain_cap(const AudioLive *l)
 {
-    return l->cfg.level < 9 ? AUDIO_AMPS_TEST_GAIN : l->prot_active ? FS19XX_GAIN_CAP_PROTECTED : FS19XX_GAIN_CAP;
+    return l->cfg.level < 9 || (l->amps && l->amps->lower_pair) ? AUDIO_AMPS_TEST_GAIN : l->prot_active ? FS19XX_GAIN_CAP_PROTECTED : FS19XX_GAIN_CAP;
 }
 static int spk_epoch_lead(const AudioLive *l) {return __atomic_load_n(&l->sh->output_frames, __ATOMIC_ACQUIRE) != 480u;}
 static uint32_t spk_prefill(const AudioLive *l) {return spk_epoch_lead(l) ? AUDIO_LIVE_START_FRAMES : AUDIO_LIVE_TARGET;}
 static int spk_same_epoch(const AudioLive *l) {return __atomic_load_n(&l->sh->epoch, __ATOMIC_ACQUIRE) == l->ledger_epoch;}
 static int spk_has_prefill(const AudioLive *l) {return spk_same_epoch(l) && load(&l->sh->have_pcm) && audio_ring_fill(&l->sh->out) >= spk_prefill(l);}
+
+/* Only the worker advances the tail. Never clear the producer head or
+ * enable pre-roll when the graph cannot be opened. A stop/restart within
+ * one HAL run also retires any audio left in the old stream. */
+static void spk_arm_onset(AudioLive *l)
+{
+    if (!l->cfg.preserve_onset || l->mic_only || l->sleeping || l->aborting || l->off ||
+        l->spk_state != LiveDown) return;
+    audio_ring_reset(&l->sh->out);
+    store(&l->sh->have_pcm, 0);
+    store(&l->sh->onset_cancelled, 0);
+    store(&l->sh->onset_open, 1);
+}
+
+static uint32_t spk_keep_prefill(AudioLive *l, uint32_t fill)
+{
+    const uint32_t target = spk_prefill(l);
+    if (!l->onset_lead) return target;
+    if (fill <= AUDIO_LIVE_ONSET_LIMIT && load(&l->sh->want_out) && !load(&l->sh->muted) &&
+        !load(&l->sh->onset_cancelled) && !l->sleeping && spk_same_epoch(l)) return AUDIO_LIVE_ONSET_LIMIT;
+    l->onset_lead = 0;
+    if (fill > target) l->onset_stale += fill - target;
+    return target;
+}
 
 static int live_amps_on(void *owner)
 {
@@ -671,9 +717,9 @@ static int live_amps_on(void *owner)
     if (l->cfg.gain > live_gain_cap(l)) l->cfg.gain = live_gain_cap(l);
     l->gain_changing = 0;
     const int r = audio_amps_start_capped(l->amps, l->cfg.gain, live_gain_cap(l));
-    const int db10 = fs19xx_gain_db10(l->amps->amp[0].gain);
+    const int db10 = fs19xx_gain_db10(l->amps->amp[l->amps->lower_pair ? 2 : 0].gain);
     if (r) LOG(l, "live: amplifiers on FAILED (%s): all four muted and powered down again", audio_amps_error(r));
-    else LOG(l, "live: amplifiers on: all four powered up MUTED, gain %u (-%d.%d dB)", l->amps->amp[0].gain, -db10 / 10, -db10 % 10);
+    else LOG(l, "live: amplifiers on: slots %#x powered up MUTED, gain %u (-%d.%d dB)", l->amps->started, l->amps->amp[l->amps->lower_pair ? 2 : 0].gain, -db10 / 10, -db10 % 10);
     return r;
 }
 
@@ -682,7 +728,7 @@ static int live_amps_off(void *owner)
     AudioLive *l = owner;
     if (l->probe_noamps) return 0;   /* never powered in this start (live_amps_on); off since the last stop */
     const unsigned bad = audio_amps_off(l->amps);
-    LOG(l, "live: amplifiers off: all four muted and powered down%s", bad ? " (a bus error on some: every write was tried)" : "");
+    LOG(l, "live: amplifiers off: active group muted and powered down%s", bad ? " (a bus error on some: every write was tried)" : "");
     return bad ? -1 : 0;
 }
 
@@ -977,20 +1023,64 @@ static void stream_begin(AudioLive *l, uint32_t now)
     (void)audio_chain_set_ceiling(&l->chain, l->cfg.ceiling);
     l->gain_now = l->cfg.level >= 9 ? __atomic_load_n(&l->sh->volume_q15, __ATOMIC_ACQUIRE) : AUDIO_Q15_ONE;
     audio_guard_start(&l->sguard, now, 0);   /* no time limit: the device's stream */
-    audio_ring_reset(&l->sh->out);
-    store(&l->sh->have_pcm, 0);
+    l->onset_lead = load(&l->sh->onset_open) && load(&l->sh->want_out) &&
+                    !load(&l->sh->muted) && !load(&l->sh->onset_cancelled) &&
+                    spk_same_epoch(l) && !l->sleeping && !l->probe_only;
+    if (!l->onset_lead) {
+        store(&l->sh->onset_open, 0);
+        audio_ring_reset(&l->sh->out);
+        store(&l->sh->have_pcm, 0);
+    }
     drift_reset(&l->spk_drift);
     store(&l->sh->accepting, !l->sleeping);
+    store(&l->sh->onset_open, 0);
     l->spk_state = LiveRunning;
     l->mon_stopping = l->live_bad = 0;
     l->mon_at = now - SPK_MONITOR_MS;   /* the first battery voltage and live data at once */
     LOG(l, "live: speaker: stream up: 10 ms periods, %u in flight, the ring's target %u frames; ceiling %d, gain %u; %u silent periods "
-        "first, the amplifiers muted", AUDIO_LIVE_DEPTH, AUDIO_LIVE_TARGET, l->chain.ceiling, l->amps->amp[0].gain, AUDIO_UNMUTE_PERIODS);
+        "first, the amplifiers muted", AUDIO_LIVE_DEPTH, AUDIO_LIVE_TARGET, l->chain.ceiling, l->amps->amp[l->amps->lower_pair ? 2 : 0].gain, AUDIO_UNMUTE_PERIODS);
     if (l->prot_active)
         LOG(l, PROT ": up: SP_RX protects the four speakers; battery voltage and live data every %u ms", SPK_MONITOR_MS);
     if (l->mip_active)
         LOG(l, MIP ": up: the Dolby DAP runs in MIPLAY %#x%s", SPK_SG_MIP, (l->mip_request & SPK_MIP_PREG_TRACKED) && l->spk->mip.preg_pid ?
             "; its pregain follows the master volume (checked with the monitor)" : "");
+}
+
+/* Preserve a short notification even if the complete sound arrived before
+ * unmute. Repay additional cold-start lead with at most one full period
+ * of digital silence per refill. Never seek through an audible sample.
+ * Check both channels in the acquired, still consumer-owned part only. */
+static uint32_t onset_refill(AudioLive *l, AudioRing *r, uint32_t fill, uint32_t keep)
+{
+    if (!l->onset_lead) return fill;
+    if (fill > AUDIO_LIVE_ONSET_LIMIT || !load(&l->sh->want_out) || load(&l->sh->muted) ||
+        l->sleeping || !spk_same_epoch(l)) {
+        l->onset_lead = 0;
+        if (fill > AUDIO_LIVE_ONSET_LIMIT) l->onset_stale += fill - keep;
+        return fill;
+    }
+    /* The callback may run again between two refills. Returning to the
+     * steady policy exactly at its high-water mark would trim real audio
+     * on the next tick. Reserve the entire burst and leave two periods
+     * between our typical exit and the high-water mark. */
+    const uint32_t exit_fill = AUDIO_LIVE_TARGET + 2u * AUDIO_PERIOD_FRAMES;
+    const uint32_t reserve = keep > exit_fill ? keep : exit_fill;
+    if (fill <= exit_fill) {
+        l->onset_lead = 0;
+        return fill;
+    }
+    if (fill <= reserve) return fill;
+    uint32_t n = fill - reserve;
+    if (n > AUDIO_PERIOD_FRAMES) n = AUDIO_PERIOD_FRAMES;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t at = ((r->tail + i) & (r->frames - 1u)) * 2u;
+        if (r->data[at] || r->data[at + 1u]) return fill;
+    }
+    n = audio_ring_skip(r, n);
+    l->onset_silence += n;
+    drift_reset(&l->spk_drift);
+    if (fill - n <= exit_fill) l->onset_lead = 0;
+    return fill - n;
 }
 
 /* The ring's frames for one period: the drift held near the target by single frames, a stale backlog skipped. */
@@ -1002,16 +1092,30 @@ static void take_period(AudioLive *l, uint32_t burst)
     /* Keep this entire burst AND the reserve, including after startup. The
      * former >2400 -> 960 trim destroyed cold-start PCM just before refill. */
     const uint32_t pending = l->prime_left > burst ? l->prime_left : burst;
-    const uint32_t keep = AUDIO_LIVE_TARGET + (spk_epoch_lead(l) ? pending * AUDIO_PERIOD_FRAMES : 0u);
-    const uint32_t threshold = spk_epoch_lead(l) ? (keep > AUDIO_LIVE_START_FRAMES ? keep : AUDIO_LIVE_START_FRAMES) : AUDIO_LIVE_TARGET + 3u * AUDIO_PERIOD_FRAMES;
-    if (fill > threshold) {
+    const int batched = spk_epoch_lead(l);
+    const uint32_t keep = AUDIO_LIVE_TARGET + (batched ? pending * AUDIO_PERIOD_FRAMES : 0u);
+    const uint32_t threshold = batched ? (keep > AUDIO_LIVE_START_FRAMES ? keep : AUDIO_LIVE_START_FRAMES) : AUDIO_LIVE_TARGET + 3u * AUDIO_PERIOD_FRAMES;
+    /* A delayed pair of WRITE_DONEs can push the next refill over the
+     * ordinary watermark even after pre-roll has drained. Reuse the
+     * bounded silence search while playing in the same live epoch.
+     * A stopped, muted or stale stream must not extend its lifetime. */
+    if (!l->onset_lead && fill > threshold && fill <= AUDIO_LIVE_ONSET_LIMIT &&
+        l->cfg.preserve_onset && l->spk_mode == SpkPlaying && l->spk_primed &&
+        !l->probe_only && !l->spk_ending && !l->aborting && !l->off && !l->sleeping &&
+        spk_same_epoch(l) && load(&l->sh->want_out) && !load(&l->sh->muted) &&
+        !load(&l->sh->onset_cancelled)) {
+        l->onset_lead = 1;
+        drift_reset(&l->spk_drift);
+    }
+    fill = onset_refill(l, r, fill, keep);
+    if (!l->onset_lead && fill > threshold) {
         audio_ring_skip(r, fill - keep);
         l->skipped++;
         fill = keep;
         drift_reset(&l->spk_drift);
     }
     uint32_t want = AUDIO_PERIOD_FRAMES;
-    const int slip = l->prime_left ? 0 : drift_update(&l->spk_drift, fill);
+    const int slip = l->prime_left ? 0 : drift_update(&l->spk_drift, fill, batched);
     if (l->prime_left && !--l->prime_left) drift_reset(&l->spk_drift);
     if (slip > 0 && fill > AUDIO_PERIOD_FRAMES) {
         audio_ring_skip(r, 1);   /* the device runs fast: one frame less */
@@ -1037,7 +1141,7 @@ static void fill_period(AudioLive *l, uint32_t slot, uint32_t burst)
     } else {
         for (uint32_t i = 0; i < 2u * AUDIO_PERIOD_FRAMES; ++i) l->stereo[i] = 0;
         const uint32_t fill = audio_ring_fill(&l->sh->out);
-        const uint32_t keep = spk_prefill(l);
+        const uint32_t keep = spk_keep_prefill(l, fill);
         if (fill > keep) audio_ring_skip(&l->sh->out, fill - keep);
     }
     /* the master volume (level 9), ramped */
@@ -1047,6 +1151,8 @@ static void fill_period(AudioLive *l, uint32_t slot, uint32_t burst)
     /* full scale lands on the ceiling (no clipping at the cap; the clamp stays as the last guard) */
     (void)audio_chain_set_gain(&l->chain, (int32_t)((int64_t)l->gain_now * l->chain.ceiling / AUDIO_Q15_ONE));
     audio_stereo_to_quad(l->stereo, l->quad, AUDIO_PERIOD_FRAMES);
+    if (l->amps && l->amps->lower_pair)
+        for (uint32_t f = 0; f < AUDIO_PERIOD_FRAMES; ++f) l->quad[4 * f] = l->quad[4 * f + 1] = 0;
     audio_chain_run(&l->chain, l->quad, AUDIO_PERIOD_FRAMES);
     volatile uint64_t *d = (volatile uint64_t *)(void *)(l->ops.dma + AUDIO_DMA_SPEAKER + slot * AUDIO_SPK_PERIOD_BYTES);
     int sound = 0;
@@ -1085,6 +1191,7 @@ static void status_sample(AudioLive *l)
         l->gain_witness = 0;
         for (unsigned i = 0; i < AUDIO_AMPS; ++i) {
             const Fs19xxStatus *st = &l->amps->status[i];
+            if (!(l->amps->started & (1u << i))) continue;
             LOG(l, "aud-gain231-v1: active snapshot %u slot %u requested %u gain %u VOLCTRL 0x%04x STATUS 0x%04x DIGSTAT 0x%04x DACCTRL 0x%04x bus-errors %u",
                 l->gain_reports, i, l->cfg.gain, st->volctrl >> 8, st->volctrl, st->status, st->digstat, st->dacctrl, l->amps->amp[i].bus_errors);
         }
@@ -1193,7 +1300,8 @@ static void spk_stream_tick(AudioLive *l, uint32_t now)
         const uint32_t primed_fill = audio_ring_fill(&l->sh->out);
         /* Still quiet: retain the same bounded prefill as silent refills do.
          * Unmute may admit more PCM; take_period preserves the first burst. */
-        if (primed_fill > spk_prefill(l)) audio_ring_skip(&l->sh->out, primed_fill - spk_prefill(l));
+        const uint32_t keep = spk_keep_prefill(l, primed_fill);
+        if (primed_fill > keep) audio_ring_skip(&l->sh->out, primed_fill - keep);
         if (audio_amps_unmute(l->amps)) {
             LOG(l, "live: speaker: unmuting failed: the amplifiers muted and powered down");
             stream_fault(l, AudioGuardAmplifier, now);
@@ -1201,7 +1309,7 @@ static void spk_stream_tick(AudioLive *l, uint32_t now)
         }
         /* StartIO/StopIO may race the synchronous bus writes. No PCM has
          * been submitted here yet: a cancelled arm returns safely to quiet. */
-        if (!spk_same_epoch(l) || !load(&l->sh->want_out)) {
+        if (!spk_same_epoch(l) || !load(&l->sh->want_out) || (l->cfg.level >= 9 && load(&l->sh->muted))) {
             if (audio_amps_mute(l->amps)) {stream_fault(l, AudioGuardAmplifier, now); return;}
             l->spk_mode = SpkQuiet;
             l->spk_primed = l->unmuted = 0;
@@ -1294,7 +1402,7 @@ static void spk_stream_tick(AudioLive *l, uint32_t now)
         if (requested > live_gain_cap(l)) requested = live_gain_cap(l);
         if (!l->gain_changing && requested != l->cfg.gain) {
             l->gain_target = requested;
-            l->gain_slot = 0;
+            l->gain_slot = l->amps->lower_pair ? 2 : 0;
             l->gain_changing = 1;
             l->status_poll_active = 0;   /* never publish a mixed-gain snapshot */
         }
@@ -1308,7 +1416,7 @@ static void spk_stream_tick(AudioLive *l, uint32_t now)
                 l->gain_changing = 0;
                 l->gain_witness = 1;
                 l->next_status = now;
-                LOG(l, "aud-gain231-v1: applied gain %u cap %u (four slots; refill first)", l->cfg.gain, live_gain_cap(l));
+                LOG(l, "aud-gain231-v1: applied gain %u cap %u (active slots, refill first)", l->cfg.gain, live_gain_cap(l));
             }
             return;   /* yield to DSP completion handling after each I2C write */
         }
@@ -1431,6 +1539,7 @@ static void spk_tick(AudioLive *l, uint32_t now)
         l->mip_active = 0;
         l->probe_only = l->probe_noamps = 0;
         l->spk_state = LiveOff;
+        store(&l->sh->onset_open, 0);
         audio_amps_hold(l->amps);
         return;
     }
@@ -1475,6 +1584,7 @@ static void spk_tick(AudioLive *l, uint32_t now)
             store(&l->sh->sound, 0);
         }
         if (l->spk_state == LiveOff) audio_amps_hold(l->amps);
+        else spk_arm_onset(l);
     }
 }
 
@@ -1674,7 +1784,7 @@ static void capture_period(AudioLive *l, const ArAnswer *a, uint32_t now)
             l->mic_drift.avg = l->mic_drift.setpoint = AUDIO_LIVE_MIC_TARGET * 64;
             l->mic_drift.samples = 65;
         }
-        slip = drift_update(&l->mic_drift, fill);
+        slip = drift_update(&l->mic_drift, fill, 0);
     } else drift_reset(&l->mic_drift);
     if (frames && slip > 0) {
         frames--;   /* the Mic's engine runs slow: one frame less */
@@ -1813,6 +1923,7 @@ static void finish(AudioLive *l, uint32_t now)
 {
     probe_close(l, "cancelled: the audio worker stopped");
     mic_window_end(l, "finish", now);
+    store(&l->sh->onset_open, 0);
     __atomic_fetch_and(&l->sh->mic_control, ~(uint64_t)(MicGraphReleased | MicWindowArmed), __ATOMIC_ACQ_REL);
     store(&l->sh->accepting, 0);
     store(&l->sh->capturing, 0);
@@ -1857,6 +1968,9 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
 {
     zero(l, sizeof *l);
     if (!s || !s->kept || !s->guard || !s->ops.dma || !sh || !sh->out.data || !sh->in.data) return -1;
+    if (s->mic_only && (c->level != 10 || !c->mic || s->amps.started || s->amps.configured ||
+                        s->amps.released || s->amps.reset_errors)) return -1;
+    l->mic_only = s->mic_only;
     l->cfg = *c;
     l->plan_token = 0x8000u;
     __atomic_store_n(&sh->spk_probe, 0u, __ATOMIC_RELEASE);
@@ -1866,6 +1980,7 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
     /* the request may be 243 (applied only under protection, live_gain_cap); 231 is what the passthrough graph plays */
     const unsigned cap = l->cfg.level >= 9 ? FS19XX_GAIN_CAP_PROTECTED : AUDIO_AMPS_TEST_GAIN;
     if (l->cfg.gain > cap) l->cfg.gain = cap;
+    if (s->amps.lower_pair && l->cfg.gain > AUDIO_AMPS_TEST_GAIN) l->cfg.gain = AUDIO_AMPS_TEST_GAIN;
     const int32_t ceiling = l->cfg.level >= 9 ? AUDIO_CEILING_MAX : AUDIO_CEILING_TEST;
     if (l->cfg.ceiling <= 0 || l->cfg.ceiling > ceiling) l->cfg.ceiling = ceiling;
     if (!l->cfg.idle_ms) l->cfg.idle_ms = AUDIO_LIVE_IDLE_MS;
@@ -1877,6 +1992,7 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
     l->ports = s->ports;
     l->amps = (AudioAmps *)&s->amps;
     l->sh = sh;
+    spk_arm_onset(l);
     __atomic_store_n(&sh->amp_gain_requested, l->cfg.gain, __ATOMIC_RELEASE);
     store(&sh->input_fault, !l->cfg.mic);
     if (l->cfg.mic) {
@@ -1889,7 +2005,11 @@ int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *
     /* speaker protection: the private files checked once; asked for by the boot argument (the sysctl may ask later) */
     const char *why = l->ops.spk_why;
     l->spk = c->spk_state;
-    if (!l->spk) {
+    if (l->mic_only) {
+        why = "speaker disabled after amplifier probe";
+    } else if (s->amps.lower_pair) {
+        why = "lower stereo pair requires the low-gain passthrough path";
+    } else if (!l->spk) {
         why = "no memory for its state";
     } else if (l->ops.spk_params && l->ops.spk_re25) {
         why = 0;
@@ -1943,7 +2063,8 @@ uint32_t audio_live_tick(AudioLive *l, const AdgObservation *o, uint32_t now_ms)
     if (!l->started_at) {
         l->started_at = now_ms ? now_ms : 1;
         const int db10 = fs19xx_gain_db10(l->cfg.gain);
-        LOG(l, "live: level %u: the Speaker%s on the DSP: playing gain %u (-%d.%d dB, cap %u), ceiling %d (max %d), master volume %s; down after "
+        if (l->mic_only) LOG(l, "live: Mic only, no speaker plan");
+        else LOG(l, "live: level %u: the Speaker%s on the DSP: playing gain %u (-%d.%d dB, cap %u), ceiling %d (max %d), master volume %s; down after "
             "%u ms without sound; ports %s", l->cfg.level, l->cfg.mic ? " and the Mic" : "", l->cfg.gain, -db10 / 10, -db10 % 10,
             live_gain_cap(l), l->cfg.ceiling, l->cfg.level >= 9 ? AUDIO_CEILING_MAX : AUDIO_CEILING_TEST, l->cfg.level >= 9 ? "on" : "off (level 9)",
             l->cfg.idle_ms, l->ports->name);
@@ -1956,6 +2077,7 @@ uint32_t audio_live_tick(AudioLive *l, const AdgObservation *o, uint32_t now_ms)
             AudioRing *r = &l->sh->out;
             const uint32_t old = __atomic_load_n(&l->sh->output_head, __ATOMIC_ACQUIRE) - r->tail;
             if (old <= audio_ring_fill(r)) audio_ring_skip(r, old);
+            l->onset_lead = 0;
             l->spk_primed = 0;
             l->prime_left = AUDIO_LIVE_DEPTH;
             l->quiet_at = now_ms;
@@ -1982,7 +2104,7 @@ uint32_t audio_live_tick(AudioLive *l, const AdgObservation *o, uint32_t now_ms)
             if (l->spk_state==LiveRunning) {l->spk_mode=SpkQuiet; l->spk_ending=1;}
         }
     } else if (!l->sleep_failed) {
-        spk_tick(l, now_ms);
+        if (!l->mic_only) spk_tick(l, now_ms);
         mic_tick(l, now_ms);
         hold_tick(l, now_ms);
     }
@@ -1997,6 +2119,9 @@ uint32_t audio_live_tick(AudioLive *l, const AdgObservation *o, uint32_t now_ms)
     if (l->sleep_failed) audio_live_sleep_fail(l);
     if (l->sleeping && !l->parked) (void)audio_live_parked(l);
     l->done_batch = 0;
+    /* Do not let an already running mic stretch each of the speaker's
+     * command/response steps to the 5 ms streaming tick. */
+    if (l->cfg.preserve_onset && l->spk_state == LiveStarting && !l->sleeping && !l->held) return 1;
     if (l->spk_state == LiveRunning || l->mic_state == LiveRunning) return 5;   /* 40 ms queued at the DSP: a refill within 5 ms */
     if (l->spk_state == LiveStarting || l->spk_state == LiveStopping || l->mic_state == LiveStarting || l->mic_state == LiveStopping) return 2;
     if (l->hold_mask) return 2;   /* duplex-hold1: the hold plan moves (or is up with both paths about to start or down) */
@@ -2059,6 +2184,7 @@ void audio_live_receive(AudioLive *l, const uint8_t *packet, uint32_t length, ui
 void audio_live_abort(AudioLive *l, int hard, uint32_t now_ms)
 {
     if (l->finished) return;
+    store(&l->sh->onset_open, 0);
     probe_close(l, "cancelled: the audio worker stopped");
     LOG(l, "live: stopped by the owner%s", hard ? " (without DSP commands)" : "");
     store(&l->sh->accepting, 0);
@@ -2100,6 +2226,8 @@ void audio_live_sleep(AudioLive *l, uint32_t generation)
     mic_window_end(l, "sleep", l->now);
     __atomic_fetch_and(&l->sh->mic_control, ~(uint64_t)MicWindowArmed, __ATOMIC_ACQ_REL);
     l->sleeping=1; l->sleep_quiet=0; l->sleep_generation=generation;
+    store(&l->sh->onset_open, 0);
+    l->onset_lead = 0;
     store(&l->sh->accepting,0); store(&l->sh->capturing,0);
     mon_stop(l);   /* a monitor command in flight completes; nothing more is sent */
     /* Starting plans finish their existing command sequence; only then is the
@@ -2136,13 +2264,14 @@ int audio_live_parked(AudioLive *l)
 int audio_live_rearm(AudioLive *l)
 {
     if (!l->parked || audio_live_parked(l)!=1 || !l->guard || l->guard->state!=AdgRun) return -1;
-    if (l->ops.tdm_pins && l->ops.tdm_pins(l->ops.ctx,1)) return -1;
+    if (!l->mic_only && l->ops.tdm_pins && l->ops.tdm_pins(l->ops.ctx,1)) return -1;
     audio_ring_reset(&l->sh->out); audio_ring_reset(&l->sh->in);
     store(&l->sh->sound,0); store(&l->sh->have_sound,0);
     zero(&l->pump,sizeof l->pump); zero(&l->cap,sizeof l->cap);
     drift_reset(&l->spk_drift); drift_reset(&l->mic_drift);
     l->status_poll_active=0; l->stream_unsent=l->cap_unsent=0;
     l->sleeping=l->parked=0;
+    spk_arm_onset(l);
     __atomic_store_n(&l->sh->spk_probe, 0u, __ATOMIC_RELEASE);
     if (l->cfg.mic) __atomic_fetch_or(&l->sh->mic_control, MicGraphReleased, __ATOMIC_RELEASE);
     ledger(l,AlRearm,0,0,0,0,0);
@@ -2155,6 +2284,7 @@ void audio_live_sleep_fail(AudioLive *l)
     __atomic_fetch_and(&l->sh->mic_control, ~(uint64_t)MicGraphReleased, __ATOMIC_ACQ_REL);
     mic_window_end(l, "sleep-failed", l->now);
     l->sleeping=1; l->sleep_failed=1;
+    store(&l->sh->onset_open, 0);
     store(&l->sh->accepting,0); store(&l->sh->capturing,0);
     if (!l->sleep_safe) {
         l->sleep_safe=1;

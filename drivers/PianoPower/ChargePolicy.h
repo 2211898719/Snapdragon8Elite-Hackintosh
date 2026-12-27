@@ -10,8 +10,8 @@
  * The values are Ubuntu's (docs/ubuntu-history/device.md §2.5, kernel.md §2.5); the GPL xiaomi_mca driver was read as a
  * specification only (behaviour and numbers), nothing of it is copied. What the policy covers:
  *   - the input limit and charge current by source type at 5 V, 9 V from a fixed PDO (opt-in), 9 V from a PPS APDO (opt-in), the
- *     charge current derated by temperature (500 mA below 15 degC, -300 mA per degC from 49 degC, raised one step per 30 s);
- *   - the float voltage (opt-in): 4480 mV, 4060 mV from 48 degC until below 46 degC, read back from 0x2007 (2 mV - 3600);
+ *     charge current derated by temperature (500 mA below 15 degC, -300 mA per degC from 56 degC, raised one step per 30 s);
+ *   - the float voltage (opt-in): 4480 mV, 4060 mV from 55 degC until below 53 degC, read back from 0x2007 (2 mV - 3600);
  *   - Preserve Battery Health (opt-in): stop at 80 %, resume at 75 % (the higher pack's charge), the charging-hold assertion while
  *     protected charging runs below the limit, the stop read back (0x2003, and the gauges' current);
  *   - the sleep handover (the source type's 5 V limits, the source back at 5 V, a protected charge stopped for the sleep), the
@@ -27,12 +27,12 @@
  *   - the charge current of a source whose Type-C current is trusted above its row: the DCP row's (a 1.5 / 3.0 A Rp is a 1.5 / 3 A
  *     source), within the ceiling and the same derating;
  *   - the charging restart (cfg.kick, docs §17): the packs at 0 mA over two gauge readings 20 s apart while the input has current to
- *     spare, below 95 % and the float voltage, 15-45 degC: 0x2003 = 0, then 1, the charge current sent again, and the next reading
+ *     spare, below 95 % and the float voltage, 15-54 degC: 0x2003 = 0, then 1, the charge current sent again, and the next reading
  *     judges it; three per attach at most, two minutes apart (2026-11-12: every native boot stopped charging at about 40 s of
  *     uptime and the firmware, once started, kept the input on and the battery at 0 mA);
  *   - the one-line balance of each report (piano_charge_balance: input, battery, the system by difference);
- *   - the direct-charging (SC8541) battery-current curve of an authenticated original adapter, as a specification for a later
- *     charge-pump driver (piano_charge_cp_ibat_ma; nothing calls it yet).
+ *   - the direct-charging (SC8541) battery-current curve of an authenticated original adapter, used by the pump session
+ *     (piano_charge_cp_ibat_ma).
  * Every write passes piano_charge_write_allowed() before it is planned; the owner's own allowlist must admit the same set
  * (docs/drivers/charging-policy.md §7). */
 #ifndef PIANO_CHARGE_POLICY_H
@@ -85,7 +85,7 @@ enum {
 #define PIANO_CHG_FCC_CAP 1500u
 #define PIANO_CHG_FV_DEFAULT 4400u    /* the firmware's own float voltage (reads 5200) */
 #define PIANO_CHG_FV_FULL 4480u       /* stock normal float voltage */
-#define PIANO_CHG_FV_HOT 4060u        /* from 48 degC */
+#define PIANO_CHG_FV_HOT 4060u        /* from 55 degC */
 #define PIANO_CHG_FV_FFC 4540u        /* fast-charge float, only within a direct-charging session (not planned by decide) */
 
 typedef struct {
@@ -121,8 +121,8 @@ typedef struct {
                             * also at most twice the input limit), always within the RDO and the source object */
     uint8_t qc;            /* piano-power-qc: QC2/QC3 9 V (0x2011) in the strict session: a firmware type 5-8, a fresh UCSI status
                             * of a connected non-PD sink, the PD session's own gates and barrier; 5 V again (0x2011 = 5000) on any loss */
-    uint8_t fv_hot;        /* piano-power-fv-hot: the warm-cell float voltage in the strict session: 4060 mV from 48 degC (the
-                            * warmest reading) until below 46, the firmware's 4400 otherwise, and charging held while the higher pack
+    uint8_t fv_hot;        /* piano-power-fv-hot: the warm-cell float voltage in the strict session: 4060 mV from 55 degC (the
+                            * warmest reading) until below 53, the firmware's 4400 otherwise, and charging held while the higher pack
                             * is within 5 mV of that float (released 150 mV below) */
     uint8_t own_bus;       /* piano-power-own-bus (usb-host.md §6.4, Q17; default 0): while PIANO_CHG_IN_OWN_BUS says the bus is our
                             * own boost's (we source VBUS for a USB device), it is no source: decided as nothing attached */
@@ -186,6 +186,8 @@ typedef struct {
     int32_t tbat_c;         /* 0x202a */
     int32_t aicl_ma;        /* 0x2029 (PIANO_CHG_IN_AICL) */
     uint8_t pdos;           /* 0x21011: {min mV, max mV, max mA}, fixed when min == max */
+    uint8_t compact_full_history; /* verified same-attach full or reduced contract with prior full RDO */
+    uint8_t compact_sampling; /* first verified OS4 5 V RDO, bounded thermal startup window */
     uint8_t pps9_object;    /* position of the selected 9 V APDO in the validated source list */
     int16_t t_skin_dc;      /* validated virtual skin temperature in 0.1 degC */
     uint32_t pdo[7][3];
@@ -242,6 +244,7 @@ typedef struct {
     uint64_t fcc_raise_ms;
     /* 9 V */
     uint8_t hv, hv_pps, hv_qc, hv_renegs, hv_checks;
+    uint8_t fixed9_refusals;       /* matching, explicit firmware refusals in this fixed 9 V request */
     uint8_t hv_icl_relocks;       /* clean-room 9 V USBIN_ICL re-lock counter (rate-limited, <= 3 per attach/gen) */
     uint64_t hv_icl_relock_ms;
     /* charge/mipps2 ladder: the stage (PIANO_CHG_LAD_*), the source object position the voltage request in force was planned for
@@ -249,8 +252,13 @@ typedef struct {
     uint8_t ladder, ladder_obj, ladder_refused;
     uint32_t hv_ma;
     uint8_t pps_acked, pps_failed, pps_skin_hot;
+    /* 5 V PMIH010x AICL collapse recovery (hub/cable Schottky drop): fits in existing 5-byte padding */
+    uint8_t aicl5_hits, aicl5_relocks;
+    uint16_t aicl5_cap_ma;
     /* For PPS, the initial plan time, then the plan time of the last acknowledged write. */
     uint64_t hv_asked_ms, hv_retry_ms;
+    uint64_t compact_cool_ms, compact_last_ms;
+    uint8_t compact_retried;
     /* Preserve Battery Health */
     uint8_t hold, hot, cold, disabled, soc_lost, stop_noted, fw_noted;
     uint64_t soc_lost_ms, off_since_ms;
@@ -299,6 +307,7 @@ typedef struct {
     uint8_t hv_pdo_rb_miss;       /* consecutive settled cycles where ICLReadback lagged stepped target */
     uint8_t hv_pdo_was_stepped;   /* 1 if detach occurred while hv_pdo_stage > 0 (Hard_Reset detector) */
     uint16_t hv_pdo_verified_ma;  /* highest readback-verified stepped ICL (0 if unstepped/latched) */
+    uint32_t aicl5_retry_ds;      /* monotonic 0.1 s deadline before retrying above aicl5_cap_ma on stiff >=4.65 V VBUS */
     uint64_t hv_pdo_detach_ms;    /* monotonic detach timestamp for >= 10 s physical unplug vs < 10 s Hard_Reset */
 } PianoChargeState;
 
@@ -359,7 +368,7 @@ enum {
 };
 enum {PIANO_CHG_OFF_NONE = 0, PIANO_CHG_OFF_LIMIT, PIANO_CHG_OFF_HOT, PIANO_CHG_OFF_COLD, PIANO_CHG_OFF_SLEEP,
       PIANO_CHG_OFF_ADMIN, PIANO_CHG_OFF_STALE, PIANO_CHG_OFF_FAULT, PIANO_CHG_OFF_FIRMWARE,
-      PIANO_CHG_OFF_WARM_FV};   /* cfg.fv_hot: 48 degC or more and the higher pack at the 4060 mV warm float */
+      PIANO_CHG_OFF_WARM_FV};   /* cfg.fv_hot: 55 degC or more and the higher pack at the 4060 mV warm float */
 /* where the input limit came from (plan.icl_why) */
 enum {PIANO_CHG_ICL_ROW = 0, PIANO_CHG_ICL_RP, PIANO_CHG_ICL_9V, PIANO_CHG_ICL_CONN, PIANO_CHG_ICL_CHGR,
       PIANO_CHG_ICL_CONTRACT_5V};
@@ -501,10 +510,10 @@ const char *piano_charge_balance_name(int verdict);
 
 /* ---- direct charging (SC8541 2:1 from an authenticated original adapter's PPS APDO): the specification of the curve ----
  * The battery current (both cells) a direct-charging session may target, by the cells' voltage (the stock "normal" step table,
- * or the FFC one below 95 % with the adapter verified, 18-47 degC and the float option on), the temperature (start 15-37 degC,
- * leave from 45 degC or below 15; 4.5 A from 40 degC, held 30 s, then +0.5 A per 15 s once at or below 38 degC; 4.5 A below
+ * or the FFC one below 95 % with the adapter verified, 18-54 degC and the float option on), the temperature (start below
+ * 53 degC, leave from 55 degC or below 15; 4.5 A below
  * 18 degC) and the source (2 x its APDO current, 6 A at most, within 67 W; 12 A on the battery side). 0: no session (the buck
- * charger carries on at 9 V). Nothing calls it yet: it needs a charge-pump driver and a 500 ms regulation loop (docs §3.4). */
+ * charger retains control). */
 typedef struct {
     uint64_t now_ms;
     uint8_t t_valid, soc_valid, verified, full_charge, running;

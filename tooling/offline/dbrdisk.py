@@ -131,6 +131,21 @@ def inspect_seed(seed_input: Path | bytes) -> dict:
     }
 
 
+def resize_seed_logical(seed_input: Path | bytes, target_logical_bytes: int) -> bytes:
+    """Return a ``DBRDISK1`` buffer whose logical size matches ``target_logical_bytes`` (4 KiB-aligned)."""
+    data = bytearray(seed_input.read_bytes() if isinstance(seed_input, Path) else seed_input)
+    logical, extents = parse_extents(data)
+    if not (0 < target_logical_bytes <= MAX_LOGICAL_BYTES) or (target_logical_bytes % PAGE) != 0:
+        raise ValueError(f"target_logical_bytes {target_logical_bytes} out of bounds or unaligned")
+    max_end = (extents[-1][0] + len(extents[-1][1])) if extents else 0
+    if target_logical_bytes < max_end:
+        raise ValueError(f"target_logical_bytes {target_logical_bytes} < seed extent end {max_end}")
+    if target_logical_bytes == logical:
+        return bytes(data)
+    struct.pack_into("<Q", data, 16, target_logical_bytes)
+    return bytes(data)
+
+
 def unpack_to_sparse_file(seed_path: Path, raw_out: Path) -> dict:
     """Unpack a ``DBRDISK1`` seed to a sparse raw disk image without materializing zero holes."""
     data = Path(seed_path).read_bytes()

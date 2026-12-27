@@ -49,7 +49,8 @@
 extern "C" {
 #endif
 
-#define AUDIO_LIVE_RING 4096u            /* independent stereo DSP FIFO: 85 ms */
+#define AUDIO_LIVE_RING 16384u           /* physical storage only; no change to HAL latency or the filling target */
+#define AUDIO_LIVE_ONSET_LIMIT (20u * AUDIO_PERIOD_FRAMES)  /* 200 ms hard ceiling, including refill jitter */
 #define AUDIO_LIVE_TARGET 960u            /* 20 ms before the four-period DSP queue */
 #define AUDIO_LIVE_DEPTH PIANO_AUDIO_IN_FLIGHT /* speaker periods queued at the DSP while playing: 40 ms */
 #define AUDIO_LIVE_IDLE_MS 3000u         /* no sound (or no device) this long: the path goes down */
@@ -79,7 +80,9 @@ typedef struct {
     AudioRing in;                        /* mono: the live thread writes, the Mic's engine reads */
     uint64_t mic_control;                /* requested/applied route, generation and input/release gate */
     int want_out, want_in;               /* the devices run (the transport's running()) */
-    int accepting;                       /* the speaker stream takes the ring now (else play() drops: nothing would read it) */
+    int accepting;                       /* running stream */
+    int onset_open;                     /* owner enables pre-roll during a cold speaker start */
+    int onset_cancelled;                /* discard pending pre-roll on mute */
     int input_primed;                    /* consumer owns; reserve reached after graph start */
     int capturing;                       /* the Mic's ring is fed now */
     int sound;                           /* a period with a non-zero sample came while the speaker path was down */
@@ -98,6 +101,7 @@ typedef struct {
     uint32_t input_controls, input_runs;
     AudioCaptureHal input_hal;            /* one HAL StartIO, single engine writer */
     uint64_t offered, taken, dropped, captured, controls;
+    uint64_t onset_taken, silence_dropped, nonzero_dropped;
     uint32_t producer_seq, epoch, boundary_ms, producer_ms, producer_frames, producer_late_us;
     uint64_t hal_sample, hal_host, hal_write_end;
     int spk_prot;                         /* speaker protection asked for (the boot argument, then the sysctl); taken at a start */
@@ -119,7 +123,7 @@ typedef struct {
 #define AUDIO_LIVE_MIC_RING_BYTES (AUDIO_LIVE_MIC_RING * 2u)
 void audio_live_shared_init(AudioLiveShared *sh, int16_t *out_storage, int16_t *in_storage, int32_t volume_q15);
 /* The devices' side (AudioPcm.h's dsp transport, from their engine threads; running() with the engine stopped). play: the frames
- * taken (all of them: what does not fit, or comes while the path is down, is dropped and counted); *wake 1 when the owner's thread
+ * taken (all of them: rejected frames are counted; enabled pre-roll starts with real PCM); *wake 1 when the owner's thread
  * should run now (the first sound while the speaker path is down). capture: the mono frames given (the rest is silence). */
 void audio_live_running(AudioLiveShared *sh, int output, int input);
 uint32_t audio_live_play(AudioLiveShared *sh, const int16_t *stereo, uint32_t frames, uint32_t now_ms, int *wake);
@@ -183,6 +187,7 @@ typedef struct {
     int age_old;                         /* piano-audio-age=0: the old unsigned sound-age test (A/B control); default the signed one */
     int miplay;                          /* piano-audio-miplay: audio_live_miplay_select's request from the first start (0 off) */
     int spk_probe;                       /* piano-audio-spk-probe=1: audio_live_spk_probe's requests are taken (0: ignored) */
+    int preserve_onset;                  /* retain the first sound during cold startup of the speaker graph */
 } AudioLiveConfig;
 void audio_live_defaults(AudioLiveConfig *c, uint32_t level);
 
@@ -227,6 +232,7 @@ typedef struct {
 
 typedef struct {
     AudioLiveConfig cfg;
+    int mic_only;  /* handoff without speaker resources, immutable until teardown */
     AudioSessionOps ops;
     AudioDspGuard *guard;
     const AudioPorts *ports;
@@ -243,6 +249,8 @@ typedef struct {
     AudioGuard sguard;
     int unmuted, dsp_error, stream_unsent, hold_from_sound;
     int spk_primed;
+    int onset_lead;                     /* owner only: allow extra lead until the first silence */
+    uint32_t onset_silence, onset_stale;
     uint32_t prime_left;                 /* exclude the first four PCM periods from drift calibration */
     unsigned amp_bad, late_stops;
     uint32_t stream_at, next_status, quiet_at, stream_len, mute_after;
@@ -339,7 +347,7 @@ typedef struct {
  * 0, or -1 (nothing set) when the session did not hand over. */
 int audio_live_init(AudioLive *l, const AudioLiveConfig *c, const AudioSession *session, AudioLiveShared *sh);
 /* One tick at now_ms with PianoPower's health (o: the observation; null keeps the guard's state). Returns the milliseconds until
- * the next tick wants to run (5 while a stream runs, 2 while a plan moves, AUDIO_LIVE_IDLE_TICK_MS with both paths down: the
+ * the next tick wants to run (1 during pre-roll setup, 5 while a stream runs, 2 during other plans, AUDIO_LIVE_IDLE_TICK_MS when idle: the
  * transport wakes the owner at the first sound), 0 once finished (the guard went off: everything is down and the amplifiers are
  * held in reset). */
 uint32_t audio_live_tick(AudioLive *l, const AdgObservation *o, uint32_t now_ms);

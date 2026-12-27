@@ -6,6 +6,38 @@ All notable builds, live configuration updates, and verified artifact digests ar
 
 ## [Unreleased] — `v13.19` Target Milestone
 
+### Verified on the 16 GB tablet
+
+- Added [receive progress and verification tools](docs/drivers/airdrop-progress.md).
+  The two system AirDrop runs verified complete file hashes in both directions.
+- Added opt-in VHT20 receive and station queue recovery checks. The direct
+  link at `5a256d8` reached 71.179 Mb/s (8.897 MB/s) to the tablet and
+  6.473 Mb/s (0.809 MB/s) on the return path. See [device measurements](docs/drivers/wireless-validation.md)
+  for the separate system AirDrop results and limitations.
+- Verified paired transmission on selected TCP connections through 3056 bytes.
+  Waiting for confirmation after each pair reduced throughput in the first
+  extended test. Transmit aggregation stays disabled by default.
+- Tested individual frames up to 7604 bytes with five TCP segments.
+  A four-frame window passed the short tests, then encountered missing
+  radio acknowledgements in longer runs. The unmodified packets completed
+  over the ordinary path. See [the results](docs/drivers/wireless-validation.md).
+- The progress tool can subscribe to a receiving folder before a transfer.
+  Both machines observed Foundation progress for empty test placeholders
+  and excluded explicit copies, uploads and nested files.
+- Added opt-in connection reports for verified AWDL transfers and anonymous
+  first-open timing in the driver. On the tablet, three short return tests
+  passed while longer runs encountered radio or TCP acknowledgement failures.
+  The recovery selectors require proof of ordinary delivery on the same flow.
+- Tested direct TCP returns with on-channel confirmation and no configured
+  port. A 16 MiB return reached 18.463 Mb/s (2.308 MB/s) after a download
+  and 16.996 Mb/s (2.125 MB/s) as the initial connection. See the
+  [radio failures and timing measurements](docs/drivers/wireless-validation.md#return-traffic-with-fresh-acknowledgements).
+  System AirDrop remains below the two-way target.
+- Verified a 16 MiB direct return without a supplied recipient or
+  port at 18.874 Mb/s (2.359 MB/s). The run with default TCP segmentation
+  reached 17.234 Mb/s (2.154 MB/s). Larger groups sometimes lost TCP
+  confirmation after radio success. See the [complete transfer checks](docs/drivers/wireless-validation.md#first-returns-without-naming-the-receiver).
+
 Planned unified integration build (`120hz` + `60hz` RAM images):
 - **Auth (`KeyStoreStandIn.cpp`)**: Prevent UID 501 `coreautha` / `coreauthd` / `SecurityAgent` from opening read-only `AppleKeyStore` under `piano-aks-ui=1` so Settings unlocks fall back cleanly to OpenDirectory ([ADR-002](docs/archive/adr/ADR-002-keystore-auth-boundary.md)).
 - **Bluetooth + Accessibility**: Stage `native_macos27.py`-patched `bluetoothd`, `QcaBTType0.dylib`, `BlueTool`, `piano-bt-runtime-mount`, extend `sign_macho_4k.py` with XML/DER entitlements, update `trustcache`, and enable `piano-bt=5 piano-bt-delay=60` (unblocks `+[HCUtilities supportsLEA2]` deadlock in Accessibility & eliminates `system_profiler SPBluetoothDataType` zombies).

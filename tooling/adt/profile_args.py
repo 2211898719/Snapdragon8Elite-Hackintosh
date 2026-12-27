@@ -17,6 +17,13 @@ FORBIDDEN = re.compile(r"^(?:piano-reset-after|droidvm-disable-jobs|data-store-l
 def load_profile(path, environ=None):
     environ = environ or {}
     data = tomllib.loads(Path(path).read_text())
+    # A tier-specific profile is opt-in. Generic profiles have no such keys.
+    for field in ("ram_gb", "storage_gb"):
+        if field in data:
+            variable = "PIANO_" + field.upper()
+            tier = data[field]
+            if type(tier) is not int or tier <= 0 or environ.get(variable) != str(tier):
+                raise ValueError(f"{path}: this profile requires {variable}={tier}")
     args = data.get("args", [])
     if not isinstance(args, list) or any(not isinstance(x, str) or not x for x in args):
         raise ValueError(f"{path}: args must be an array of nonempty strings")

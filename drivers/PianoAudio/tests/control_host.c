@@ -136,6 +136,23 @@ int main(void)
     d.d = INFINITY; CHECK(piano_audio_control_decode(1, 1, d.u) == -1);
     d.d = -0.5; CHECK(piano_audio_control_decode(1, 1, d.u) == -1);
     f.f = NAN; CHECK(piano_audio_control_decode(1, 1, f.u) == -1);
-    printf("audio control host: %u checks (integer raw + independent counted-cval receiver + input controls)\n", checks);
+    CHECK(piano_audio_data_source_value(1) == PIANO_AUDIO_DATASOURCE_INTERNAL_MIC);
+    CHECK(piano_audio_data_source_value(0) == PIANO_AUDIO_DATASOURCE_INTERNAL_SPK);
+    CHECK(piano_audio_data_source_accepts(1, 0x696d6963ULL));
+    CHECK(piano_audio_data_source_accepts(0, 0x6973706bULL));
+    CHECK(!piano_audio_data_source_accepts(1, 0x6973706bULL));
+    CHECK(!piano_audio_data_source_accepts(0, 0x696d6963ULL));
+    CHECK(!piano_audio_data_source_accepts(1, 0x64737263ULL));
+    for (int dir = 0; dir <= 1; ++dir) {
+        const uint32_t ds = piano_audio_data_source_value(dir);
+        PianoAudio2NotificationMessage ds_msg;
+        unsigned char ds_wire[64];
+        memset(&ds_msg, 0xa5, sizeof ds_msg);
+        piano_audio_control_notification(&ds_msg, 123, 3, ds);
+        CHECK(receiver(&ds_msg, sizeof ds_msg, 3, (int32_t)ds));
+        kernel_copyout(&ds_msg, ds_wire);
+        CHECK(receiver(ds_wire, sizeof ds_wire, 3, (int32_t)ds));
+    }
+    printf("audio control host: %u checks (integer raw + independent counted-cval receiver + input/datasource controls)\n", checks);
     return 0;
 }

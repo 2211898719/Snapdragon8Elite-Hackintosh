@@ -16,6 +16,8 @@
 #include "OtgPolicy.h"
 #include "Dio4485Switch.h"
 #include "ChargePumpImpl.h"
+#include "ChargeContract.h"
+#include "PianoUsbcArbiter.h"
 
 using namespace pianopower;
 using namespace pianopower::dio4485;
@@ -519,12 +521,141 @@ static void testDio4485BitBangedI2c()
     CHECK(od.writeReg(0x00, 0x00) == kErrInval);   // write allowlist enforcement
 }
 
+static void testArbiterPolicyStoreAndBoundedSetUor()
+{
+    // 8. PolicyStore switch validation, dead-man timer expiry shutoff, renew, and reset.
+    {
+        pianousbc::PolicyStore store;
+        CHECK(!store.write(PIANO_USBC_SW_HOST, 3, 1000));
+        CHECK(!store.write(PIANO_USBC_SW_LANES, 3, 1000));
+        CHECK(store.write(PIANO_USBC_SW_LEASE_S, 30, 1000));
+        CHECK(store.write(PIANO_USBC_SW_STRICT, 1, 1000));
+        CHECK(store.write(PIANO_USBC_SW_HOST, 2, 1000));
+        CHECK(store.write(PIANO_USBC_SW_DRSWAP, 1, 1000));
+        CHECK(store.write(PIANO_USBC_SW_DP, 3, 1000));
+        store.renew(1500);
+
+        const PianoUsbcPolicy active = store.snapshot(31000);
+        CHECK(active.expired == 0 && active.remaining_ms == 500);
+        CHECK(pianousbc::policyGet(active, PIANO_USBC_SW_HOST, 0) == 2);
+        CHECK(pianousbc::policyGet(active, PIANO_USBC_SW_DRSWAP, 0) == 1);
+        CHECK(pianousbc::policyGet(active, PIANO_USBC_SW_DP, 0) == 3);
+
+        // At 31500 ms (30 s after renew at 1500 ms), dead-man expires and shuts off function switches.
+        const PianoUsbcPolicy exp = store.snapshot(31500);
+        CHECK(exp.expired == 1 && exp.remaining_ms == 0);
+        CHECK(pianousbc::policyGet(exp, PIANO_USBC_SW_HOST, 1) == 0);
+        CHECK(pianousbc::policyGet(exp, PIANO_USBC_SW_DRSWAP, 1) == 0);
+        CHECK(pianousbc::policyGet(exp, PIANO_USBC_SW_DP, 1) == 0);
+
+        char stateBuf[384]{};
+        PianoUsbcPlan plan{};
+        plan.version = PIANO_USBC_PLAN_VERSION;
+        plan.generation = 3;
+        plan.epoch = 7;
+        plan.valid = 1;
+        plan.connected = 1;
+        plan.partner = 2;
+        plan.power = 2;
+        plan.data = 1;
+        CHECK(store.formatState(plan, 31500, stateBuf, sizeof stateBuf) > 20);
+        store.reset(32000);
+        CHECK(store.rawValue(PIANO_USBC_SW_HOST) == -1);
+    }
+
+    // 9. ChargeContract bounded SET_UOR slot: allowlist + NOT_SUPPORTED / ERROR non-quarantine.
+    {
+        PianoChargeContract c{};
+        piano_contract_init(&c);
+        piano_contract_link(&c, 1);
+        c.initialized = 1;
+        c.version = 0x0110;
+        c.stage = PianoContractIdle;
+        c.valid = 1;
+        c.status_valid = 1;
+        c.connected = 1;
+        c.sink = 1;
+        c.pd = 1;
+        c.mv = 9000;
+        c.ma = 2000;
+
+        // Disallowed commands (RESET, SET_PDR, AcceptSwaps=1, connector 2) are strictly rejected.
+        CHECK(!piano_contract_submit_command(&c, 0x01ull));
+        CHECK(!piano_contract_submit_command(&c, 0x0bull | (1ull << 16)));
+        CHECK(!piano_contract_submit_command(&c, 0x09ull | (1ull << 16) | (1ull << 23) | (1ull << 25)));
+        CHECK(!piano_contract_submit_command(&c, 0x09ull | (2ull << 16) | (1ull << 23)));
+
+        // Exact connector-1 DFP SET_UOR (0x00810009) is accepted.
+        constexpr uint64_t kSetUorDfp = 0x00810009ull;
+        CHECK(piano_contract_submit_command(&c, kSetUorDfp) == 1);
+        CHECK(piano_contract_submit_command(&c, kSetUorDfp) == 0);   // duplicate while queued refused
+
+        uint8_t req[PIANO_CONTRACT_REQUEST_MAX]{};
+        auto writeAck = [&](uint64_t t) {
+            uint8_t ack[16]{};
+            piano_contract_put32(ack, PIANO_CONTRACT_OWNER);
+            piano_contract_put32(ack + 4, 1);
+            piano_contract_put32(ack + 8, PIANO_CONTRACT_WRITE);
+            piano_contract_put32(ack + 12, 0);
+            CHECK(piano_contract_receive(&c, t, ack, sizeof ack) == 1);
+        };
+        auto readReply = [&](uint64_t t, uint32_t cci, uint16_t errWord = 0) {
+            uint8_t rep[64]{};
+            piano_contract_put32(rep, PIANO_CONTRACT_OWNER);
+            piano_contract_put32(rep + 4, 1);
+            piano_contract_put32(rep + 8, PIANO_CONTRACT_READ);
+            rep[12] = 0x10; rep[13] = 0x01;   // UCSI 1.1
+            piano_contract_put32(rep + 16, cci);
+            rep[28] = uint8_t(errWord & 0xffu);
+            rep[29] = uint8_t(errWord >> 8);
+            return piano_contract_receive(&c, t, rep, sizeof rep);
+        };
+
+        // Case A: CCI_NOT_SUPPORTED (1<<25) completes ext_done_seq without invalidating PD contract.
+        CHECK(piano_contract_next(&c, 2000, req) == 64);
+        CHECK(piano_contract_u32(req + 20) == uint32_t(kSetUorDfp));
+        writeAck(2005);
+        CHECK(piano_contract_next(&c, 2010, req) == 12);
+        CHECK(readReply(2015, (1u << 25) | (1u << 31)) == 1);
+        CHECK(c.ext_done_seq == 1 && (c.ext_cci & (1u << 25)) != 0 && c.ext_error == 0);
+        CHECK(c.valid == 1 && !c.quarantined && c.mv == 9000);
+        // Drain ACK_CC_CI -> back to PianoContractIdle cleanly.
+        CHECK(piano_contract_next(&c, 2020, req) == 64);
+        writeAck(2025);
+        CHECK(piano_contract_next(&c, 2030, req) == 12);
+        CHECK(readReply(2035, 1u << 29) == 1);
+        CHECK(c.stage == PianoContractIdle && c.valid == 1 && !c.quarantined);
+
+        // Case B: CCI_ERROR (1<<30) -> GET_ERROR_STATUS (0x07) -> captures 16-bit error without quarantine.
+        CHECK(piano_contract_submit_command(&c, kSetUorDfp) == 1);
+        CHECK(piano_contract_next(&c, 3000, req) == 64);
+        writeAck(3005);
+        CHECK(piano_contract_next(&c, 3010, req) == 12);
+        CHECK(readReply(3015, 1u << 30) == 1);
+        CHECK(c.stage == PianoContractCommandError && c.valid == 1 && !c.quarantined);
+        CHECK(piano_contract_next(&c, 3020, req) == 64);
+        CHECK(piano_contract_u32(req + 20) == 0x07u);
+        writeAck(3025);
+        CHECK(piano_contract_next(&c, 3030, req) == 12);
+        CHECK(readReply(3035, (1u << 31) | (2u << 8), 0x0200u /* PartnerRejectedSwap */) == 1);
+        CHECK(c.ext_done_seq == 2 && (c.ext_cci & (1u << 30)) != 0 && c.ext_error == 0x0200u);
+        CHECK(c.valid == 1 && !c.quarantined && c.mv == 9000);
+        // Drain ACK_CC_CI -> back to Idle.
+        CHECK(piano_contract_next(&c, 3040, req) == 64);
+        writeAck(3045);
+        CHECK(piano_contract_next(&c, 3050, req) == 12);
+        CHECK(readReply(3055, 1u << 29) == 1);
+        CHECK(c.stage == PianoContractIdle && c.valid == 1 && !c.quarantined);
+    }
+}
+
 int main()
 {
     testUsbcWake();
     testOtgPolicy();
     testDio4485SwitchAndRollback();
     testDio4485BitBangedI2c();
+    testArbiterPolicyStoreAndBoundedSetUor();
     std::printf("usbc_wake_otg_mux_host: %u checks, %u failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }

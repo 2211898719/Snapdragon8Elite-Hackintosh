@@ -375,7 +375,8 @@ static uint8_t country_primary_5g_channel(const struct nw_awdl_proto *proto) {
 
 static bool is_country_social_channel(const struct nw_awdl_proto *proto, uint8_t ch) {
   if (ch == 6u) return true;
-  if (proto && is_country_cn(proto->country_code)) return ch == 149u;
+  /* China (CN) permits both UNII-1 ch 44 (5220 MHz) and UNII-3 ch 149 (5745 MHz);
+   * keep CN's primary master channel at 149 while allowing ch 44 peer/STA co-channel alignment. */
   if (proto && is_country_ch44_primary_only(proto->country_code)) return ch == 44u;
   return ch == 44u || ch == 149u;
 }
@@ -390,14 +391,8 @@ static void reset_default_schedules(struct nw_awdl_proto *proto) {
     proto->idle_chanseq[8] = 6u;
     proto->idle_chanseq[10] = 149u;
 
-    proto->active_chanseq[0] = 149u;
-    proto->active_chanseq[1] = 149u;
-    proto->active_chanseq[2] = 149u;
-    proto->active_chanseq[3] = 149u;
+    for (size_t i = 0u; i < NW_AWDL_CHANSEQ_LEN; ++i) proto->active_chanseq[i] = 149u;
     proto->active_chanseq[8] = 6u;
-    proto->active_chanseq[9] = 149u;
-    proto->active_chanseq[10] = 149u;
-    proto->active_chanseq[11] = 149u;
 
     proto->preferred_5g_freq_mhz = NW_AWDL_SOCIAL_CH_149_MHZ;
   } else if (is_country_ch44_primary_only(proto->country_code)) {
@@ -406,14 +401,8 @@ static void reset_default_schedules(struct nw_awdl_proto *proto) {
     proto->idle_chanseq[8] = 6u;
     proto->idle_chanseq[10] = 44u;
 
-    proto->active_chanseq[0] = 44u;
-    proto->active_chanseq[1] = 44u;
-    proto->active_chanseq[2] = 44u;
-    proto->active_chanseq[3] = 44u;
+    for (size_t i = 0u; i < NW_AWDL_CHANSEQ_LEN; ++i) proto->active_chanseq[i] = 44u;
     proto->active_chanseq[8] = 6u;
-    proto->active_chanseq[9] = 44u;
-    proto->active_chanseq[10] = 44u;
-    proto->active_chanseq[11] = 44u;
 
     proto->preferred_5g_freq_mhz = NW_AWDL_SOCIAL_CH_44_MHZ;
   } else if (is_country_us_ca(proto->country_code)) {
@@ -422,14 +411,9 @@ static void reset_default_schedules(struct nw_awdl_proto *proto) {
     proto->idle_chanseq[8] = 6u;
     proto->idle_chanseq[10] = 149u;
 
-    proto->active_chanseq[0] = 44u;
-    proto->active_chanseq[1] = 44u;
-    proto->active_chanseq[2] = 44u;
-    proto->active_chanseq[3] = 44u;
+    for (size_t i = 0u; i < 8u; ++i) proto->active_chanseq[i] = 44u;
     proto->active_chanseq[8] = 6u;
-    proto->active_chanseq[9] = 149u;
-    proto->active_chanseq[10] = 149u;
-    proto->active_chanseq[11] = 149u;
+    for (size_t i = 9u; i < NW_AWDL_CHANSEQ_LEN; ++i) proto->active_chanseq[i] = 149u;
 
     proto->preferred_5g_freq_mhz = NW_AWDL_SOCIAL_CH_44_MHZ;
   } else {
@@ -440,14 +424,28 @@ static void reset_default_schedules(struct nw_awdl_proto *proto) {
 
     proto->active_chanseq[0] = 44u;
     proto->active_chanseq[1] = 44u;
-    proto->active_chanseq[2] = 149u;
-    proto->active_chanseq[3] = 149u;
+    for (size_t i = 2u; i < 8u; ++i) proto->active_chanseq[i] = 149u;
     proto->active_chanseq[8] = 6u;
-    proto->active_chanseq[9] = 149u;
-    proto->active_chanseq[10] = 149u;
-    proto->active_chanseq[11] = 149u;
+    for (size_t i = 9u; i < NW_AWDL_CHANSEQ_LEN; ++i) proto->active_chanseq[i] = 149u;
 
     proto->preferred_5g_freq_mhz = NW_AWDL_SOCIAL_CH_149_MHZ;
+  }
+
+  if (proto->sta_freq_mhz != 0u) {
+    uint8_t sta_ch = nw_awdl_freq_to_chan(proto->sta_freq_mhz);
+    if ((sta_ch == 44u || sta_ch == 149u) && is_country_social_channel(proto, sta_ch)) {
+      uint8_t alt_5g = (sta_ch == 44u) ? 149u : 44u;
+      bool has_alt_5g = is_country_social_channel(proto, alt_5g);
+      proto->idle_chanseq[0] = sta_ch;
+      proto->idle_chanseq[2] = sta_ch;
+      proto->idle_chanseq[8] = 6u;
+      proto->idle_chanseq[10] = has_alt_5g ? alt_5g : sta_ch;
+
+      for (size_t i = 0u; i < NW_AWDL_CHANSEQ_LEN; ++i) proto->active_chanseq[i] = sta_ch;
+      proto->active_chanseq[8] = 6u;
+      proto->active_chanseq[11] = has_alt_5g ? alt_5g : sta_ch;
+      proto->preferred_5g_freq_mhz = proto->sta_freq_mhz;
+    }
   }
 }
 
@@ -528,9 +526,20 @@ void nw_awdl_proto_set_country(struct nw_awdl_proto *proto, const char cc[2]) {
     bool changed = (proto->country_code[0] != cc[0] || proto->country_code[1] != cc[1]);
     proto->country_code[0] = cc[0];
     proto->country_code[1] = cc[1];
-    if (changed && !proto->custom_chanseq) {
+    if (changed && !proto->custom_chanseq && nw_awdl_proto_is_master(proto)) {
       reset_default_schedules(proto);
     }
+  }
+}
+
+void nw_awdl_proto_set_sta_freq(struct nw_awdl_proto *proto, uint32_t sta_freq_mhz) {
+  if (!proto) return;
+  uint8_t ch = nw_awdl_freq_to_chan(sta_freq_mhz);
+  uint32_t norm = (ch == 44u || ch == 149u) ? nw_awdl_chan_to_freq(ch) : 0u;
+  if (proto->sta_freq_mhz == norm) return;
+  proto->sta_freq_mhz = norm;
+  if (!proto->custom_chanseq && nw_awdl_proto_is_master(proto)) {
+    reset_default_schedules(proto);
   }
 }
 
@@ -754,10 +763,91 @@ uint32_t nw_awdl_proto_consecutive_slot_dwell_ms(const struct nw_awdl_proto *pro
   uint64_t delta_us = (now_us >= proto->aw_epoch_us) ? (now_us - proto->aw_epoch_us) : 0ULL;
   uint64_t into_aw_us = delta_us % NW_AWDL_AW_US;
   uint64_t left_us = (uint64_t)(NW_AWDL_SLOT_AWS - (aw % NW_AWDL_SLOT_AWS)) * NW_AWDL_AW_US - into_aw_us;
+  for (uint8_t extra = 1u; extra < NW_AWDL_ROC_MAX_CONSEC_SLOTS; ++extra) {
+    if (seq[(slot + extra) % NW_AWDL_CHANSEQ_LEN] != ch) break;
+    left_us += NW_AWDL_SLOT_US;
+  }
   uint64_t dwell = (left_us + 999u) / 1000ULL;
   if (dwell < 20u) dwell = 20u;
-  if (dwell > NW_AWDL_SLOT_US / 1000u + 1u) dwell = NW_AWDL_SLOT_US / 1000u + 1u;
+  if (dwell > NW_AWDL_ROC_BURST_MAX_DWELL_MS) dwell = NW_AWDL_ROC_BURST_MAX_DWELL_MS;
   return (uint32_t)dwell;
+}
+
+static uint32_t peer_5g_social_freq(const struct nw_awdl_proto *proto, uint8_t ch) {
+  if (ch == 0u || !is_country_social_channel(proto, ch)) return 0u;
+  uint32_t freq = nw_awdl_chan_to_freq(ch);
+  return (freq >= 5000u && nw_awdl_is_social_channel(freq)) ? freq : 0u;
+}
+
+uint32_t nw_awdl_proto_peer_social_window(const struct nw_awdl_proto *proto, const uint8_t peer_mac[6],
+                                          uint64_t now_us, bool on_chan, uint32_t *out_freq_mhz,
+                                          uint32_t *out_wait_ms) {
+  if (out_freq_mhz) *out_freq_mhz = 0u;
+  if (out_wait_ms) *out_wait_ms = 0u;
+  if (!proto || !proto->enabled || !peer_mac || (peer_mac[0] & 0x01u) != 0u) return 0u;
+  const struct nw_awdl_peer *peer = NULL;
+  for (size_t i = 0u; i < NW_AWDL_MAX_PEERS; ++i) {
+    if (proto->peers[i].in_use && nw_memcmp(proto->peers[i].mac, peer_mac, 6u) == 0) {
+      peer = &proto->peers[i];
+      break;
+    }
+  }
+  if (!peer || !peer->has_chanseq) return 0u;
+  bool has_5g_common = false;
+  for (size_t i = 0u; i < NW_AWDL_CHANSEQ_LEN; ++i) {
+    uint8_t pch = peer->chanseq[i];
+    if (peer_5g_social_freq(proto, pch) != 0u &&
+        (pch == proto->active_chanseq[i] || pch == proto->idle_chanseq[i])) {
+      has_5g_common = true;
+      break;
+    }
+  }
+  if (!has_5g_common) return 0u;
+
+  uint8_t slot = nw_awdl_proto_slot_at(proto, now_us);
+  uint32_t off_us = nw_awdl_proto_slot_offset_us(proto, now_us);
+  uint64_t rem_us = (off_us < NW_AWDL_SLOT_US) ? (uint64_t)(NW_AWDL_SLOT_US - off_us) : 1ULL;
+  uint8_t ch0 = peer->chanseq[slot];
+  uint32_t f0 = peer_5g_social_freq(proto, ch0);
+  if (f0 != 0u) {
+    uint8_t consec = 1u;
+    for (uint8_t extra = 1u; extra < NW_AWDL_ROC_MAX_CONSEC_SLOTS; ++extra) {
+      if (peer->chanseq[(slot + extra) % NW_AWDL_CHANSEQ_LEN] != ch0) break;
+      consec++;
+    }
+    uint64_t dwell_us = rem_us + (uint64_t)(consec - 1u) * NW_AWDL_SLOT_US;
+    if (on_chan || dwell_us >= 24000ULL) {
+      if (out_freq_mhz) *out_freq_mhz = f0;
+      uint64_t d = (dwell_us + 999ULL) / 1000ULL;
+      if (d < 20u) d = 20u;
+      if (d > NW_AWDL_ROC_BURST_MAX_DWELL_MS) d = NW_AWDL_ROC_BURST_MAX_DWELL_MS;
+      return (uint32_t)d;
+    }
+  }
+
+  for (uint8_t step = 1u; step < NW_AWDL_CHANSEQ_LEN; ++step) {
+    uint8_t sn = (uint8_t)((slot + step) % NW_AWDL_CHANSEQ_LEN);
+    uint8_t chn = peer->chanseq[sn];
+    uint32_t fn = peer_5g_social_freq(proto, chn);
+    if (fn == 0u) continue;
+    uint64_t until_us = rem_us + (uint64_t)(step - 1u) * NW_AWDL_SLOT_US;
+    uint8_t consec = 1u;
+    for (uint8_t extra = 1u; extra < NW_AWDL_ROC_MAX_CONSEC_SLOTS; ++extra) {
+      if (peer->chanseq[(sn + extra) % NW_AWDL_CHANSEQ_LEN] != chn) break;
+      consec++;
+    }
+    if (out_freq_mhz) *out_freq_mhz = fn;
+    if (until_us > 4500ULL && out_wait_ms) {
+      *out_wait_ms = (uint32_t)((until_us - 4000ULL) / 1000ULL);
+    }
+    /* dwellEndMs begins when FOREIGN_CHANNEL arrives after the ~4 ms scan-start
+     * lead, so size dwell strictly to the peer's consecutive 5 GHz slot run. */
+    uint64_t d = ((uint64_t)consec * NW_AWDL_SLOT_US) / 1000ULL;
+    if (d < NW_AWDL_ROC_MIN_DWELL_MS) d = NW_AWDL_ROC_MIN_DWELL_MS;
+    if (d > NW_AWDL_ROC_BURST_MAX_DWELL_MS) d = NW_AWDL_ROC_BURST_MAX_DWELL_MS;
+    return (uint32_t)d;
+  }
+  return 0u;
 }
 
 uint32_t nw_awdl_proto_slot_offset_us(const struct nw_awdl_proto *proto, uint64_t now_us) {
@@ -892,7 +982,7 @@ static bool note_eth_escalation(struct nw_awdl_proto *proto, const uint8_t *eth,
     uint16_t dport = get_be16(udp + 2u);
     if (sport == 5353u || dport == 5353u) {
       escalate = true;
-    } else if (len >= l4_off + 8u + 5u && ((udp[8] & 0xf0u) == 0xc0u)) {
+    } else if (len >= l4_off + 8u + 5u && ((udp[8] & 0x80u) != 0u)) {
       escalate = true;
     } else if ((eth[0] & 0x01u) == 0u && len > l4_off + 8u && (ip6_plen == 0u || ip6_plen > 8u)) {
       if (len > NW_AWDL_ESCALATION_LARGE_LEN) escalate = true;
@@ -936,7 +1026,8 @@ bool nw_awdl_proto_note_rx_eth(struct nw_awdl_proto *proto, const uint8_t *eth, 
     struct nw_awdl_peer *src = find_peer(proto, eth + 6u);
     if (src && now_ms > src->last_seen_ms) src->last_seen_ms = now_ms;
   }
-  return note_eth_escalation(proto, eth, len, now_ms, false);
+  const bool is_unicast = (eth && len >= 14u && (eth[0] & 0x01u) == 0u);
+  return note_eth_escalation(proto, eth, len, now_ms, is_unicast);
 }
 
 static struct nw_awdl_peer *find_or_alloc_peer(struct nw_awdl_proto *proto, const uint8_t mac[6], uint64_t now_ms) {
@@ -969,22 +1060,40 @@ static struct nw_awdl_peer *find_or_alloc_peer(struct nw_awdl_proto *proto, cons
 }
 
 static void parse_chanseq_body(struct nw_awdl_peer *peer, const uint8_t *v, size_t l) {
+  peer->chanseq_standard = false;
+  peer->chanseq_encoding = 0xffu;
+  peer->chanseq_shape = 0u;
+  peer->chanseq_ms = 0u;
+  nw_memset(peer->chanseq_class, 0, sizeof(peer->chanseq_class));
   if (l < 6u) return;
-  uint8_t total_cnt = (uint8_t)(v[0] + 1u);
-  uint8_t cnt = total_cnt > NW_AWDL_CHANSEQ_LEN ? NW_AWDL_CHANSEQ_LEN : total_cnt;
+  size_t total_cnt = (size_t)v[0] + 1u;
+  size_t cnt = total_cnt > NW_AWDL_CHANSEQ_LEN ? NW_AWDL_CHANSEQ_LEN : total_cnt;
   uint8_t enc = v[1];
-  if (enc == NW_AWDL_CHANSEQ_ENC_SIMPLE && l >= (size_t)(6u + cnt)) {
-    nw_memset(peer->chanseq, 0, sizeof(peer->chanseq));
-    nw_memcpy(peer->chanseq, v + 6u, cnt);
-    peer->has_chanseq = true;
-  } else if ((enc == NW_AWDL_CHANSEQ_ENC_LEGACY || enc == NW_AWDL_CHANSEQ_ENC_OPCLASS) &&
-             l >= (size_t)(6u + cnt * 2u)) {
-    nw_memset(peer->chanseq, 0, sizeof(peer->chanseq));
-    for (uint8_t i = 0u; i < cnt; ++i) {
-      peer->chanseq[i] = v[6u + (size_t)i * 2u];
-    }
-    peer->has_chanseq = true;
+  if (enc != NW_AWDL_CHANSEQ_ENC_SIMPLE && enc != NW_AWDL_CHANSEQ_ENC_OPCLASS &&
+      enc != NW_AWDL_CHANSEQ_ENC_LEGACY) return;
+  const size_t stride = enc == NW_AWDL_CHANSEQ_ENC_SIMPLE ? 1u : 2u;
+  if (l < 6u + total_cnt * stride) return;
+  nw_memset(peer->chanseq, 0, sizeof(peer->chanseq));
+  for (size_t i = 0u; i < cnt; ++i) {
+    const uint8_t *item = v + 6u + i * stride;
+    /* Legacy entries are (flags, channel). The operating-class form
+     * reverses the order and carries (channel, class). */
+    peer->chanseq[i] = item[enc == NW_AWDL_CHANSEQ_ENC_LEGACY ? 1u : 0u];
+    if (enc == NW_AWDL_CHANSEQ_ENC_OPCLASS) peer->chanseq_class[i] = item[1];
   }
+  peer->has_chanseq = true;
+  peer->chanseq_encoding = enc;
+  peer->chanseq_ms = peer->last_seen_ms;
+  /* Diagnostics for a bounded, already parsed list. Extra padding is
+   * counted separately from a one-byte zero terminator. Neither is
+   * accepted for scheduling by the strict format test below. */
+  const size_t used = 6u + total_cnt * stride;
+  peer->chanseq_shape = (uint8_t)((total_cnt != NW_AWDL_CHANSEQ_LEN ? 1u : 0u) |
+      (enc != NW_AWDL_CHANSEQ_ENC_OPCLASS ? 2u : 0u) | (v[2] ? 4u : 0u) |
+      (v[3] != NW_AWDL_SLOT_AWS - 1u ? 8u : 0u) | (l != used ? 16u : 0u) |
+      (l == used + 1u && v[used] == 0u ? 32u : 0u));
+  peer->chanseq_standard = total_cnt == NW_AWDL_CHANSEQ_LEN && enc == NW_AWDL_CHANSEQ_ENC_OPCLASS &&
+                           l == 6u + total_cnt * stride && v[2] == 0u && v[3] == NW_AWDL_SLOT_AWS - 1u;
 }
 
 static NW_AWDL_NOINLINE bool parse_peer_tlvs(struct nw_awdl_peer *peer, const uint8_t *tlvs, size_t len) {
@@ -1000,6 +1109,40 @@ static NW_AWDL_NOINLINE bool parse_peer_tlvs(struct nw_awdl_peer *peer, const ui
     const uint8_t *v = tlvs + pos;
 
     switch (t) {
+      case NW_AWDL_TLV_ENH_DATA_RATE_CAPS:
+        /* The compact form ends with two reserved bytes following the
+         * one to four MCS octets. Never interpret those bytes as a second
+         * spatial stream. Keep accepting the fixed and extended forms. */
+        if ((l >= 8u && l <= 11u) || l >= 20u) {
+          peer->ht_caps = get_le16(v + 2u);
+          peer->ht_ampdu = v[4];
+          peer->ht_rx_mcs = l == 8u ? v[5] : get_le16(v + 5u);
+          peer->ht_len = l > 255u ? 255u : (uint8_t)l;
+          peer->has_ht = true;
+        }
+        break;
+      case NW_AWDL_TLV_IEEE80211_CONTAINER: {
+        /* An 802.11 information element has its own 1-byte length.
+         * Accept only an unambiguous, complete VHT Capabilities IE.
+         * This observation alone never changes rates, routing or BA. */
+        const uint8_t *caps = NULL;
+        size_t at = 0;
+        while (at + 2u <= l) {
+          const uint8_t ie = v[at], size = v[at + 1u];
+          if (at + 2u + size > l) break;
+          if (ie == 191u) {
+            if (caps || size != 12u) break;
+            caps = v + at + 2u;
+          }
+          at += 2u + size;
+        }
+        if (caps && at == l) {
+          peer->vht_caps = get_le32(caps);
+          peer->vht_rx_mcs = get_le16(caps + 4u);
+          peer->has_vht = true;
+        }
+        break;
+      }
       case NW_AWDL_TLV_CHANSEQ:
         parse_chanseq_body(peer, v, l);
         got_chanseq_tlv = true;
@@ -1117,7 +1260,7 @@ static NW_AWDL_NOINLINE void adopt_master_chanseq(struct nw_awdl_proto *proto, c
       freq = nw_awdl_chan_to_freq(ch);
     }
     if (freq >= 5180u && pref_5g == 0u) pref_5g = freq;
-    if (active_used < 12u) {
+    if (active_used < NW_AWDL_CHANSEQ_LEN) {
       adopted_active[i] = ch;
       active_used++;
     }
@@ -1129,19 +1272,30 @@ static NW_AWDL_NOINLINE void adopt_master_chanseq(struct nw_awdl_proto *proto, c
     if (adopted_active[i] == 6u) has_ch6_master = true;
     if (adopted_active[i] != 0u && adopted_active[i] != 6u) has_5g_master = true;
   }
-  if (!has_ch6_master && adopted_active[8] == 0u && active_used < 12u) {
+  if (!has_ch6_master && adopted_active[8] == 0u && active_used < NW_AWDL_CHANSEQ_LEN) {
     adopted_active[8] = 6u;
     active_used++;
   }
   if (!has_5g_master && reg_5g != 0u) {
-    if (adopted_active[0] == 0u && active_used < 12u) { adopted_active[0] = reg_5g; active_used++; }
-    if (adopted_active[2] == 0u && active_used < 12u) { adopted_active[2] = reg_5g; active_used++; }
-    if (adopted_active[10] == 0u && active_used < 12u) { adopted_active[10] = reg_5g; active_used++; }
+    if (adopted_active[0] == 0u && active_used < NW_AWDL_CHANSEQ_LEN) { adopted_active[0] = reg_5g; active_used++; }
+    if (adopted_active[2] == 0u && active_used < NW_AWDL_CHANSEQ_LEN) { adopted_active[2] = reg_5g; active_used++; }
+    if (adopted_active[10] == 0u && active_used < NW_AWDL_CHANSEQ_LEN) { adopted_active[10] = reg_5g; active_used++; }
     if (pref_5g == 0u) pref_5g = nw_awdl_chan_to_freq(reg_5g);
-  } else if (adopted_active[2] == 0u && adopted_active[10] == 0u && reg_5g != 0u && active_used + 2u <= 12u) {
+  } else if (adopted_active[2] == 0u && adopted_active[10] == 0u && reg_5g != 0u && active_used + 2u <= NW_AWDL_CHANSEQ_LEN) {
     adopted_active[2] = reg_5g;
     adopted_active[10] = reg_5g;
     active_used += 2u;
+  }
+  /* Fill any remaining 0 gaps in adopted_active (escalated data transfer schedule only;
+   * adopted_idle keeps 4/16 sparse slots below) so escalated AirDrop transfers never go
+   * off-air for 262 ms mid-second when the peer Master's idle ChanSeq leaves empty slots. */
+  if (slot0_fill != 0u) {
+    for (size_t i = 0u; i < NW_AWDL_CHANSEQ_LEN; ++i) {
+      if (adopted_active[i] == 0u) {
+        adopted_active[i] = slot0_fill;
+        active_used++;
+      }
+    }
   }
 
   static const uint8_t kCanonicalIdleSlots[4] = {0u, 2u, 8u, 10u};
@@ -1566,8 +1720,7 @@ static NW_AWDL_NOINLINE int append_core_tlvs(struct nw_awdl_proto *proto, uint8_
     dp[2] = (uint8_t)proto->country_code[0];
     dp[3] = (uint8_t)proto->country_code[1];
     dp[4] = 0u;
-    uint16_t social_map = is_country_cn(proto->country_code) ? 0x0005u
-                        : (is_country_ch44_primary_only(proto->country_code) ? 0x0003u : 0x0007u);
+    uint16_t social_map = is_country_ch44_primary_only(proto->country_code) ? 0x0003u : 0x0007u;
     put_le16(dp + 5u, social_map);
     nw_memcpy(dp + 7u, proto->self_mac, 6u);
     if (append_tlv(tlvs, tlv_cap, &tlen, NW_AWDL_TLV_DATA_PATH_STATE, dp, sizeof(dp)) != 0) return -1;
@@ -1578,8 +1731,13 @@ static NW_AWDL_NOINLINE int append_core_tlvs(struct nw_awdl_proto *proto, uint8_
     uint8_t ht[20];
     nw_memset(ht, 0, sizeof(ht));
     put_le16(ht + 2u, 0x002cu);
-    ht[4] = 0x00u;
+    /* Match the station's HT A-MPDU factor (2^(13+3)-1). This is an
+     * aggregate of ordinary MPDUs, not permission for larger MSDUs. */
+    ht[4] = proto->rx_ht_two_streams && proto->rx_ht_ampdu64 ? 3u : 0u;
     ht[5] = 0xffu;
+    /* HT20 MCS 8..15. This is RX capability only. It does not change
+     * transmit power, channel width, or the Block Ack negotiation. */
+    if (proto->rx_ht_two_streams) ht[6] = 0xffu;
     if (append_tlv(tlvs, tlv_cap, &tlen, NW_AWDL_TLV_ENH_DATA_RATE_CAPS, ht, sizeof(ht)) != 0) return -1;
   }
 
@@ -1676,6 +1834,22 @@ static NW_AWDL_NOINLINE int build_sync_action(struct nw_awdl_proto *proto, uint8
     proto->service_tlv_cursor = (pos >= slen) ? 0u : (uint16_t)pos;
   }
 
+  /* Use slack after all caller services. Do not duplicate even a rotated
+   * caller container. The VHT IE has its own one-byte size. Its two MCS
+   * maps allow rates 0..8 on two streams, with unspecified highest rates.
+   * No channel operation IE or change to the 20 MHz dwell. */
+  bool have_vht = false;
+  if (proto->rx_vht20 && proto->rx_ht_two_streams && proto->rx_ht_ampdu64 &&
+      !(proto->omit_mask & NW_AWDL_OMIT_HT_CAPS) && tlv_cap - tlen >= NW_AWDL_TLV_HDR_LEN + 14u &&
+      !tlvs_find_type(proto->service_tlvs, proto->service_tlv_len, NW_AWDL_TLV_IEEE80211_CONTAINER, NULL, NULL)) {
+    uint8_t vht[14] = {191u, 12u};
+    put_le32(vht + 2u, NW_AWDL_VHT20_CAPS);
+    put_le16(vht + 6u, 0xfff5u);
+    put_le16(vht + 10u, 0xfff5u);
+    if (append_tlv(tlvs, tlv_cap, &tlen, NW_AWDL_TLV_IEEE80211_CONTAINER, vht, sizeof(vht)) != 0) return -1;
+    have_vht = true;
+  }
+
   struct nw_awdl_action_tx_params params;
   nw_memset(&params, 0, sizeof(params));
   nw_memset(params.da, 0xff, 6u);
@@ -1691,6 +1865,7 @@ static NW_AWDL_NOINLINE int build_sync_action(struct nw_awdl_proto *proto, uint8
 
   int rc = nw_awdl_build_action_frame(&params, out_frame, out_cap, out_len);
   if (rc == 0) {
+    if (have_vht) proto->stats.vht_built++;
     if (subtype == NW_AWDL_SUBTYPE_PSF) {
       proto->stats.tx_psf++;
       proto->last_psf_ms = now_ms;
@@ -1813,7 +1988,12 @@ struct nw_awdl_roc_pacing_plan nw_awdl_compute_roc_pacing(const struct nw_awdl_r
   plan.dwell_ms = NW_AWDL_ROC_MAX_DWELL_MS;
   if (!in) return plan;
 
-  if (in->escalated) {
+  const bool sta_light = !in->sta_associated || (!in->sta_high_throughput && !in->sta_bulk_transfer);
+  if (in->same_channel_as_sta && (in->escalated || in->has_pending_tx)) {
+    plan.gap_ms = NW_AWDL_ROC_COCHAN_GAP_MS;
+  } else if (in->escalated && sta_light) {
+    plan.gap_ms = NW_AWDL_ROC_BURST_GAP_MS;
+  } else if (in->escalated) {
     plan.gap_ms = NW_AWDL_ROC_ESCALATED_GAP_MS;
   } else if (in->has_pending_tx || in->has_active_peers) {
     plan.gap_ms = NW_AWDL_ROC_ACTIVE_GAP_MS;
@@ -1833,9 +2013,13 @@ struct nw_awdl_roc_pacing_plan nw_awdl_compute_roc_pacing(const struct nw_awdl_r
     }
   }
 
+  const bool allow_multi_slot_dwell =
+      (in->same_channel_as_sta && (in->escalated || in->has_pending_tx || in->has_active_peers)) ||
+      ((in->escalated || in->has_pending_tx) && sta_light);
+  const uint32_t max_dwell = allow_multi_slot_dwell ? NW_AWDL_ROC_BURST_MAX_DWELL_MS : NW_AWDL_ROC_MAX_DWELL_MS;
   uint32_t dwell = in->slot_dwell_ms ? in->slot_dwell_ms : NW_AWDL_ROC_MAX_DWELL_MS;
   if (dwell < NW_AWDL_ROC_MIN_DWELL_MS) dwell = NW_AWDL_ROC_MIN_DWELL_MS;
-  if (dwell > NW_AWDL_ROC_MAX_DWELL_MS) dwell = NW_AWDL_ROC_MAX_DWELL_MS;
+  if (dwell > max_dwell) dwell = max_dwell;
   plan.dwell_ms = dwell;
   return plan;
 }

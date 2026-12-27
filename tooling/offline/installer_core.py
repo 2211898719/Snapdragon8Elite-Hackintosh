@@ -127,6 +127,7 @@ def pack_personal_ram_image(
     bt_address: str | None = None,
     hyperos_major: int | None = None,
     data_store_lba: int | None = None,
+    data_seed_pages: int | None = None,
     data_persist: int = 0,
     reset_after_seconds: int = 180,
     extra_boot_args: list[str] | tuple[str, ...] = (),
@@ -141,6 +142,8 @@ def pack_personal_ram_image(
     ram_tier, ram_window = adt_personalize.ram_window_for_kb(mem_total_kb, adopted=True)
 
     extra = list(extra_boot_args)
+    if mem_total_kb <= 18 * 1024 * 1024 and not any(t.startswith("piano-gpu-pt-2m=") for t in extra):
+        extra.append("piano-gpu-pt-2m=0")
     if reset_after_seconds > 0:
         extra.extend((f"piano-reset-after={int(reset_after_seconds)}", "piano-reset-to=bootloader"))
 
@@ -174,6 +177,8 @@ def pack_personal_ram_image(
     kc_bytes = (bundle_dir / kc_art["path"]).read_bytes()
     trust_bytes = (bundle_dir / arts["trust"]["path"]).read_bytes()
     seed_bytes = Path(seed_override).read_bytes() if seed_override else (bundle_dir / arts["seed"]["path"]).read_bytes()
+    if data_persist == 2 and data_seed_pages is not None:
+        seed_bytes = dbrdisk.resize_seed_logical(seed_bytes, int(data_seed_pages) * dbrdisk.PAGE)
 
     unixnu_toml = menu_config.generate_unixnu_toml(
         macos_args_line=adt_info["boot_args_line"],
@@ -477,6 +482,32 @@ def inspect_tablet(channel, *, lun0_override: str | None = None) -> dict:
     ram_gb = int(tier_num) if (tier_num := ram_tier.rstrip("g")).isdigit() else max(8, round(facts["mem_total_kb"] / (1024 * 1024)))
     disk_gb = round(lun0["total_bytes"] / 1_000_000_000)
 
+    active_slot = "a"
+    m_slot = re.search(r"androidboot\.slot_suffix=_([abAB])", facts.get("cmdline", ""))
+    if m_slot:
+        active_slot = m_slot.group(1).lower()
+    elif "boot_b" in parts and "boot_a" not in parts:
+        active_slot = "b"
+    elif "boot_b" in parts and "boot_a" in parts:
+        boot_parent = parts["boot_a"]["parent"]
+        if boot_parent in luns:
+            try:
+                _, boot_gpt = _read_remote_gpt(
+                    channel,
+                    luns[boot_parent]["dev"],
+                    luns[boot_parent]["total_bytes"],
+                    luns[boot_parent]["lba_bytes"],
+                )
+                by_nm = {p["name"]: p for p in boot_gpt.get("partitions", [])}
+                if (
+                    "boot_b" in by_nm
+                    and (by_nm["boot_b"]["attributes"] & boot_slot.ACTIVE_BIT)
+                    and not (by_nm.get("boot_a", {}).get("attributes", 0) & boot_slot.ACTIVE_BIT)
+                ):
+                    active_slot = "b"
+            except Exception:
+                pass
+
     modes = ["install"]
     if existing["has_macos"]:
         modes = ["update", "reinstall-macos", "install", "restore-android"]
@@ -493,6 +524,8 @@ def inspect_tablet(channel, *, lun0_override: str | None = None) -> dict:
         "battery": facts["battery"],
         "charging": facts["charging"],
         "unlocked": True,
+        "active_slot": active_slot,
+        "boot_part_name": f"boot_{active_slot}",
         "panel": facts["panel"],
         "lun0_name": lun0_name,
         "lun0_dev": lun0["dev"],
@@ -510,43 +543,49 @@ def inspect_tablet(channel, *, lun0_override: str | None = None) -> dict:
 
 
 def _resolve_stock_boot_a(channel, probe: dict, backup_dir: Path) -> Path:
-    """Obtain the clean stock Android ``boot_a.img`` (unwrapping or reading prior backup if Stage 0 selector was installed)."""
+    """Obtain the clean stock Android ``boot_<active_slot>.img`` (never switching slots back to an inactive OTA slot)."""
     backup_dir.mkdir(parents=True, exist_ok=True)
-    saved_stock = backup_dir / "stock_boot_a.img"
-    if saved_stock.is_file():
-        blob = saved_stock.read_bytes()
-        avb = avb_seal.pack_selector.stock_avb(blob)
-        if avb and avb_seal.pack_selector.SEL_TAG not in blob[: avb["original_size"]]:
-            return saved_stock
+    boot_part = probe.get("boot_part_name") or "boot_a"
+    saved_candidates = [backup_dir / f"stock_{boot_part}.img"]
+    if boot_part == "boot_a":
+        saved_candidates.append(backup_dir / "stock_boot_a.img")
+    for saved_stock in saved_candidates:
+        if saved_stock.is_file():
+            blob = saved_stock.read_bytes()
+            avb = avb_seal.pack_selector.stock_avb(blob)
+            if avb and avb_seal.pack_selector.SEL_TAG not in blob[: avb["original_size"]]:
+                return saved_stock
 
-    if "boot_a" not in probe["parts"]:
-        raise RuntimeError("boot_a partition not found on tablet")
-    boot_a_dev = probe["parts"]["boot_a"]["dev"]
-    live_dump = backup_dir / "live_boot_a.img"
-    channel.download(boot_a_dev, live_dump, overwrite=True)
+    saved_stock = backup_dir / f"stock_{boot_part}.img"
+    if boot_part not in probe["parts"]:
+        raise RuntimeError(f"{boot_part} partition not found on tablet")
+    boot_dev = probe["parts"][boot_part]["dev"]
+    live_dump = backup_dir / f"live_{boot_part}.img"
+    channel.download(boot_dev, live_dump, overwrite=True)
     blob = live_dump.read_bytes()
     avb = avb_seal.pack_selector.avb_info(blob)
     if not avb:
-        raise RuntimeError("live boot_a on tablet has no AVB footer")
+        raise RuntimeError(f"live {boot_part} on tablet has no AVB footer")
 
     raw_body = blob[: avb["original_size"]]
     if avb_seal.pack_selector.SEL_TAG not in raw_body:
         shutil.copyfile(live_dump, saved_stock)
         return saved_stock
 
-    # Live boot_a already has Stage 0 selector; try reading backed-up stock_boot_a.img from macos_esp!
+    # Live boot_<slot> already has Stage 0 selector; try reading backed-up stock_boot_<slot>.img from macos_esp!
     esp_name = probe["existing_layout"].get("esp_name")
     if esp_name and esp_name in probe["parts"]:
         esp_dev = probe["parts"][esp_name]["dev"]
-        bak_rel = f"{BACKUP_DIR_ESP}/stock_boot_a.img"
-        esp_bak = _read_fat32_files_from_remote_esp(channel, esp_dev, (bak_rel,))
-        if bak_rel in esp_bak and avb_seal.pack_selector.SEL_TAG not in esp_bak[bak_rel]:
-            saved_stock.write_bytes(esp_bak[bak_rel])
-            return saved_stock
+        rels = (f"{BACKUP_DIR_ESP}/stock_{boot_part}.img", f"{BACKUP_DIR_ESP}/stock_boot_a.img")
+        esp_bak = _read_fat32_files_from_remote_esp(channel, esp_dev, rels)
+        for bak_rel in rels:
+            if bak_rel in esp_bak and avb_seal.pack_selector.SEL_TAG not in esp_bak[bak_rel]:
+                saved_stock.write_bytes(esp_bak[bak_rel])
+                return saved_stock
 
     raise RuntimeError(
-        "live boot_a already carries Stage 0 selector and no clean stock_boot_a.img backup was found in "
-        f"{backup_dir} or {BACKUP_DIR_ESP}/stock_boot_a.img; supply --stock-boot-a <boot.img>."
+        f"live {boot_part} already carries Stage 0 selector and no clean stock_{boot_part}.img backup was found in "
+        f"{backup_dir} or {BACKUP_DIR_ESP}/; supply --stock-boot-a <boot.img>."
     )
 
 
@@ -836,15 +875,19 @@ def execute_transaction(
         else:
             final_seed_bytes = seed_src_path.read_bytes()
 
+    target_seed_pages = plan["data_plan"]["data_seed_pages"]
+    final_seed_bytes = dbrdisk.resize_seed_logical(final_seed_bytes, target_seed_pages * dbrdisk.PAGE)
     seed_info = dbrdisk.inspect_seed(final_seed_bytes)
 
     # Build daily-driver 120 Hz boot args bound to this tablet's dynamic data_store_lba.
     data_store_lba = plan["data_plan"]["data_store_lba"]
+    extra_esp_args = ("piano-gpu-pt-2m=0",) if probe["mem_total_kb"] <= 18 * 1024 * 1024 else ()
     macos_tokens = menu_config.build_macos_boot_args(
         bundle_dir / arts["profile"]["path"],
         root_part="macos",
         data_store_lba=data_store_lba,
         data_persist=2,
+        extra_args=extra_esp_args,
     )
     personal_adt, adt_info = adt_personalize.personalize_adt(
         (bundle_dir / arts["adt"]["path"]).read_bytes(),
@@ -878,6 +921,11 @@ def execute_transaction(
     has_linux = "linux" in layout_planner.LAYOUTS.get(plan["layout"], ())
     esp_inst_list = manifest.get("esp_installer_files") or []
     has_esp_installer = len(esp_inst_list) == len(bundle.ESP_INSTALLER_NAMES)
+    installer_cmdline = menu_config.DEFAULT_INSTALLER_CMDLINE
+    for ein in esp_inst_list:
+        if ein["esp_rel"].endswith("/cmdline"):
+            installer_cmdline = (bundle_dir / ein["path"]).read_text(encoding="utf-8", errors="replace").strip()
+            break
     logo_name = "logo.bmp" if "logo_bmp" in arts else None
 
     unixnu_toml = menu_config.generate_unixnu_toml(
@@ -886,17 +934,22 @@ def execute_transaction(
         include_linux=has_linux,
         include_prev=bool(prev_files),
         include_installer=has_esp_installer,
-        timeout=5,
+        installer_cmdline=installer_cmdline,
+        timeout=3,
         default_entry="macos",
         logo_bmp=logo_name,
     ).encode("utf-8")
 
+    active_slot = probe.get("active_slot") or "a"
+    boot_part = probe.get("boot_part_name") or f"boot_{active_slot}"
     installed_record = {
         "version": manifest["version"],
         "macos_build": manifest["macos_build"],
         "layout": plan["layout"],
         "region": region,
         "hyperos_major": hyperos_major,
+        "active_slot": active_slot,
+        "boot_part": boot_part,
         "data_store_lba": data_store_lba,
         "data_gib": plan["data_plan"]["data_gib"],
         "seed_sha256": seed_info["file_sha256"],
@@ -913,6 +966,7 @@ def execute_transaction(
         "EFI/UniXNU/Payloads/scratch-data.img": final_seed_bytes,
         INSTALLED_JSON_ESP: (json.dumps(installed_record, indent=2) + "\n").encode("utf-8"),
         MACHINE_ENV_ESP: (work_dir / "machine.env").read_bytes(),
+        f"{BACKUP_DIR_ESP}/stock_{boot_part}.img": stock_boot_bytes,
         f"{BACKUP_DIR_ESP}/stock_boot_a.img": stock_boot_bytes,
         f"{BACKUP_DIR_ESP}/lun0-gpt-head.bin": probe["lun0_gpt_head"],
         **prev_files,
@@ -973,7 +1027,7 @@ def execute_transaction(
     if not ok_avb:
         raise RuntimeError("Stage 0 combined boot_a failed AVB verification: " + "; ".join(avb_errs))
 
-    signed_boot_path = work_dir / "boot_a.selector.signed.img"
+    signed_boot_path = work_dir / f"{boot_part}.selector.signed.img"
     signed_boot_path.write_bytes(signed_boot_a)
 
     # Clear misc Stage 0 boot flag so normal boot enters UniXNU menu -> macOS instead of Android one-shot.
@@ -999,6 +1053,7 @@ def execute_transaction(
                 bt_address=ident.get("PIANO_BT_MAC"),
                 hyperos_major=hyperos_major,
                 data_store_lba=data_store_lba,
+                data_seed_pages=target_seed_pages,
                 data_persist=2,
                 reset_after_seconds=180,
                 seed_override=s_override,
@@ -1006,24 +1061,26 @@ def execute_transaction(
         trial_boot_fn(trial_ram_path, signed_boot_path)
         boot_unmarked = False
     else:
-        boot_a_dev = probe["parts"]["boot_a"]["dev"]
-        boot_a_parent = probe["parts"]["boot_a"]["parent"]
-        if boot_a_parent in probe["luns"]:
-            channel.run(f"blockdev --setrw {transport.quote(probe['luns'][boot_a_parent]['dev'])} 2>/dev/null || true", quiet=True)
-        channel.run(f"blockdev --setrw {transport.quote(boot_a_dev)} 2>/dev/null || true", quiet=True)
+        boot_dev = probe["parts"][boot_part]["dev"]
+        boot_parent = probe["parts"][boot_part]["parent"]
+        if boot_parent in probe["luns"]:
+            channel.run(f"blockdev --setrw {transport.quote(probe['luns'][boot_parent]['dev'])} 2>/dev/null || true", quiet=True)
+        channel.run(f"blockdev --setrw {transport.quote(boot_dev)} 2>/dev/null || true", quiet=True)
         channel.stream_to_block(
             signed_boot_path,
-            boot_a_dev,
+            boot_dev,
             expected_raw_bytes=len(signed_boot_a),
             expected_raw_sha256=seal_meta["signed_sha256"],
         )
-        boot_unmarked = not _mark_boot_slot(channel, esp_dev, mark_slot_fn)
+        boot_unmarked = not _mark_boot_slot(channel, esp_dev, mark_slot_fn, slot=active_slot)
 
     reserved_list = ["linux"] if (has_linux and not probe["existing_layout"]["has_linux"]) else []
     return {
         "dry_run": False,
         "mode": mode,
         "layout": plan["layout"],
+        "active_slot": active_slot,
+        "boot_part": boot_part,
         "data_store_lba": data_store_lba,
         "hyperos_major": hyperos_major,
         "boot_a_sha256": seal_meta["signed_sha256"],
@@ -1034,12 +1091,12 @@ def execute_transaction(
     }
 
 
-def _mark_boot_slot(channel, esp_dev: str | None, mark_slot_fn) -> bool:
+def _mark_boot_slot(channel, esp_dev: str | None, mark_slot_fn, *, slot: str = "a") -> bool:
     if mark_slot_fn is not None:
         return bool(mark_slot_fn(esp_dev))
     try:
         out = channel.run(
-            f"python3 /opt/piano/tooling/offline/boot_slot.py {transport.quote(esp_dev or '')}",
+            f"python3 /opt/piano/tooling/offline/boot_slot.py {transport.quote(esp_dev or '')} --slot {transport.quote(slot)}",
             quiet=True,
         )
         if out:
@@ -1051,26 +1108,28 @@ def _mark_boot_slot(channel, esp_dev: str | None, mark_slot_fn) -> bool:
 
 
 def _execute_restore_android(channel, probe: dict, stock_boot_bytes: bytes, backup_dir: Path, ev, mark_slot_fn) -> dict:
-    """Restore stock Android ``boot_a`` and expand ``userdata`` back across reclaimed partitions."""
+    """Restore stock Android ``boot_<active_slot>`` and expand ``userdata`` back across reclaimed partitions."""
     ev.step("boot")
     if avb_seal.pack_selector.SEL_TAG in stock_boot_bytes:
-        raise RuntimeError("refused: stock_boot_a candidate still contains Stage 0 selector tag")
+        raise RuntimeError("refused: stock boot candidate still contains Stage 0 selector tag")
     stock_sha = hashlib.sha256(stock_boot_bytes).hexdigest()
-    stock_tmp = backup_dir / "restore_stock_boot_a.img"
+    active_slot = probe.get("active_slot") or "a"
+    boot_part = probe.get("boot_part_name") or f"boot_{active_slot}"
+    stock_tmp = backup_dir / f"restore_stock_{boot_part}.img"
     stock_tmp.write_bytes(stock_boot_bytes)
 
-    boot_a_dev = probe["parts"]["boot_a"]["dev"]
-    boot_a_parent = probe["parts"]["boot_a"]["parent"]
-    if boot_a_parent in probe["luns"]:
-        channel.run(f"blockdev --setrw {transport.quote(probe['luns'][boot_a_parent]['dev'])} 2>/dev/null || true", quiet=True)
-    channel.run(f"blockdev --setrw {transport.quote(boot_a_dev)} 2>/dev/null || true", quiet=True)
+    boot_dev = probe["parts"][boot_part]["dev"]
+    boot_parent = probe["parts"][boot_part]["parent"]
+    if boot_parent in probe["luns"]:
+        channel.run(f"blockdev --setrw {transport.quote(probe['luns'][boot_parent]['dev'])} 2>/dev/null || true", quiet=True)
+    channel.run(f"blockdev --setrw {transport.quote(boot_dev)} 2>/dev/null || true", quiet=True)
     channel.stream_to_block(
         stock_tmp,
-        boot_a_dev,
+        boot_dev,
         expected_raw_bytes=len(stock_boot_bytes),
         expected_raw_sha256=stock_sha,
     )
-    boot_unmarked = not _mark_boot_slot(channel, None, mark_slot_fn)
+    boot_unmarked = not _mark_boot_slot(channel, None, mark_slot_fn, slot=active_slot)
 
     ev.step("partition")
     gpt = probe["gpt"]

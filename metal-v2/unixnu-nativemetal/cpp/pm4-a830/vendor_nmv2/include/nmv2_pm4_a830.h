@@ -292,6 +292,7 @@ typedef struct nmv2_pm4_cabi_draw_state {
     uint8_t fs_uses_uav_store;  /* 1 = FS performs UAV/image store (forces SINGLE_PRIM_MODE=1) */
     uint8_t skip_pso_immutable; /* 1 = immutable VS/FS/VPC/PS/MRT regs already active (SDS or same PSO) */
     uint8_t skip_sp_config;     /* 1 = same PSO as previous draw in pass/IB2 (skip SP_UPDATE_CNTL + CONST_CONFIG) */
+    uint8_t skip_vfd;           /* 1 = same PSO + unchanged VFD vertex bindings/attrs as previous draw in pass/IB2 */
 } nmv2_pm4_cabi_draw_state_t;
 
 nmv2_status_t nmv2_pm4_emit_draw_with_cabi_state(nmv2_pm4_stream_t *stream,
@@ -395,6 +396,9 @@ nmv2_status_t nmv2_pm4_emit_gmem_tile_end_fast(nmv2_pm4_stream_t *stream,
 nmv2_status_t nmv2_pm4_emit_gmem_pass_end(nmv2_pm4_stream_t *stream,
                                           const nmv2_render_pass_desc_t *desc,
                                           const nmv2_gmem_plan_t *plan);
+
+void nmv2_pm4_configure_pass_stream_flags(nmv2_pm4_stream_t *stream,
+                                          const nmv2_render_pass_desc_t *desc);
 
 nmv2_status_t nmv2_pm4_emit_compute_dispatch(nmv2_pm4_stream_t *stream,
                                              const nmv2_compute_dispatch_desc_t *disp);

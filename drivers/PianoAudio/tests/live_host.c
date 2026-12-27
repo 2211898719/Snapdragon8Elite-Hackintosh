@@ -780,6 +780,7 @@ static void deliver(int to_live)
 
 static void (*g_setup)(AudioLiveConfig *);
 static int pm_expect_unsafe;
+static int missing_speaker;
 
 static void run(const struct Scenario *sc)
 {
@@ -798,6 +799,7 @@ static void run(const struct Scenario *sc)
     audio_session_defaults(&c);
     c.level = 6; c.dsp = 1; c.ports = sc->ports; c.preset_any = 1; c.mic = 1; c.silence_ms = 300; c.keep = 1;
     if (fixture_session_setup) fixture_session_setup(&c);
+    if (missing_speaker) {w.amp[1].present = 0; c.allow_mic_only = 1;}
     AudioSessionOps ops;
     memset(&ops, 0, sizeof ops);
     ops.log = log_line; ops.send = dsp_send; ops.lpass_read = lpass_read;
@@ -828,9 +830,11 @@ static void run(const struct Scenario *sc)
         w.now_us += 1000;
     }
     CHECK(session.finished && session.kept && !w.violations);
-    CHECK(session.result[4] == AudioLevelPassed && session.result[5] == AudioLevelPassed && session.result[6] == AudioLevelPassed);
-    for (int i = 0; i < 4; ++i) CHECK(w.amp[i].released && (w.amp[i].reg[FS19XX_REG_PWRCTRL] & FS19XX_PWRCTRL_PWDN));
-    CHECK(w.pins_on && !w.clock_on && !w.va_votes && !w.va_mclk && !w.map_spk && !w.map_mic && w.nq == 0);
+    CHECK(session.result[4] == AudioLevelPassed && session.result[6] == AudioLevelPassed);
+    CHECK(session.result[5] == (missing_speaker ? AudioLevelFailed : AudioLevelPassed));
+    CHECK(session.mic_only == missing_speaker);
+    for (int i = 0; i < 4; ++i) CHECK(w.amp[i].released == !missing_speaker && (w.amp[i].reg[FS19XX_REG_PWRCTRL] & FS19XX_PWRCTRL_PWDN));
+    CHECK(w.pins_on == !missing_speaker && !w.clock_on && !w.va_votes && !w.va_mclk && !w.map_spk && !w.map_mic && w.nq == 0);
     // ---- levels 8-10
     w.gain_cap = sc->level >= 9 ? FS19XX_GAIN_CAP : AUDIO_AMPS_TEST_GAIN;
     w.engine_ppm = g_ppm;
@@ -1236,6 +1240,12 @@ static void testMic(void)
     run(&sc);
     CHECK(!w.violations && live.mic_starts == 1 && live.spk_starts == 1 && w.sound_periods > 300 && w.mic_ok > 48000u * 3);
     CHECK(count_cmd("VA ON", 0) == 1 && count_cmd("VA OFF", 0) == 1 && count_cmd("START 0x4003", 0) == 1 && count_cmd("STOP 0x4003", 0) == 1);
+    // Lost amplifier: requesting duplex must never bring up a speaker graph.
+    missing_speaker = 1;
+    run(&sc);
+    CHECK(live.mic_only && !w.violations && live.mic_starts == 1 && live.spk_starts == 0);
+    CHECK(w.mic_ok > 48000u * 3 && w.mic_bad == 0 && !w.unmutes && !w.sound_periods);
+    missing_speaker = 0;
     // sheng's and SunUEFI's ports
     sc.ports = AudioPortsSheng;
     run(&sc);
@@ -1643,6 +1653,28 @@ static void testEpochStarts(void)
     }
     CHECK(primed==3 && tail>0); /* original raw U remains visible after StopIO */
     printf("PASS epoch starts: cold/warm/rapid restart, silent cancellation, active U=0; raw tail U=%u\n",tail);
+}
+
+static void setOnset(AudioLiveConfig *c) {c->preserve_onset=1;}
+static void shortSound(uint32_t t)
+{
+    if (t==100 && !w.out_running) device(1,1);
+    w.amplitude=6000;
+    w.sound_on=(t>=500 && t<525) || (t>=4500 && t<4525);
+    if (t==8100 && w.out_running) device(0,0);
+}
+static void testShortSound(void)
+{
+    const struct Scenario sc={10,160,1,3000,10400,AudioPortsUbuntu,1,shortSound};
+    g_setup=setOnset;
+    run(&sc);
+    CHECK(!w.violations && live.spk_starts==2 && !sh.onset_open);
+    CHECK(w.first_sound_played_us>w.first_sound_offered_us && w.first_sound_played_us-w.first_sound_offered_us<250000);
+    CHECK(w.sound_periods>=4 && !sh.nonzero_dropped && sh.onset_taken);
+    CHECK(sh.offered==sh.taken+sh.dropped && sh.dropped==sh.silence_dropped && !live.onset_stale);
+    CHECK(live.mic_starts==1 && !live.timeouts);
+    printf("PASS cold sound: two 25 ms bursts during capture, both after graph teardown, %u audible periods\n",
+           (unsigned)w.sound_periods);
 }
 
 static void testInputControlsAndWrap(void)
@@ -2622,6 +2654,7 @@ int main(void)
     testFailSafeMute();
     testLedgerOverflow();
     testEpochStarts();
+    testShortSound();
     testProtection();
     testSpkProbe();
     testProbeReentry();

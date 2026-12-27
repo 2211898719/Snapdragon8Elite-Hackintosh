@@ -4,6 +4,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CAMediaTiming.h>
 #import "scene.h"
+#import "../piano-metal-device.h"
 
 #include <errno.h>
 #include <math.h>
@@ -17,7 +18,7 @@
 static const unsigned windowSeconds = 10, warmupSeconds = 2, callbackGrace = 2, queueDepth = 3;
 static const unsigned timeoutSeconds = 5;
 
-typedef struct { unsigned seconds, width, height, draws; bool onscreen; } Options;
+typedef struct { unsigned seconds, width, height, draws, paceHz; bool onscreen, verifyPixels; } Options;
 
 @interface Frame : NSObject {
 @public
@@ -74,7 +75,8 @@ typedef struct { unsigned seconds, width, height, draws; bool onscreen; } Option
 static void usage(FILE *out)
 {
     fprintf(out, "usage: piano-metal-sustain [--offscreen | --onscreen] [--seconds 1..86400 | --minutes 1..1440]\n"
-                 "                           [--width 64..4096] [--height 64..4096] [--draws 1..1024]\n");
+                 "                           [--width 64..4096] [--height 64..4096] [--draws 1..1024]\n"
+                 "                           [--verify-pixels] [--pace-hz 60|120] (both offscreen only)\n");
 }
 
 static bool parse_uint(const char *str, unsigned min, unsigned max, unsigned *value)
@@ -94,6 +96,11 @@ static bool parse_options(int argc, const char *argv[], Options *options)
     bool modeSet = false, durationSet = false;
     for (int i = 1; i < argc; ++i) {
         const char *flag = argv[i];
+        if (!strcmp(flag, "--verify-pixels")) {
+            if (options->verifyPixels) return false;
+            options->verifyPixels = true;
+            continue;
+        }
         if (!strcmp(flag, "--offscreen") || !strcmp(flag, "--onscreen")) {
             if (modeSet)
                 return false;
@@ -119,6 +126,10 @@ static bool parse_options(int argc, const char *argv[], Options *options)
                 return false;
         } else if (!strcmp(flag, "--draws")) {
             if (!parse_uint(value, 1, 1024, &options->draws))
+                return false;
+        } else if (!strcmp(flag, "--pace-hz")) {
+            if (options->paceHz || !parse_uint(value, 60, 120, &options->paceHz) ||
+                (options->paceHz != 60 && options->paceHz != 120))
                 return false;
         } else {
             return false;
@@ -305,8 +316,58 @@ static dispatch_source_t completion_watchdog(Capture *capture)
     return watchdog;
 }
 
+// Render at two fixed camera positions and replay the first. Copy the
+// private target through a blit only after the timed queue has drained.
+static bool verify_scene(SustainScene *scene, id<MTLCommandQueue> queue, id<MTLTexture> target)
+{
+    const NSUInteger w = target.width, h = target.height, pitch = (4 * w + 255) & ~(NSUInteger)255;
+    if (!w || !h || w > 4096 || h > 4096) return false;
+    id<MTLBuffer> copy = [queue.device newBufferWithLength:h * pitch options:MTLResourceStorageModeShared];
+    NSMutableData *reference = [NSMutableData dataWithLength:h * w * 4];
+    if (!copy || !copy.contents || !reference) return false;
+    uint32_t *first = reference.mutableBytes;
+    NSUInteger changed = 0, replay = 0, opaque = 0, varied = 0;
+    for (unsigned frame = 0; frame < 3; ++frame) {
+        id<MTLCommandBuffer> command = [queue commandBuffer];
+        if (!command || ![scene encode:command color:target time:frame == 1 ? 1.75 : 0.25])
+            return false;
+        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+        if (!blit) return false;
+        [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                  sourceSize:MTLSizeMake(w, h, 1) toBuffer:copy destinationOffset:0
+         destinationBytesPerRow:pitch destinationBytesPerImage:h * pitch];
+        [blit endEncoding];
+        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+        [command addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            (void)cb;
+            dispatch_semaphore_signal(ready);
+        }];
+        [command commit];
+        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, timeoutSeconds * (int64_t)NSEC_PER_SEC)) ||
+            command.status != MTLCommandBufferStatusCompleted)
+            return false;
+        for (NSUInteger y = 0; y < h; ++y) {
+            const uint32_t *row = (const uint32_t *)((const uint8_t *)copy.contents + pitch * y);
+            for (NSUInteger x = 0; x < w; ++x) {
+                const NSUInteger i = y * w + x;
+                if (frame == 0) {
+                    first[i] = row[x];
+                    opaque += (row[x] >> 24) == 255;
+                    varied += row[x] != first[0];
+                } else if (frame == 1) changed += row[x] != first[i];
+                else replay += row[x] != first[i];
+            }
+        }
+    }
+    fprintf(stderr, "METAL_SUSTAIN_PIXELS count=%zu opaque=%zu varied=%zu changed=%zu replay_diff=%zu\n",
+            (size_t)(w * h), (size_t)opaque, (size_t)varied, (size_t)changed, (size_t)replay);
+    return opaque >= w * h * 99 / 100 && varied > w * h / 100 && changed > w * h / 100 && replay == 0;
+}
+
 static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
 {
+    if (options.paceHz && layer)
+        return failure("paced capture requires an offscreen target");
     NSError *setup = nil;
     SustainScene *scene = [[SustainScene alloc] initWithDevice:device width:options.width height:options.height
                                                        draws:options.draws error:&setup];
@@ -325,6 +386,19 @@ static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
             return failure("offscreen render target unavailable");
     }
 
+    dispatch_source_t pace = nil;
+    dispatch_semaphore_t tick = nil;
+    if (options.paceHz) {
+        tick = dispatch_semaphore_create(0);
+        dispatch_queue_t clockQueue = dispatch_queue_create("org.piano.metal.pace", DISPATCH_QUEUE_SERIAL);
+        if (!clockQueue || !tick)
+            return failure("scheduled clock queue unavailable");
+        pace = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, clockQueue);
+        if (!pace)
+            return failure("scheduled clock timer unavailable");
+        dispatch_source_set_event_handler(pace, ^{ dispatch_semaphore_signal(tick); });
+        dispatch_activate(pace);
+    }
     NSActivityOptions activityOptions = NSActivityUserInitiated;
     if (layer)
         activityOptions |= NSActivityIdleDisplaySleepDisabled;
@@ -339,16 +413,45 @@ static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
     unsigned nextReport = 0;
     const unsigned numWindows = (options.seconds + windowSeconds - 1) / windowSeconds;
     const double warmup = CACurrentMediaTime(), start = warmup + warmupSeconds, end = start + options.seconds;
+    uint64_t targetIndex = 0;
     double nextFrequencyRead = start, lastSubmit = warmup;
     int rc = 0;
     fprintf(stderr, "METAL_SUSTAIN_BEGIN mode=%s seconds=%u width=%u height=%u draws=%u device=\"%s\" start=%.9f\n",
-            layer ? "onscreen" : "offscreen", options.seconds, options.width, options.height, options.draws + 1,
+            layer ? "onscreen" : (options.paceHz ? "paced" : "offscreen"),
+            options.seconds, options.width, options.height, options.draws + 1,
             device.name.UTF8String, start);
+    if (options.paceHz) {
+        fprintf(stderr, "METAL_SUSTAIN_PACED hz=%u slots=%u target=offscreen\n",
+                options.paceHz, options.seconds * options.paceHz);
+        fprintf(stderr, "METAL_SUSTAIN_TIMER source=dispatch strict=1\n");
+    }
     puts("frame,window,cpu_begin_s,cpu_encode_begin_s,cpu_submit_s,gpu_start_s,gpu_end_s,completion_callback_s,"
          "presented_s,present_callback_s,status");
 
     while (CACurrentMediaTime() < end && !rc && !atomic_load(&capture->commandError)) {
         @autoreleasepool {
+            // Keep the original clock origin even after a missed deadline.
+            // Wait without busy polling. Never submit a series of late frames
+            // to make up for slots without a submission.
+            if (options.paceHz) {
+                const double target = fmin(end, warmup + (double)targetIndex / options.paceHz);
+                double delay;
+                unsigned retries = 0;
+                while ((delay = target - CACurrentMediaTime()) > 0) {
+                    // Slow background timers can skip multiple slots. Request
+                    // strict delivery for this measurement only. Recheck the
+                    // clock after each one-shot as it may also fire early.
+                    const int64_t ns = (int64_t)ceil(delay * 1e9);
+                    dispatch_source_set_timer(pace, dispatch_time(DISPATCH_TIME_NOW, ns),
+                                              DISPATCH_TIME_FOREVER, 0);
+                    if (++retries > 16 ||
+                        dispatch_semaphore_wait(tick, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) {
+                        rc = failure("scheduled clock wait failed");
+                        break;
+                    }
+                }
+                if (rc || target >= end) break;
+            }
             const double now = CACurrentMediaTime();
             while (nextReport < numWindows && now >= start + (nextReport + 1) * windowSeconds + callbackGrace) {
                 NSNumber *key = @(nextReport);
@@ -370,6 +473,10 @@ static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
                 break;
             }
             const double elapsed = begin - start;
+            if (options.paceHz) {
+                const uint64_t actual = (uint64_t)floor((begin - warmup) * options.paceHz);
+                targetIndex = (actual > targetIndex ? actual : targetIndex) + 1u;
+            }
             WindowSamples *window = nil;
             if (elapsed >= 0) {
                 const unsigned index = (unsigned)(elapsed / windowSeconds);
@@ -436,6 +543,8 @@ static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
     }
 
     const double stopped = CACurrentMediaTime();
+    if (pace)
+        dispatch_source_cancel(pace);
     const dispatch_time_t drainDeadline = dispatch_time(DISPATCH_TIME_NOW, timeoutSeconds * NSEC_PER_SEC);
     unsigned drained = 0;
     for (; drained < queueDepth; ++drained) {
@@ -474,6 +583,8 @@ static int benchmark(Options options, id<MTLDevice> device, CAMetalLayer *layer)
         rc = 1;
     if (fflush(stdout) == EOF || ferror(stdout))
         rc = failure("could not write frame CSV");
+    if (!rc && options.verifyPixels && !verify_scene(scene, queue, offscreen))
+        rc = failure("offscreen pixel verification did not pass");
     fprintf(stderr, "METAL_SUSTAIN_END rc=%d elapsed_s=%.6f windows=%u drawable_misses=%zu unfinished=%zu\n",
             rc, measured, nextReport, drawableMisses, unfinished);
     return rc;
@@ -487,18 +598,23 @@ int main(int argc, const char *argv[])
             usage(stdout);
             return 0;
         }
-        if (!parse_options(argc, argv, &options)) {
+        if (!parse_options(argc, argv, &options) || (options.onscreen && (options.verifyPixels || options.paceHz))) {
             usage(stderr);
             return 2;
         }
         setvbuf(stdout, NULL, _IOFBF, 128 * 1024);
         if (options.onscreen && !console_session())
             return failure("onscreen mode requires the logged-in console user's GUI session");
-        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        id<MTLDevice> device = pianoTestDevice();
         if (!device)
             return failure("Metal device unavailable");
-        if (!options.onscreen)
-            return benchmark(options, device, nil);
+        if (!options.onscreen) {
+            int result = benchmark(options, device, nil);
+            return pianoTestDeviceVerified(device) ? result : failure("Metal plugin changed during test");
+        }
+#ifdef PIANO_TEST_PLUGIN_A
+        return failure("isolated plugin comparisons require offscreen mode");
+#endif
 
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

@@ -1,0 +1,230 @@
+diff --git a/osfmk/arm64/piano_wake_guard.h b/osfmk/arm64/piano_wake_guard.h
+new file mode 100644
+--- /dev/null
++++ b/osfmk/arm64/piano_wake_guard.h
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* Suspend wake policy. No bus access, writes or synthetic samples on the normal path. */
++#ifndef PIANO_WAKE_GUARD_H
++#define PIANO_WAKE_GUARD_H
++
++#include "piano_pm_policy.h"
++
++#define PIANO_WAKE_TEST_KEY   10
++#define PIANO_WAKE_READ_ERROR 11
++
++/* A requested power button must work even when other sources are available. A timer
++ * alone is legitimate for a bounded test. Unknown mask bits cannot wake the CPU. */
++static inline bool
++piano_wake_can_arm(uint32_t wanted, uint32_t armed, uint32_t max_s)
++{
++	const uint32_t known = PIANO_SRC_POWER | PIANO_SRC_VOLUME_DOWN | PIANO_SRC_USB |
++	    PIANO_SRC_LID | PIANO_SRC_KEYBOARD;
++	return ((wanted & PIANO_SRC_POWER) == 0 || (armed & PIANO_SRC_POWER) != 0) &&
++	       ((armed & wanted & known) != 0 || max_s != 0);
++}
++
++struct piano_wake_guard {
++	uint64_t bad_since;
++	uint64_t samples, errors;
++	bool failing;
++};
++
++/* No busy retries. Give a transient PON failure the next scheduled sample. If the
++ * required source stays unreadable for one second, resume with a separate reason. */
++static inline bool
++piano_wake_read_lost(struct piano_wake_guard *g, uint32_t armed, bool pon_ok, bool usb_ok,
++    uint64_t now, uint64_t ticks_per_second)
++{
++	g->samples++;
++	bool any_gpio = (armed & (PIANO_SRC_LID | PIANO_SRC_KEYBOARD)) != 0;
++	bool volume = (armed & PIANO_SRC_VOLUME_DOWN) != 0;
++	bool usb = (armed & PIANO_SRC_USB) != 0;
++	bool failed = (armed & PIANO_SRC_POWER) ? !pon_ok :
++	    (!any_gpio && (volume || usb) && !(volume && pon_ok) && !(usb && usb_ok));
++	if (!failed) {
++		g->failing = false;
++		return false;
++	}
++	g->errors++;
++	if (!g->failing) {
++		g->bad_since = now;
++		g->failing = true;
++	}
++	return now - g->bad_since >= ticks_per_second;
++}
++
++/* Require an exact, bounded, opt-in diagnostic profile. Never modify the real
++ * edge detector or charge the synthetic press to the hardware counter. */
++static inline bool
++piano_wake_test_enabled(uint32_t delay_ms, uint32_t sim, uint32_t mask,
++    uint32_t max_s, uint32_t poll_ms, bool watchdog)
++{
++	return delay_ms == 1600 && sim == 1 && mask == PIANO_SRC_POWER && max_s == 8 &&
++	       poll_ms == 20 && watchdog;
++}
++
++static inline int
++piano_wake_trial_edge(const struct piano_pm_wake *real, bool pon_ok, uint8_t pon)
++{
++	if (real->src != PIANO_SRC_POWER || !pon_ok || real->power_down || (pon & PIANO_PON_KPDPWR)) {
++		return 0;
++	}
++	struct piano_pm_wake test = *real;
++	int why = piano_pm_wake_check(&test, true, (uint8_t)(pon | PIANO_PON_KPDPWR), 0, 0, false, 0);
++	return why == PIANO_PM_WAKE_POWER_KEY ? PIANO_WAKE_TEST_KEY : 0;
++}
++
++#endif
+diff --git a/osfmk/arm64/piano_pm.c b/osfmk/arm64/piano_pm.c
+--- a/osfmk/arm64/piano_pm.c
++++ b/osfmk/arm64/piano_pm.c
+@@ -59,4 +59,5 @@
+ #include <arm64/piano_pm.h>
+ #include <arm64/piano_pm_policy.h>
++#include "piano_wake_guard.h"
+ #include <arm64/piano_s2idle_policy.h>   /* k27 0064 */
+ 
+@@ -925,5 +926,6 @@
+ static uint64_t piano_sleep_last_ms, piano_sleep_total_ms, piano_sleep_last_polls, piano_sleep_last_spurious,
+     piano_sleep_last_ipis;
+-static uint64_t piano_sleep_reasons[10];
++static uint64_t piano_sleep_reasons[PIANO_WAKE_READ_ERROR + 1];
++static uint32_t piano_sleep_key_ms, piano_sleep_key_sim;    /* opt-in, one suspend only */
+ static uint64_t piano_slept_abs;                  /* for the calendar at wake */
+ static bool piano_slept_pending;
+@@ -940,7 +942,8 @@
+ static const char *const piano_wake_names[] = {
+ 	"none", "aborted", "power-key", "lid", "usb", "volume-down", "timer", "irq", "keyboard", "cancelled",
++	"test-key", "read-error",
+ };
+-_Static_assert(sizeof(piano_wake_names) / sizeof(piano_wake_names[0]) == PIANO_WAKE_CANCELLED + 1 &&
+-    PIANO_WAKE_CANCELLED < 10, "a name and a counter (piano_sleep_reasons) per wake reason");
++_Static_assert(sizeof(piano_wake_names) / sizeof(piano_wake_names[0]) == PIANO_WAKE_READ_ERROR + 1 &&
++    PIANO_WAKE_CANCELLED + 1 == PIANO_WAKE_TEST_KEY && PIANO_WAKE_TEST_KEY + 1 == PIANO_WAKE_READ_ERROR, "a name and a counter (piano_sleep_reasons) per wake reason");
+ 
+ const char *
+@@ -1095,5 +1098,5 @@
+ /* One look at the armed sources, interrupts masked (only those are read): a PIANO_WAKE_* reason, or 0. */
+ static int
+-piano_wake_poll(struct piano_pm_wake *b)
++piano_wake_poll(struct piano_pm_wake *b, struct piano_wake_guard *guard, uint64_t now, uint64_t frq, bool trial)
+ {
+ 	uint8_t pon = 0, misc = 0;
+@@ -1101,6 +1104,14 @@
+ 	    piano_spmi_read(piano_pon_apid, PIANO_PON_RT_STS, &pon, 1) == 0;
+ 	bool usb_ok = (b->src & PIANO_SRC_USB) && piano_spmi_read(piano_typec_apid, 0x0b, &misc, 1) == 0;
+-	return piano_pm_wake_check(b, pon_ok, pon, (b->src & PIANO_SRC_LID) ? piano_hall[1] : 0,
++	int real = piano_pm_wake_check(b, pon_ok, pon, (b->src & PIANO_SRC_LID) ? piano_hall[1] : 0,
+ 	    (b->src & PIANO_SRC_KEYBOARD) ? piano_kbd_status[3] : 0, usb_ok, misc);
++	bool lost = piano_wake_read_lost(guard, b->src, pon_ok, usb_ok, now, frq);
++	if (real != 0) {
++		return real;
++	}
++	if (lost) {
++		return PIANO_WAKE_READ_ERROR;
++	}
++	return trial ? piano_wake_trial_edge(b, pon_ok, pon) : 0;
+ }
+ 
+@@ -1349,5 +1360,6 @@
+ 
+ static int
+-piano_s2idle_loop(struct piano_pm_wake *b, cpu_data_t *cdp, struct piano_idle_cpu *pc, int level, uint64_t start, bool *ipi)
++piano_s2idle_loop(struct piano_pm_wake *b, cpu_data_t *cdp, struct piano_idle_cpu *pc, int level, uint64_t start,
++    bool *ipi, struct piano_wake_guard *guard, uint32_t key_ms)
+ {
+ 	const uint64_t frq = __builtin_arm_rsr64("CNTFRQ_EL0");
+@@ -1359,5 +1371,7 @@
+ 	piano_sleep_last_polls = piano_sleep_last_spurious = piano_sleep_last_ipis = 0;
+ 	for (;;) {
+-		int r = piano_wake_poll(b);
++		uint64_t sample = piano_counter();
++		bool trial = key_ms != 0 && sample - start >= frq / 1000 * key_ms && sample - start < limit;
++		int r = piano_wake_poll(b, guard, sample, frq, trial);
+ 		if (r != 0) {
+ 			return r;
+@@ -1391,12 +1405,15 @@
+ 
+ /* After a power key wake: until the key is up (at most 3 s), so that PianoInput sees no press and macOS no sleep request. */
+-static void
+-piano_wait_power_release(bool *ipi)
++static bool
++piano_wait_power_release(bool *ipi, bool trial)
+ {
+ 	const uint64_t step = __builtin_arm_rsr64("CNTFRQ_EL0") / 50;   /* 20 ms */
++	const uint64_t start = piano_counter();
+ 	for (int i = 0; i < 150; i++) {
+ 		uint8_t pon = 0;
+-		if (piano_spmi_read(piano_pon_apid, PIANO_PON_RT_STS, &pon, 1) != 0 || (pon & PIANO_PON_KPDPWR) == 0) {
+-			return;
++		/* A failed read is not a release. A trial holds for 100 ms but still needs a real up sample. */
++		bool valid = piano_spmi_read(piano_pon_apid, PIANO_PON_RT_STS, &pon, 1) == 0;
++		if (valid && !(pon & PIANO_PON_KPDPWR) && (!trial || piano_counter() - start >= 5 * step)) {
++			return true;
+ 		}
+ 		piano_timer_in(step);
+@@ -1405,4 +1422,5 @@
+ 		(void)piano_take_pending(ipi);
+ 	}
++	return false;
+ }
+ 
+@@ -1559,4 +1577,16 @@
+ 	struct piano_pm_wake base;
+ 	piano_wake_baseline(&base);
++	if (!piano_wake_can_arm(piano_sleep_wake, base.src, piano_sleep_max_s)) {
++		piano_sleep_last_ms = 0;
++		piano_sleep_last_reason = PIANO_WAKE_ABORTED;
++		piano_sleep_aborts++;
++		piano_sleep_reasons[PIANO_WAKE_ABORTED]++;
++		printf("piano-sleep: suspend %u aborted: wake source unavailable (requested %#x, armed %#x)\n", n,
++		    piano_sleep_wake, base.src);
++		piano_cancel_end();
++		thread_bind(prev);
++		thread_block(THREAD_CONTINUE_NULL);
++		return PIANO_WAKE_ABORTED;
++	}
+ 	piano_wdt_arm();
+ 	printf("piano-sleep: suspend %u: CPUs down to %s, wake on%s%s%s%s%s%s, poll %u ms, watchdog %s\n", n,
+@@ -1658,4 +1688,5 @@
+ 		}
+ 		const int why = cancelled ? PIANO_WAKE_CANCELLED : PIANO_WAKE_ABORTED;
++		piano_sleep_last_ms = 0;
+ 		if (cancelled) {
+ 			printf("piano-sleep: suspend %u cancelled during the park by %s (%s): the CPUs released, nothing suspended\n", n,
+@@ -1687,9 +1718,16 @@
+ 	/* 3. the loop */
+ 	bool ipi = false;
+-	int reason = piano_s2idle_loop(&base, cdp, pc, level, cnt0, &ipi);
++	struct piano_wake_guard guard = { 0 };
++	uint32_t key_ms = piano_wake_test_enabled(piano_sleep_key_ms, piano_sleep_key_sim, base.src,
++	    piano_sleep_max_s, piano_sleep_poll_ms, piano_wdt_on) && piano_sleep_wake == PIANO_SRC_POWER ?
++	    piano_sleep_key_ms : 0;
++	piano_sleep_key_ms = 0;
++	int reason = piano_s2idle_loop(&base, cdp, pc, level, cnt0, &ipi, &guard, key_ms);
+ 	const uint64_t cnt1 = piano_counter();
+-	if (reason == PIANO_WAKE_POWER_KEY) {
+-		piano_wait_power_release(&ipi);
+-	}
++	bool released = false;
++	if (reason == PIANO_WAKE_POWER_KEY || reason == PIANO_WAKE_TEST_KEY) {
++		released = piano_wait_power_release(&ipi, reason == PIANO_WAKE_TEST_KEY);
++	}
++	const uint64_t release_ticks = piano_counter() - cnt1;
+ 
+ 	/* 4. back */
+@@ -1736,4 +1774,6 @@
+ 	piano_sleep_last_reason = reason;
+ 	piano_sleep_reasons[reason]++;
++	printf("piano-sleep: suspend %u: samples %llu, errors %llu, test-delay %u ms, released %u in %llu ms\n", n,
++	    guard.samples, guard.errors, key_ms, (unsigned)released, release_ticks * 1000 / frq);
+ 	if (reason == PIANO_WAKE_IRQ) {
+ 		printf("piano-sleep: suspend %u: woke after %llu.%03llu s by interrupt %u; %llu polls, %llu IPIs, %llu spurious\n", n,
+@@ -1846,4 +1886,6 @@
+ 	PE_parse_boot_argn("piano-sleep-max", &piano_sleep_max_s, sizeof(piano_sleep_max_s));
+ 	PE_parse_boot_argn("piano-sleep-wdt", &piano_sleep_wdt, sizeof(piano_sleep_wdt));
++	PE_parse_boot_argn("piano-input-sim", &piano_sleep_key_sim, sizeof(piano_sleep_key_sim));
++	PE_parse_boot_argn("piano-sleep-test-key-ms", &piano_sleep_key_ms, sizeof(piano_sleep_key_ms));
+ 	PE_parse_boot_argn("piano-sleep-test", &piano_sleep_test_s, sizeof(piano_sleep_test_s));
+ 	PE_parse_boot_argn("piano-sleep-test-count", &piano_sleep_test_count, sizeof(piano_sleep_test_count));

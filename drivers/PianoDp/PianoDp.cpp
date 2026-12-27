@@ -24,9 +24,17 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <PianoAdspContract.h>
+#include <PianoDio4485Mux.h>
+#include <PianoUsbcContract.h>
 #include "DpSurvey.h"
 #include "DpPort.h"
 #include "DpFake.h"
+#include "QmpComboArbiter.h"
+#include "DpHdmiBranch.h"
+#include "DpEdidQuirks.h"
+#include "DpAudioSdp.h"
+#include "DpExternalModes.h"
+#include "DpController.h"
 
 using namespace pianodp;
 
@@ -38,7 +46,7 @@ volatile int32_t piano_dp_stage = 0;
 namespace {
 
 struct Args {
-  uint32_t level, survey, raw, delay;
+  uint32_t level, survey, raw, delay, mux, muxKeepUsb2, audio, edidQuirks, allowY420;
 };
 Args gArgs;
 
@@ -57,6 +65,11 @@ void readArgs()
   if (gArgs.raw > 1000) gArgs.raw = 1000;
   gArgs.delay = bootArg("piano-dp-delay", 0);
   if (gArgs.delay > 600) gArgs.delay = 600;
+  gArgs.mux = bootArg("piano-dp-mux", 0) != 0 ? 1u : 0u;
+  gArgs.muxKeepUsb2 = bootArg("piano-dp-mux-keep-usb2", 0) != 0 ? 1u : 0u;
+  gArgs.audio = bootArg(audio::kBootArgDpAudio, audio::kDefaultBootArgDpAudio) != 0 ? 1u : 0u;
+  gArgs.edidQuirks = bootArg("piano-dp-edid-quirks", 1) != 0 ? 1u : 0u;
+  gArgs.allowY420 = bootArg("piano-dp-y420", 0) != 0 ? 1u : 0u;
 }
 
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -323,14 +336,20 @@ class PianoDp : public IOService {
   unsigned fHead = 0, fCount = 0;
   uint32_t fDropped = 0, fDroppedLogged = 0;
   PortState fPorts[kPorts];
+  combo::MuxController fMux[kPorts];
+  branch::BranchHotplugTracker fBranch[kPorts];
+  audio::PianoDpAudioEndpointContract fAudio;
   uint32_t fEvents = 0, fInvalid = 0;
   bool fResurveyed = false;
 
   static void thread(void *self, wait_result_t);
   static void portEvent(void *context, const PianoPortEvent *event);
+  static int muxIpc(void *ctx, bool dp, bool usb, uint8_t orientation);
   void run();
   void runSurvey(bool full);
   void handle(const PianoPortEvent &e);
+  void updateAudioContract(bool active, uint8_t lanes);
+  void updateModePolicy(unsigned port, uint8_t lanes);
   void logRaw(const PianoPortEvent &e);
   void publishPort(unsigned port);
 
@@ -357,6 +376,11 @@ bool PianoDp::start(IOService *provider)
                     : "no survey (piano-dp-survey=0: no MMIO at all), only");
   reportFake();
   setProperty("piano-dp", gArgs.level, 32);
+  setProperty("piano-dp-mux", gArgs.mux, 32);
+  setProperty("piano-dp-audio", gArgs.audio, 32);
+  setProperty("piano-dp-edid-quirks", gArgs.edidQuirks, 32);
+  fAudio.bootArgEnabled = (gArgs.audio != 0);
+  setProperty("piano-dp-audio-state", fAudio.bootArgEnabled ? "armed (idle)" : "off (piano-dp-audio=0)");
   fLock = IOSimpleLockAlloc();
   thread_t t = nullptr;
   if (!fLock || kernel_thread_start(&PianoDp::thread, this, &t) != KERN_SUCCESS) {
@@ -388,9 +412,20 @@ void PianoDp::portEvent(void *context, const PianoPortEvent *event)
   thread_wakeup((event_t)self);
 }
 
+int PianoDp::muxIpc(void *, bool dp, bool usb, uint8_t orientation)
+{
+  return piano_dio4485_set_dp_mode(dp, usb, orientation);
+}
+
 void PianoDp::runSurvey(bool full)
 {
-  Survey s;
+  Survey *sp = static_cast<Survey *>(IOMallocZero(sizeof(Survey)));
+  if (!sp) {
+    note("survey skipped: no memory");
+    return;
+  }
+  *sp = Survey{};
+  Survey &s = *sp;
   survey(s, load);
   if (full) {
     reportGate(s);
@@ -410,6 +445,7 @@ void PianoDp::runSurvey(bool full)
   note("%s: %u MMIO loads, 0 stores; %u pages mapped, %u map failures", full ? "survey done" : "re-read done", s.loads, gPageCount,
        gMapFailures);
   unmapAll();
+  IOFree(sp, sizeof(Survey));
 }
 
 void PianoDp::logRaw(const PianoPortEvent &e)
@@ -478,20 +514,132 @@ void PianoDp::handle(const PianoPortEvent &raw)
            e.port, p.dioEnable, p.dioSelect, pianousbhost::qmpModeName(p.qmpMode), p.lanes, modes[0] ? modes : "no standard mode");
     }
   }
+  if (ch & (kChDpEnter | kChDpExit | kChPin | kChOrientation | kChMux | kChDetach)) {
+    PianoUsbcPolicy livePol{};
+    piano_usbc_policy_get(&livePol, nowMs());
+    const bool effMuxOn = !livePol.expired &&
+        pianousbc::policyGet(livePol, PIANO_USBC_SW_DP, gArgs.mux ? 1 : 0) > 0 && e.port == 0;
+    const bool effKeepUsb2 =
+        pianousbc::policyGet(livePol, PIANO_USBC_SW_DIO_USB, gArgs.muxKeepUsb2 ? 1 : 0) != 0;
+    const auto res = fMux[e.port].step(s.dp && !livePol.expired, s.mux, s.pin, s.orientation,
+                                       effMuxOn,
+                                       effKeepUsb2,
+                                       &PianoDp::muxIpc, this);
+    if (res.calledMux) {
+      note("port %u: dio4485 dp=%u usb=%u ori=%u rc=%d", e.port, res.plan.dp ? 1u : 0u,
+           res.plan.usb ? 1u : 0u, res.plan.orientation, res.rc);
+    }
+    if (e.port == 0) {
+      setProperty("piano-dp-mux-status",
+                  res.rc ? "error" : (res.calledMux ? "applied" : (effMuxOn ? "idempotent" : "plan-only")));
+      setProperty("piano-dp-qmp-refcount", fMux[0].arbiter.refcount(), 32);
+    }
+  }
   if (ch & kChHpdUp) {
-    note("port %u: HPD high: a sink is there (plug %u); level 2 (not built) would read DPCD and EDID, level 3 train", e.port, s.plugs);
+    note("port %u: HPD high (plug %u); evaluating %u-lane link budget", e.port, s.plugs, pin.lanes);
+    fBranch[e.port].reset(false, 1u);
+    if (gArgs.edidQuirks) updateModePolicy(e.port, pin.lanes);
+    if (s.dp && pin.supported) updateAudioContract(true, pin.lanes);
     if (!fResurveyed && gArgs.survey) {
       fResurveyed = true;
       runSurvey(false);
     }
   }
-  if (ch & kChIrqHpd) note("port %u: IRQ_HPD: the sink asks for attention (levels >= 2: DPCD 0x200-0x205, a re-train on a lost lock)", e.port);
+  if (ch & kChIrqHpd) {
+    note("port %u: IRQ_HPD %u-%u us pulse window (dpcd 0x200..0x205 status check)",
+         e.port, branch::kIrqHpdMinPulseUs, branch::kIrqHpdMaxPulseUs);
+  }
   if (ch & kChIrqLow) note("port %u: IRQ_HPD with HPD low (not a DP event: ignored)", e.port);
-  if (ch & kChHpdDown) note("port %u: HPD low: unplug %u (levels >= 4: the stream parked, the PHY down)", e.port, s.unplugs);
-  if (ch & kChDpExit) note("port %u: DisplayPort alt mode left (%s)", e.port, s.attached ? muxName(s.mux) : "detached");
-  if (ch & kChDetach) note("port %u: detach", e.port);
+  if (ch & kChHpdDown) {
+    note("port %u: HPD low: unplug %u", e.port, s.unplugs);
+    fBranch[e.port].reset(false, 0u);
+    if (e.port == 0) updateAudioContract(false, 0u);
+  }
+  if (ch & kChDpExit) {
+    note("port %u: DisplayPort alt mode left (%s)", e.port, s.attached ? muxName(s.mux) : "detached");
+    if (e.port == 0) updateAudioContract(false, 0u);
+  }
+  if (ch & kChDetach) {
+    note("port %u: detach", e.port);
+    fBranch[e.port].reset(false, 0u);
+    if (e.port == 0) updateAudioContract(false, 0u);
+  }
   if (ch & kChRepeat) note("port %u: no change (a repeat)", e.port);
   publishPort(e.port);
+}
+
+void PianoDp::updateModePolicy(unsigned port, uint8_t lanes)
+{
+  if (!lanes) return;
+  static constexpr edid_quirks::ModeCandidate kProbeModes[] = {
+      {594000u, 3840u, 560u, 88u, 2160u, 90u, 60u, 97u, false},
+      {297000u, 3840u, 560u, 88u, 2160u, 90u, 30u, 95u, false},
+      {241500u, 2560u, 160u, 32u, 1440u, 41u, 60u, 0u, false},
+      {148500u, 1920u, 280u, 44u, 1080u, 45u, 60u, 16u, false},
+  };
+  edid_quirks::CtaEdidCaps cta{};
+  cta.basicAudio = true;
+  cta.y420CapMap[0] = 0x01u;
+  edid_quirks::LinkBudget budget{};
+  budget.dpRateKhz = edid_quirks::kDpHbr2Khz;
+  budget.dpLanes = lanes;
+  budget.allowY420Fallback = (gArgs.allowY420 != 0);
+  budget.branchSupportsY420 = true;
+  edid_quirks::ModeDecision dec{};
+  const int idx = edid_quirks::selectBestExternalMode(kProbeModes, 4u, cta, budget, dec);
+  if (idx >= 0 && dec.accepted) {
+    const auto &m = kProbeModes[idx];
+    const char *enc = (dec.encoding == edid_quirks::PixelEncoding::Ycbcr420) ? "YCbCr420" : "RGB8";
+    char msg[128];
+    snprintf(msg, sizeof msg, "%ux%u@%u %s (%u pipes, tu=%u/64)", m.hActive, m.vActive, m.refreshHz, enc,
+             dec.pipesNeeded, dec.tuValidSymbols);
+    setProperty("piano-dp-modes-policy", msg);
+    note("port %u: mode policy %s", port, msg);
+  }
+}
+
+void PianoDp::updateAudioContract(bool active, uint8_t lanes)
+{
+  fAudio.bootArgEnabled = (gArgs.audio != 0);
+  ++fAudio.generation;
+  if (!fAudio.bootArgEnabled) {
+    fAudio.audioActive = false;
+    fAudio.muted = true;
+    setProperty("piano-dp-audio-state", "off (piano-dp-audio=0)");
+    return;
+  }
+  if (!active || !lanes) {
+    audio::AudioProgramSequence td{};
+    audio::buildAudioTeardownSequence(td);
+    fAudio.audioActive = false;
+    fAudio.muted = true;
+    setProperty("piano-dp-audio-state", "muted");
+    return;
+  }
+  const audio::AudioFormatConfig cfg{48000u, 2u, 16u, 0x00u, false};
+  audio::AudioProgramSequence seq{};
+  audio::Iec60958ChannelStatus cs{};
+  audio::HdmiAcrNcts ncts{};
+  const bool okSeq = audio::buildAudioEnableSequence(edid_quirks::kDpHbr2Khz, cfg, true, true, seq);
+  const bool okCs = audio::encodeIec60958ChannelStatus(cfg.sampleRateHz, cfg.bitDepth, false, cs);
+  const bool okNcts = audio::lookupHdmiNcts(cfg.sampleRateHz, 148500u, ncts);
+  if (okSeq && okCs && okNcts) {
+    fAudio.sinkAudioCapable = true;
+    fAudio.audioActive = true;
+    fAudio.muted = false;
+    fAudio.linkRateKhz = edid_quirks::kDpHbr2Khz;
+    fAudio.linkLanes = lanes;
+    fAudio.activeSampleRateHz = cfg.sampleRateHz;
+    fAudio.activeBitDepth = cfg.bitDepth;
+    fAudio.activeChannels = cfg.channels;
+    fAudio.maud = seq.acr.maud;
+    fAudio.naud = seq.acr.naud;
+    char msg[128];
+    snprintf(msg, sizeof msg, "ready %uHz/%uch/%ub maud=%u n=%u cts=%u writes=%u",
+             cfg.sampleRateHz, cfg.channels, cfg.bitDepth, seq.acr.maud, ncts.n, ncts.cts, unsigned(seq.count));
+    setProperty("piano-dp-audio-state", msg);
+    note("port 0: dp-audio %s", msg);
+  }
 }
 
 void PianoDp::run()
