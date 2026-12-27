@@ -8,6 +8,12 @@ All notable builds, live configuration updates, and verified artifact digests ar
 
 ### Verified on the 16 GB tablet
 
+- The 16 GB profile selects Client2, stereo recovery, microphone gain 114,
+  120 Hz, the power key driver and AWDL streaming. The release keeps the
+  upstream charge pump temperature limits (15–37 °C to start, exit at
+  45 °C) and the 91% state-of-charge entry limit. The OS4 reduced-current
+  retry uses the corresponding 40 °C and 44 °C skin temperature thresholds.
+
 - Added [receive progress and verification tools](docs/drivers/airdrop-progress.md).
   The two system AirDrop runs verified complete file hashes in both directions.
 - Added opt-in VHT20 receive and station queue recovery checks. The direct

@@ -120,14 +120,14 @@ static void gates() {
     {"asleep", [](Bench &b) {b.y.awake = 0;}},
     {"sleep pending", [](Bench &b) {b.y.sleep_pending = 1;}},
     {"health hold", [](Bench &b) {b.y.health_hold = 1;}},
-    {"soc 95", [](Bench &b) {b.y.soc_pct = 95;}},
+    {"soc 91", [](Bench &b) {b.y.soc_pct = 91;}},
     {"soc at the entry limit", [](Bench &b) {b.y.soc_entry_max = 77; b.y.soc_pct = 77;}},
     {"gauges", [](Bench &b) {b.y.gauges_valid = 0;}},
     {"cells", [](Bench &b) {b.y.cells_valid = 0;}},
     {"vbat min 3449", [](Bench &b) {b.y.vbat_min_mv = 3449;}},
     {"vbat max near CV", [](Bench &b) {b.y.vbat_max_mv = 4350;}},
     {"cool 14.9", [](Bench &b) {b.y.t_cool_dc = 149;}},
-    {"warm 53.1", [](Bench &b) {b.y.t_warm_dc = 531;}},
+    {"warm 37.1", [](Bench &b) {b.y.t_warm_dc = 371;}},
     {"connector unknown", [](Bench &b) {b.y.conn_valid = 0;}},
     {"connector 50", [](Bench &b) {b.y.t_conn_dc = 495;}},
     {"tdie 115", [](Bench &b) {b.d.adc.valid = 1u << PIANO_CP_ADC_TDIE; b.d.adc.tdie_dc = 1145;}},
@@ -242,7 +242,7 @@ static void exits() {
   oneExit("health", PIANO_CPS_EXIT_HEALTH, false, [](Bench &b) {b.y.health_hold = 1;});
   oneExit("gauge", PIANO_CPS_EXIT_GAUGE, false, [](Bench &b) {b.y.gauges_valid = 0;});
   oneExit("cells", PIANO_CPS_EXIT_GAUGE, false, [](Bench &b) {b.y.cells_valid = 0;});
-  oneExit("warm 55", PIANO_CPS_EXIT_TBAT, false, [](Bench &b) {b.y.t_warm_dc = 545;});
+  oneExit("warm 45", PIANO_CPS_EXIT_TBAT, false, [](Bench &b) {b.y.t_warm_dc = 445;});
   oneExit("cool 14", PIANO_CPS_EXIT_TBAT, false, [](Bench &b) {b.y.t_cool_dc = 149;});
   oneExit("connector 50", PIANO_CPS_EXIT_CONN, false, [](Bench &b) {b.y.t_conn_dc = 495;});
   oneExit("connector lost", PIANO_CPS_EXIT_CONN, false, [](Bench &b) {b.y.conn_valid = 0;});

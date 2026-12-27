@@ -282,9 +282,9 @@ static void caps() {
   CHECK(p.icl <= 500 && p.fcc <= 1000);
   p.board.milli_c[PIANO_BOARD_TEMP_CHARGER] = 30000; p.ticks(7);
   CHECK(p.icl == 2500 && p.fcc == 3500);
-  // a pack at 55 C: 5 V again (55 C JEITA limit), the currents back to stage A
+  // a pack at 46 C: 5 V again (the 45 C rule), the currents back to stage A
   const auto start = p.writes.size();
-  for (auto &g : p.packs) g.tempDeciC = 550;
+  for (auto &g : p.packs) g.tempDeciC = 460;
   p.ticks(6);
   CHECK(p.wrote(PIANO_CHG_PD_FIXED, 5000, start) && p.bus == 5000 && p.fcc <= 1500 && p.icl <= 1600);
   for (auto &g : p.packs) g.tempDeciC = 300;
@@ -498,14 +498,14 @@ static void ppsThermals() {
   Bench b(ppsBank(), ppsOptions());
   CHECK(b.untilOn() && b.icl == 2500);
   auto start = b.writes.size();
-  b.skin.virtual_milli_c = 55000; b.ticks(10);
+  b.skin.virtual_milli_c = 42000; b.ticks(10);
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
   CHECK(b.wrote(PIANO_CHG_PPS, piano_charge_pps_word(9000, 1600), start) && b.icl == 1600);
-  b.skin.virtual_milli_c = 58000; start = b.writes.size(); b.ticks(8);
+  b.skin.virtual_milli_c = 44000; start = b.writes.size(); b.ticks(8);
   CHECK(b.bus == 5000 && b.link.st.pps_skin_hot && b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
   b.skin.virtual_valid = 0; b.ticks(6);
   CHECK(b.bus == 5000 && b.link.st.pps_skin_hot);
-  b.skin.virtual_valid = 1; b.skin.virtual_milli_c = 54999;
+  b.skin.virtual_valid = 1; b.skin.virtual_milli_c = 41999;
   CHECK(b.untilOn() && b.icl == 2500);
   b.board.milli_c[PIANO_BOARD_TEMP_CHARGER] = 75000; start = b.writes.size(); b.ticks(12);
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start));
@@ -583,19 +583,22 @@ static void pdFallbacks() {
   CHECK(b.wrote(PIANO_CHG_PD_FIXED, 5000, start) && b.bus == 5000 && b.icl <= 500);
 }
 
-// piano-power-fv-hot: 4060 mV from 55 C, the warm hold at that float, 4400 again below 53 C; the 80/75 limit unchanged.
+// piano-power-fv-hot: 4060 mV from 48 C, the warm hold at that float, 4400 again below 46 C; the 80/75 limit unchanged.
 static void warmFloat() {
   Options o; o.hv = 0; o.fvHot = true;
   Bench b(fixedOnly(), o);
   b.ticks(4);
   CHECK(!b.count(PIANO_CHG_FV) && b.fv == 4400);
-  for (auto &g : b.packs) {g.tempDeciC = 555; g.voltageMv = 4000;}
+  for (auto &g : b.packs) {g.tempDeciC = 485; g.voltageMv = 4000;}
   b.ticks(3);
-  CHECK(b.fv == 4060 && b.link.st.term_hot && !b.link.st.fv_hold && !b.enable);
-  for (auto &g : b.packs) {g.tempDeciC = 540; g.voltageMv = 4080;}   // 54 C: still in warm float + JEITA hysteresis to 53
+  CHECK(b.fv == 4060 && b.link.st.term_hot && !b.link.st.fv_hold && b.enable);
+  for (auto &g : b.packs) g.voltageMv = 4080;   // above the warm float: held
   b.ticks(2);
-  CHECK(b.fv == 4060 && b.link.st.fv_hold && !b.enable && b.link.plan.why_off == PIANO_CHG_OFF_HOT);
-  for (auto &g : b.packs) g.tempDeciC = 525;
+  CHECK(b.link.st.fv_hold && !b.enable && b.link.plan.why_off == PIANO_CHG_OFF_WARM_FV);
+  for (auto &g : b.packs) g.tempDeciC = 470;   // 47 C: still the warm row (hysteresis to 46)
+  b.ticks(2);
+  CHECK(b.fv == 4060 && !b.enable);
+  for (auto &g : b.packs) g.tempDeciC = 455;
   b.ticks(3);
   CHECK(b.fv == 4400 && !b.link.st.term_hot && !b.link.st.fv_hold && b.enable);
   CHECK(b.link.cfg.limit && b.link.cfg.stop_pct == 80 && b.link.cfg.resume_pct == 75);
@@ -609,11 +612,11 @@ static void warmFloat() {
   for (auto &g : d.packs) {g.tempDeciC = 500; g.voltageMv = 4200;}
   d.ticks(6);
   CHECK(!d.count(PIANO_CHG_FV) && d.fv == 4400);
-  // with 9 V on and the pack warming to 55 C: 5 V + warm float
+  // with 9 V on and the pack warming through 46 to 48 C: 5 V first (45 C), then the warm float
   Options h; h.caps = h.fvHot = true;
   Bench w(xiaomi67(), h);
   CHECK(w.untilOn());
-  for (auto &g : w.packs) g.tempDeciC = 555;
+  for (auto &g : w.packs) g.tempDeciC = 490;
   w.ticks(6);
   CHECK(w.bus == 5000 && w.fv == 4060 && w.fcc <= 1500);
 }

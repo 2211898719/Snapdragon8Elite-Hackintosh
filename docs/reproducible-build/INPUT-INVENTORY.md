@@ -1066,7 +1066,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 
 | Path | Previous SHA-256 | Current SHA-256 | Status |
 | --- | --- | --- | --- |
-| `CHANGELOG.md` | 8828f5a49ff2d708ed210149c4fbde3d5d19f34b330b9bac4c7d8a3aa6793f35 | cca87c3aace9734b5311bfd0cb3f7235d798bcbf94722303cc731136ce2b50a3 | committed |
+| `CHANGELOG.md` | 8828f5a49ff2d708ed210149c4fbde3d5d19f34b330b9bac4c7d8a3aa6793f35 | 8f2e408c125d9f402d45c3ad766aedbd92cbc6474c1d6566b2a40cb2384e2bb0 | committed |
 | `boot/installer/init` | new | 6b14b1492358e775ee0263d34a800aa4a0ad9d29026311810ae6d911e8c80b94 | committed |
 | `boot/installer/piano-setup-server.py` | new | 3a5d53da54943471cabb6a8664e0adf835566e48df5004c960e16306c776dc3a | committed |
 | `boot/installer/ui/build` | new | c941c18ae7b94b3649600dcacddeedd0a81d9f3d9f59d941393d5063b0b83bc9 | committed |
@@ -1118,27 +1118,22 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `drivers/PianoKeyboard/PianoClickpad.h` | 2a7176fcf9047f0aa0c9ca9c3c0283d5134ae939fc270e949874da12ef0af08e | c87c6a50af88c54e2135aca9c4b34eeef25cd708b68dc5d2f13cecc6541f0a56 | committed |
 | `drivers/PianoPolicy/Policy.h` | 84667a35891866a2daf6a6eabf0ae318821f23fdb2598ee498fcdce8118b39f9 | d2ffe1285a7436ecd0ae3d97cde271b9045548bd90db1b0231b90a3de277d59a | committed |
 | `drivers/PianoPower/ChargeContract.h` | 669b7611897366041edb34526850eac5b9a8e65dc105e380861d9a2ef286b36d | b5035a80d20dbfdd5d7244e6272ada5215d19f13c37c3b5f45fbfda128da682d | committed |
-| `drivers/PianoPower/ChargeLink.h` | b82b1d9646dc0aeb8ae6b5419a3631f2867e055b2a4439d2840a8b2a60bec67b | 1726de46a036510d580a3d28d00d4c32ade859153157055727419fe7dbc13498 | committed |
-| `drivers/PianoPower/ChargePolicy.c` | 5821ba2aa222250209a14a0d92e36d98e65e7b9b7b14c637336d40799e1f6587 | dc32b52744ff129d1a82a0c56cc6dec170b2b48611f2f19e517742d42b4a0f72 | committed |
-| `drivers/PianoPower/ChargePolicy.h` | 409f0800979985549bab100a0a8c920aa1242240029e2a45d1cd433aebc70449 | 5bb4f0adbcaa306abbd1ea4dad08647eb4944fee71996313b569c46ccf049757 | committed |
-| `drivers/PianoPower/ChargePumpSession.h` | 4acb926520aaac5c24d559041dd68e7b5d7a097fd8a3ce66093341fb96668657 | 1b48a88f2668833e562d43b5ed8669c02f9934d21d6c7f92d68e716db665a6e3 | committed |
+| `drivers/PianoPower/ChargeLink.h` | b82b1d9646dc0aeb8ae6b5419a3631f2867e055b2a4439d2840a8b2a60bec67b | 2231208f0d1b0176360e393b167fe3fbba09b037838b0db983544717547f9c9e | committed |
+| `drivers/PianoPower/ChargePolicy.c` | 5821ba2aa222250209a14a0d92e36d98e65e7b9b7b14c637336d40799e1f6587 | f2859dd0438d5b5d40125a45748174af38399edf529fc1899be1c9235440be8c | committed |
+| `drivers/PianoPower/ChargePolicy.h` | 409f0800979985549bab100a0a8c920aa1242240029e2a45d1cd433aebc70449 | 51b075513be7a9155e4d5e4e33c6b215800a4b3cc3eeb5d1003d3e15448b17f2 | committed |
 | `drivers/PianoPower/PianoAdsp.cpp` | d0b724eacb4f1aaf9d2ae6cbdfadf80e12e34012b38fbeb585113dfbb7f97e80 | c2abf86bb2c61284bdbd759f13da2cb53c5e869f76720e0694f3f65760ae2b97 | committed |
 | `drivers/PianoPower/PianoAdsp.h` | bb8325bc77e96611c8d2d1c6737f286f5f0ac0649c2fd9ae8e50ddda072f4fed | 086e4392aacef273aec58735910dc4dfda9d12cb41cbec10f69e9237a59075ed | committed |
 | `drivers/PianoPower/PianoMca.c` | 4b8eddde8fced339e7641ff6dd4737e0acc018df64cb690a058142122295e5e4 | c46470a46d6ce596f821624b4dc723446ed1e2dd551d8bdeed655b0fd70f9db8 | committed |
 | `drivers/PianoPower/PianoMca.h` | 18ac936630ae567f7ace0f405cf36db7e6455d816a65336808d1e92a0135bc87 | bb680c048e277b75e83c2e1ac2b7d0e9cc18bc44c145b4b3b590d7ab340a0e51 | committed |
 | `drivers/PianoPower/PianoMcaScan_v2.h` | 6bee8377d7cd3c2ec9f098720f4d2de6d4c04f8d426e11c4c4af6e45b9c35349 | 72e0824ec1f00e4da80a6d5245e8fde596e413154ad61897243f56d480b7e695 | committed |
-| `drivers/PianoPower/PianoPower.cpp` | 1d7e61f038a1652c310a0e3000c292ad3eb616f5dcc733cd93c661ea7f174c2f | b07648d212963a37f570de8ef267c217db4bcf9b6e0a0a484136b8cc354b6ed9 | committed |
+| `drivers/PianoPower/PianoPower.cpp` | 1d7e61f038a1652c310a0e3000c292ad3eb616f5dcc733cd93c661ea7f174c2f | c9ad7f0be45092cb42264ffdb54e0ff87d239dafe20243b86163146458439cad | committed |
 | `drivers/PianoPower/PianoUsbcRelay.cpp` | bf956f68476524829ebf1194f0ece6c29207a9043abea28dafe289f0762a5743 | be63f27960c00cd1227d0ab1e2acb665bae834f06197f0521769c3e336a52427 | committed |
 | `drivers/PianoPower/UsbcRelay.h` | fd33c93087692038bab0099e77012008e64d6f9cbecb285613d515c342e2bb86 | 3eb332719796bfcb35b2d1e2a194dee637de5b0d16db1326486c90eb34b7d97f | committed |
-| `drivers/PianoPower/tests/cp_ref.h` | 17a497dd036b4e7b262ef299939247b9ff57c318a9a6f051cc7f46c1634b5101 | 2410cc9ef3f7ebdffd94e8cbf5732ebc23786c9b9e2ac584affec36e3b759f25 | committed |
-| `drivers/PianoPower/tests/cp_session_host.cpp` | 9b4df33648f4fa2c11e95de96c3f9657ea8c4dc1fea7036078945d233fcca42e | c98031966bac5c447f9c80335c3adcd2764b752908386c618333e89c3fa9adf0 | committed |
-| `drivers/PianoPower/tests/cp_sim.h` | 4098754336a1176351af870dc717349c04ba3c663112652b854604b54fd565ad | 6a1c10043c9cf6945ada8e758eebf966c4e8cd9a90651db20cc5d7fea5f338fd | committed |
-| `drivers/PianoPower/tests/cp_sim_host.cpp` | a492762888595e4e6beec5114db63781d926d78f8aeaa720ed573ce7fa0eca77 | 3183070e2da3b5295852a3e97ffe0b8afcd9447aeac3e1879abfc34805b20558 | committed |
-| `drivers/PianoPower/tests/fastcharge_host.cpp` | 081adefba42ac0e3c97c5e50a0cb7d3bb1b8554bb1a5094a758f7927a5ce3a78 | 1845fe26267f96fe8b178ff362761a1f8717440da75bc52b29351b8b95a1deef | committed |
+| `drivers/PianoPower/tests/fastcharge_host.cpp` | 081adefba42ac0e3c97c5e50a0cb7d3bb1b8554bb1a5094a758f7927a5ce3a78 | 6b205185061641f8e1d4dc6d1fd62a78c654a96a7ad983bd5c6a214729178d23 | committed |
 | `drivers/PianoPower/tests/mipps_mca_host.cpp` | 26611557e99e0d6123b810b0ba815cab96ea832603fcc53a1c0a9eb51d60d69a | 45bf2d9bd5d8bcaf113ed35f10f384bb1f50bb7e6e5e7422d5df19ac1b5b4f71 | committed |
-| `drivers/PianoPower/tests/pdo_firmware_host.cpp` | 968ded8b32c235cc4155939680d33c128a27ceb3bebeb4bc20c6c5392d61d8a8 | d9f1b24c401bcdbc99452f07a2a101327fcc66e10f00fa569da485ef868c2af6 | committed |
-| `drivers/PianoPower/tests/policy_host.cpp` | 28503c23eaed30de9c148244ebf326cd91b3e8f1684882dacdd9ba119d11a6f8 | a48bc2ca095750c36bd2c030a1b4f2863e0597085dde6f9a7767b581fdeeb5fe | committed |
-| `drivers/PianoPower/tests/power_buck_health_stress_host.cpp` | cc603197cb99fca1cde876d7c7a1ccb43bd3b264449a8b1ce6e91a2847608b84 | 4d48a21c666e1ef8129475d2160bfcef2e961a7e7375c748e8348990f80c9395 | committed |
+| `drivers/PianoPower/tests/pdo_firmware_host.cpp` | 968ded8b32c235cc4155939680d33c128a27ceb3bebeb4bc20c6c5392d61d8a8 | e5ed2bb761fdf452647cf38b5ff5f62a9d7cdb330f2a37332e7f4dc8541b2012 | committed |
+| `drivers/PianoPower/tests/policy_host.cpp` | 28503c23eaed30de9c148244ebf326cd91b3e8f1684882dacdd9ba119d11a6f8 | 280df2f59874dea092764fddb6c33c407aa921a5cdfc17cd29ed846b6cb45baf | committed |
+| `drivers/PianoPower/tests/power_buck_health_stress_host.cpp` | cc603197cb99fca1cde876d7c7a1ccb43bd3b264449a8b1ce6e91a2847608b84 | 6f1101fed6b8ad0c4f8e006f8f4ccc86c06be53d89bd4335fb29f31d7c19de59 | committed |
 | `drivers/PianoPower/tests/test_mca_os4_scan_host.cpp` | 134c0ca6b19e9bfa02741f7c590a4616bf2179c27173a788a119e37998574c5c | 7b771c224c222d8ac09f6d8a6805cb5b9ff5181f7a7d41f74cf96fcdcc132e79 | committed |
 | `drivers/PianoPower/tests/usbc_wake_otg_mux_host.cpp` | fe5c863e371c302c24450b45d9ba85146235d3f999c08736d8756f1fe99aa3c2 | 03e91cce1d22d8ad511012cf7f0772c225ca480991b510432dace97ac2f2998f | committed |
 | `drivers/PianoThermal/PianoThermal.cpp` | 7ec52a3e6a073883a679c79a60d0ba7ef1157ef11215bf0a046bfb9bffa313c8 | 2ac1b23826d80020b4cddcc7590801c942741d82dba5d2700a62a817cac1cc06 | committed |

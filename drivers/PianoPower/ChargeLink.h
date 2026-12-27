@@ -46,7 +46,7 @@ struct LinkOptions {
   bool hvOrder = false;            // piano-power-hv-order: the other 9 V object when the mode's own is missing (cfg.hv_order)
   bool hvCaps = false;             // piano-power-hv-caps: the stock 9 V rows at a validated 9 V contract (cfg.hv_caps)
   bool qc = false;                 // piano-power-qc: QC2/QC3 9 V through 0x2011 (cfg.qc)
-  bool fvHot = false;              // piano-power-fv-hot: 4060 mV from 55 degC and the warm hold (cfg.fv_hot)
+  bool fvHot = false;              // piano-power-fv-hot: 4060 mV from 48 degC and the warm hold (cfg.fv_hot)
   bool ownBus = false;             // piano-power-own-bus: our own VBUS (a USB device on the port) is no source (cfg.own_bus)
   bool hvPdoStep = false;          // piano-power-hv-pdo-icl: guarded Fixed-9V Source-PDO stepping above RDO (cfg.hv_pdo_step)
 };
@@ -488,8 +488,8 @@ class ChargeLink {
           has(McaType) && m.value[McaType] == PIANO_MCA_TYPE_PD_PPS &&
           c.offer_pdo[6][0] == 5000 && c.offer_pdo[6][1] == 11000 && c.offer_pdo[6][2] == m.pdo[0][2] &&
           v.skin && v.skin->version == PIANO_SKIN_TEMPS_VERSION && v.skin->virtual_valid &&
-          v.skin->virtual_milli_c >= 0 && (v.skin->virtual_milli_c < 54000 ||
-            (v.compactReduced && v.compactFullSeen && m.pdo_raw_ma[0] == 6100 && v.skin->virtual_milli_c < 58000))) {
+          v.skin->virtual_milli_c >= 0 && (v.skin->virtual_milli_c < 40000 ||
+            (v.compactReduced && v.compactFullSeen && m.pdo_raw_ma[0] == 6100 && v.skin->virtual_milli_c < 44000))) {
         // Only nominate the full buck budget after the same cable has
         // held that exact RDO. Policy still checks the live thermal cap,
         // current barrier and new contract before admitting any increase.

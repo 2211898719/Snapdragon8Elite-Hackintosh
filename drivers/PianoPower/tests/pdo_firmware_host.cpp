@@ -790,7 +790,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
         t.now+=1500;
         if (j==5 && mode!=0) {
           t.skin.version=PIANO_SKIN_TEMPS_VERSION; t.skin.virtual_valid=1;
-          t.skin.virtual_milli_c=mode==1 ? 45000 : 56500;
+          t.skin.virtual_milli_c=mode==1 ? 35000 : 42500;
         }
         CHECK(t.binding.offer(t.m,t.contract,1,t.now,true));
         t.observe(); t.decide();
@@ -863,7 +863,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
       if (!mode || mode == 4) CHECK(w.bus == 5000 && w.contract.mv == 9000 && w.statusReads == reads);
     }
     // Keep the warm branch separate: the original hot-lock test below
-    // crosses 58 C before the standard 15 s retry can complete.
+    // crosses 44 C before the standard 15 s retry can complete.
     // A brief return to full service cannot start a retry loop. A stable
     // full contract must allow a second independent recovery without detach.
     for (bool stable : {false, true}) {
@@ -872,7 +872,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
         const unsigned end = !stable && !cycle ? 68 : 130;
         for (unsigned j = 0; j < end; ++j) {
           w.now += 1500;
-          w.skin.virtual_milli_c = j < 22 ? 56600 : 52500;
+          w.skin.virtual_milli_c = j < 22 ? 42600 : 38500;
           if (w.bus == 5000) w.rdo = 0x130280a0u;
           CHECK(w.binding.offer(w.m, w.contract, 1, w.now, true));
           w.observe(); w.decide();
@@ -887,7 +887,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
       Bench w=b;
       for (unsigned j=0; j<68; ++j) {
         w.now+=1500;
-        w.skin.virtual_milli_c=j<22 ? 56600 : mode==1 ? 58000 : mode==2 ? 55000 : 52500;
+        w.skin.virtual_milli_c=j<22 ? 42600 : mode==1 ? 44000 : mode==2 ? 41000 : 38500;
         if (w.bus==5000) w.rdo=0x130280a0u;
         CHECK(w.binding.offer(w.m,w.contract,1,w.now,true));
         w.observe(); w.decide();
@@ -903,7 +903,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
         if (w.link.st.hv==PIANO_CHG_HV_ASKED && w.voltageRequests==2) {
           Bench lag=w; lag.now+=100; lag.decide();
           CHECK(lag.link.st.hv==PIANO_CHG_HV_ASKED && lag.icl<=500 && lag.fcc<=500);
-          Bench hot=w; hot.skin.virtual_milli_c=58000; hot.now+=100; hot.decide();
+          Bench hot=w; hot.skin.virtual_milli_c=44000; hot.now+=100; hot.decide();
           CHECK(!hot.link.in.pps9_ma && hot.link.st.hv!=PIANO_CHG_HV_ON);
         }
       }
@@ -913,7 +913,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
     }
     for (int i = 0; i < 36; ++i) {
       b.now += 1500;
-      b.skin.virtual_milli_c = i < 5 ? 56600 : i < 10 ? 58000 : i < 15 ? 57500 : 52000;
+      b.skin.virtual_milli_c = i < 5 ? 42600 : i < 10 ? 44000 : i < 15 ? 43500 : 38000;
       if (b.bus == 5000) b.rdo = 0x130280a0u;
       CHECK(b.binding.offer(b.m, b.contract, 1, b.now, true));
       b.observe(); b.decide();
@@ -933,7 +933,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
           lag.observe(); lag.decide();
           CHECK(lag.link.st.hv == PIANO_CHG_HV_ON && lag.contract.ma == 2500);
         }
-        Bench hot = b; hot.skin.virtual_milli_c = 58500; hot.now += 100; hot.decide();
+        Bench hot = b; hot.skin.virtual_milli_c = 44500; hot.now += 100; hot.decide();
         CHECK(!hot.link.in.pps9_ma && hot.link.st.hv != PIANO_CHG_HV_ON);
         Bench fault = b; fault.m.hv_fault_latched = 1; fault.now += 100; fault.decide();
         CHECK(!fault.link.in.pps9_ma && fault.link.st.hv != PIANO_CHG_HV_ON);
@@ -945,7 +945,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
         CHECK(!lost.binding.observedFull && !lost.binding.bound && !lost.contract.valid);
         Bench limited = b;
         limited.binding.observedFull = false;
-        limited.skin.virtual_milli_c = 52000;
+        limited.skin.virtual_milli_c = 38000;
         for (int j = 0; j < 20; ++j) {
           limited.now += 1500;
           CHECK(limited.binding.offer(limited.m, limited.contract, 1, limited.now, true));
@@ -953,7 +953,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
         }
         CHECK(limited.contract.mv == 9000 && limited.contract.ma == 1600);
         Bench noHistory = b; noHistory.binding.observedNine = false;
-        noHistory.skin.virtual_milli_c = 52000;
+        noHistory.skin.virtual_milli_c = 38000;
         for (int j = 0; j < 16; ++j) {
           noHistory.now += 1500;
           CHECK(noHistory.binding.offer(noHistory.m, noHistory.contract, 1, noHistory.now, true));
@@ -966,7 +966,7 @@ static void compactOs4Pps(bool cool, bool high = false) {
           b.contract.ma == 2500 && b.contract.object == 6 && b.contract.rdo == 0x63038432u);
     for (int j = 0; j < 8; ++j) {
       b.now += 1500;
-      b.skin.virtual_milli_c = 58000;
+      b.skin.virtual_milli_c = 44000;
       if (b.bus == 5000) b.rdo = 0x130280a0u;
       CHECK(b.binding.offer(b.m, b.contract, 1, b.now, true));
       b.observe(); b.decide();

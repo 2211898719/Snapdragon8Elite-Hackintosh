@@ -176,7 +176,7 @@ static std::vector<Scenario> scenarios() {
     ev_attach, [](const Stats &s) {return s.max_pack < 7400 ? std::string("") : "pack " + std::to_string(int(s.max_pack));}, M_NO_CELL_OCP});
   v.push_back({"CV and taper, then the buck", 400000, [](Run &r) {r.p.pk[0].soc = r.p.pk[1].soc = 0.70; r.p.pk[0].r_ohm = r.p.pk[1].r_ohm = 0.13;}, ev_attach,
     [](const Stats &s) {return s.cp_on_ms > 5000 ? std::string("") : std::string("no pump");}, M_NO_CV});
-  v.push_back({"SOC 96 % with the health policy off -> no pump", 40000, [](Run &r) {r.p.pk[0].soc = r.p.pk[1].soc = 0.96; r.p.cfg.health_policy = false;}, ev_attach, off, M_NO_SOC});
+  v.push_back({"SOC 92 % with the health policy off -> no pump", 40000, [](Run &r) {r.p.pk[0].soc = r.p.pk[1].soc = 0.92; r.p.cfg.health_policy = false;}, ev_attach, off, M_NO_SOC});
   v.push_back({"80 % hold during the pump (80/75 unchanged)", 300000, [](Run &r) {r.p.pk[0].soc = r.p.pk[1].soc = 0.785;}, ev_attach,
     [](const Stats &s) {return s.soc_end < 80.6 ? std::string("") : "SOC rose to " + std::to_string(s.soc_end);}, M_NO_HEALTH});
   v.push_back({"detach mid-session, then a fixed 9 V charger", 90000, base,

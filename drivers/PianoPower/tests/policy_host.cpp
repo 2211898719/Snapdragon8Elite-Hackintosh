@@ -3,8 +3,7 @@
 // against a model of the charger firmware (it takes or refuses writes and reads them back as the real one does: the input limit
 // as requested, the float voltage as 2 mV - 3600, the charge current not at all) and of the PD source (9 V when asked, if it
 // offers it). Every planned write is checked against the policy's allowlist and the owner's ceilings. Build and run:
-//   cc -std=c11 -Wall -Wextra -Werror -c package/PianoPower/ChargePolicy.c -o /tmp/ChargePolicy.o
-//   c++ -std=c++20 -Wall -Wextra -Werror -I drivers/PianoPower drivers/PianoPower/tests/policy_host.cpp /tmp/ChargePolicy.o -o /tmp/policy_host && /tmp/policy_host
+// Build: cc -std=c11 -Wall -Wextra -Werror -c ../ChargePolicy.c -o /tmp/policy_host_charge.o && c++ -std=c++20 -Wall -Wextra -Werror -I.. policy_host.cpp /tmp/policy_host_charge.o -o /tmp/policy_host && /tmp/policy_host
 // (tooling/k27/build-native-piano-power.sh runs it before the kext; the wiring into PianoPower is tested in power_host.cpp.)
 #include <algorithm>
 #include <tuple>
@@ -259,13 +258,13 @@ static void testTables()
         piano_charge_is_qc3(7) && piano_charge_is_qc3(8) && !piano_charge_is_qc3(5));
   CHECK(piano_charge_fcc_full(PIANO_CHG_C_PD, 1) == 3000 && piano_charge_fcc_full(PIANO_CHG_C_PD_PPS, 1) == 3500);
 
-  // temperature: 500 below 15, full to 55, -300 per degree above, 500 at least
+  // temperature: 500 below 15, full to 48, -300 per degree above, 500 at least
   CHECK(piano_charge_fcc_thermal(2000, 0, 30) == 500);
   CHECK(piano_charge_fcc_thermal(2000, 1, 14) == 500 && piano_charge_fcc_thermal(2000, 1, 15) == 2000);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 55) == 2000 && piano_charge_fcc_thermal(2000, 1, 56) == 1700);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 59) == 800 && piano_charge_fcc_thermal(2000, 1, 60) == 500);
-  CHECK(piano_charge_fcc_thermal(2000, 1, 65) == 500 && piano_charge_fcc_thermal(3500, 1, 56) == 3200);
-  CHECK(piano_charge_fcc_thermal(500, 1, 56) == 500 && piano_charge_fcc_thermal(0, 1, 30) == 0);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 48) == 2000 && piano_charge_fcc_thermal(2000, 1, 49) == 1700);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 52) == 800 && piano_charge_fcc_thermal(2000, 1, 53) == 500);
+  CHECK(piano_charge_fcc_thermal(2000, 1, 60) == 500 && piano_charge_fcc_thermal(3500, 1, 49) == 3200);
+  CHECK(piano_charge_fcc_thermal(500, 1, 50) == 500 && piano_charge_fcc_thermal(0, 1, 30) == 0);
   CHECK(piano_charge_fcc_thermal(2000, 1, -5) == 500);
 
   // PDOs
@@ -284,12 +283,12 @@ static void testTables()
   CHECK(piano_charge_pdo_5v_ma(d, 0) == 0);
   CHECK(piano_charge_pps_word(9000, 3000) == (450u << 16 | 60u));
 
-  // float voltage: 4480, 4060 from 55 degC until below 53, hot without a temperature
+  // float voltage: 4480, 4060 from 48 degC until below 46, hot without a temperature
   uint8_t hot = 0;
   CHECK(piano_charge_fv_target(&hot, 1, 30) == 4480 && !hot);
-  CHECK(piano_charge_fv_target(&hot, 1, 55) == 4060 && hot);
-  CHECK(piano_charge_fv_target(&hot, 1, 53) == 4060);
-  CHECK(piano_charge_fv_target(&hot, 1, 52) == 4480);
+  CHECK(piano_charge_fv_target(&hot, 1, 48) == 4060 && hot);
+  CHECK(piano_charge_fv_target(&hot, 1, 46) == 4060);
+  CHECK(piano_charge_fv_target(&hot, 1, 45) == 4480);
   CHECK(piano_charge_fv_target(&hot, 0, 30) == 4060);
   CHECK(piano_charge_fv_raw(4400) == 5200 && piano_charge_fv_raw(4480) == 5360 && piano_charge_fv_raw(4060) == 4520);
 
@@ -486,10 +485,10 @@ static void testThermal()
 {
   Sim s;
   s.cfg.icl_cap_ma = 2500; s.cfg.fcc_cap_ma = 3500;
-  s.temp(57);
+  s.temp(50);
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 1400));   // 2000 - 2 x 300
-  s.temp(61);
+  s.temp(54);
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 500));    // down at once
   s.temp(30);
@@ -503,7 +502,7 @@ static void testThermal()
   CHECK(s.wrote(PIANO_CHG_FCC, 1100));
   for (int i = 0; i < 10; ++i) s.step(30000);
   CHECK(s.fcc == 2000);
-  s.temp(56);                            // a degree to spare going up: 56 gives 1700 at once going down
+  s.temp(49);                            // a degree to spare going up: 49 gives 1700 at once going down
   s.step();
   CHECK(s.wrote(PIANO_CHG_FCC, 1700));
   s.temp(10);
@@ -516,10 +515,10 @@ static void testThermal()
   t.tbatC = 200;   // implausible: ignored
   t.step();
   CHECK(t.wrote(PIANO_CHG_FCC, 500));
-  // the warmer reading counts: the firmware 30, a pack 56
+  // the warmer reading counts: the firmware 30, a pack 49
   Sim u;
   u.cfg.icl_cap_ma = 2500; u.cfg.fcc_cap_ma = 3500;
-  u.tbatC = 30; u.tWarmDc = 565; u.tCoolDc = 300;
+  u.tbatC = 30; u.tWarmDc = 495; u.tCoolDc = 300;
   u.step();
   CHECK(u.wrote(PIANO_CHG_FCC, 1700));
 
@@ -530,9 +529,9 @@ static void testThermal()
   CHECK(f.wrote(PIANO_CHG_FV, 4480) && f.index(PIANO_CHG_FV) == int(f.plan.writes) - 1);   // the last write
   f.step();
   CHECK(!f.wrote(PIANO_CHG_FV) && f.fv == 4480);
-  f.temp(55); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4060));
-  f.temp(54); f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
-  f.temp(52); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4480));
+  f.temp(48); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4060));
+  f.temp(47); f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
+  f.temp(45); f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4480));
   f.cfg.full_charge = 0; f.step(); CHECK(f.wrote(PIANO_CHG_FV, 4400));
   f.step(); CHECK(!f.wrote(PIANO_CHG_FV));
   f.step(); CHECK(f.plan.writes == 0 && f.plan.fv_mv == 0);
@@ -941,14 +940,20 @@ static void testCp()
   e.full_charge = 1; e.running = 1;
   CHECK(piano_charge_cp_ibat_ma(&e, &n) == 7230);
   e.vbat_max_mv = 4473; CHECK(piano_charge_cp_ibat_ma(&e, &n) == 0);
-  // temperature (55 C threshold)
+  // temperature
   PianoChargeCpState w{};
-  PianoChargeCpInput t = cpIn(3800, 30, 52, 50);
+  PianoChargeCpInput t = cpIn(3800, 30, 37, 50);
   CHECK(piano_charge_cp_ibat_ma(&t, &w) == 8000);
-  t.t_warm_c = 53; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // no start from 53
-  t.running = 1; t.t_warm_c = 54; t.now_ms = 1000;
-  CHECK(piano_charge_cp_ibat_ma(&t, &w) == 8000);
-  t.t_warm_c = 55; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // exit at 55 C JEITA limit
+  t.t_warm_c = 38; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);   // no start from 38
+  t.running = 1; t.t_warm_c = 40; t.now_ms = 1000;
+  CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);
+  t.t_warm_c = 38; t.now_ms = 21000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);   // held 30 s
+  t.now_ms = 31000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5000);
+  t.now_ms = 40000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5000);
+  t.now_ms = 46000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5500);
+  t.t_warm_c = 39; t.now_ms = 80000; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 5500);   // not 2 degC cooler: no step
+  t.t_warm_c = 44; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 4500);
+  t.t_warm_c = 45; CHECK(piano_charge_cp_ibat_ma(&t, &w) == 0);
   PianoChargeCpState k{};
   PianoChargeCpInput u = cpIn(3800, 17, 20, 50);
   CHECK(piano_charge_cp_ibat_ma(&u, &k) == 4500);
@@ -1497,7 +1502,7 @@ static void testKick()
   CHECK(none([](Sim &s) {s.soc = 96;}));
   CHECK(none([](Sim &s) {s.vbat = 4375;}));                 // within 30 mV of 4400
   CHECK(none([](Sim &s) {s.loadBase = 1900; s.cfg.rp_cap_ma = 2000;}));   // 1900 of 2000: 100 mA to spare
-  CHECK(none([](Sim &s) {s.temp(55);}));
+  CHECK(none([](Sim &s) {s.temp(46);}));
   CHECK(none([](Sim &s) {s.temp(14);}));
   CHECK(none([](Sim &s) {s.cfg.kick = 0;}));
   CHECK(none([](Sim &s) {s.cfg.writes = 0;}));
@@ -2266,12 +2271,13 @@ static void testT14FiveVoltMax()
     StrictSim s; daily(s, 1);
     for (unsigned i = 0; i < 3; ++i) {s.step(); CHECK(s.icl <= 1500);}
   }
-  // held off for a reason that may clear (a pack at 55 C on a 9 V source: JEITA/SAFETY): 5 V only;
+  // held off for a reason that may clear (a pack above 45 C on a 9 V source: SAFETY, still OFF): the row, not the 5 V contract;
   // cool again -> the 9 V session behind the barrier
   {
-    StrictSim s; daily(s, 1); s.temp(55);
+    StrictSim s; daily(s, 1); s.temp(46);
     s.run(40);
-    CHECK(s.st.hv == PIANO_CHG_HV_OFF && s.busMv == 5000 && s.enable == 0);
+    CHECK(s.st.hv == PIANO_CHG_HV_OFF && s.plan.fallback == PIANO_CHG_FALLBACK_SAFETY && s.busMv == 5000);
+    CHECK(s.icl == 1500 && maxIcl(s) == 1500);
     s.temp(40); s.run(20);
     CHECK(s.busMv == 9000 && s.icl == 2500);
   }
@@ -2302,11 +2308,11 @@ static void testT14FiveVoltMax()
     s.run(60); CHECK(s.icl == 3000);
     s.chgrDc = 850; s.boardValid |= PIANO_CHG_IN_CHGR; s.run(2); CHECK(s.icl == 500);
   }
-  // a warm pack: full current up to 54 C, 55 C JEITA stop
+  // a warm pack: the charge current is derated from 48 C (and the 4060 mV float), the input limit does not follow the battery
   {
     StrictSim s; daily(s, 1); s.follows9v = false; s.run(60); CHECK(s.icl == 3000 && s.fcc == 1500);
     s.temp(50); s.run(12);
-    CHECK(s.fcc == 1500 && s.icl == 3000);
+    CHECK(s.fcc <= 900 && s.icl == 3000);
     s.temp(56); s.run(4); CHECK(s.enable == 0);              // the firmware's and the policy's 55 C stop
   }
 }
@@ -2363,9 +2369,9 @@ static void testT14NineVolt()
     StrictSim s; daily(s); at9(s, 3000, 3000);
     s.safe &= ~PIANO_CHG_SAFE_DTPT; s.run(3); CHECK(s.fcc <= 500 && s.icl <= 2500);
   }
-  {   // a pack at 55 C: 5 V again (55 C JEITA limit)
+  {   // a pack at 46 C: 5 V again (the 45 C rule), stage A currents; the charge current derates from 48 C at 5 V
     StrictSim s; daily(s); at9(s, 3000, 3000);
-    s.temp(55); s.run(8); CHECK(s.busMv == 5000 && s.enable == 0);
+    s.temp(46); s.run(8); CHECK(s.busMv == 5000 && s.fcc <= 1500 && s.icl <= 1600);
   }
   {   // 80/75 unchanged: the hold at 80 % (5 V, charging off), 75 % resumes, 9 V again at 2500 behind the barrier
     StrictSim s; daily(s); at9(s, 3000, 3000);

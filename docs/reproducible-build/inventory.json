@@ -3331,7 +3331,7 @@
     {
       "path": "CHANGELOG.md",
       "old_sha256": "8828f5a49ff2d708ed210149c4fbde3d5d19f34b330b9bac4c7d8a3aa6793f35",
-      "new_sha256": "cca87c3aace9734b5311bfd0cb3f7235d798bcbf94722303cc731136ce2b50a3",
+      "new_sha256": "8f2e408c125d9f402d45c3ad766aedbd92cbc6474c1d6566b2a40cb2384e2bb0",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3739,7 +3739,7 @@
     {
       "path": "drivers/PianoPower/ChargeLink.h",
       "old_sha256": "b82b1d9646dc0aeb8ae6b5419a3631f2867e055b2a4439d2840a8b2a60bec67b",
-      "new_sha256": "1726de46a036510d580a3d28d00d4c32ade859153157055727419fe7dbc13498",
+      "new_sha256": "2231208f0d1b0176360e393b167fe3fbba09b037838b0db983544717547f9c9e",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3747,7 +3747,7 @@
     {
       "path": "drivers/PianoPower/ChargePolicy.c",
       "old_sha256": "5821ba2aa222250209a14a0d92e36d98e65e7b9b7b14c637336d40799e1f6587",
-      "new_sha256": "dc32b52744ff129d1a82a0c56cc6dec170b2b48611f2f19e517742d42b4a0f72",
+      "new_sha256": "f2859dd0438d5b5d40125a45748174af38399edf529fc1899be1c9235440be8c",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3755,15 +3755,7 @@
     {
       "path": "drivers/PianoPower/ChargePolicy.h",
       "old_sha256": "409f0800979985549bab100a0a8c920aa1242240029e2a45d1cd433aebc70449",
-      "new_sha256": "5bb4f0adbcaa306abbd1ea4dad08647eb4944fee71996313b569c46ccf049757",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed"
-    },
-    {
-      "path": "drivers/PianoPower/ChargePumpSession.h",
-      "old_sha256": "4acb926520aaac5c24d559041dd68e7b5d7a097fd8a3ce66093341fb96668657",
-      "new_sha256": "1b48a88f2668833e562d43b5ed8669c02f9934d21d6c7f92d68e716db665a6e3",
+      "new_sha256": "51b075513be7a9155e4d5e4e33c6b215800a4b3cc3eeb5d1003d3e15448b17f2",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3811,7 +3803,7 @@
     {
       "path": "drivers/PianoPower/PianoPower.cpp",
       "old_sha256": "1d7e61f038a1652c310a0e3000c292ad3eb616f5dcc733cd93c661ea7f174c2f",
-      "new_sha256": "b07648d212963a37f570de8ef267c217db4bcf9b6e0a0a484136b8cc354b6ed9",
+      "new_sha256": "c9ad7f0be45092cb42264ffdb54e0ff87d239dafe20243b86163146458439cad",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3833,41 +3825,9 @@
       "status": "committed"
     },
     {
-      "path": "drivers/PianoPower/tests/cp_ref.h",
-      "old_sha256": "17a497dd036b4e7b262ef299939247b9ff57c318a9a6f051cc7f46c1634b5101",
-      "new_sha256": "2410cc9ef3f7ebdffd94e8cbf5732ebc23786c9b9e2ac584affec36e3b759f25",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed"
-    },
-    {
-      "path": "drivers/PianoPower/tests/cp_session_host.cpp",
-      "old_sha256": "9b4df33648f4fa2c11e95de96c3f9657ea8c4dc1fea7036078945d233fcca42e",
-      "new_sha256": "c98031966bac5c447f9c80335c3adcd2764b752908386c618333e89c3fa9adf0",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed"
-    },
-    {
-      "path": "drivers/PianoPower/tests/cp_sim.h",
-      "old_sha256": "4098754336a1176351af870dc717349c04ba3c663112652b854604b54fd565ad",
-      "new_sha256": "6a1c10043c9cf6945ada8e758eebf966c4e8cd9a90651db20cc5d7fea5f338fd",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed"
-    },
-    {
-      "path": "drivers/PianoPower/tests/cp_sim_host.cpp",
-      "old_sha256": "a492762888595e4e6beec5114db63781d926d78f8aeaa720ed573ce7fa0eca77",
-      "new_sha256": "3183070e2da3b5295852a3e97ffe0b8afcd9447aeac3e1879abfc34805b20558",
-      "source": "public-main",
-      "class": "A",
-      "status": "committed"
-    },
-    {
       "path": "drivers/PianoPower/tests/fastcharge_host.cpp",
       "old_sha256": "081adefba42ac0e3c97c5e50a0cb7d3bb1b8554bb1a5094a758f7927a5ce3a78",
-      "new_sha256": "1845fe26267f96fe8b178ff362761a1f8717440da75bc52b29351b8b95a1deef",
+      "new_sha256": "6b205185061641f8e1d4dc6d1fd62a78c654a96a7ad983bd5c6a214729178d23",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3883,7 +3843,7 @@
     {
       "path": "drivers/PianoPower/tests/pdo_firmware_host.cpp",
       "old_sha256": "968ded8b32c235cc4155939680d33c128a27ceb3bebeb4bc20c6c5392d61d8a8",
-      "new_sha256": "d9f1b24c401bcdbc99452f07a2a101327fcc66e10f00fa569da485ef868c2af6",
+      "new_sha256": "e5ed2bb761fdf452647cf38b5ff5f62a9d7cdb330f2a37332e7f4dc8541b2012",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3891,7 +3851,7 @@
     {
       "path": "drivers/PianoPower/tests/policy_host.cpp",
       "old_sha256": "28503c23eaed30de9c148244ebf326cd91b3e8f1684882dacdd9ba119d11a6f8",
-      "new_sha256": "a48bc2ca095750c36bd2c030a1b4f2863e0597085dde6f9a7767b581fdeeb5fe",
+      "new_sha256": "280df2f59874dea092764fddb6c33c407aa921a5cdfc17cd29ed846b6cb45baf",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3899,7 +3859,7 @@
     {
       "path": "drivers/PianoPower/tests/power_buck_health_stress_host.cpp",
       "old_sha256": "cc603197cb99fca1cde876d7c7a1ccb43bd3b264449a8b1ce6e91a2847608b84",
-      "new_sha256": "4d48a21c666e1ef8129475d2160bfcef2e961a7e7375c748e8348990f80c9395",
+      "new_sha256": "6f1101fed6b8ad0c4f8e006f8f4ccc86c06be53d89bd4335fb29f31d7c19de59",
       "source": "public-main",
       "class": "A",
       "status": "committed"

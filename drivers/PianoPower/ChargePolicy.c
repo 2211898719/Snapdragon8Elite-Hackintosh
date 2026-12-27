@@ -21,24 +21,24 @@
 #define PPS_REFRESH_MS 4000u     /* leave room for the serialized MCA cycle and reply */
 #define PPS_EXPIRE_MS 8000u      /* stop trusting PPS before the 10 s USB PD request interval */
 #define PPS_WITHDRAW_RETRY_MS 2000u
-#define PPS_SKIN_REDUCE_DC 550   /* virtual skin, 0.1 degC (55.0 degC) */
-#define PPS_SKIN_STOP_DC 580
+#define PPS_SKIN_REDUCE_DC 420   /* virtual skin, 0.1 degC */
+#define PPS_SKIN_STOP_DC 440
 #define NOTIFY_HOLD_MS 3000u      /* T-14b: a UCSI notification in flight younger than this holds the limits in force, */
 #define NOTIFY_HOLD_MAX 3u        /* for at most this many decisions in a row; then the contract counts as lost */
 #define HV_PD_ROW_MA 1600u       /* stock in_pd: a fixed 9 V PD source's input row; above it only with T-14 9 V's connector rule */
-#define HV_SKIN_TIER1_DC 550     /* 55.0 degC -> 2200 mA (cools < 54.0 degC) */
-#define HV_SKIN_TIER2_DC 560     /* 56.0 degC -> 1900 mA (cools < 55.0 degC) */
-#define HV_SKIN_TIER3_DC 570     /* 57.0 degC -> 1600 mA (cools < 56.0 degC) */
+#define HV_SKIN_TIER1_DC 410     /* 41.0 degC -> 2200 mA (cools < 40.0 degC) */
+#define HV_SKIN_TIER2_DC 420     /* 42.0 degC -> 1900 mA (cools < 41.0 degC) */
+#define HV_SKIN_TIER3_DC 430     /* 43.0 degC -> 1600 mA (cools < 42.0 degC) */
 #define HV_SKIN_HYST_DC 10       /* 1.0 degC cool-down hysteresis on step-up */
 #define HV_PDO_STEP1_MA 2000u    /* rung 1: 18.0 W intermediate probe */
 #define HV_PDO_SAG_MV 8200       /* VBUS sag threshold under stepped Fixed 9 V */
 #define HV_PDO_RESET_MS 10000u   /* < 10 s VBUS dropout while stepped = USB-PD Hard_Reset OCP latch */
 #define FCC_TBAT_MIN 15
-#define FCC_DERATE_FROM 55
+#define FCC_DERATE_FROM 48
 #define FCC_DERATE_STEP 300u
 #define FCC_RAISE_MS 30000u
-#define TERM_HOT_C 55
-#define TERM_COOL_C 53
+#define TERM_HOT_C 48
+#define TERM_COOL_C 46
 #define LIMIT_HOT_C 55           /* the battery-health mode's own stop window, inside the firmware's 0-55 degC JEITA */
 #define LIMIT_HOT_RELEASE_C 53
 #define LIMIT_COLD_C 0
@@ -84,7 +84,7 @@ static const uint32_t kRampSteps[] = {1500u, 2000u, 2500u, 3000u};
 #define KICK_SOC_MAX 95          /* not near full: there 0 mA is the charger's termination */
 #define KICK_FV_MARGIN_MV 30     /* the higher pack at least this far below the float voltage in force */
 #define KICK_T_MIN_C 15          /* the coolest reading at least (the charge current's own floor below) */
-#define KICK_T_MAX_C 54          /* the warmest at most (the firmware's JEITA window is 0-55) */
+#define KICK_T_MAX_C 45          /* the warmest at most (the firmware's JEITA window is 0-55) */
 #define KICK_SETTLE_MS 15000u    /* the first gauge reading this long after the resume judges the restart */
 #define KICK_CHARGING_MA 50      /* the packs taking this much: charging again */
 #define KICK_GAP_MS 120000u      /* between two restarts */
@@ -236,10 +236,10 @@ uint32_t piano_charge_icl_9v(int cls, uint32_t source_ma)
 uint32_t piano_charge_hv_skin_cap(uint8_t tier)
 {
     switch (tier) {
-    case 0: return PIANO_CHG_ICL_ABS_MAX;   /* 2500 mA (< 55.0 C or skin unavailable) */
-    case 1: return 2200u;                   /* 55.0..55.9 C -> 19.8 W */
-    case 2: return 1900u;                   /* 56.0..56.9 C -> 17.1 W */
-    default: return HV_PD_ROW_MA;           /* >= 57.0 C or hot hold -> 1600 mA (14.4 W) */
+    case 0: return PIANO_CHG_ICL_ABS_MAX;   /* 2500 mA (< 41.0 C or skin unavailable) */
+    case 1: return 2200u;                   /* 41.0..41.9 C -> 19.8 W */
+    case 2: return 1900u;                   /* 42.0..42.9 C -> 17.1 W */
+    default: return HV_PD_ROW_MA;           /* >= 43.0 C or hot hold -> 1600 mA (14.4 W) */
     }
 }
 
@@ -977,7 +977,7 @@ static int notify_hold(const PianoChargeConfig *c, const PianoChargeInput *in, c
     if (s->hv == PIANO_CHG_HV_ON) {
         if (s->hv_pps && (!piano_charge_pps_enabled(c) || piano_charge_pps_expired(s, now) || s->pps_failed ||
                          (in->safety & PIANO_CHG_SAFE_ALL) != PIANO_CHG_SAFE_ALL || !t->valid ||
-                         t->cool < 15 || t->warm >= 55 || s->conn_hot || s->chgr_hot ||
+                         t->cool < 15 || t->warm > 45 || s->conn_hot || s->chgr_hot ||
                          pps_thermal_cap(c, in, s) < ((s->volt_want_value & 0xffffu) * 50))) return 0;
         return in->bus_mv >= HV_MIN_MV && in->bus_mv <= HV_MAX_MV;
     }
@@ -1168,7 +1168,7 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
     if (!contract) {
         const int healthy = gauge_fresh(in, now) && t->valid &&
                             (in->safety & PIANO_CHG_SAFE_ALL) == PIANO_CHG_SAFE_ALL && !in->faults &&
-                            t->cool >= 15 && t->warm < 55 && !s->conn_hot && !s->chgr_hot &&
+                            t->cool >= 15 && t->warm <= 45 && !s->conn_hot && !s->chgr_hot &&
                             (in->valid & PIANO_CHG_IN_VERIFY) && in->verify == 0 &&
                             fv_expected_ok(c, in);
         const int notify_observing = in->contract_notify_pending && s->hv == PIANO_CHG_HV_ON &&
@@ -1204,7 +1204,7 @@ static uint32_t strict_hv(const PianoChargeConfig *c, const PianoChargeInput *in
         strict_fallback(in, s, p, PIANO_CHG_FALLBACK_GAUGE); return 0;
     }
     if ((in->safety & PIANO_CHG_SAFE_ALL) != PIANO_CHG_SAFE_ALL || in->faults ||
-        t->cool < 15 || t->warm >= 55 || s->conn_hot || s->chgr_hot ||
+        t->cool < 15 || t->warm > 45 || s->conn_hot || s->chgr_hot ||
         !(in->valid & PIANO_CHG_IN_VERIFY) || in->verify ||
         !fv_expected_ok(c, in)) {
         if (pps_active) s->hv_retry_ms = now + HV_WAIT_MS;
@@ -1709,7 +1709,7 @@ static int protection(const PianoChargeConfig *c, const PianoChargeInput *in, Pi
         if (t->cool < LIMIT_COLD_C) {if (!s->cold) p->events |= PIANO_CHG_EV_COLD; s->cold = 1;}
         else if (t->cool >= LIMIT_COLD_RELEASE_C) s->cold = 0;
     }
-    /* cfg.fv_hot (charge/pd1): the warm row's float, 4060 mV from 55 degC (the warmest reading) until below 53; a missing
+    /* cfg.fv_hot (charge/pd1): the warm row's float, 4060 mV from 48 degC (the warmest reading) until below 46; a missing
      * temperature keeps the last state (the strict session holds the currents at their floors without one). The higher pack at
      * that float (within 5 mV) holds charging until 150 mV below it or the warm row ends (the Ubuntu port's voltage hold). */
     if (c->strict_contract && c->fv_hot) {
@@ -1882,7 +1882,7 @@ static int32_t fv_in_force(const PianoChargeInput *in)
  * ours is lifted at the next decision once the 0 is through), so a restart cut short anywhere (a refusal, no answer, a detach, a
  * sleep, a shutdown, a new generation) still ends with 0x2003 = 1. Conditions to start: the policy's input limit and charge current
  * taken and nothing of them in flight, charging allowed (battery health, its hot and cold stops), the firmware's own enable reading
- * 1 (a 0 of its own is never overridden), both packs read at most 95 % and 30 mV below the float voltage in force, 15-54 degC, the
+ * 1 (a 0 of its own is never overridden), both packs read at most 95 % and 30 mV below the float voltage in force, 15-45 degC, the
  * packs within 30 mA of 0 on two gauge readings 20 s apart or more, and at the decision the bus at 4.65 V or more and its current
  * 150 mA or more below the limit it is held to (limit_ma). */
 static void kick(const PianoChargeConfig *c, const PianoChargeInput *in, PianoChargeState *s, PianoChargePlan *p, uint64_t now,
@@ -2137,7 +2137,7 @@ static void decide_inner(const PianoChargeConfig *c, const PianoChargeInput *in,
                    hv_caps(c) ? PIANO_CHG_ICL_ABS_MAX : icl_cap(c));
         /* T-14 9 V + r9.14 smooth thermal derating: with cfg.hv_caps a fixed 9 V PD contract gets up to 2500 mA
          * (22.5 W, FCC 3500 mA) when connector < 50 C (required) and charger < 75 C (when valid), smoothly derated
-         * across virtual skin tiers (<55 C: 2500, 55..56 C: 2200, 56..57 C: 1900, >=57 C or hot hold: 1600 mA with
+         * across virtual skin tiers (<41 C: 2500, 41..42 C: 2200, 42..43 C: 1900, >=43 C or hot hold: 1600 mA with
          * 1.0 C cool-down hysteresis); tolerates VirtualSkinValid == 0; otherwise capped at the 1600 mA stock PD row. */
         if (hv_caps(c) && !s->hv_qc && cls == PIANO_CHG_C_PD) {
             int32_t charger = 0;
@@ -2400,8 +2400,8 @@ void piano_charge_shutdown(const PianoChargeConfig *c, const PianoChargeInput *i
 #define CP_CELL_OCP_MA 7000
 #define CP_TBAT_MIN 15
 #define CP_TBAT_FULL 18
-#define CP_TBAT_WARM 55
-#define CP_TBAT_EXIT 55
+#define CP_TBAT_WARM 40
+#define CP_TBAT_EXIT 45
 #define CP_TBAT_HYS 2
 #define CP_HOLD_MS 30000u
 #define CP_RAMP_MS 15000u
@@ -2419,7 +2419,7 @@ uint32_t piano_charge_cp_ibat_ma(const PianoChargeCpInput *in, PianoChargeCpStat
 {
     if (!in->verified || !in->t_valid) return 0;
     const uint8_t profile = in->full_charge && in->soc_valid && in->soc_max_pct < CP_FFC_SOC && in->t_cool_c >= CP_TBAT_FULL &&
-                            in->t_warm_c < 55 ? PIANO_CHG_CP_FFC : PIANO_CHG_CP_NORMAL;
+                            in->t_warm_c < 48 ? PIANO_CHG_CP_FFC : PIANO_CHG_CP_NORMAL;
     if (profile != s->profile) {s->profile = profile; s->stage = 0;}
     const int32_t vbat_max = profile == PIANO_CHG_CP_FFC ? CP_VBAT_FFC_MV : in->full_charge ? CP_VBAT_NORMAL_MV : CP_VBAT_DEFAULT_MV;
     const int32_t cell = in->cell_ma_max < 0 ? -in->cell_ma_max : in->cell_ma_max;
@@ -2438,7 +2438,7 @@ uint32_t piano_charge_cp_ibat_ma(const PianoChargeCpInput *in, PianoChargeCpStat
     uint32_t source = umin(in->apdo_ma, CP_SOURCE_MAX_MA);
     source = umin(source, CP_POWER_MW * 1000u / umax(in->vbus_mv, 6000));
     ma = umin(ma, umin(source, CP_IBAT_MAX_MA / 2) * 2);
-    /* The exit gate above takes precedence when the warm and exit thresholds coincide. */
+    /* warm: 4.5 A from 40 degC, held 30 s, then back 0.5 A per 15 s once 2 degC cooler */
     if (!s->warm_valid) {s->warm_valid = 1; s->warm_ma = CP_IBAT_MAX_MA; s->warm_ms = in->now_ms;}
     if (in->t_warm_c >= CP_TBAT_WARM) {
         s->warm_ma = CP_REDUCED_MA;

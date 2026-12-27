@@ -215,7 +215,7 @@ void readArgs()
   // details (this tablet's UCSI 1.1 PPM: bmOptionalFeatures 0); without it no PD source ever gets a contract (ChargeContract.h)
   gArgs.pdoMca = bootArg("piano-power-pdo-mca", 0);
   // charge/pd1, the Ubuntu port's buck fast-charge set in the strict session (policy=1), each off by default (the daily 5 V path):
-  // the other 9 V object when the mode's own is missing, the stock 9 V rows, QC2/QC3 9 V, and the 55 degC warm float with its hold
+  // the other 9 V object when the mode's own is missing, the stock 9 V rows, QC2/QC3 9 V, and the 48 degC warm float with its hold
   gArgs.hvOrder = bootArg("piano-power-hv-order", 0) == 1;
   gArgs.hvCaps = bootArg("piano-power-hv-caps", 0) == 1;
   gArgs.hvPdoIcl = bootArg("piano-power-hv-pdo-icl", gArgs.hvCaps ? 1u : 0u) == 1;
@@ -759,11 +759,11 @@ bool PianoPower::start(IOService *provider)
   if (fPolicyOn) {
     note("piano-power-policy=1: ChargePolicy decides the charger writes%s, after msm/adsp/charger_pd is up and the board "
          "configuration is through: input limit by class (SDP 500, CDP 900, DCP 1500, PD its 5 V offer <= 1500 mA), charge current "
-         "by class (<= 1500 mA) derated -300 mA/C above 55 C (500 mA below 15 C or without a temperature), a connector at 60 C -> "
+         "by class (<= 1500 mA) derated -300 mA/C above 48 C (500 mA below 15 C or without a temperature), a connector at 60 C -> "
          "100 mA input, the charger at 85 C -> 500 mA; re-sent on a new charger generation and after a wake",
          gArgs.write ? "" : " for the log only (piano-power-write=0: nothing is sent)");
     if (gArgs.b4pd)
-      note("piano-power-b4pd=1: fixed PD 0x21018=9000, PPS 0x21017=(9000/20)<<16|(mA/50), and QC3 0x2011=9000 are opt-in; QC3 input <=1600 mA; warm-cell FCC derating above 55 C");
+      note("piano-power-b4pd=1: fixed PD 0x21018=9000, PPS 0x21017=(9000/20)<<16|(mA/50), and QC3 0x2011=9000 are opt-in; QC3 input <=1600 mA; warm-cell FCC derating starts at 48 C");
     if (gArgs.rp && gArgs.ramp)
       note("piano-power-rp=1 piano-power-ramp=1: a source without PD that advertises 1.5 or 3.0 A on its Rp is stepped from its class "
            "row to that current, at most %u mA (piano-power-rp-max): 1500, 2000, 2500, 3000, each held 10 s with the bus at 4.65 V or "
@@ -780,7 +780,7 @@ bool PianoPower::start(IOService *provider)
     note("piano-power-kick=%u: %s", gArgs.kick && gArgs.write ? 1u : 0u,
          gArgs.kick && gArgs.write
              ? "the charging restart: when both packs read within 30 mA of 0 on two readings 20 s apart while the bus has 150 mA or "
-               "more to spare under its limit (below 95 %, 30 mV under the float voltage, 15-54 C, the firmware's own enable 1), "
+               "more to spare under its limit (below 95 %, 30 mV under the float voltage, 15-45 C, the firmware's own enable 1), "
                "0x2003 = 0 then 1 and the charge current again; three per attach, 2 min apart"
              : "no charging restart (0x2003 is written 0 only by battery health)");
     note("piano-power-health=%u%s; piano-power-hv=%u%s", gArgs.health ? 1u : 0u,
@@ -798,7 +798,7 @@ bool PianoPower::start(IOService *provider)
     note("charge/pd1 [PianoFastChargeV1]: piano-power-hv-order=%u piano-power-hv-caps=%u piano-power-qc=%u piano-power-fv-hot=%u "
          "(order: mode 1 the fixed 9 V PDO else an APDO, mode 2 the APDO else the PDO; caps: 9 V rows PD 1600/3000, PPS 2500/3500, "
          "QC3 1600/3500, QC2 1200/2600 mA, FCC <= 2 x ICL; qc: 0x2011 9 V for type 5-8 with a non-PD UCSI status; fv-hot: 4060 mV "
-         "from 55 C, held at that float; all within the strict session's gates)", gArgs.hvOrder, gArgs.hvCaps, gArgs.qc, gArgs.fvHot);
+         "from 48 C, held at that float; all within the strict session's gates)", gArgs.hvOrder, gArgs.hvCaps, gArgs.qc, gArgs.fvHot);
     if (gArgs.ownBus)
       note("piano-power-own-bus=1: sourced VBUS is excluded from charging policy and AC reporting [PianoOwnBusGuardV1]");
   }

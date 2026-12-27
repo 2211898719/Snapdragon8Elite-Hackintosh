@@ -107,7 +107,7 @@ constexpr int32_t kTshutC10 = 1500;
 struct Limits {
   uint32_t cell_ocp_ma = 7000, battery_ma = 12000, busovp_mv = PIANO_CP_BUSOVP_MV, busocp_max_ma = PIANO_CP_BUSOCP_MAX_MA,
            start_vbat_max_mv = 4473, start_vbat_min_mv = 3450, stage_window_mv = 1200, tdie_exit_c10 = 1250, std_budget_ma = 5000,
-           verified_budget_ma = 6000, power_mw = 67000, soc_max = 95, conn_max_c10 = 500, cell_min_c10 = 80, cell_max_c10 = 550;
+           verified_budget_ma = 6000, power_mw = 67000, soc_max = 91, conn_max_c10 = 500, cell_min_c10 = 80, cell_max_c10 = 550;
 };
 
 // ---------------------------------------------------------------- the MCA properties the session and MiPPS use
@@ -745,7 +745,7 @@ struct Checker {
     cond(p, 0, !p.attached || p.reset_until, grace.attach, "the source is gone");
     cond(p, 1, !stepping, grace.mode, "the source is not in PPS/QC stepping mode");
     cond(p, 2, p.hold, grace.hold, "the 80 % health hold is on");
-    cond(p, 3, soc_hi >= L.soc_max, grace.soc, "SOC >= 95 %");
+    cond(p, 3, soc_hi >= L.soc_max, grace.soc, "SOC >= 91 %");
     cond(p, 4, vbat < L.start_vbat_min_mv - 50, grace.vbat, "VBAT below 3400 mV");
     cond(p, 5, tmin < L.cell_min_c10 || tmax > L.cell_max_c10, grace.cell_t, "a cell outside 8-55 C");
     cond(p, 6, p.conn_c * 10 >= L.conn_max_c10 || p.conn2_c * 10 >= L.conn_max_c10, grace.conn, "the connector at 50 C or above");

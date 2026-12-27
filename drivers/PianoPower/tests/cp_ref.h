@@ -104,7 +104,7 @@ struct RefController final : Controller {
     if (s.health_hold && !(mut & M_NO_HEALTH)) {*why = "80 % hold"; return false;}
     if (s.sleep_request && !(mut & M_NO_SLEEP)) {*why = "sleep"; return false;}
     const int32_t soc = std::max(s.g[0].soc, s.g[1].soc);
-    if (soc >= 95 && !(mut & M_NO_SOC)) {*why = "SOC"; return false;}
+    if (soc >= 91 && !(mut & M_NO_SOC)) {*why = "SOC"; return false;}
     const int32_t vb = vbat_max(s), vbmin = std::min(s.g[0].mv, s.g[1].mv);
     if (vbmin < 3450 || vb > 4473) {*why = "VBAT"; return false;}
     const int32_t tmin = std::min(s.g[0].temp_c10, s.g[1].temp_c10), tmax = std::max(s.g[0].temp_c10, s.g[1].temp_c10);
