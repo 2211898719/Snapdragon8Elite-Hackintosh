@@ -4739,7 +4739,7 @@
     {
       "path": "docs/zh-CN/piano-16-512.md",
       "old_sha256": null,
-      "new_sha256": "7490b9b4dc57c1ec4e11a2a25b9b067c930642b4b9351ae5ccebb75eb01404f7",
+      "new_sha256": "d0582d16edeb877f5316f0855711cfb561a7b9cfb536bf94e85582df23895fee",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4795,7 +4795,7 @@
     {
       "path": "tools/piano-update-16-512",
       "old_sha256": null,
-      "new_sha256": "51fe03c8c28a2ed7acbd4a82d5799759b94b042f8dfc39808be1c8c8155784a4",
+      "new_sha256": "d30d43b8ffe2084ec8ab89b19a30e4b81a6a3cfddd3b41fd321d84c3e0b7c9a0",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4803,7 +4803,7 @@
     {
       "path": "tools/tests/test_piano_update.py",
       "old_sha256": null,
-      "new_sha256": "3746c47241407003cd51d45ac40ca0ea6c78392b69c60f586b3c2734c50d004d",
+      "new_sha256": "d270107d0fb0404b544c1c3304c18503e982c1d8cf269c2cb333373c406e8a41",
       "source": "public-main",
       "class": "A",
       "status": "committed"

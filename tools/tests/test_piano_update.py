@@ -4,7 +4,10 @@ import struct
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tooling/offline"))
@@ -17,6 +20,33 @@ STATE = ("format=1\nbuild=26C5035r\nclient=" + kit.CLIENT + "\nseed=deadbeef\nlb
 
 
 class UpdateTests(unittest.TestCase):
+    def test_current_fat_is_preserved_without_staging(self):
+        current = {UPDATE[k]: str(i) * 64 for i, k in enumerate(("KC", "TRUST", "ADT"), 1)}
+        disk = b"existing FAT allocation"
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as output:
+            root = Path(tmp)
+            result = UPDATE["update_fat"](disk, current, current.copy(), b"adt", root)
+            self.assertIs(result, disk)
+            self.assertFalse(list(root.iterdir()))
+            self.assertIn("Already current", output.getvalue())
+
+    def test_each_payload_change_requires_an_update(self):
+        update = UPDATE["update_fat"]
+        current = {UPDATE[k]: str(i) * 64 for i, k in enumerate(("KC", "TRUST", "ADT"), 1)}
+        for item in current:
+            with self.subTest(item=item), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                payload = root / "payload"
+                payload.mkdir()
+                for name in ("kernel.macho", "kernel.macho.trustcache"):
+                    (payload / name).write_bytes(b"fixture")
+                with patch.dict(update.__globals__, PAYLOAD=payload), patch("subprocess.run") as stage:
+                    stage.side_effect = OSError("synthetic copy failure")
+                    with self.assertRaisesRegex(OSError, "synthetic copy failure"):
+                        update(b"copy", current, {**current, item: "0" * 64}, b"adt", root)
+                    stage.assert_called_once()
+                    self.assertEqual(stage.call_args.args[0][0], "mcopy")
+
     def test_manifest(self):
         rows = [kit.PINS.get(k, "0" * 64) + "  " + k for k in sorted(kit.EXPECTED)]
         self.assertEqual(set(kit.parse_manifest("\n".join(rows))), kit.EXPECTED)

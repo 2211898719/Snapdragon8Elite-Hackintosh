@@ -1085,7 +1085,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `docs/zh-CN/HANDOFF.md` | new | 2db44acc018f595f4840829af4c7c3e741c5d6f94067cf68a94581c746fddd9e | committed |
 | `docs/zh-CN/install.md` | b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482 | fcf2fabe6041565d8b2a7214cab584d79d56ab9125c226dda3ae3ddf1ab7f905 | committed |
 | `docs/zh-CN/offline-installer.md` | new | 7b476ffd44f403f4f9f764f726ab2fa68d886ba272526543b4ccefe9de15547f | committed |
-| `docs/zh-CN/piano-16-512.md` | new | 7490b9b4dc57c1ec4e11a2a25b9b067c930642b4b9351ae5ccebb75eb01404f7 | committed |
+| `docs/zh-CN/piano-16-512.md` | new | d0582d16edeb877f5316f0855711cfb561a7b9cfb536bf94e85582df23895fee | committed |
 | `drivers/NativeUfs/NativeUfs.cpp` | 6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7 | 5352fdb6050c6d196d735c2d60957af902e942fc06bc50231e4990507822b4d5 | committed |
 | `drivers/PianoA830/board/PianoA830.cpp` | 93075b7f9429f1a230053a161e3746b26bc6262711c9f1f2e800c1df2cb4ba21 | 39a59d0fa247467370e4a76bb62d4c62b198b06f9dad7fcadb3ce435e39fae8d | committed |
 | `drivers/PianoAudio/AudioAmps.c` | 3822c6c9ae9efbbc8d92572a3064b44fca7fdbf26d1f7d2ada76440e7b8c8bab | 164a613cc457d412b21e670c2be03a06d76e22d6f697456697ce0ab08ae6b733 | committed |
@@ -1259,8 +1259,8 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tools/piano-install` | new | 8bf68c08c4c110cad5bd2152f4b7097c854a90dd07910fb7f28bae86564f3a03 | committed |
 | `tools/piano-installer-build` | new | b51d2c0a32c25367b14b7bce59f038a93ff49848586fbedac7ad5f0b601fc55c | committed |
 | `tools/piano-pack` | new | f1a545851d191efac824fbf554f5965b20e5c5bed1f203c2f32b1c83f7f17f43 | committed |
-| `tools/piano-update-16-512` | new | 51fe03c8c28a2ed7acbd4a82d5799759b94b042f8dfc39808be1c8c8155784a4 | committed |
+| `tools/piano-update-16-512` | new | d30d43b8ffe2084ec8ab89b19a30e4b81a6a3cfddd3b41fd321d84c3e0b7c9a0 | committed |
 | `tools/tests/test_offline_installer.py` | new | d7593d0632c35bbba7685749fad0380211590c4af933de70a22a8743f48b684c | committed |
 | `tools/tests/test_piano_16_512.py` | new | 1dc9fdd8e2a6e0b21f662855d35fe11162103d6d5b64cdc595c88a26f1d513ee | committed |
 | `tools/tests/test_piano_sleep_check.py` | new | bba36f7ce98d12bdca6b6b864aa669250727ceb4b810d214f508a1622d13a782 | committed |
-| `tools/tests/test_piano_update.py` | new | 3746c47241407003cd51d45ac40ca0ea6c78392b69c60f586b3c2734c50d004d | committed |
+| `tools/tests/test_piano_update.py` | new | d270107d0fb0404b544c1c3304c18503e982c1d8cf269c2cb333373c406e8a41 | committed |

@@ -163,6 +163,29 @@ def update_adt(adt, menu, gates, boot, common):
     return new_adt, lba
 
 
+def update_fat(disk, current, expected, new_adt, temp):
+    if current == expected:
+        # Even identical mcopy replacements may move the cluster chains.
+        # Keep the proven container intact and still run all checks below.
+        print("PASS  Already current, preserving the original FAT layout")
+        return disk
+    staged_adt = temp / "kernel.macho.adt"
+    staged_adt.write_bytes(new_adt)
+    fat_path = temp / "work.fat"
+    fat_path.write_bytes(disk)
+    for path, source in ((KC, PAYLOAD / "kernel.macho"), (TRUST, PAYLOAD / "kernel.macho.trustcache"),
+                         (ADT, staged_adt)):
+        # Work on a private copy, including the FAT timestamp. The input kit
+        # and last-booted reference can be mounted read-only.
+        local = temp / Path(path).name
+        if source != local:
+            shutil.copyfile(source, local)
+        os.utime(local, (1798329600, 1798329600))
+        subprocess.run(["mcopy", "-o", "-m", "-i", str(fat_path), str(local), "::/" + path],
+                       check=True, capture_output=True, timeout=120, env=dict(os.environ, TZ="UTC"))
+    return fat_path.read_bytes()
+
+
 def customize(raw, gpt, state, temp):
     gates = runpy.run_path(str(GATE_TOOL))
     ram = runpy.run_path(str(RAM_TOOL))
@@ -190,26 +213,13 @@ def customize(raw, gpt, state, temp):
         seed_path.unlink()
     check_layout(gpt, state, seed, lba)
     print("PASS  512 GB GPT, reserved tail and live Data identity, pages and location")
-    expected = {path: sha(fat.extract(path)) for path in paths}
+    current = {path: sha(fat.extract(path)) for path in paths}
+    expected = current.copy()
     require(expected[AUDIO] == PINS["payloads/firmware/PianoAudio/fs19xx.fsm"], "Audio firmware differs")
     expected[KC] = PINS["payloads/kernel.macho"]
     expected[TRUST] = PINS["payloads/kernel.macho.trustcache"]
     expected[ADT] = sha(new_adt)
-    staged_adt = temp / "kernel.macho.adt"
-    staged_adt.write_bytes(new_adt)
-    fat_path = temp / "work.fat"
-    fat_path.write_bytes(disk)
-    for path, source in ((KC, PAYLOAD / "kernel.macho"), (TRUST, PAYLOAD / "kernel.macho.trustcache"),
-                         (ADT, staged_adt)):
-        # Work on a private copy, including the FAT timestamp. The input kit
-        # and last-booted reference can be mounted read-only.
-        local = temp / Path(path).name
-        if source != local:
-            shutil.copyfile(source, local)
-        os.utime(local, (1798329600, 1798329600))
-        subprocess.run(["mcopy", "-o", "-m", "-i", str(fat_path), str(local), "::/" + path],
-                       check=True, capture_output=True, timeout=120, env=dict(os.environ, TZ="UTC"))
-    updated = fat_path.read_bytes()
+    updated = update_fat(disk, current, expected, new_adt, temp)
     require(len(updated) == len(disk), "Unexpected FAT size change")
     check = gates["Fat32"](updated)
     require(set(check.file_paths()) == paths and
@@ -223,6 +233,7 @@ def customize(raw, gpt, state, temp):
     offset = 4096 + ((len(kernel) + 4095) // 4096) * 4096
     result[offset:offset + len(updated)] = updated
     result[576:596] = ram["mkbootimg_id"](kernel, updated, dtb)
+    require(current != expected or result == raw, "Unchanged payloads must preserve the original RAM file")
     info = {key: expected[p] for p, key in ram["PAYLOADS"].items()}
     info.update(bytes=len(result), sha256=sha(result), shim_bytes=192, payload_sha256=sha(updated),
                 data_store_by_entry=[dict(data_persist=2, seed_identity=seed["identity_sha256"],
