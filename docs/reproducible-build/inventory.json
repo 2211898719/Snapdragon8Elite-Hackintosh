@@ -4739,7 +4739,7 @@
     {
       "path": "docs/zh-CN/piano-16-512.md",
       "old_sha256": null,
-      "new_sha256": "5a9987f0ec2568b6dbf172e40c3782329e15f6c0774fd75bbdc25307edc71f7e",
+      "new_sha256": "7490b9b4dc57c1ec4e11a2a25b9b067c930642b4b9351ae5ccebb75eb01404f7",
       "source": "public-main",
       "class": "A",
       "status": "committed"

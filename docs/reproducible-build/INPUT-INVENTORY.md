@@ -1085,7 +1085,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `docs/zh-CN/HANDOFF.md` | new | 2db44acc018f595f4840829af4c7c3e741c5d6f94067cf68a94581c746fddd9e | committed |
 | `docs/zh-CN/install.md` | b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482 | fcf2fabe6041565d8b2a7214cab584d79d56ab9125c226dda3ae3ddf1ab7f905 | committed |
 | `docs/zh-CN/offline-installer.md` | new | 7b476ffd44f403f4f9f764f726ab2fa68d886ba272526543b4ccefe9de15547f | committed |
-| `docs/zh-CN/piano-16-512.md` | new | 5a9987f0ec2568b6dbf172e40c3782329e15f6c0774fd75bbdc25307edc71f7e | committed |
+| `docs/zh-CN/piano-16-512.md` | new | 7490b9b4dc57c1ec4e11a2a25b9b067c930642b4b9351ae5ccebb75eb01404f7 | committed |
 | `drivers/NativeUfs/NativeUfs.cpp` | 6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7 | 5352fdb6050c6d196d735c2d60957af902e942fc06bc50231e4990507822b4d5 | committed |
 | `drivers/PianoA830/board/PianoA830.cpp` | 93075b7f9429f1a230053a161e3746b26bc6262711c9f1f2e800c1df2cb4ba21 | 39a59d0fa247467370e4a76bb62d4c62b198b06f9dad7fcadb3ce435e39fae8d | committed |
 | `drivers/PianoAudio/AudioAmps.c` | 3822c6c9ae9efbbc8d92572a3064b44fca7fdbf26d1f7d2ada76440e7b8c8bab | 164a613cc457d412b21e670c2be03a06d76e22d6f697456697ce0ab08ae6b733 | committed |
