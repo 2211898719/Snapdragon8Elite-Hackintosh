@@ -1,5 +1,7 @@
 # 小米平板 8 Pro 安装教程
 
+> **16 GB + 512 GB 设备**请先看[专用版更新和镜像官方下载](piano-16-512.md)。已有持久 Data 的平板不要重新生成身份或 seed。更新包没有附带任何镜像。
+
 本教程面向所有人：从零准备输入、生成本机身份、按内存自动适配并
 以零写入方式启动 macOS 27。只用 `fastboot boot`，不写任何分区。
 
@@ -45,20 +47,19 @@
   `init_boot` 或任何固件分区。
 - 永远不要写入 `userdata`、`super`、`metadata`，也不要写入任何
   预留的 `windows` 分区——检测脚本只能读取它们的标签与边界。
-- 不要给已经装过 macOS 的设备重建系统盘（seed）；纯内存临时模式用
-  随包附带的 seed 即可。
+- 不要给已经装过 macOS 的设备重建 Data seed，保留本机上次成功启动的原文件。
 
 ## 2. 步骤一：准备输入
 
-项目不分发 Apple / 高通 / 小米文件。每个输入都从官方渠道取，
-并按 `build.lock.json` 里的 SHA-256 校验：
+公开仓库不分发 Apple、高通或小米文件。请从官方渠道获取对应版本，
+按[输入校验表](piano-16-512.md)核对文件名、字节数和 SHA-256。
 
 | 输入 | 来源 |
 | --- | --- |
-| 本仓库（含子模块 `Snapdragon8Elite-Hackintosh`） | GitHub |
-| macOS 27.3（26C5035r）UniversalMac IPSW | Apple 官方下载 |
-| 高通固件（GPU / Wi-Fi / 蓝牙） | 从用户自己平板的原厂分区（`vendor` / `odm`）或官方 OTA 中提取 |
-| 设备固件（`boot_a` 等） | 本机备份（`fastboot getvar` / 备份工具） |
+| 本仓库 | [GitHub 16+512 分支](https://github.com/2211898719/Snapdragon8Elite-Hackintosh/tree/release/piano-16-512) |
+| macOS 27.3（26C5035r）UniversalMac IPSW | [Apple 官方下载](https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw) |
+| GPU、Wi-Fi、蓝牙和音频固件 | 本人平板原厂备份或对应国行机型的[小米官方 OS4.0.5.0 OTA](https://cdnorg.d.miui.com/OS4.0.5.0.XPYCNXM/piano-ota_full-OS4.0.5.0.XPYCNXM-user-17.0-86f6af9e1b.zip) |
+| 设备分区与校准文件 | 同一台设备的私有备份，不能用其他设备的文件代替 |
 
 > [!NOTE]
 > 纯 Linux 零 Mac 全链路构建脚本现已全部就绪：见 [`docs/zh-CN/build-and-install.md`](build-and-install.md)（包含完整的 Debian/Ubuntu `apt` 依赖清单、`apfs-dkms` + `apfsprogs`、`extract-macos-sdk.py`、纯 Linux IPSW 解密与 `make-systemos-linux.sh` / `make-k273-data-seed-linux.sh` / `gpt-layout.py`）。如果你手头已有已验证的单包，可直接跳至步骤四。

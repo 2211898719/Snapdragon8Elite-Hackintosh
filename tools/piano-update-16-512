@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Verify the local kit or derive a RAM boot from this tablet's last successful boot."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling/offline"))
+from piano_kit import CLIENT, DTB, FD, PINS, PROFILE, ROOT, SHIM, SOURCES
+from piano_kit import digest, require, verify_kit, verify_source
+
+GATE_TOOL = ROOT / "tools/check-kc-gates.py"
+RAM_TOOL = ROOT / "tooling/bootimg/verify-ram-images.py"
+PAYLOAD = ROOT / "payloads"
+EFI = "EFI/UniXNU/"
+BASE = EFI + "Payloads/"
+ADT, SEED = BASE + "kernel.macho.adt", BASE + "scratch-data.img"
+KC, TRUST = BASE + "kernel.macho", BASE + "kernel.macho.trustcache"
+MENU, AUDIO = EFI + "unixnu.toml", EFI + "firmware/PianoAudio/fs19xx.fsm"
+ALLOWED = {KC, TRUST, ADT, SEED, MENU, AUDIO}
+UPDATES = set("""
+piano-sleep piano-sleep-max piano-sleep-poll piano-sleep-wake piano-idle-wfi-mask
+piano-input piano-metal-v2-client piano-gpu-pt-2m piano-audio-mic-gain
+piano-audio-recover-stereo piano-wifi-awdl-stream piano-thermal-log-s piano-dp
+""".split())
+GEOMETRY = {"dram-base": 0x880000000, "dram-size": 0x380000000, "darwinboot-memory-size": 0x37fe00000}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def checked_input(path, limit):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+            "Provide a regular, nonempty backup file of the expected size")
+    data = path.read_bytes()
+    require(len(data) <= limit, "Input grew during the read")
+    return data
+
+
+def private_state(data):
+    fields = {}
+    for line in data.decode("ascii").splitlines():
+        key, sep, val = line.partition("=")
+        require(sep and key not in fields, "Invalid tablet state file")
+        fields[key] = val
+    require(set(fields) == {"format", "build", "client", "seed", "lba", "pages"} and
+            fields["format"] == "1" and fields["build"] == "26C5035r" and fields["client"] == CLIENT,
+            "Unexpected build or missing verified Client2. Run the tablet check again")
+    require(re.fullmatch("[a-f0-9]{8}", fields["seed"]) and fields["seed"] != "00000000" and
+            all(re.fullmatch("[1-9][0-9]{0,10}", fields[k]) for k in ("pages", "lba")),
+            "Invalid live Data metadata")
+    return fields
+
+
+def check_layout(gpt, state, seed, lba):
+    require(gpt["lba_bytes"] == 4096 and 450_000_000_000 <= gpt["total_bytes"] <= 550_000_000_000,
+            "Requires a 512 GB tier UFS primary GPT with 4 KiB blocks")
+    require(gpt["current_lba"] == 1 and
+            1 < gpt["first_usable_lba"] < gpt["last_usable_lba"] < gpt["backup_lba"],
+            "Bad primary GPT geometry")
+    parts = sorted(gpt["partitions"], key=lambda p: p["first_lba"])
+    end = gpt["first_usable_lba"] - 1
+    for p in parts:
+        require(end < p["first_lba"] <= p["last_lba"] <= gpt["last_usable_lba"],
+                "Overlapping or out-of-range GPT entries")
+        end = p["last_lba"]
+    matches = [p for p in parts if p["name"].strip().lower() == "macos"]
+    require(len(matches) == 1 and matches[0]["name"] == "macos" and not matches[0]["protected"],
+            "Expected exactly one existing macos partition")
+    mac = matches[0]
+    require(seed["identity_sha256"].startswith(state["seed"]) and seed["pages"] == int(state["pages"])
+            and lba == int(state["lba"]), "Seed, page count or Data address differs from the live system")
+    require(lba == mac["last_lba"] + 1 - 262144 - seed["store_blocks"] and
+            (lba - mac["first_lba"]) * 4096 >= 25_231_884_288, "Data window does not fit this macos layout")
+
+
+def check_geometry(props):
+    require(props.get(("/", "model"), b"").rstrip(b"\0") == b"Mac17,11" and
+            all(props.get(("/chosen", k)) == struct.pack("<Q", v) for k, v in GEOMETRY.items()),
+            "Require the 16 GB adopted memory layout and a 27.3 device tree")
+
+
+def token_map(tokens):
+    result = {}
+    for word in tokens:
+        key = word.split("=", 1)[0]
+        require(key and key not in result, "Duplicate or empty boot argument")
+        result[key] = word
+    return result
+
+
+def update_tail(profile, line, tail):
+    require((profile["name"], profile["ram_gb"], profile["storage_gb"], profile["refresh_hz"]) ==
+            ("piano-16-512", 16, 512, 120), "Wrong profile")
+    target = token_map(profile["args"])
+    require(UPDATES <= target.keys(), "Incomplete profile")
+    old = token_map([*line.split(), *tail])
+    allowed = set(target) | {"piano-boot-args", "data-store-lba", "piano-input-sim", "piano-rtc",
+                             "piano-bootflag-write", "piano-wifi-country"}
+    require(old.keys() <= allowed, "Unexpected baseline option. Refusing experimental or reset settings")
+    require(all(old.get(k) == v for k, v in target.items() if k not in UPDATES),
+            "Non-update arguments differ from this release. Check the selected baseline")
+    require(old.get("piano-boot-args") == "piano-boot-args=ram" and
+            re.fullmatch("data-store-lba=[1-9][0-9]{0,10}", old.get("data-store-lba", "")),
+            "Bad entry selector or missing Data address")
+    for key in ("piano-rtc", "piano-bootflag-write", "piano-input-sim"):
+        require(key not in old or old[key] in (key + "=1", key + "=0"), "Unexpected baseline switch")
+    require("piano-wifi-country" not in old or
+            re.fullmatch("piano-wifi-country=[A-Z]{2}", old["piano-wifi-country"]), "Invalid country setting")
+    prefix = token_map(line.split())
+    require("piano-input-sim" not in prefix and
+            all(k not in prefix or prefix[k] == target[k] for k in UPDATES),
+            "An update would overwrite a loader setting")
+    result = []
+    for value in tail:
+        key = value.split("=", 1)[0]
+        if key != "piano-input-sim":
+            result.append(target[key] if key in UPDATES else value)
+    result.extend(target[k] for k in target if k in UPDATES and k not in old)
+    current = token_map([*line.split(), *result])
+    require(all(current.get(k) == v for k, v in target.items()) and "piano-input-sim" not in current,
+            "Profile verification failed")
+    return result, int(old["data-store-lba"].split("=")[1])
+
+
+def update_adt(adt, menu, gates, boot, common):
+    check_geometry(gates["adt_properties"](adt))
+    require(gates["gate6a_adt_boot_properties"](adt)[0], "Baseline failed the required ADT checks")
+    entries = [e for e in menu["entry"] if e["type"] == "xnu"]
+    require(menu["boot"]["default"] == "macos" and [e["id"] for e in entries] == ["macos", "fastboot"],
+            "Unexpected RAM menu")
+    rescue, mode = boot["merged"](entries[1]["args"], adt)
+    require(mode == "none" and "data-persist=0" in rescue.split() and
+            "piano-reset-to=bootloader" in rescue.split() and not any(
+                w.startswith(("data-store-", "sheng-data-reset")) for w in rescue.split()), "Unexpected rescue entry")
+    line = entries[0]["args"]
+    old, status = boot["merged"](line, adt)
+    require(status == "appended" and len(line.encode()) <= 1008, "Invalid loader prefix")
+    tail = boot["sets"](adt)["piano-boot-args-ram"].split()
+    require(old == line + " " + " ".join(tail), "Unexpected loader/ADT merge")
+    profile = common["toml_loads"]((ROOT / PROFILE).read_text("utf-8"))
+    updated, lba = update_tail(profile, line, tail)
+    new_adt = boot["with_set"](adt, "ram", updated)
+    merged, status = boot["merged"](line, new_adt)
+    legacy = boot["legacy_clip"](merged.encode())
+    require(status == "appended" and merged == line + " " + " ".join(updated) and
+            len(merged.encode()) <= 4095 and len(legacy) < 1023 and legacy == boot["legacy_clip"](old.encode()),
+            "Effective arguments would be truncated or would change the legacy prefix")
+    print(f"PASS  16 GB, loader {len(line)}, merged {len(merged)}, legacy {len(legacy)} bytes")
+    return new_adt, lba
+
+
+def customize(raw, gpt, state, temp):
+    gates = runpy.run_path(str(GATE_TOOL))
+    ram = runpy.run_path(str(RAM_TOOL))
+    boot = runpy.run_path(str(ROOT / "tooling/adt/boot_args.py"))
+    common = runpy.run_path(str(ROOT / "tooling/persist/common.py"))
+    header = ram["header"](raw)
+    kernel, disk, dtb, end = ram["sections"](raw, header)
+    require(end == len(raw) and header["page_size"] == 4096 and
+            header["id"][:20] == ram["mkbootimg_id"](kernel, disk, dtb), "Bad Android RAM container")
+    fd = kernel[192:-len(dtb)]
+    require(sha(kernel[:192]) == SHIM and sha(fd) == FD and sha(dtb) == DTB and kernel.endswith(dtb),
+            "Different boot shim, UEFI or boot DTB. Only the tested 16 GB layout is supported")
+    fat = gates["Fat32"](disk)
+    paths = set(fat.file_paths())
+    require(ALLOWED <= paths and len(paths) == 7 and
+            all(p.startswith(EFI + "firmware/unit-") and p.endswith("-calibration.json") for p in paths - ALLOWED),
+            "Missing payload or unexpected calibration/menu layout")
+    menu = common["toml_loads"](fat.extract(MENU).decode("utf-8"))
+    new_adt, lba = update_adt(fat.extract(ADT), menu, gates, boot, common)
+    seed_path = temp / "seed.readonly"
+    seed_path.write_bytes(fat.extract(SEED))
+    try:
+        seed = common["seed_info"](seed_path)
+    finally:
+        seed_path.unlink()
+    check_layout(gpt, state, seed, lba)
+    print("PASS  512 GB GPT, reserved tail and live Data identity, pages and location")
+    expected = {path: sha(fat.extract(path)) for path in paths}
+    require(expected[AUDIO] == PINS["payloads/firmware/PianoAudio/fs19xx.fsm"], "Audio firmware differs")
+    expected[KC] = PINS["payloads/kernel.macho"]
+    expected[TRUST] = PINS["payloads/kernel.macho.trustcache"]
+    expected[ADT] = sha(new_adt)
+    staged_adt = temp / "kernel.macho.adt"
+    staged_adt.write_bytes(new_adt)
+    fat_path = temp / "work.fat"
+    fat_path.write_bytes(disk)
+    for path, source in ((KC, PAYLOAD / "kernel.macho"), (TRUST, PAYLOAD / "kernel.macho.trustcache"),
+                         (ADT, staged_adt)):
+        # Work on a private copy, including the FAT timestamp. The input kit
+        # and last-booted reference can be mounted read-only.
+        local = temp / Path(path).name
+        if source != local:
+            shutil.copyfile(source, local)
+        os.utime(local, (1798329600, 1798329600))
+        subprocess.run(["mcopy", "-o", "-m", "-i", str(fat_path), str(local), "::/" + path],
+                       check=True, capture_output=True, timeout=120, env=dict(os.environ, TZ="UTC"))
+    updated = fat_path.read_bytes()
+    require(len(updated) == len(disk), "Unexpected FAT size change")
+    check = gates["Fat32"](updated)
+    require(set(check.file_paths()) == paths and
+            all(sha(check.extract(p)) == expected[p] for p in paths), "Unexpected FAT change")
+    require(b"data-store-replace" in check.extract(KC), "Missing Data store guard")
+    ok, _ = gates["gate6b_baseline_diff"](check.extract(ADT), paths, fat.extract(ADT), paths,
+                                         {"/chosen:piano-boot-args-ram"})
+    require(ok, "Unexpected baseline drift")
+    print("PASS  Original menu, calibration, Data seed, firmware and UEFI preserved")
+    result = bytearray(raw)
+    offset = 4096 + ((len(kernel) + 4095) // 4096) * 4096
+    result[offset:offset + len(updated)] = updated
+    result[576:596] = ram["mkbootimg_id"](kernel, updated, dtb)
+    info = {key: expected[p] for p, key in ram["PAYLOADS"].items()}
+    info.update(bytes=len(result), sha256=sha(result), shim_bytes=192, payload_sha256=sha(updated),
+                data_store_by_entry=[dict(data_persist=2, seed_identity=seed["identity_sha256"],
+                                          installed_seed=state["seed"], installed_seed_from="live same-seed store"),
+                                     dict(data_persist=0)])
+    return result, info, fd, dtb
+
+
+def gate_check(image, record, baseline, fd, dtb):
+    # Both validators emit private information by default. Forward gate numbers only.
+    base = [sys.executable, "-B"]
+    env = dict(os.environ, PIANO_IMAGE_MAX_BYTES="250000000", PIANO_EXTRA_ARGS="")
+    result = subprocess.run(base + [str(GATE_TOOL), "--image", str(image), "--ram-img", str(image),
+                                   "--baseline-img", str(baseline), "--allow-adt-diff", "/chosen:piano-boot-args-ram",
+                                   "--kc-log", str(PAYLOAD / "kc-checks.txt"), "--firmware-dir",
+                                   str(PAYLOAD / "firmware"), "--expect-bundle-cdhash", CLIENT],
+                            text=True, capture_output=True, timeout=180, env=env)
+    for label in ("1", "2", "3", "4", "5", "6A", "6B"):
+        require(result.stdout.count(f"PASS  Gate {label} ") == 1, f"Missing or failed Gate {label}")
+    require(result.returncode == 0 and result.stdout.rstrip().endswith("ALL GATES PASS"),
+            "Kernel and RAM gates failed")
+    print("PASS  Gates 1–6B, including the Client2 trust cache and golden ADT comparison")
+    result = subprocess.run(base + [str(RAM_TOOL), str(record), "--reference", str(baseline),
+                                   "--fd", str(fd), "--dtb", str(dtb)],
+                            text=True, capture_output=True, timeout=240, env=env)
+    require(result.returncode == 0 and result.stdout.rstrip().endswith("PASS: 0 failure(s)"),
+            "RAM manifest verification failed")
+    print("PASS  verify-ram-images.py")
+
+
+def build(args):
+    require(sys.platform == "linux" and shutil.which("mcopy") and shutil.which("mdir"),
+            "Run in Debian with Python 3.11+ and mtools")
+    require(not os.environ.get("PIANO_EXTRA_ARGS") and not os.environ.get("PIANO_EXACT_ARGS"),
+            "External boot argument overrides are not supported")
+    out = args.out.absolute()
+    require(not out.exists() and not out.is_symlink() and out.parent.is_dir(),
+            "Choose a new output directory below an existing private directory")
+    state = private_state(checked_input(args.state, 512))
+    parser = runpy.run_path(str(ROOT / "tooling/linux/gpt-layout.py"))
+    gpt = parser["parse_gpt_bytes"](checked_input(args.gpt, 1 << 20), 4096)
+    reference = checked_input(args.baseline, 250_000_000)
+    reference_sha = sha(reference)
+    with tempfile.TemporaryDirectory(prefix=".piano-", dir=out.parent) as scratch:
+        temp = Path(scratch)
+        result, info, fd, dtb = customize(reference, gpt, state, temp)
+        del reference
+        image = temp / "piano-16-512.img"
+        image.write_bytes(result)
+        del result
+        record = temp / "build-A-bundled.json"
+        manifest = dict(fd=dict(file="piano-uefi-A-bundled.fd", sha256=FD), dtb_sha256=DTB,
+                        images={image.name: info})
+        record.write_text(json.dumps(manifest, indent=2) + "\n")
+        (temp / "ref.fd").write_bytes(fd)
+        (temp / "ref.dtb").write_bytes(dtb)
+        gate_check(image, record, args.baseline, temp / "ref.fd", temp / "ref.dtb")
+        require(digest(args.baseline) == reference_sha and digest(image) == info["sha256"],
+                "A RAM image changed during the checks")
+        checksums = temp / "SHA256SUMS"
+        checksums.write_text("".join(f"{digest(p)}  {p.name}\n" for p in (image, record)))
+        out.mkdir(mode=0o700)
+        for path in (record, checksums, image):
+            path.rename(out / path.name)
+        print(f"PASS  piano-16-512.img  SHA-256 {info['sha256']}")
+        print("Private RAM boot created. No device or partition was written.")
+
+
+def main(argv=None):
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(required=True, dest="action")
+    commands.add_parser("verify", help="Verify the extracted kit offline")
+    source = commands.add_parser("source", help="Check one official input without extracting it")
+    source.add_argument("kind", choices=SOURCES)
+    source.add_argument("file", type=Path)
+    update = commands.add_parser("build", help="Build a private RAM boot on Linux. Does not boot or flash")
+    for option in ("baseline", "gpt", "state", "out"):
+        update.add_argument("--" + option, type=Path, required=True)
+    args = p.parse_args(argv)
+    try:
+        if args.action == "source":
+            verify_source(args.kind, args.file)
+        else:
+            verify_kit()
+            if args.action == "build":
+                build(args)
+    except (ValueError, OSError, KeyError, TypeError, IndexError, struct.error, subprocess.SubprocessError) as exc:
+        message = str(exc) if type(exc) is ValueError and len(str(exc)) < 140 else type(exc).__name__
+        print(f"STOP  {message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

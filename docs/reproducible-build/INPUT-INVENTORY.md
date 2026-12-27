@@ -1067,6 +1067,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | Path | Previous SHA-256 | Current SHA-256 | Status |
 | --- | --- | --- | --- |
 | `CHANGELOG.md` | 8828f5a49ff2d708ed210149c4fbde3d5d19f34b330b9bac4c7d8a3aa6793f35 | 8f2e408c125d9f402d45c3ad766aedbd92cbc6474c1d6566b2a40cb2384e2bb0 | committed |
+| `README.md` | ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7 | bf1d0e045f718e40fb85714c6deddda02af3ab9c89c876434ff9e32176ccd41b | committed |
 | `boot/installer/init` | new | 6b14b1492358e775ee0263d34a800aa4a0ad9d29026311810ae6d911e8c80b94 | committed |
 | `boot/installer/piano-setup-server.py` | new | 3a5d53da54943471cabb6a8664e0adf835566e48df5004c960e16306c776dc3a | committed |
 | `boot/installer/ui/build` | new | c941c18ae7b94b3649600dcacddeedd0a81d9f3d9f59d941393d5063b0b83bc9 | committed |
@@ -1082,7 +1083,9 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `docs/drivers/airdrop-progress.md` | new | d4ae653b355de34cfe7f33e64da6171de9bc520ecebc19532f9039050433c4aa | committed |
 | `docs/drivers/wireless-validation.md` | new | 73f47e51a071114b55c044515c9c7253715785d17287c7d0aec5ece5b78517bd | committed |
 | `docs/zh-CN/HANDOFF.md` | new | 2db44acc018f595f4840829af4c7c3e741c5d6f94067cf68a94581c746fddd9e | committed |
-| `docs/zh-CN/offline-installer.md` | new | fd92724f9095155bc239af5310a4712a2778b34742a525fee2f9bf04e58f126e | committed |
+| `docs/zh-CN/install.md` | b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482 | fcf2fabe6041565d8b2a7214cab584d79d56ab9125c226dda3ae3ddf1ab7f905 | committed |
+| `docs/zh-CN/offline-installer.md` | new | 7b476ffd44f403f4f9f764f726ab2fa68d886ba272526543b4ccefe9de15547f | committed |
+| `docs/zh-CN/piano-16-512.md` | new | 5a9987f0ec2568b6dbf172e40c3782329e15f6c0774fd75bbdc25307edc71f7e | committed |
 | `drivers/NativeUfs/NativeUfs.cpp` | 6d187192e325eda5d986969ca7b2685cae13fa3b272741f4430fef9e99f039d7 | 5352fdb6050c6d196d735c2d60957af902e942fc06bc50231e4990507822b4d5 | committed |
 | `drivers/PianoA830/board/PianoA830.cpp` | 93075b7f9429f1a230053a161e3746b26bc6262711c9f1f2e800c1df2cb4ba21 | 39a59d0fa247467370e4a76bb62d4c62b198b06f9dad7fcadb3ce435e39fae8d | committed |
 | `drivers/PianoAudio/AudioAmps.c` | 3822c6c9ae9efbbc8d92572a3064b44fca7fdbf26d1f7d2ada76440e7b8c8bab | 164a613cc457d412b21e670c2be03a06d76e22d6f697456697ce0ab08ae6b733 | committed |
@@ -1204,6 +1207,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tooling/linux/bootstrap-k27-linux.sh` | 4f7fd8ce1a692a206e87fe22703e816ad1dc342f50a30b7f6d7420665a905ee1 | 58c15be51d8eee53d7feb7e493a332483cdf146a1ba32e66dde5434c25847046 | committed |
 | `tooling/linux/build-device-checks.sh` | new | 058a657ee0786d3c2b62e363338992c318f60eae98c7f996bccd567e98659d5e | committed |
 | `tooling/linux/build-metal-comparison.sh` | new | 67e41e6acaad3a72f130a749715731cc40739b017fd612a4bc4be2c6f8c6186d | committed |
+| `tooling/linux/pack-piano-16-512.py` | new | 1e4a536affc0ab81ccf0fc45f21aa85fc5ce5de27edc1caae5ddf0c16cf4c684 | committed |
 | `tooling/linux/package-share-check.py` | new | ebc7b366210667172d3432a95612a8a98e8dc66a45593035ffe2dfa36024ce3f | committed |
 | `tooling/native/check-audio-control-capture.py` | 9aa8cd6753ef162cf9bc253cc360fc77c78f44248172b1c1df150f0054f4bacf | bc62bc21c2d8ef6b8ed3842955015972092e93873595e8eedc6c21a327826421 | committed |
 | `tooling/native/metal-comparison.md` | new | 205b258d9d3a19cd8fa160d78412674e38338cba31dee20cc54195a1eba879e7 | committed |
@@ -1245,11 +1249,18 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tooling/offline/launchers/install_windows.bat` | new | 4321adf595f57eb8ba8be904ca1db010d9df8c778f78d29def83406023fb25a8 | committed |
 | `tooling/offline/layout_planner.py` | new | 030f34eae25d3f916ea23e489df47ab46d6220329b441bd7b4e67f202711d472 | committed |
 | `tooling/offline/menu_config.py` | new | c9d483629363c64d4afb92fd74479a2dc61642633e3661cba99ba06d81da8082 | committed |
+| `tooling/offline/piano-16-512-readme.md` | new | 66af714d521bcc56689bfebc7c7a7ce9d26cda7f8691b2419569803245694990 | committed |
+| `tooling/offline/piano-16-512.Dockerfile` | new | c94122f6ee1a6bf50a645098b7642662e121e3798d500454dc9b447a901507e0 | committed |
+| `tooling/offline/piano-16-512.command` | new | 9a5d8ce2015eeefc45de099f3cfeaff93a1a1ba7ea6c56a91f181aeca2626709 | committed |
+| `tooling/offline/piano-mac-update.command` | new | ca765a49721037aff3b2b13afebb291028a2f90de75e3bb68d48969bd3a6a034 | committed |
+| `tooling/offline/piano_kit.py` | new | 223a9e0dfc1f44635fad07e9bd1bed87e550e437feb0351eefeede50a476ab7c | committed |
 | `tooling/offline/transport.py` | new | 4ff9c8c63d8f551268654e63770cbce765210f5884438aa3682ecf97f51f39a8 | committed |
 | `tooling/userland/install.sh` | 0303009c8f3e7e426c75a45a2143199870062998c45e1d47a1ea6fbc480200a0 | 28932a18600f276cc34d2b4f867ed6a1ae9851f0ec386ade6c1ae7f320aa5030 | committed |
 | `tools/piano-install` | new | 8bf68c08c4c110cad5bd2152f4b7097c854a90dd07910fb7f28bae86564f3a03 | committed |
 | `tools/piano-installer-build` | new | b51d2c0a32c25367b14b7bce59f038a93ff49848586fbedac7ad5f0b601fc55c | committed |
 | `tools/piano-pack` | new | f1a545851d191efac824fbf554f5965b20e5c5bed1f203c2f32b1c83f7f17f43 | committed |
+| `tools/piano-update-16-512` | new | 51fe03c8c28a2ed7acbd4a82d5799759b94b042f8dfc39808be1c8c8155784a4 | committed |
 | `tools/tests/test_offline_installer.py` | new | d7593d0632c35bbba7685749fad0380211590c4af933de70a22a8743f48b684c | committed |
 | `tools/tests/test_piano_16_512.py` | new | 1dc9fdd8e2a6e0b21f662855d35fe11162103d6d5b64cdc595c88a26f1d513ee | committed |
 | `tools/tests/test_piano_sleep_check.py` | new | bba36f7ce98d12bdca6b6b864aa669250727ceb4b810d214f508a1622d13a782 | committed |
+| `tools/tests/test_piano_update.py` | new | 3746c47241407003cd51d45ac40ca0ea6c78392b69c60f586b3c2734c50d004d | committed |

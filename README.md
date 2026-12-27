@@ -4,6 +4,10 @@
 
 <h1 align="center">Snapdragon8Elite-Hackintosh</h1>
 
+> **小米平板 8 Pro 16 GB + 512 GB 专用更新** · [中文安装说明、镜像官方下载与实测结果](docs/zh-CN/piano-16-512.md)
+>
+> 本分支提供 120 Hz 配置、Client2 图形修复、麦克风和扬声器恢复、电源键与休眠、隔空投送及接收进度工具。GitHub 仅发布源码和构建说明。已有系统更新使用本人上次成功启动的 RAM 文件，保留原有 Data 和校准。原生隔空投送双向 65 Mb/s、Siri 语音唤醒和实体键深睡唤醒仍待验证。
+
 <p align="center">
   <b>在骁龙 8 至尊版平板上，从 UEFI 直接启动 macOS 27 —— 原生零转译 Metal</b><br>
   小米平板 8 Pro · SM8750 · 8 核 Oryon · Adreno 830 · macOS 27.3（26C5035r）

@@ -1,0 +1,104 @@
+"""Offline, synthetic tests for the local update. No block devices or personal data."""
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tooling/offline"))
+import piano_kit as kit
+
+UPDATE = runpy.run_path(str(ROOT / "tools/piano-update-16-512"))
+PACK = runpy.run_path(str(ROOT / "tooling/linux/pack-piano-16-512.py"))
+PROFILE = runpy.run_path(str(ROOT / "tooling/persist/common.py"))["toml_loads"]((ROOT / kit.PROFILE).read_text())
+STATE = ("format=1\nbuild=26C5035r\nclient=" + kit.CLIENT + "\nseed=deadbeef\nlba=15000000\npages=8\n").encode()
+
+
+class UpdateTests(unittest.TestCase):
+    def test_manifest(self):
+        rows = [kit.PINS.get(k, "0" * 64) + "  " + k for k in sorted(kit.EXPECTED)]
+        self.assertEqual(set(kit.parse_manifest("\n".join(rows))), kit.EXPECTED)
+        for malformed in (rows[:-1], rows + [rows[0]], rows + ["0" * 64 + "  ../outside"],
+                          [("0" * 64 + r[64:]) if r.endswith("kernel.macho") else r for r in rows]):
+            with self.assertRaises(ValueError):
+                kit.parse_manifest("\n".join(malformed))
+        for name in kit.EXPECTED:
+            self.assertNotIn(Path(name).suffix.lower(), {".img", ".ipsw", ".dmg", ".fd", ".adt", ".zip", ".env"})
+            self.assertFalse(name.startswith("/") or ".." in Path(name).parts)
+        for name in kit.FILES:
+            self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_vtable_evidence_requires_every_row(self):
+        rows = [f"vtable check Device{i} vs Storage: 0 problem slots" for i in range(13)]
+        output = PACK["checks"]("unrelated\n" + "\n".join(rows), "keeping 74 kexts: unrelated")
+        self.assertNotIn(b"unrelated", output)
+        for bad in (rows[:12], rows + [rows[0]], rows[:12] + [rows[-1].replace("0 problem", "2 problem")]):
+            with self.assertRaises(ValueError):
+                PACK["checks"]("\n".join(bad), "keeping 74 kexts")
+
+    def test_profile_updates_do_not_reorder_or_rebind_data(self):
+        line = "piano-boot-args=ram data-store-lba=15000000"
+        old = [v for v in PROFILE["args"] if v != "piano-metal-v2-client=2"]
+        old[old.index("piano-input=2")] = "piano-input=1"
+        original = list(old)
+        updated, lba = UPDATE["update_tail"](PROFILE, line, old + ["piano-input-sim=1"])
+        self.assertEqual(old, original)
+        self.assertEqual(lba, 15000000)
+        self.assertEqual(set(updated), set(PROFILE["args"]))
+        self.assertEqual(UPDATE["update_tail"](PROFILE, line, updated), (updated, lba))
+
+    def test_reject_unsafe_profile_overrides(self):
+        line = "piano-boot-args=ram data-store-lba=15000000"
+        for token in ("data-store-replace=1", "data-store-flatten=1", "piano-reset-after=10", "data-persist=0",
+                      "piano-input=1", "piano-sleep-test-key-ms=10", "piano-wifi-awdl-bulk=1",
+                      "piano-wifi-country=bad", "piano-thermal=0"):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                UPDATE["update_tail"](PROFILE, line, PROFILE["args"] + [token])
+        for option in ("piano-input-sim=1", "data-store-lba=45"):
+            with self.assertRaises(ValueError):
+                UPDATE["update_tail"](PROFILE, line + " " + option, PROFILE["args"])
+
+    def test_geometry_and_state(self):
+        props = {("/chosen", key): struct.pack("<Q", val) for key, val in UPDATE["GEOMETRY"].items()}
+        props[("/", "model")] = b"Mac17,11\0"
+        UPDATE["check_geometry"](props)
+        for changed in props:
+            with self.assertRaises(ValueError):
+                UPDATE["check_geometry"]({**props, changed: bytes(8)})
+        self.assertEqual(UPDATE["private_state"](STATE)["pages"], "8")
+        for bad in (STATE.replace(b"deadbeef", b"00000000"), STATE + b"seed=deadbeef\n",
+                    STATE.replace(b"26C5035r", b"other"), STATE.replace(kit.CLIENT.encode(), b"other")):
+            with self.assertRaises(ValueError):
+                UPDATE["private_state"](bad)
+
+    def test_layout_rejects_mismatched_tiers_stores_and_overlaps(self):
+        mac = dict(first_lba=10000, last_lba=15000000 + 262144 + 9, name="macos", protected=False)
+        gpt = dict(lba_bytes=4096, total_bytes=512000000000, current_lba=1, first_usable_lba=6,
+                   last_usable_lba=124999990, backup_lba=124999999, partitions=[mac])
+        state = UPDATE["private_state"](STATE)
+        seed = dict(identity_sha256="deadbeef" + "0" * 56, pages=8, store_blocks=10)
+        check = UPDATE["check_layout"]
+        check(gpt, state, seed, 15000000)
+        for change in ({"total_bytes": 256000000000}, {"total_bytes": 1024000000000},
+                       {"lba_bytes": 512}, {"partitions": [mac, dict(mac, name="windows", protected=True)]},
+                       {"partitions": [dict(mac, protected=True)]}, {"partitions": [dict(mac, name="linux_data")]},
+                       {"partitions": [dict(mac, last_lba=mac["last_lba"] - 1)]}):
+            with self.assertRaises(ValueError):
+                check({**gpt, **change}, state, seed, 15000000)
+        for change in ({"pages": 9}, {"identity_sha256": "0" * 64}, {"store_blocks": 9}):
+            with self.assertRaises(ValueError):
+                check(gpt, state, {**seed, **change}, 15000000)
+        with self.assertRaises(ValueError):
+            check(gpt, state, seed, 15000001)
+
+    def test_source_requires_complete_regular_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synthetic"
+            path.write_bytes(b"partial")
+            for source in kit.SOURCES:
+                with self.assertRaises(ValueError):
+                    kit.verify_source(source, path)
+            with self.assertRaises(ValueError):
+                UPDATE["checked_input"](path, 3)

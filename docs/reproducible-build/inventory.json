@@ -2690,8 +2690,8 @@
     },
     {
       "path": "README.md",
-      "old_sha256": "a27a064039eb6f3ec2633922bc1c268634cab33126c836f456a4ec6b73da032e",
-      "new_sha256": "ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7",
+      "old_sha256": "ca27e4176b60c156b7abcec9aa13d23b1e836bc5af1b82b042ebedba9afa88f7",
+      "new_sha256": "bf1d0e045f718e40fb85714c6deddda02af3ab9c89c876434ff9e32176ccd41b",
       "source": "feat/linux-build-and-ci",
       "class": "A",
       "status": "committed"
@@ -2866,8 +2866,8 @@
     },
     {
       "path": "docs/zh-CN/install.md",
-      "old_sha256": "ba1379fdde27fe932fec3758a10567e1c9d8e4ea37772eda417bccfea4635e07",
-      "new_sha256": "b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482",
+      "old_sha256": "b6d77b851266ba914862d0876932d7bc466fd758831d41c20a311c081ec96482",
+      "new_sha256": "fcf2fabe6041565d8b2a7214cab584d79d56ab9125c226dda3ae3ddf1ab7f905",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -3459,7 +3459,7 @@
     {
       "path": "docs/zh-CN/offline-installer.md",
       "old_sha256": null,
-      "new_sha256": "fd92724f9095155bc239af5310a4712a2778b34742a525fee2f9bf04e58f126e",
+      "new_sha256": "7b476ffd44f403f4f9f764f726ab2fa68d886ba272526543b4ccefe9de15547f",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4732,6 +4732,78 @@
       "path": "tools/tests/test_piano_sleep_check.py",
       "old_sha256": null,
       "new_sha256": "bba36f7ce98d12bdca6b6b864aa669250727ceb4b810d214f508a1622d13a782",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "docs/zh-CN/piano-16-512.md",
+      "old_sha256": null,
+      "new_sha256": "5a9987f0ec2568b6dbf172e40c3782329e15f6c0774fd75bbdc25307edc71f7e",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/linux/pack-piano-16-512.py",
+      "old_sha256": null,
+      "new_sha256": "1e4a536affc0ab81ccf0fc45f21aa85fc5ce5de27edc1caae5ddf0c16cf4c684",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-16-512-readme.md",
+      "old_sha256": null,
+      "new_sha256": "66af714d521bcc56689bfebc7c7a7ce9d26cda7f8691b2419569803245694990",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-16-512.Dockerfile",
+      "old_sha256": null,
+      "new_sha256": "c94122f6ee1a6bf50a645098b7642662e121e3798d500454dc9b447a901507e0",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-16-512.command",
+      "old_sha256": null,
+      "new_sha256": "9a5d8ce2015eeefc45de099f3cfeaff93a1a1ba7ea6c56a91f181aeca2626709",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano-mac-update.command",
+      "old_sha256": null,
+      "new_sha256": "ca765a49721037aff3b2b13afebb291028a2f90de75e3bb68d48969bd3a6a034",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tooling/offline/piano_kit.py",
+      "old_sha256": null,
+      "new_sha256": "223a9e0dfc1f44635fad07e9bd1bed87e550e437feb0351eefeede50a476ab7c",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/piano-update-16-512",
+      "old_sha256": null,
+      "new_sha256": "51fe03c8c28a2ed7acbd4a82d5799759b94b042f8dfc39808be1c8c8155784a4",
+      "source": "public-main",
+      "class": "A",
+      "status": "committed"
+    },
+    {
+      "path": "tools/tests/test_piano_update.py",
+      "old_sha256": null,
+      "new_sha256": "3746c47241407003cd51d45ac40ca0ea6c78392b69c60f586b3c2734c50d004d",
       "source": "public-main",
       "class": "A",
       "status": "committed"
