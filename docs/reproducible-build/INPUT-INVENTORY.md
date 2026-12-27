@@ -1256,7 +1256,7 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tooling/offline/piano-camera-16-512.command` | new | 9bc24fbf060523887cd7805ecdea6aff22a3d89585e66df11335285d76cd8ea4 | committed |
 | `tooling/offline/piano-camera-stage.pl` | new | 7b887132564495bad4f3413531b3ccf9fab1de71b208678316142867a9042834 | committed |
 | `tooling/offline/piano-mac-update.command` | new | d08c9c32bf72e096d2d75965edd2f816ec15b4a2cf323570644d4a811e4a7a46 | committed |
-| `tooling/offline/piano_kit.py` | new | e4e9855c01857c84caf69bd40fc3b3cc213c37cd870c220aa1e12ff4abe540e5 | committed |
+| `tooling/offline/piano_kit.py` | new | 0d6340558411f0771452feb0f9002ba3e56eefb86649089273b7451aabe12cd6 | committed |
 | `tooling/offline/transport.py` | new | 4ff9c8c63d8f551268654e63770cbce765210f5884438aa3682ecf97f51f39a8 | committed |
 | `tooling/userland/install.sh` | 0303009c8f3e7e426c75a45a2143199870062998c45e1d47a1ea6fbc480200a0 | 28932a18600f276cc34d2b4f867ed6a1ae9851f0ec386ade6c1ae7f320aa5030 | committed |
 | `tools/piano-install` | new | 8bf68c08c4c110cad5bd2152f4b7097c854a90dd07910fb7f28bae86564f3a03 | committed |
@@ -1267,4 +1267,4 @@ The table covers first-party changes relative to `e4ca709` (upstream v0.7.5). Te
 | `tools/tests/test_offline_installer.py` | new | d7593d0632c35bbba7685749fad0380211590c4af933de70a22a8743f48b684c | committed |
 | `tools/tests/test_piano_16_512.py` | new | 0ea65c4e23ff3db32fcc11141a75927275f54edc1de7ba1f5d3b38dfce183138 | committed |
 | `tools/tests/test_piano_sleep_check.py` | new | bba36f7ce98d12bdca6b6b864aa669250727ceb4b810d214f508a1622d13a782 | committed |
-| `tools/tests/test_piano_update.py` | new | 01515b2bc635ee7b595a4479e10971a9d66b39af2d70b4c57e2d6ebc7209ce9c | committed |
+| `tools/tests/test_piano_update.py` | new | 57fcf8a96f274a411bb44a00bcf036cc990fff902c4f29068424e8d6bb078a16 | committed |

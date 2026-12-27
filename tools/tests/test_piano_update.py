@@ -80,6 +80,25 @@ class UpdateTests(unittest.TestCase):
             with self.subTest(rel=rel), self.assertRaisesRegex(ValueError, "Release pin mismatch"):
                 kit.parse_manifest("\n".join(rows))
 
+    def test_kit_errors_identify_nested_components_without_absolute_paths(self):
+        labels = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "SHA256SUMS").write_text("fixture\n")
+            for name in sorted(kit.EXPECTED):
+                label = kit.component_name(name)
+                self.assertNotIn(label, labels)
+                labels.add(label)
+                self.assertLess(len("Release pin mismatch for " + label), 140)
+                if not name.startswith(kit.EXT):
+                    continue
+                self.assertTrue(label.startswith("camera extension/"))
+                with self.subTest(name=name), patch.object(kit, "parse_manifest", return_value={name: kit.PINS[name]}):
+                    with self.assertRaises(ValueError) as error:
+                        kit.verify_kit(root)
+                    self.assertEqual(str(error.exception), "Damaged kit file: " + label)
+                    self.assertNotIn(str(root), str(error.exception))
+
     def test_stereo_update_changes_only_validated_mode(self):
         line = "piano-boot-args=ram data-store-lba=15000000"
         old = ["piano-audio-recover-stereo=1" if item.startswith("piano-audio-recover-stereo=")

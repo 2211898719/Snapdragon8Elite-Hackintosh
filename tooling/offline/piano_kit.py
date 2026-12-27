@@ -92,13 +92,20 @@ def verify_source(kind, path):
     print(f"PASS  {name}")
 
 
+def component_name(name):
+    # The CLI suppresses unexpected long errors. Only print known kit-relative names.
+    if name.startswith(EXT):
+        return "camera extension/" + name.removeprefix(EXT)
+    return name
+
+
 def parse_manifest(text):
     result = {}
     for line in text.splitlines():
         sha, sep, name = line.partition("  ")
         require(sep and name in EXPECTED and name not in result and re.fullmatch("[a-f0-9]{64}", sha),
                 "Unknown, repeated or malformed checksum entry")
-        require(sha == PINS.get(name, sha), f"Release pin mismatch for {name}")
+        require(sha == PINS.get(name, sha), f"Release pin mismatch for {component_name(name)}")
         result[name] = sha
     require(set(result) == EXPECTED, "Incomplete kit manifest")
     return result
@@ -110,5 +117,6 @@ def verify_kit(root=ROOT):
     targets = parse_manifest(manifest.read_text("utf-8"))
     for name, expected in targets.items():
         p = root / name
-        require(p.resolve() == root.resolve() / name and digest(p) == expected, f"Damaged kit file: {name}")
+        require(p.is_file() and p.resolve() == root.resolve() / name and digest(p) == expected,
+                f"Damaged kit file: {component_name(name)}")
     print(f"PASS  {len(targets)} files, including {len(PINS)} pinned binaries and resources")

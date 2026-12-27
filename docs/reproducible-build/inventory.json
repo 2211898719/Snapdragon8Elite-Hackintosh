@@ -4787,7 +4787,7 @@
     {
       "path": "tooling/offline/piano_kit.py",
       "old_sha256": null,
-      "new_sha256": "e4e9855c01857c84caf69bd40fc3b3cc213c37cd870c220aa1e12ff4abe540e5",
+      "new_sha256": "0d6340558411f0771452feb0f9002ba3e56eefb86649089273b7451aabe12cd6",
       "source": "public-main",
       "class": "A",
       "status": "committed"
@@ -4803,7 +4803,7 @@
     {
       "path": "tools/tests/test_piano_update.py",
       "old_sha256": null,
-      "new_sha256": "01515b2bc635ee7b595a4479e10971a9d66b39af2d70b4c57e2d6ebc7209ce9c",
+      "new_sha256": "57fcf8a96f274a411bb44a00bcf036cc990fff902c4f29068424e8d6bb078a16",
       "source": "public-main",
       "class": "A",
       "status": "committed"
